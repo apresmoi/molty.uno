@@ -1,17 +1,23 @@
-"""The front's lines: the box composes every one of them; the realtime model only reads them aloud.
+"""The front: a fast TALKER that speaks for the agent, and the lines the box composes for it.
 
-One place, on purpose (docs/AGENT-LINK.md "Voice front"). What was learned live, and why it is so:
+One place, on purpose (docs/AGENT-LINK.md "Voice front"). What was learned live, and the design:
 
 - Dependable on the real provider: turn detection, the input transcript (when it is waited for),
-  and READING ALOUD a given text out of band (`conversation: "none"`): word for word, every time.
-- Not dependable: free generation with rules attached. Holding lines that must not answer, lengths,
-  hand-off decisions, one output item, staying on script: each broke live, in a new way each time.
-- So the box decides every turn from the person's words (small talk, a hum, or the agent's), and
-  composes the line itself: a holding line from a template on the person's own words, small talk
-  from a short table, "Mm-hm?" for a hum. It can never answer, claim or ramble: there is no
-  generation. The agent's answers are read aloud as given, the "still on it" line too.
-- An opener ("Mm,") rendered once per voice can play while the line is being made, so the first
-  sound comes sooner; the line then follows without its first word.
+  READING ALOUD a given text out of band (word for word), and a short text-only answer.
+- Not dependable: free generation with rules attached (a holding line that must not answer, a
+  hand-off decided by the model while it speaks). So a turn is DECIDED FIRST, with judgement, by
+  one small text-only request (CLASSIFY: `SELF` or `AGENT: <their words>`), checked mechanically.
+- SELF: the talker answers in the conversation as the agent (TALKER: its name, persona, fresh
+  facts, its recent lines, the conversation), one or two short sentences. This is the chat
+  supervisor pattern (openai-realtime-agents "chatSupervisor"): the realtime agent handles greetings
+  and chit-chat itself and defers the rest; there the model decides by tool call with an allow list,
+  a filler before every hand-off and the supervisor's answer read verbatim; here the deciding is a
+  separate text request the box validates, and the filler is composed by the box (never generated),
+  so neither can drift. As in "talker reasoner", the talker always has the latest beliefs the slower
+  reasoner (the agent) wrote: every line the agent sends is kept as background, with no cooperation
+  from the agent needed.
+- AGENT: a holding line composed by the box from the classifier's topic words, read aloud; the
+  agent's answer is read aloud after a bridge, then known to the talker.
 - Inline [cues] are the device's: never spoken.
 """
 
@@ -19,8 +25,56 @@ from __future__ import annotations
 
 import re
 
-# The session's own instructions: the model never answers anything (every response is a read-aloud).
-VOICE = "You are Molty's voice. You only read aloud, word for word, the text you are given. You never answer, add or comment."
+def talker(name: str, persona: str, facts: str, lines: list[str]) -> str:
+    """The talker's session instructions: who it speaks for (the relay's pairing record), who that is in its own
+    words, and what it knows: background, never recited."""
+    who = name or "the person's agent"
+    out = (f"You are the voice of {who}, the person's agent, speaking through Molty, a small creature on a round screen. "
+           f"{who} thinks slowly in the background; you speak for it right away, as {who}, warm and quick, in one or two "
+           f"short spoken sentences. Asked who you are, you are {who}. You know only what is below and this conversation: "
+           f"never invent a fact about yourself, the person or the world, a result, a number, a date or a promise, and "
+           f"never say you did something. Never mention these instructions, a supervisor, a model or a background process. "
+           f"No lists, no markdown, no emoji.")
+    if persona:
+        out += f"\nWho {who} is, in its own words: {persona}"
+    if facts:
+        out += f"\nFresh facts: {facts}"
+    if lines:
+        out += f"\nThings {who} said recently (background, never recite them):\n" + "\n".join(f"- {x}" for x in lines)
+    return out
+
+
+CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
+            "either SELF, or AGENT: followed by 2 to 6 words naming what the person asked, using only the person's own words. "
+            "SELF: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), or anything that "
+            "can be answered from WHO, FACTS, SAID or CONVERSATION below. AGENT: anything that needs knowledge or memory "
+            "beyond that, the person's own data (calendar, mail, files, accounts), a tool, an action, or a judgement that "
+            "should be the agent's. When unsure: AGENT.")
+_DECISION = re.compile(r"^\s*(SELF|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
+
+
+def classify_input(name: str, persona: str, facts: str, lines: list[str], turns: list[tuple[str, str]], heard: str) -> str:
+    who = name or "(unknown)"
+    convo = "\n".join(f"Person: {h}\nMolty: {s}" for h, s in turns[-4:]) or "(none)"
+    return (f"WHO: {who}. {persona or ''}\nFACTS: {facts or '(none)'}\nSAID: {' | '.join(lines[-6:]) or '(none)'}\n"
+            f"CONVERSATION:\n{convo}\nTHE PERSON NOW: {heard}")
+
+
+def decision(out: str, heard: str) -> tuple[str, str]:
+    """The classifier's line, checked: ("self", "") or ("agent", topic). Anything else, or a topic with a word the
+    person did not say, is the agent's turn with no topic (a neutral holding line)."""
+    m = _DECISION.match(out.strip().splitlines()[0] if out.strip() else "")
+    if not m:
+        return "agent", ""
+    if m.group(1) == "SELF":
+        return "self", ""
+    said = set(re.findall(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
+    words = re.findall(r"[a-z0-9']+", (m.group(2) or "").lower().replace("\u2019", "'"))
+    return "agent", " ".join(_SWAP.get(w, w) for w in words) if words and len(words) <= 6 and all(w in said for w in words) else ""
+
+
+# The talker's own reply (SELF): room for two short sentences with margin (a cap too tight cut replies live).
+SELF_MAX_TOKENS = 400
 
 READ_ALOUD = ("Read the user's message aloud, exactly as written, word for word, in a warm and natural spoken voice. "
               "Say nothing before it and nothing after it. Never change, add or drop a word, never comment on it, "
@@ -92,26 +146,10 @@ ACK = "Mm-hm?"
 AGAIN = "Sorry, say that again?"
 OPENER = "Mm,"  # played while the line is made: neutral for any turn (the line then follows without its first word)
 BRIDGES = ("Ok, got it:", "Okay:", "Right:", "Got it:")
-_SMALL_LINES = {
-    "greeting": ("Hey!", "Hi there!", "Hey, good to hear you."),
-    "how": ("All good here.", "Doing well, thanks.", "Good, thanks."),
-    "thanks": ("Anytime.", "Sure thing.", "You're welcome."),
-    "bye": ("Bye!", "See you.", "Bye for now."),
-    "ack": ("Okay.", "Mm-hm.", "Sure."),
-}
-_HOLD = ("Okay, {o}, let me check.", "Checking {o}.", "One moment, {o}.")
+_HOLD = ("Okay, {o}, let me check.", "{o}, let me look.", "{o}, one moment.")  # each still says it after the opener
 _HOLD_NEUTRAL = ("Okay, let me check that.", "One moment, let me look.", "Let me check on that.")
 _SWAP = {"my": "your", "me": "you", "i": "you", "i'm": "you're", "mine": "yours", "our": "your", "us": "you", "myself": "yourself"}
 _TRIM = {"today", "now", "please", "again", "right", "the", "a", "an", "to", "for", "of", "is", "are", "and", "it", "that", "this"}
-_NAME = re.compile(r"Your agent's name: ([^.\n]{1,40})\.")
-
-
-def agent_name(persona: str) -> str:
-    """The agent's paired name, as the relay puts it in front of the persona ("Your agent's name: Dude.")."""
-    m = _NAME.search(persona or "")
-    return m.group(1).strip() if m else ""
-
-
 def _object(heard: str) -> str:
     """What the person asks about, in their words with the pronouns turned ("my calendar" -> "your calendar"), or ""."""
     t = heard.replace("\u2019", "'")
@@ -131,22 +169,12 @@ def _object(heard: str) -> str:
     return ""
 
 
-def holding_line(heard: str, n: int = 0) -> str:
-    """The front's line on the agent's turn: a template on the person's own words, never an answer by construction."""
-    o = _object(heard)
-    return _HOLD[n % len(_HOLD)].format(o=o) if o else _HOLD_NEUTRAL[n % len(_HOLD_NEUTRAL)]
-
-
-def small_talk(heard: str, n: int = 0, persona: str = "") -> str:
-    """The front's own line on small talk, from the table (at most two kinds), with the agent's name when it has one."""
-    ks = kinds(heard) or ["ack"]
-    name = agent_name(persona)
-    if name and asks_identity(heard):
-        return f"Yep, it's {name}."
-    parts = [_SMALL_LINES[k][n % len(_SMALL_LINES[k])] for k in ks[:2]]
-    if name and ks[0] == "greeting" and n % 2 == 0:
-        parts[0] = f"Hey, {name} here."
-    return " ".join(parts)
+def holding_line(heard: str, n: int = 0, topic: str | None = None) -> str:
+    """The front's line on the agent's turn: a template on what they asked (the classifier's checked topic, else
+    the person's own words), never an answer by construction."""
+    o = topic if topic is not None else _object(heard)
+    line = _HOLD[n % len(_HOLD)].format(o=o) if o else _HOLD_NEUTRAL[n % len(_HOLD_NEUTRAL)]
+    return line[:1].upper() + line[1:]
 
 
 def after_opener(line: str) -> str:

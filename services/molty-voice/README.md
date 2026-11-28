@@ -67,18 +67,20 @@ model** (speech in, speech out) with **your own key**, and becomes Molty's fast 
 the *voice front* (`docs/AGENT-LINK.md` "Voice front"). It hears you while you speak, decides when
 you are done, and answers within a fraction of a second; your agent stays the brain. **One
 voice:** the front is Molty's only speaker, and every line it says is composed by the box and
-read aloud by the model (which never makes up a line). The box decides each turn on your words:
-small talk gets a short line from a table, a hum gets "Mm-hm?", anything else gets a holding line
-built from your own words ("Okay, your calendar, let me check.") while the turn goes to your agent.
-An opener ("Mm,", rendered once per voice) covers the wait (`realtime_opener`, on by default). Every turn of yours gets exactly one answer from the front, and your
-agent's line is voiced only for a turn the front handed it (at once, with a short "ok, got it"),
-or when no conversation is going on (your agent speaking up); any other line of your agent is
-background the front knows but never says. Your agent's last
-lines (8, 2000 characters in all), who it is (`front {context, persona: true}`, 1500 characters)
-and its fresh facts (`front {context, facts: true}`, 1500 characters) stay with the front across
-sessions, so it knows who it speaks for; until your agent says who it is, the front is a neutral
-voice that never claims to be anyone. The first provider is OpenAI's
-Realtime API.
+a fast talker that speaks for your agent. Each turn is decided first, on your words: a hum gets
+"Mm-hm?", small talk or "who are you?" is answered by the talker at once, and anything else goes
+through one tiny text-only request (`SELF` or `AGENT: <your words>`, checked by the box). The
+talker answers SELF turns itself, as your agent, in one or two short sentences; on an AGENT turn it
+reads a holding line the box built from your words ("Okay, your calendar, let me check.") while the
+turn goes to your agent. An opener ("Mm,", rendered once per voice) covers the wait
+(`realtime_opener`, on by default). Every turn of yours gets exactly one answer from the front, and
+your agent's line is voiced only for a turn the front handed it (at once, with a short "ok, got
+it"), or when no conversation is going on (your agent speaking up); any other line of your agent is
+background the talker knows but never says. The talker knows whom it speaks for from the start
+(the agent's paired name, from the relay), plus everything your agent sent (its last 8 lines, with
+what they answered), who it is (`front {context, persona: true}`, 1500 characters) and its fresh
+facts (`front {context, facts: true}`, 1500 characters), across sessions. The talker's model is
+`realtime_model` (default `gpt-realtime-2.1-mini`). The first provider is OpenAI's Realtime API.
 
 - **Runs anywhere:** a laptop or a small server. No GPU, no Docker, no Kyutai.
 - **Your key never leaves your machine:** put it in this process's environment

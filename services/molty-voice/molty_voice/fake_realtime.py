@@ -26,7 +26,8 @@ _log.setLevel(logging.WARNING)  # its handshake log would show the Authorization
 class FakeRealtime:
     def __init__(self, *, first_audio_ms: int = 300, speed: float = 3.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
-                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250):
+                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250, classify=None,
+                 decide_ms: int = 120):
         self.first_audio_ms = first_audio_ms
         self.speed = speed  # audio is generated this many times faster than real time
         self.silence_ms = silence_ms
@@ -50,7 +51,11 @@ class FakeRealtime:
         self.ends_together = ends_together
         # a read-aloud request (out of band, its own input): what the model says for the text (live: it changed facts)
         self.misread = misread or (lambda text: text)
-        self.transcribe_ms = transcribe_ms  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
+        self.transcribe_ms = transcribe_ms
+        # the decision request: (what the person said) -> its line ("SELF" / "AGENT: <words>"); it answers this late
+        self.classify = classify or (lambda heard: f"AGENT: {' '.join(re.findall(r'my [a-z]+', heard.lower())[:1]) or ''}".strip(": ")
+                                     if "?" in heard and not re.search(r"who are you|how are you|what's up|how is it going", heard.lower()) else "SELF")
+        self.decide_ms = decide_ms  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
         self.final = final or (lambda words: words)  # the output transcript's done event (a model may restate it)
         self.threshold = threshold
         self.sessions: list[dict] = []
@@ -137,6 +142,18 @@ class FakeRealtime:
             given = [c.get("text", "") for i in (req or {}).get("input") or [] for c in i.get("content") or [] if c.get("type") == "input_text"]
             kind = ("auto" if req is None else "inner" if given else "reply" if not instr
                     else "wait" if "still working" in instr else "plain")
+            if (req or {}).get("output_modalities") == ["text"]:
+                # the box's decision request: one line of text, no audio (`classify`, or the script's front for the turn)
+                now = " ".join(given).rsplit("THE PERSON NOW: ", 1)[-1].strip()
+                self.log.append({"t": time.monotonic(), "ev": "create", "kind": "decide", "speaking": st["speech"], "input": " ".join(given)})
+                turn = next((t for t in self.script if t["heard"] == now), None)
+                out = self.classify(now) if turn is None else ("AGENT: " + (turn.get("topic") or "")).strip(": ") if turn.get("handoff") else "SELF"
+                await asyncio.sleep(self.decide_ms / 1000)
+                await send({"type": "response.output_text.delta", "response_id": rid, "item_id": nid("out"), "delta": out})
+                await send({"type": "response.output_text.done", "response_id": rid, "text": out})
+                st["active"] = None
+                return await send({"type": "response.done", "response": {"id": rid, "status": "completed", "metadata": meta, "output": [],
+                                                                          "usage": {"output_token_details": {"text_tokens": 3}}}})
             self.log.append({"t": time.monotonic(), "ev": "create", "kind": kind, "speaking": st["speech"]})
             m = re.search(r"word for word, and nothing else: (.*)$", instr, re.S)
             tool = False

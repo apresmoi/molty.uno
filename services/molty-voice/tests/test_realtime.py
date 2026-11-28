@@ -282,13 +282,16 @@ async def _turn(relay, sid: str, ms: int = 500):
 def test_a_new_turn_wins_the_answer_to_the_turn_before_is_context():
     async def scenario(relay, fake, bridge):
         await _turn(relay, "s1")  # handed off
-        await _turn(relay, "s2")  # the person speaks again before the agent answered
+        await _turn(relay, "s2")  # the person speaks again before the agent answered: decided the same way
         await relay.send({"t": "tts", "id": "t1", "text": "You have two new emails.", "front": "inner", "turn": "s1"})
         await relay.until(lambda: relay.of("tts.end", id="t1"))
 
-    relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "any new emails?"}))
+    relay, fake, bridge = asyncio.run(run(scenario, fake_kw={"transcript": "any new emails?"}))
     assert relay.of("tts.end", id="t1")[0].get("absorbed") is True
-    assert len(relay.of("front.reply")) == 2 and len(fake.sessions[0]["creates"]) == 2  # one reply per turn, no more
+    creates = fake.sessions[0]["creates"]
+    assert len(relay.of("front.reply")) == 2 and [_kind(c) for c in creates] == ["decide", "read", "decide", "read"]  # one reply per turn
+    assert "You have two new emails." in fake.sessions[0]["updates"][-1]["instructions"]  # the late answer is the talker's context
+
 
 
 
@@ -366,39 +369,56 @@ def test_a_provider_message_quoting_a_key_never_reaches_the_log():
 
 
 
+def _kind(create: dict) -> str:
+    """decide (the text-only classifier), talk (the talker, in the conversation) or read (a composed line read aloud)."""
+    if create.get("output_modalities") == ["text"]:
+        assert create["conversation"] == "none" and create["instructions"] == brief.CLASSIFY and create["max_output_tokens"] <= 32
+        return "decide"
+    if "conversation" not in create:
+        assert create["tool_choice"] == "none" and create["max_output_tokens"] == brief.SELF_MAX_TOKENS and "input" not in create
+        return "talk"
+    _read(create)
+    return "read"
+
+
 def _read(create: dict) -> str:
-    """What a response was asked to read aloud (every response is a read-aloud out of band)."""
+    """What a response was asked to read aloud (a composed line, or the agent's)."""
     assert create["conversation"] == "none" and create["instructions"] == brief.READ_ALOUD and create["tool_choice"] == "none"
     return create["input"][0]["content"][0]["text"]
 
 
-def test_a_turn_is_decided_on_its_words_and_its_line_composed_by_the_box():
-    # live 2026-11-28: every rule attached to free generation broke (answers in holding lines, doubles, cut lines):
-    # the model now only reads aloud what the box composed
+def test_a_turn_is_decided_first_with_judgement_and_checked():
+    # live 2026-11-28 (run 8): a pure reader only ever said "let me check on that": a turn is now decided first by one
+    # small text-only request, SELF (the talker answers as the agent) or AGENT: <their words> (a composed holding line)
     async def scenario(relay, fake, bridge):
         await _turn(relay, "s1")
 
-    cases = (("What is on my calendar today?", True, None),
-             ("It seems that you are speaking twice.", True, None),
-             ("Hey Molty, how is it going?", False, None),
-             ("hum", False, brief.ACK),
-             ("Okay, bye.", False, None))
-    for heard, waiting, line in cases:
-        relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": heard}))
+    cases = (("What is on my calendar today?", "AGENT: my calendar", ["decide", "read"], "your calendar"),
+             ("It seems that you are speaking twice.", "AGENT: speaking twice", ["decide", "read"], "speaking twice"),
+             ("What is on my calendar today?", "AGENT: the weather", ["decide", "read"], ""),  # not their words
+             ("What is on my calendar today?", "Sure! Your calendar is empty.", ["decide", "read"], ""),  # not a decision
+             ("do you know who you are?", "SELF", ["decide", "talk"], None),
+             ("Hey Molty, how is it going?", None, ["talk"], None),  # plain small talk: no need to ask
+             ("hum", None, ["read"], brief.ACK))
+    for heard, out, kinds, topic in cases:
+        relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": heard, "classify": lambda h, o=out: o}))
         s = fake.sessions[0]
-        assert s["updates"][0]["instructions"] == brief.VOICE and s["updates"][0]["tools"] == []
+        assert s["updates"][0]["instructions"].startswith("You are the voice of ") and s["updates"][0]["tools"] == []
         assert s["updates"][1]["audio"]["input"]["turn_detection"]["create_response"] is False
-        assert len(s["creates"]) == 1, heard  # one line, nothing else
-        asked = _read(s["creates"][0])
+        assert [_kind(c) for c in s["creates"]] == kinds, heard
+        if kinds[0] == "decide":
+            assert s["creates"][0]["input"][0]["content"][0]["text"].endswith(f"THE PERSON NOW: {heard}")
         rid = relay.of("front.reply", stt="s1")[0]["id"]
-        assert relay.of("tts.text", id=rid)[-1]["text"] == asked  # said word for word
-        assert relay.of("tts.end", id=rid)[0].get("wait", False) is waiting, heard
-        if line:
-            assert asked == line, heard
-        if waiting:
-            assert brief.is_holding(asked, heard) and asked in [brief.holding_line(heard, n) for n in range(3)], asked
-        else:
-            assert brief.answers_alone(heard) or brief.is_hum(heard)
+        end = relay.of("tts.end", id=rid)[0]
+        assert end.get("wait", False) is (topic is not None and topic != brief.ACK), heard
+        if topic is not None:
+            line = _read(s["creates"][-1])
+            assert line == brief.ACK if topic == brief.ACK else line in [brief.holding_line(heard, n, topic) for n in range(3)], (heard, line)
+            assert relay.of("tts.plan", id=rid)[0]["text"] == line
+            assert relay.of("tts.text", id=rid)[-1]["text"] == line  # said word for word
+    assert brief.decision("AGENT: my calendar.", "what's on my calendar") == ("agent", "your calendar")
+    assert brief.decision(" SELF\n", "hi") == ("self", "")
+    assert brief.decision("AGENT", "what's on my calendar") == ("agent", "")
 
 
 def test_no_words_is_never_a_hand_off_but_say_that_again():
@@ -417,7 +437,7 @@ def test_a_late_transcript_is_waited_for_never_guessed():
 
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "Hey Molty!", "transcribe_ms": 900}))
     rid = relay.of("front.reply", stt="s1")[0]["id"]
-    assert "wait" not in relay.of("tts.end", id=rid)[0] and _read(fake.sessions[0]["creates"][0]) in ("Hey!", "Hi there!", "Hey, good to hear you.")
+    assert "wait" not in relay.of("tts.end", id=rid)[0] and [_kind(c) for c in fake.sessions[0]["creates"]] == ["talk"]
 
 
 def test_the_waiting_line_and_the_agents_answer_are_read_aloud_and_a_bridge_comes_first():
@@ -429,14 +449,20 @@ def test_the_waiting_line_and_the_agents_answer_are_read_aloud_and_a_bridge_come
         await relay.until(lambda: relay.of("tts.end", id="t1"))
         await relay.send({"t": "tts", "id": "t2", "text": "One more thing.", "front": "inner", "turn": "s1"})
         await relay.until(lambda: relay.of("tts.end", id="t2"))
+        await asyncio.sleep(0.1)
 
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "what is on my calendar today?"}))
-    creates = fake.sessions[0]["creates"]
-    assert _read(creates[1]) in ("Still checking your calendar.", "Still on your calendar, one moment.")
-    answer = _read(creates[2])
+    s = fake.sessions[0]
+    creates = s["creates"]
+    assert _read(creates[2]) in ("Still checking your calendar.", "Still on your calendar, one moment.")
+    answer = _read(creates[3])
     assert answer.endswith(" Standup at ten and the dentist at three.") and answer.split(" Standup")[0] in brief.BRIDGES
     assert relay.of("tts.text", id="t1")[-1]["text"] == answer and "faithful" not in relay.of("tts.end", id="t1")[0]
-    assert relay.of("tts.end", id="t2")[0].get("absorbed") is True and len(creates) == 3  # no longer waiting: context
+    assert relay.of("tts.end", id="t2")[0].get("absorbed") is True and len(creates) == 4  # no longer waiting: context
+    # the answer is the talker's own speech in the conversation, and both lines its background, with their question
+    assert any("Standup at ten and the dentist at three." in i for i in s["items"])
+    last = s["updates"][-1]["instructions"]
+    assert 'asked "what is on my calendar today?", answered: Standup at ten and the dentist at three.' in last and "One more thing." in last
 
 
 def test_an_answer_read_without_its_facts_is_reported():
@@ -460,9 +486,11 @@ def test_the_agent_speaking_up_between_conversations_is_read_and_a_plain_tts_too
     assert relay.of("tts.text", id="t1")[-1]["text"] == "Your next meeting is at 3 pm."
 
 
-def test_context_and_persona_open_no_session_and_the_agents_name_comes_into_small_talk():
+def test_who_the_talker_speaks_for_is_known_from_the_first_turn_and_context_opens_no_session():
+    # the owner: "tell the voice who the agent being invoked is: the realtime agent should know"
     async def scenario(relay, fake, bridge):
-        await relay.send({"t": "front.context", "text": "Your agent's name: Dude. A cat on Juan's desk.", "persona": True})
+        await relay.send({"t": "front.context", "text": "Dude", "name": True})  # the relay's pairing record
+        await relay.send({"t": "front.context", "text": "A cat on Juan's desk.", "persona": True})
         await relay.send({"t": "front.context", "text": "Juan is testing tonight.", "facts": True})
         await relay.send({"t": "tts", "id": "t0", "text": "Mrrp.", "front": "inner", "turn": "s9"})
         await relay.until(lambda: relay.of("tts.end", id="t0"))
@@ -472,9 +500,25 @@ def test_context_and_persona_open_no_session_and_the_agents_name_comes_into_smal
 
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "Sorry, is this Dude?"}))
     assert relay.sessions_then == 0 and relay.of("tts.end", id="t0")[0].get("absorbed") is True
-    assert _read(fake.sessions[0]["creates"][0]) == "Yep, it's Dude."  # identity, from the persona only
-    assert brief.small_talk("hey", 0, "Your agent's name: Dude. A cat.") == "Hey, Dude here."
-    assert brief.small_talk("hey", 0, "") == "Hey!"  # without a persona: never a name, never a claim
+    head = fake.sessions[0]["updates"][0]["instructions"]
+    assert head.startswith("You are the voice of Dude, ") and "A cat on Juan's desk." in head and "Juan is testing tonight." in head
+    assert "- Mrrp." in head and [_kind(c) for c in fake.sessions[0]["creates"]] == ["talk"]  # "is this Dude?": the talker, at once
+
+
+def test_who_are_you_with_only_the_name_known_is_the_talkers():
+    async def scenario(relay, fake, bridge):
+        await relay.send({"t": "front.context", "text": "Dude", "name": True})
+        await _turn(relay, "s1")
+
+    for prefilter in (True, False):
+        relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_prefilter": prefilter},
+                                         fake_kw={"transcript": "who are you?", "classify": lambda h: "SELF"}))
+        s = fake.sessions[0]
+        assert s["updates"][0]["instructions"].startswith("You are the voice of Dude, ") and "Fresh facts" not in s["updates"][0]["instructions"]
+        assert [_kind(c) for c in s["creates"]] == (["talk"] if prefilter else ["decide", "talk"])
+        if not prefilter:
+            assert s["creates"][0]["input"][0]["content"][0]["text"].startswith("WHO: Dude.")
+        assert "wait" not in relay.of("tts.end", id=relay.of("front.reply", stt="s1")[0]["id"])[0]
 
 
 def test_a_goodbye_while_the_agent_is_on_an_answer_keeps_waiting_for_it():
@@ -484,12 +528,12 @@ def test_a_goodbye_while_the_agent_is_on_an_answer_keeps_waiting_for_it():
         await relay.send({"t": "tts", "id": "t1", "text": "Standup at ten.", "front": "inner", "turn": "s1"})
         await relay.until(lambda: relay.of("tts.end", id="t1"))
 
-    script = [{"heard": "what is on my calendar today?"}, {"heard": "okay, bye."}]
+    script = [{"heard": "what is on my calendar today?", "handoff": True}, {"heard": "okay, bye.", "said": "Bye!"}]
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"script": script}))
     assert "absorbed" not in relay.of("tts.end", id="t1")[0] and "t1" in relay.audio  # its answer still comes
 
 
-def test_the_opener_is_rendered_once_per_voice_and_plays_while_the_line_is_made(tmp_path):
+def test_the_opener_is_rendered_once_per_voice_and_plays_while_the_turn_is_decided(tmp_path):
     async def scenario(relay, fake, bridge):
         await asyncio.sleep(0.6)  # the session opens at the first listen: the opener renders then
         await _turn(relay, "s1")
@@ -498,23 +542,27 @@ def test_the_opener_is_rendered_once_per_voice_and_plays_while_the_line_is_made(
     relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_opener": True}, fake_kw={"transcript": "what is on my calendar today?"}, usage_path=book))
     creates = fake.sessions[0]["creates"]
     assert _read(creates[0]) == brief.OPENER and (tmp_path / "opener-marin.pcm").exists()
-    line = _read(creates[1])
+    line = _read(creates[2])
     assert "calendar" in line and line[0].islower()  # follows the opener without its first word
     rid = relay.of("front.reply", stt="s1")[0]["id"]
+    # live 2026-11-28 (run 8): the device showed only "Mm,": the whole line is known before its first sound (tts.plan)
+    assert relay.of("tts.plan", id=rid)[0]["text"] == f"{brief.OPENER} {line}"
     assert relay.of("tts.text", id=rid)[-1]["text"] == f"{brief.OPENER} {line}"
     # a second run with the same voice renders nothing: the clip is on disk
     relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_opener": True}, fake_kw={"transcript": "what is on my calendar today?"}, usage_path=book))
-    assert "calendar" in _read(fake.sessions[0]["creates"][0])
+    assert [_kind(c) for c in fake.sessions[0]["creates"]] == ["decide", "read"]
 
 
 def test_composed_lines():
     h = brief.holding_line
     assert h("What is on my calendar today?") == "Okay, your calendar, let me check."
-    assert h("is the FPS faster now?", 1) == "Checking the FPS faster."
+    assert h("is the FPS faster now?", 1) == "The FPS faster, let me look."
+    assert all("let me" in brief.after_opener(h("what is on my calendar?", n)) or "moment" in brief.after_opener(h("what is on my calendar?", n)) for n in range(3))
     assert h("hmm what was that") == "Okay, let me check that."
     for heard in ("What is on my calendar today?", "It seems that you are speaking twice.", "Can you remind me to call Ana?"):
         for n in range(3):
             assert brief.is_holding(h(heard, n), heard), h(heard, n)
+    assert h("what is on my calendar?", 0, "your calendar") == "Okay, your calendar, let me check."
     assert brief.kinds("Hey Molty, how is it going?") == ["greeting", "how"] and brief.kinds("what time is it?") is None
     assert brief.is_hum("Hmm.") and not brief.is_hum("okay, bye") and brief.is_goodbye("Okay, bye.")
     assert brief.after_opener("Okay, your calendar, let me check.") == "your calendar, let me check."

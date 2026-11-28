@@ -82,6 +82,8 @@ class Config:
     realtime_transcribe: str = "gpt-4o-mini-transcribe"
     # The front's opener ("Mm,"): rendered once per voice and played while the turn's line is made (sooner first sound).
     realtime_opener: bool = True
+    # Plain small talk (a word list: greetings, thanks, goodbyes) goes to the talker without asking the classifier.
+    realtime_prefilter: bool = True
     # End of the person's turn: "semantic" (semantic_vad, by meaning; eagerness low | medium | high | auto)
     # or "server" (server_vad, by silence: realtime_silence_ms).
     realtime_turn: str = "semantic"
