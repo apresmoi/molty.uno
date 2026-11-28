@@ -207,8 +207,20 @@ Header: `{"s":"<stream id>","seq":N,"kind":"pcm16","rate":16000,"end":bool}`.
   the voice box's own word timing (Kyutai's TTS `Text {start_s}` less its one-step lag, `tts.word` below, offset by
   the audio of the segments before it); any word without one — every word with the cloud — is
   estimated when its segment's audio is complete, from its real length in proportion to
-  characters. A malformed cue list is a malformed frame (the stream ends). Firmware without
-  the cap gets neither: its reader runs at its own pace as before.
+  characters; with the voice front, from the audio itself (below). A word may be cued again in a
+  later header, moved: the device keeps a word's latest cue (one that arrives after the speaker
+  passed it shows the word at once). A malformed cue list is a malformed frame (the stream ends).
+  Firmware without the cap gets neither: its reader runs at its own pace as before.
+  **What the device must honour** (for the firmware owner): cues are 16 kHz samples counted from
+  the stream's first sample, the opener's included (the say's text starts with its "Mm,", word
+  0); word k is the text's k-th whitespace token, punctuation-only tokens included; a word is
+  revealed when the speaker's position plus CUE_LEAD_SAMPLES (480, 30 ms) reaches its latest cue,
+  never before word k-1; a cue for a word not yet revealed replaces the one before it, a cue for
+  a word already revealed changes nothing; a word with no cue holds every later word back until
+  playback ends, so every word must have one. To verify sync on the glass, the device would log
+  per say `say.sync {job, words, cued, mean_ms, max_ms, late}`: for each revealed word, the time
+  its text was drawn minus the time the speaker played its cue sample (the mean and the largest,
+  in ms), and how many cues came after their sample had played.
   **Marks (cap `say_marks`, with `say_cues`)**: `cmd say` adds `marks: [[word, "name"], ...]`
   (≤ 16, in text order; `word` 0..4096; `name` a mood or an action) — the agent's inline cues,
   already stripped from `text`. The device fires mark k when word `word` is revealed (its word
@@ -1997,8 +2009,23 @@ audio, then at most 150 ms for its transcript, and shows those words. Firmware w
 text so far (whole words, each continuing the last; at most every 300 ms and never waiting for the
 device's answer to the last one, the final text always,
 none after the say ended or after `taken: false`; a transcript that changed words already sent
-stops it), and every word is cued. Older firmware shows only the first words. Word cues are
-estimated by the box from when each word's text arrived, word i of the same whitespace-split text. No auto filler, no first words: the front answered.
+stops it), and every word is cued. Older firmware shows only the first words. **Word cues come
+from the audio** (`services/molty-voice/molty_voice/cues.py`), never from when the text arrived
+(the provider's transcript runs ahead of or behind its audio; measured on the rig, those cues were
+532 ms early on average, 1.3 s at worst): the box finds the spans of sound between pauses (140 ms
+of quiet or more), gives each span the run of words whose predicted length fits it best (a run
+ending on punctuation, never across a full stop without a pause), places them across it by their
+syllables snapped to the dips between words (the span's first word at its onset, exactly), and
+measures the voice's pace on it. Ahead of a span's close each word is cued at once from the last
+one (its predicted length, snapped), and the audio holding a word goes on only once that word is
+cued, so no cue comes after its frame; when the span closes, any word it moved is cued again.
+Time for that: the relay paces frames about one frame (320 ms) ahead of playback and the box gets
+audio faster than real time, so a moved cue reaches the device before its word sounds except
+within a line's first span (that audio is not all made yet): those words keep the running
+estimate. Audio waits for a generated reply's text at most 350 ms. Word i is the same
+whitespace-split token everywhere: the plan's (opener included) for a line known before its
+first sound, else the transcript's. On the rig (`molty-sim front`, the fake speaking each word as
+a burst with its true start) every word shows within 41 ms of its sound, 9 ms on average. No auto filler, no first words: the front answered.
 
 **The agent (inner voice).** It works as the skill says, with one more field and these changes:
 
