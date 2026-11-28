@@ -68,6 +68,8 @@ export interface SttStreamOptions {
   front?: boolean;
   /** Held to talk (stt.start hold): the release ends the turn, never the box's turn detection. */
   hold?: boolean;
+  /** The device takes a say's text as it grows (cap say_text, stt.start text_later): an opener may sound before its line is known. */
+  textLater?: boolean;
   /** The person started speaking (the front's turn detection: stt.hint speech). Only while the stream is open. */
   onSpeech?: () => void;
   /** Ask the backend for its reflex verdicts (voice box `stt.reflex`, core/reflex.ts): only when it offers them. */

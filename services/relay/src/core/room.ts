@@ -109,7 +109,7 @@ import {
 import type { SttStream, VoiceProvider } from "../voice/types.js";
 import { ACTIVITY_LIMITS, ACTIVITY_PREFIX, ActivityLog, type Who, jobDraft, parseActivityQuery } from "./activity.js";
 import { BOX_OFFLINE, type FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
-import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, voiced, absorbedOr, frontFollow } from "./front.js";
+import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, voiced, absorbedOr, frontFollow, SAY_TEXT_CAP } from "./front.js";
 import {
   type AgentPhrases,
   BUILTIN_PHRASES,
@@ -2466,9 +2466,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         if (cuesOn && c[0] < SAY_CUE_WORDS && (frontWords === undefined || c[0] < frontWords)) into.push(c);
       }
     };
-    // With the box (first audio ~0.25 s) `cmd say` goes out at once, its round trip overlapping the
-    // synthesis; elsewhere (the cloud) it waits for the first audio: no say shows long before its voice.
-    // cached audio is all there: cmd say with its exact length (the front: its text comes with its audio)
+    // With the box (first audio ~0.25 s) `cmd say` goes out at once, overlapping the synthesis; else
+    // (the cloud, cached audio, the front) it waits for the first audio: no say shows long before its voice.
     const early = pick.box && !ready.cached && !ready.front;
     let frontWords: number | undefined;
     let textWait = 0;
@@ -2857,7 +2856,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           onPartial: (text) => this.onPartial(buf, text),
           ...(buf.reflex?.wantsLocal ? { reflex: true, onReflex: (f: Record<string, unknown>) => this.onBoxReflex(buf, f) } : {}),
           ...(semantic ? { noSpeechMs: typeof extra.no_speech_ms === "number" ? extra.no_speech_ms : BOX_NO_SPEECH_MS } : {}),
-          ...(front ? { front: true, hold: buf.hold, onSpeech: () => void ((buf.speaking = true), this.ft.spoken(id)) } : {}),
+          ...(front ? { front: true, hold: buf.hold, textLater: !!this.liveSocket()?.getMeta()?.caps?.includes(SAY_TEXT_CAP), onSpeech: () => void ((buf.speaking = true), this.ft.spoken(id)) } : {}),
         });
         if (semantic && !buf.boxFailed) {
           buf.semantic = true;

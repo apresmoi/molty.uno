@@ -1989,32 +1989,47 @@ line), IDLE (no session).
    openai-realtime-agents: the realtime agent handles small talk itself and defers the rest to a
    slower, smarter one). The box waits for the person's words (the transcript: 1.5 s at most; 0.26
    to 0.91 s after the commit live, with `gpt-4o-mini-transcribe`; logged every turn), then:
-   no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?";
+   no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?" (it,
+   "Sorry, say that again?" and the identity lines are rendered once per voice, kept next to the
+   config and then played with no request, `realtime_clips`: live they were the slowest lines);
    who the talker is, in any phrasing ("who are you", "do you know who you are", "is this Dude"):
    a composed line with the paired name ("Yep, it's Dude."); a greeting, thanks or goodbye: a
    composed line from a table ("Hey, Dude here.", "See you."; generated ones ran long and generic
    live); a chit-chat question ("how is it going?", "what's up?", a word list, `brief.py` `kinds`,
-   `realtime_prefilter`): SELF at once; anything else is **decided** by one out-of-band text-only
+   `realtime_prefilter`): SELF at once; plainly the agent's by its words (memory, the past, the
+   person's data: "remember", "calendar", "did I", "what was", "my <noun>?", `brief.needs_agent`):
+   AGENT at once; anything else is **decided** by one out-of-band text-only
    request (`conversation: "none"`, `brief.CLASSIFY`, a 200-token cap: the 2.x models reason, and
    their reasoning counts against it; live, a 24-token cap went on reasoning and the decision said
    nothing; the session asks for `reasoning.effort` `realtime_reasoning`, default `minimal`, in an
    update of its own so a model without it refuses only that; its input: the turn, who the agent
    is, its facts, its recent lines and the last turns) that must answer `SELF` or `AGENT: <2 to 6
    of the person's words>`; the box checks it (`brief.decision`: the form, and every topic word
-   one the person said) and anything else is AGENT with no topic. Its raw line, result and
+   one the person said, 1 to 4 of them, never starting with a question word or a verb) and anything
+   else is AGENT with the topic taken from their words by template. The prompt sends memory, the
+   past, the person's data and anything whose honest answer would be "I don't know" to the agent,
+   with examples. Its raw line, result and
    latency are logged every turn. **SELF:** the talker answers in the conversation, as the agent,
    ONE sentence of at most 12 words (no tools, its first output item only: the 2.x models may say
-   a preamble item first). **AGENT** (WAITING): a holding line composed by the box from the topic,
+   a preamble item first). It starts at the turn's end, before the turn is decided, held
+   (`realtime_speculate`): kept when the turn is chit-chat (its first sound comes about half a
+   second sooner), cancelled unheard otherwise (its conversation item removed). Its first three
+   words are read before any of it sounds: a reply that starts to say it does not know, remember
+   or cannot is cancelled unheard and the turn handed off with a holding line. **AGENT** (WAITING): a holding line composed by the box from the topic,
    else from the person's words by template ("Okay, your calendar, let me check.", a neutral
    "Okay, let me check that." when nothing can be pulled), read aloud out of band: never an answer or a
    claim, by construction. The box asks for every response itself (`create_response` is off) and
    cancels any it did not ask for. A turn has one end: the model's and Molty's may arrive in
    either order or together; a provider error fails only the request it names (`event_id`). Every
    response's end is logged with its status and reason. **The opener:** "Mm,", rendered once per
-   voice and kept on disk next to the config, plays as soon as a turn goes to the decision (else
-   while a composed line is made), and the line follows without its first word ("Mm, your
-   calendar, let me check."); a SELF reply after it is told to go on from it, in lower case; a
-   chit-chat question the word list knows has none. `realtime_opener` turns it off. A line known before its first sound (a composed
+   voice and kept on disk next to the config, plays while a composed line is made, and the line
+   follows without its first word ("Mm, your calendar, let me check."). With a device that takes
+   a say's text as it grows (cap `say_text`: the relay says so in `stt.start text_later`) it plays
+   as soon as a turn goes to the decision: the say starts with "Mm," and the line's whole text goes
+   by `say_text` the moment its plan comes in, before any frame of its audio (a SELF reply after it
+   is told to go on from it, in lower case). Without the cap the device takes a say's text once,
+   so the opener waits until its line is known whole (an opener during the decision left only
+   "..." on the glass). Chit-chat and identity answers have none. `realtime_opener` turns it off. A line known before its first sound (a composed
    line, an agent's answer) is announced whole (`tts.plan`, opener included): the device shows all
    of it in `cmd say`, every word cued.
 2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
@@ -2101,11 +2116,12 @@ and then the box is a plain STT / TTS box):
 | box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"`. A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
 | relay → box | `stt.start` adds `"front": true`: a front listen; answer it yourself at the turn's end, whoever ends it (your model, or Molty: `stt.end` first) |
 | relay → box | `stt.start` adds `"hold": true` on a front listen held to talk (the button): the release ends it, never your turn detection |
+| relay → box | `stt.start` adds `"text_later": true` on a front listen when the device takes a say's text as it grows (cap `say_text`): an opener may sound before its line is known |
 | box → relay | `{"t":"stt.hint","id","k":"speech"}`: the person started speaking |
 | box → relay | `{"t":"front.reply","id","stt","ms"?:{created}}`: the front answers listen `stt`; audio frames `s=id`, `tts.word`, `tts.text`, `tts.end` follow as for a `tts` |
 | relay → box | `{"t":"tts",…,"front":"inner"\|"wait","exact"?,"turn"?}`: an agent line (`turn`: the box's listen id of the turn it answers, `"-"` for one the box never heard), voiced only by rules 2 and 3 above, else `tts.end absorbed` at once (`exact`: keep its wording as close as it can) / "still waiting", naming the task (no text needed). A plain `tts` is word for word; an older relay's `own` / `exact` are `inner` |
 | box → relay | `{"t":"tts.text","id","text","final"?}`: what is being said (the model's output transcript), once per word, `final` at the end |
-| box → relay | `{"t":"tts.plan","id","text"}`: a line's whole text, known before its first sound (a composed line, an agent's answer; the opener included): the device's say shows all of it |
+| box → relay | `{"t":"tts.plan","id","text"}`: a line's whole text, known before its first sound (a composed line, an agent's answer; the opener included): the device's say shows all of it (with `say_text`, sent at once as it comes in, before the frames after it) |
 | box → relay | `tts.end` adds `"wait": true` when the front handed the turn to the agent (a holding line), `"absorbed": true` when an agent line is context only (no audio, no error, sent at once), and `ms: {first_audio, total}` |
 | relay → box | `{"t":"front.context","text","persona"?,"facts"?,"name"?}`: the talker's background, kept across the box's sessions (never a session opened for it): `name` who it speaks for, `persona`, `facts`, else one more line the agent said or knows. `{"t":"front.end","reason"}`: the conversation is over, close the session |
 | box → relay | `{"t":"front.session","state":"open"\|"closed","reason"?,"s"?,"usage"?,"today_s"?}`: for the activity log |
@@ -2120,23 +2136,38 @@ audio, then at most 150 ms for its transcript, and shows those words. Firmware w
 text so far (whole words, each continuing the last; at most every 300 ms and never waiting for the
 device's answer to the last one, the final text always,
 none after the say ended or after `taken: false`; a transcript that changed words already sent
-stops it), and every word is cued. Older firmware shows only the first words. **Word cues come
+stops it), and every word is cued. Older firmware shows only the first words. **Whole lines:** the
+box holds a line's audio until it is all here (live it comes about 7x faster than it plays), aligns
+every word once, then sends the audio with final cues: no cue ever moves or comes after its audio.
+The added wait to first sound is the line's length over 7: a composed line or a table line (1 to
+3 s) about 0.15 to 0.45 s, covered by the opener; a talker reply (one sentence, about 2 s) about
+0.3 s; an agent's answer (5 s) about 0.7 s, after seconds of waiting for the agent anyway; a fixed
+line from its rendered audio none. A line still coming past its budget (`realtime_hold_ms` 500,
+`realtime_hold_answer_ms` 2000 after its first audio) goes on span by span as below. **Word cues come
 from the audio** (`services/molty-voice/molty_voice/cues.py`), never from when the text arrived
 (the provider's transcript runs ahead of or behind its audio; measured on the rig, those cues were
 532 ms early on average, 1.3 s at worst): the box finds the spans of sound between pauses (140 ms
 of quiet or more), gives each span the run of words whose predicted length fits it best (a run
-ending on punctuation, never across a full stop without a pause), places them across it by their
-syllables snapped to the dips between words (the span's first word at its onset, exactly), and
-measures the voice's pace on it. Ahead of a span's close each word is cued at once from the last
+ending on punctuation, never across a full stop without a pause), places them across it by the
+one path through its envelope where each word lasts about its syllables' share and starts on a
+dip between words (the span's first word at its onset, exactly), and measures the voice's pace
+on it. An opener is a span of its own: the line's first word is the first sound after it that
+lasts, at a quarter of the level of what follows (a breath or a click before the words is not
+them; live, "your" after "Mm," was cued 0.69 s early, inside the opener's audio). Once the line
+is all there, its words are fitted again over all its spans at once: each span takes the run of
+words that fits it best, by length and by how well its words sit on its dips, a run ending on
+punctuation preferred and never across a sentence's end without a pause, a quiet span (a
+breath) taking none; so a long pause after a bridge, a comma read straight on or a pause no
+punctuation marks never parks a word a pause away (live: +0.96 s). Ahead of a span's close each word is cued at once from the last
 one (its predicted length, snapped), and the audio holding a word goes on only once that word is
 cued, so no cue comes after its frame; when the span closes, any word it moved is cued again.
 Time for that: the relay paces frames about one frame (320 ms) ahead of playback and the box gets
-audio faster than real time, so a moved cue reaches the device before its word sounds except
-within a line's first span (that audio is not all made yet): those words keep the running
-estimate. Audio waits for a generated reply's text at most 350 ms. Word i is the same
+audio faster than real time (about 7x live), so a moved cue reaches the device before its word
+sounds; a line's first span, where no move could come in time, is held until it closes and
+cued only then (3 s of audio at most: a few tens of ms live, once a line). Audio waits for a generated reply's text at most 350 ms. Word i is the same
 whitespace-split token everywhere: the plan's (opener included) for a line known before its
 first sound, else the transcript's. On the rig (`molty-sim front`, the fake speaking each word as
-a burst with its true start) every word shows within 41 ms of its sound, 9 ms on average. No auto filler, no first words: the front answered.
+a burst with its true start) every word shows within 49 ms of its sound, 12 ms on average. No auto filler, no first words: the front answered.
 
 **The agent (inner voice).** It works as the skill says, with one more field and these changes:
 

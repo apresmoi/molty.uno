@@ -7,7 +7,7 @@
 //   relay → box  {"t":"tts","id","text","voice"?}      box → relay  pcm16 frames (s=id) … {"t":"tts.end","id","error"?}
 //                                                    box → relay  {"t":"tts.word","id","i","start_s"} per word (its timing)
 //   relay → box  {"t":"tts.cancel","id"}
-//   relay → box  {"t":"stt.start","id","rate":16000,"no_speech_ms"?}, pcm16 frames (s=id) as the device sends them,
+//   relay → box  {"t":"stt.start","id","rate":16000,"no_speech_ms"?,"text_later"?}, pcm16 frames (s=id) as the device sends them,
 //                {"t":"stt.end","id"} | {"t":"stt.cancel","id"}
 //   box → relay  {"t":"stt.partial","id","text"}?  {"t":"stt.turn_end","id","reason"?}? (the human finished — or,
 //                with reason "no_speech", nobody spoke within no_speech_ms: end the listen now)
@@ -67,6 +67,8 @@ export interface FrontSpeech {
   unfaithful?: boolean;
   /** The whole text, known before the first sound (tts.plan: a line the box composed, read aloud): shown at once. */
   planned?: string;
+  /** Called as the plan comes in, before any later frame is handled (core/front.ts frontFollow: say_text at once). */
+  onPlan?: (text: string) => void;
   /** The box's timings ({created} on a front.reply, {first_audio, total} at the end). */
   boxMs: JsonObject;
   /** Resolves when the box ended the stream (all of it generated: said and wait are final). */
@@ -364,7 +366,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
     };
     this.sttOps.set(id, op);
     try {
-      ch.sendText(JSON.stringify({ t: "stt.start", id, rate: SAMPLE_RATE, ...(opts.noSpeechMs !== undefined ? { no_speech_ms: opts.noSpeechMs } : {}), ...(opts.reflex ? { reflex: true } : {}), ...(opts.front ? { front: true } : {}), ...(opts.front && opts.hold ? { hold: true } : {}) }));
+      ch.sendText(JSON.stringify({ t: "stt.start", id, rate: SAMPLE_RATE, ...(opts.noSpeechMs !== undefined ? { no_speech_ms: opts.noSpeechMs } : {}), ...(opts.reflex ? { reflex: true } : {}), ...(opts.front ? { front: true } : {}), ...(opts.front && opts.hold ? { hold: true } : {}), ...(opts.front && opts.textLater ? { text_later: true } : {}) }));
     } catch {
       op.settle(new Error(BOX_OFFLINE));
     }
@@ -421,7 +423,10 @@ export class RemoteVoiceProvider implements VoiceProvider {
       else sp.cancel();
     } else if (frame.t === "tts.plan") {
       const op = this.frontOps.get(id);
-      if (op && op.ch.same(from) && typeof frame.text === "string") op.sp.planned = frame.text.trim().slice(0, 4000);
+      if (op && op.ch.same(from) && typeof frame.text === "string") {
+        op.sp.planned = frame.text.trim().slice(0, 4000);
+        op.sp.onPlan?.(op.sp.planned);
+      }
     } else if (frame.t === "tts.text") {
       const op = this.frontOps.get(id);
       if (op && op.ch.same(from) && typeof frame.text === "string") op.text(frame.text.trim().slice(0, 4000), frame.final === true);

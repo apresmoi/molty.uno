@@ -81,8 +81,12 @@ background the talker knows but never says. The talker knows whom it speaks for 
 what they answered), who it is (`front {context, persona: true}`, 1500 characters) and its fresh
 facts (`front {context, facts: true}`, 1500 characters), across sessions. The talker's model is
 `realtime_model` (default `gpt-realtime-2.1-mini`). The text on Molty's screen follows the voice word by word: each word's cue is
-found in the audio itself (`molty_voice/cues.py`: the spans between pauses, words placed by their
-syllables on the dips between them) before that audio goes on to Molty. The first provider is OpenAI's Realtime API.
+found in the audio itself before that audio goes on to Molty. With `molty-voice[align]` installed
+(`realtime_align: "ctc"`, the default) a small speech model on the CPU places every word of a held
+line on its sound (`molty_voice/ctc.py`: forced alignment, wav2vec2-base-960h, 95 MB, Apache-2.0,
+English; about 40 ms for a 2 s line, 100 ms for a 6 s one); without it, or on a line it does not
+hear, the audio's envelope (`molty_voice/cues.py`: the spans between pauses, words placed by their
+syllables on the dips between them). The log says which at start. The first provider is OpenAI's Realtime API.
 
 - **Runs anywhere:** a laptop or a small server. No GPU, no Docker, no Kyutai.
 - **Your key never leaves your machine:** put it in this process's environment
@@ -98,7 +102,7 @@ From a clean state, on the machine that will run it:
 
 ```sh
 git clone https://github.com/apresmoi/molty.uno && cd molty.uno
-uv tool install --force ./services/molty-voice
+uv tool install --force './services/molty-voice[align]'   # [align]: word sync by forced alignment (~200 MB with its model)
 molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
 read -rs MOLTY_REALTIME_KEY && export MOLTY_REALTIME_KEY      # paste the key, Enter (not echoed, not in history)
 molty-voice check --engine realtime                           # one spoken line: proves the key, the model and the voice
@@ -272,4 +276,7 @@ The tests cover:
 - the error paths: no free channel, cancel, refused token;
 - the realtime engine against a fake provider (`tests/test_realtime.py`): a front turn end to end,
   formats in and out, the inner voice voiced or absorbed, the queue, idle / end / daily limit,
-  and the key kept out of logs, reprs and the saved config.
+  and the key kept out of logs, reprs and the saved config;
+- forced alignment (`tests/test_ctc.py`): the words the model is given, cues in order and once, the
+  envelope when it does not hear a line, fails or is too slow, a clip aligned once, and the model never
+  imported with the option off. Its accuracy is measured in `tools/sim` (`molty-sim align-bench`).

@@ -89,7 +89,11 @@ rule: its latest cue in time, never before the word before it, a late cue at onc
 it is really spoken, mean and worst per say and over the run, failing a word off by more than
 80 ms or with no cue (`molty_sim/sync.py`). The truth never comes from the box's estimator: with
 the fake provider its own word starts (it speaks each word as a speech-like burst, `bursts`);
-live, the sound's return after each pause, matched to the words after punctuation.
+live, the sound's return after each pause, matched to the words after punctuation. With `--live --truth words`
+every word's start comes from `whisper-1`'s word timestamps on the audio each say played ($0.006 a
+minute, under a cent a run; the key from the environment, never printed).
+The sim device has the 1.46 firmware's `say_text` (a say's text as it grows: the prefix rule, `taken`,
+a word shown only once its text and its cue are there); `--old-device` runs it without the cap.
 `--model` and `--transcribe` set the box's realtime
 and transcription models for the run (A/B on one script); the end prints the model and the run's
 provider cost (the box's own estimate).

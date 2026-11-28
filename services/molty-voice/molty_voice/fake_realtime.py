@@ -23,33 +23,55 @@ _log = logging.getLogger("molty_voice.fake_realtime")
 _log.setLevel(logging.WARNING)  # its handshake log would show the Authorization header it was sent
 
 
-def spoken_words(text: str, seed: int = 0) -> tuple[np.ndarray, list[float]]:
+SHAPES = ("bridge_pause", "no_comma_pause", "extra_pause", "breath")
+
+
+def spoken_words(text: str, seed: int = 0, shapes: tuple[str, ...] | None = None) -> tuple[np.ndarray, list[float]]:
     """Speech-like audio for `text` at RATE (each word a voiced burst its syllables long at a pace that varies,
     run together or with a short gap, a pause after punctuation), and each word's true start (seconds): the
-    ground truth the word cues are measured against."""
+    ground truth the word cues are measured against. `shapes`, as the live voice did (None: each by chance):
+    bridge_pause (a long pause after a first word ending in punctuation, "Okay:"), no_comma_pause (the first
+    comma read straight on), extra_pause (a pause no punctuation marks, mid phrase), breath (a breath before the
+    first word)."""
     from .cues import syllables
 
     rng = np.random.default_rng(seed)
-    pace, out, starts, t = rng.uniform(0.17, 0.26), [np.zeros(int(0.06 * RATE), np.float32)], [], int(0.06 * RATE)
-    for w in text.split():
+    if shapes is None:
+        shapes = tuple(x for x in SHAPES if rng.random() < 0.3)
+    words = text.split()
+    commas = [i for i, w in enumerate(words[1:-1], 1) if w.endswith(",")]
+    plain = [i for i, w in enumerate(words[1:-1], 1) if not re.search(r"[,.;:!?]$", w)]
+    glued = commas[0] if commas and "no_comma_pause" in shapes else -1
+    extra = int(rng.choice(plain)) if plain and "extra_pause" in shapes else -1
+    pace, out, starts = rng.uniform(0.17, 0.26), [np.zeros(int(0.06 * RATE), np.float32)], []
+    if "breath" in shapes:
+        out.append((0.03 * rng.standard_normal(int(0.2 * RATE)) * np.hanning(int(0.2 * RATE))).astype(np.float32))
+        out.append(np.zeros(int(0.25 * RATE), np.float32))
+    t = sum(x.size for x in out)
+    for i, w in enumerate(words):
         n = int(max(0.1, max(syllables(w), 0.5) * pace * rng.uniform(0.75, 1.3)) * RATE)
         starts.append(t / RATE)
         x = np.arange(n)
         voiced = np.sin(x * 2 * np.pi * rng.uniform(140, 260) / RATE) + 0.3 * rng.standard_normal(n)
         out.append((voiced * np.hanning(n) ** 0.5 * rng.uniform(0.5, 1.0) * 0.3).astype(np.float32))
-        gap = rng.uniform(0.2, 0.36) if re.search(r"[,.;:!?]$", w) else (rng.uniform(0.0, 0.05) if rng.random() < 0.5 else 0.0)
+        if i == 0 and "bridge_pause" in shapes and re.search(r"[,.;:!?]$", w):
+            gap = rng.uniform(0.8, 1.1)
+        elif re.search(r"[,.;:!?]$", w) and i != glued or i == extra:
+            gap = rng.uniform(0.2, 0.36)
+        else:
+            gap = rng.uniform(0.0, 0.05) if rng.random() < 0.5 else 0.0
         out.append((0.002 * rng.standard_normal(int(gap * RATE))).astype(np.float32))
         t += n + int(gap * RATE)
     return np.concatenate(out), starts
 
 
 class FakeRealtime:
-    def __init__(self, *, first_audio_ms: int = 300, speed: float = 3.0, silence_ms: int = 500, transcript: str | None = None,
+    def __init__(self, *, first_audio_ms: int = 300, speed: float = 7.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
                  commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250, classify=None,
-                 decide_ms: int = 120, bursts: bool = False):
+                 decide_ms: int = 120, bursts: bool = False, shapes: tuple[str, ...] | None = None, voice=None):
         self.first_audio_ms = first_audio_ms
-        self.speed = speed  # audio is generated this many times faster than real time
+        self.speed = speed  # audio is generated this many times faster than real time (live: about 7x)
         self.silence_ms = silence_ms
         self.transcript = transcript  # what the "person" said (None: "hello molty")
         # (transcript) -> (words to say, call hand_to_agent?)
@@ -76,7 +98,11 @@ class FakeRealtime:
         self.classify = classify or (lambda heard: f"AGENT: {' '.join(re.findall(r'my [a-z]+', heard.lower())[:1]) or ''}".strip(": ")
                                      if "?" in heard and not re.search(r"who are you|how are you|what's up|how is it going", heard.lower()) else "SELF")
         self.decide_ms = decide_ms
-        self.bursts = bursts  # speak words as speech-like bursts (spoken_words), their true starts logged ("words")  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
+        self.bursts = bursts  # speak words as speech-like bursts (spoken_words), their true starts logged ("words")
+        # (text) -> (audio at RATE, each word's start in seconds) or None: real speech with known word starts (the
+        # rig's --voice say: macOS's synthesizer), logged as "words" like the bursts; None: the bursts
+        self.voice = voice
+        self.shapes = shapes  # spoken_words' shapes for every line (None: each by chance)  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
         self.final = final or (lambda words: words)  # the output transcript's done event (a model may restate it)
         self.threshold = threshold
         self.sessions: list[dict] = []
@@ -199,8 +225,9 @@ class FakeRealtime:
             sent = 0
             for item, text in [(nid("out"), words)]:
                 parts = text.split()
-                if self.bursts and parts:
-                    audio, at = spoken_words(text, len(self.log))
+                if (self.bursts or self.voice) and parts:
+                    got = await asyncio.to_thread(self.voice, text) if self.voice else None
+                    audio, at = got if got is not None else spoken_words(text, len(self.log), self.shapes)
                     self.log.append({"t": time.monotonic(), "ev": "words", "rid": rid, "words": parts, "starts": at, "total_s": audio.size / RATE})
                     at = [int(x * RATE) for x in at]
                 else:  # a 220 Hz tone, 300 ms a word
