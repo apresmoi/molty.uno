@@ -20,6 +20,7 @@
  *   trace      a chord in whole numbers, fast, draws the same outline frame after frame; slow, a shiver behind the hand
  *              that settles back to the circle
  */
+#define _POSIX_C_SOURCE 200809L   /* clock_gettime under -std=c11 on Linux */
 #include "wave_player.h"
 #include <math.h>
 #include <stdio.h>
