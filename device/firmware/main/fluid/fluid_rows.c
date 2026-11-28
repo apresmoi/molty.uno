@@ -124,3 +124,20 @@ static void rows_end(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
     }
 }
 uint32_t fluid_draw_misses(const fluid_draw_t *d) { return d && d->rows ? d->rows->misses : 0; }
+
+/* ── the lab's split of the cells pass (fluid_draw_t.ctime, .ct) ─────────────────────────────────────────────────
+ * CT(part): the time since the last mark into that part, less what the creature's second band ran on this core in it
+ * (creature_dots.c cd_band_cyc: at a higher priority than the drawer, it preempts it), which goes to FLUID_CT_BAND. */
+#ifdef ESP_PLATFORM
+#include "esp_private/esp_clk.h"
+extern volatile uint32_t cd_band_cyc;
+static inline uint32_t ct_band(void) { return cd_band_cyc; }
+static inline uint32_t ct_band_us(uint32_t cyc) { return cyc / (uint32_t)(esp_clk_cpu_freq() / 1000000); }
+#else
+static inline uint32_t ct_band(void) { return 0; }
+static inline uint32_t ct_band_us(uint32_t cyc) { return cyc; }
+#endif
+#define CT_BEGIN() int64_t ct_t = d->ctime ? now_us() : 0; uint32_t ct_b = d->ctime ? ct_band() : 0
+#define CT(part) do { if (ct_t) { const int64_t t_ = now_us(); const uint32_t b_ = ct_band(), bu_ = ct_band_us(b_ - ct_b); \
+                                  const uint32_t w_ = (uint32_t)(t_ - ct_t); d->ct[FLUID_CT_BAND] += bu_ < w_ ? bu_ : w_; \
+                                  d->ct[FLUID_CT_##part] += bu_ < w_ ? w_ - bu_ : 0; ct_t = t_; ct_b = b_; } } while (0)

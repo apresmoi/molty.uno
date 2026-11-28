@@ -26,8 +26,9 @@ extern "C" {
  * creature's pose repeats), skip (experiment 1: an unchanged pose's cells kept), cache and cache_n (experiment 2: the
  * creature's cells of its last cache_n distinct poses kept, PSRAM), cells (the sparse cells pass, fluid_rows.c: 0 the full
  * pass, 1 sparse, 2 the check: every cell looked at, the misses counted), runs (the wave outline's stretches a frame:
- * 0 one, as ever) */
-enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_N };
+ * 0 one, as ever), band (a rigged creature's rows on the fluid task's core, percent, 30..100; 100: none on the drawer's
+ * core; 0 the fluid's own balance, as ever) */
+enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_N };
 /** Knob k's value now (any task: a word read). */
 int  fps_lab(int k);
 const char *fps_lab_name(int k);
@@ -59,6 +60,8 @@ typedef struct {
     uint32_t wins, px, changed, owed;       /* windows and pixels sent, cells changed, cells owed to the next frame   */
     uint32_t looked;                        /* the cells the cells pass looked at (fluid_draw_t.nlook)                 */
     uint32_t misses;                        /* its check (cells 2): cells it would have passed over, not settled (all along) */
+    uint32_t pre_us;                        /* the cells stage before fluid_draw_cells (its setup, the touch's turn)     */
+    const uint32_t *ct;                     /* fluid_draw_t.ct (FLUID_CT_N parts of fluid_draw_cells, us), or NULL        */
     uint32_t te_pres;                       /* the pulse at the frame's first window (pres: 0 if none)                */
     bool pres, failed;                      /* a window went out; a window failed (all repainted next)                */
 } fl_drawn_t;
@@ -66,8 +69,11 @@ typedef struct {
 void fps_lab_drawn(const fl_drawn_t *d);
 
 typedef struct { float mean; uint32_t p50, p95, p99, max; } fl_stat_t;
+/* the cells stage split (rec on): FM_C_PRE before fluid_draw_cells, FM_C_CHANGE .. FM_C_BAND its parts in the order
+ * of fluid_sim.h FLUID_CT_*, FM_C_OTHER the stage less all of those (it adds up to FM_CELLS) */
 enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED, FM_LOOKED,
-       FM_FRAME, FM_LAB, FM_N };
+       FM_C_PRE, FM_C_CHANGE, FM_C_CLEAR, FM_C_SHAPES, FM_C_HALO, FM_C_DUST, FM_C_DIFF, FM_C_LETTERS, FM_C_CHECK, FM_C_LOOP,
+       FM_C_AFTER, FM_C_BAND, FM_C_OTHER, FM_FRAME, FM_LAB, FM_N };
 extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {
     int n;                                  /* frames summarised (drawn, newest first, at most FL_FRAMES - 2)         */
