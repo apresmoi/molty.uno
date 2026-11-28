@@ -30,7 +30,7 @@ struct fluid_rows {
 
 static uint32_t rows_mode(const fluid_draw_t *d, const fluid_draw_opts_t *o, bool hd, bool crisp) {
     if (!((hd && o->fine && !o->haze_live) || (crisp && d->crisp0)) || d->force || o->dust > 0.f || d->sd_kind || d->m.on || d->morphed) return 0;
-    return 1u | (uint32_t)hd << 1 | (uint32_t)crisp << 2;
+    return 1u | (uint32_t)hd << 1 | (uint32_t)crisp << 2 | (uint32_t)d->sparse << 3;   /* (another kind: snapshots anew) */
 }
 /* the cells of a row where a and b differ (n bytes a cell): 0 at once when the row is the same */
 static uint64_t rows_diff(const void *a, const void *b, int W, size_t n) {
@@ -82,13 +82,15 @@ static const uint64_t *rows_begin(fluid_draw_t *d, const fluid_frame_t *s, const
     if (!on) { for (int j = 0; j < H; j++) r->vis[j] = r->would[j] = all; return r->vis; }
     const float rk = DOT_REFR * (1.f / FQ_H);
     const int tx = (int)(WATER_CALM / (2.f * rk)), ty = (int)(WATER_CALM / (rk * 4.f * H / W));
-    uint64_t up = 0, at = rows_dots(r, o, 0, W);   /* the dots' changes: the row before, this one */
+    const bool prod = d->sparse == 3 && crisp;          /* (cells 3: what the producer says it changed; a scene: as 1) */
+    uint64_t up = 0, at = prod ? 0 : rows_dots(r, o, 0, W);   /* the dots' changes: the row before, this one */
     for (int j = 0; j < H; j++) {
         const int a = j * W;
-        const uint64_t down = j < H - 1 ? rows_dots(r, o, j + 1, W) : 0;
+        const uint64_t down = j < H - 1 && !prod ? rows_dots(r, o, j + 1, W) : 0;
         uint64_t ch = rows_diff(r->mask + a, s->mask + a, W, 1) | rows_diff(r->key + a, d->key + a, W, sizeof(uint16_t)) |
                       rows_set(d->skip + a, W) | rows_water(s, j, tx, ty);
         if (hd) ch |= rows_set(d->hch + a, W) | rows_diff(r->sig + a, o->fine->sig + a, W, sizeof(uint32_t)) | at | at << 1 | at >> 1 | up | down;
+        else if (prod) ch |= o->changed ? o->changed[j] & all : all;   /* (cells 3: the creature's cells, no compare) */
         else ch |= at | rows_diff(r->col + a, s->col + a, W, sizeof(fluid_rgba16_t));
         r->vis[j] = (~r->settled[j] | ch) & all;
         d->nlook -= (uint16_t)(W - __builtin_popcountll(r->vis[j]));
@@ -118,6 +120,7 @@ static void rows_end(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         if (r->mode && !r->vis[j]) continue;            /* (passed over: as they were) */
         const int a = j * W;
         memcpy(r->mask + a, s->mask + a, (size_t)W); memcpy(r->key + a, d->key + a, sizeof(uint16_t) * (size_t)W);
+        if (d->sparse == 3 && crisp) continue;           /* (cells 3: no snapshot of what the producer flags) */
         memcpy(r->dots + a, o->dots ? o->dots + a : r->dots + a, (size_t)W);
         if (hd && o->fine) memcpy(r->sig + a, o->fine->sig + a, sizeof(uint32_t) * (size_t)W);
         if (crisp) memcpy(r->col + a, s->col + a, sizeof(fluid_rgba16_t) * (size_t)W);
@@ -141,3 +144,5 @@ static inline uint32_t ct_band_us(uint32_t cyc) { return cyc; }
 #define CT(part) do { if (ct_t) { const int64_t t_ = now_us(); const uint32_t b_ = ct_band(), bu_ = ct_band_us(b_ - ct_b); \
                                   const uint32_t w_ = (uint32_t)(t_ - ct_t); d->ct[FLUID_CT_BAND] += bu_ < w_ ? bu_ : w_; \
                                   d->ct[FLUID_CT_##part] += bu_ < w_ ? w_ - bu_ : 0; ct_t = t_; ct_b = b_; } } while (0)
+uint32_t fluid_band_cyc(void) { return ct_band(); }
+uint32_t fluid_band_us(uint32_t cyc) { return ct_band_us(cyc); }

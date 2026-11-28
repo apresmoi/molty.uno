@@ -9,6 +9,7 @@
 #include "creature_pkg.h"
 
 #include <stdatomic.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +44,7 @@ static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter
 static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
-    [FL_CELLS] = { "cells", 0, 0, 2 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, 0, 100 },
+    [FL_CELLS] = { "cells", 0, 0, 3 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -81,7 +82,9 @@ typedef struct {
 const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle", "cells", "send", "wait", "wins", "px",
                                             "changed", "owed", "looked",
                                             "c_pre", "c_change", "c_clear", "c_shapes", "c_halo", "c_dust", "c_diff", "c_letters",
-                                            "c_check", "c_loop", "c_after", "c_band", "c_other", "frame", "lab" };
+                                            "c_check", "c_loop", "c_after", "c_band", "c_other",
+                                            "s_move", "s_cache", "s_draw", "s_cut", "s_push", "s_wait", "s_other", "s_band", "s_tx",
+                                            "k_draw", "k_wait", "k_band", "frame", "lab" };
 _Static_assert(FM_C_OTHER - FM_C_CHANGE == FLUID_CT_N, "the cells stage's parts, as fluid_draw_t.ct has them");
 const int FL_LRU[FL_LRU_N] = { 1, 4, 16, 64 };
 
@@ -98,6 +101,9 @@ FL_PSRAM static struct {
     uint32_t cr_sig, cr_cost; bool cr_on;   /* the creature's pose key for the next handoff, its cost                 */
     cd_reuse_t cr; bool cr_have; uint64_t upkeep;   /* its reuse counters, its last frame's; their upkeep seen so far */
     uint32_t misses;                        /* the sparse cells pass's check (fps_lab_misses)                         */
+    uint32_t k_draw, k_wait, k_band;        /* the creature's last cd_draw (fps_lab_cpk), us, for the next handoff    */
+    float e_core1, e_raster, e_own1, e_drawer, e_band;   /* the balance's averages (fps_lab_band), us                 */
+    uint32_t band_frame;
     char kinds[FL_KINDS + 1];               /* the newest scene frame's shapes by kind (fps_lab_shapes)               */
     /* the poses' */
     uint32_t pn, total, total_same; uint64_t plast;
@@ -135,13 +141,34 @@ void fps_lab_cpk(struct cpk *k) {
         L.cr_sig = (uint32_t)(st->key ^ st->key >> 32); L.cr_on = true; L.cr_cost += cyc_us(up);
         if (fps_lab(FL_POSE)) fps_lab_pose(st->key, st->gesture, (uint32_t)(now_us() / 1000));
     }
+    const uint32_t *dc = cpk_draw_cyc(k);
+    if (dc) { L.k_draw = cyc_us(dc[0]); L.k_wait = cyc_us(dc[1]); L.k_band = cyc_us(dc[2]); }
     cpk_reuse(k, fps_lab(FL_POSE) || fps_lab(FL_REC), fps_lab(FL_SKIP), fps_lab(FL_CACHE) ? fps_lab(FL_CACHE_N) : 0);
 }
 const cd_reuse_t *fps_lab_creature(void) { return L.cr_have ? &L.cr : NULL; }
 const char *fps_lab_shapes(void) { return L.kinds; }
 uint32_t fps_lab_misses(void) { return L.misses; }
 
+int fps_lab_band(int cur) {
+    const float R = L.e_raster + L.e_band;              /* the raster's work on both cores, a frame */
+    if (R < 100.f) return cur;
+    /* the sim's core holds share s of it beside its own work; the drawer's the rest beside its own */
+    #define AT(s) fmaxf(L.e_own1 + R * (float)(s) / 100.f, L.e_drawer + R * (1.f - (float)(s) / 100.f))
+    int best = cur;
+    for (int s = 30; s <= 100; s += 5) if (AT(s) < AT(best)) best = s;
+    if (AT(cur) - AT(best) < FL_BAND_GAIN_US) best = cur;   /* (held: no swing for a gain in the noise) */
+    L.band_frame = (uint32_t)AT(best);
+    #undef AT
+    return best;
+}
+uint32_t fps_lab_band_frame(void) { return L.band_frame; }
+
 void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, const fluid_draw_opts_t *o, int N, bool crisp) {
+    if (fps_lab(FL_BAND) < 0) {                      /* (the balance's averages: the sim's side) */
+        const float core1 = (float)(c1[0] + c1[1] + c1[2]), own = core1 - (float)L.k_draw + (float)L.k_wait;
+        L.e_core1 += (core1 - L.e_core1) * 0.1f; L.e_own1 += (own - L.e_own1) * 0.1f;
+        L.e_raster += ((float)(L.k_draw - L.k_wait) - L.e_raster) * 0.1f; L.e_band += ((float)L.k_band - L.e_band) * 0.1f;
+    }
     fl_ring_t *R = atomic_load(&A.ring);
     if (!R) { L.have_last = false; L.pend_ok = false; L.cr_cost = 0; return; }
     const int64_t t0 = now_us();
@@ -149,6 +176,7 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
     fl_rec_t *r = &R->r[seq % FL_FRAMES];
     r->done = 0; r->seq = seq;
     r->t_us = (uint32_t)t0; r->te_wake = te; r->te_target = L.have_last ? L.last_te + 2 : te; r->te_pres = 0;
+    r->v[FM_K_DRAW] = L.k_draw; r->v[FM_K_WAIT] = L.k_wait; r->v[FM_K_BAND] = L.k_band;
     r->v[FM_SIM] = (uint32_t)c1[0]; r->v[FM_DUST] = (uint32_t)(c1[1] + c1[2]); r->v[FM_JOB] = (uint32_t)c1[3];
     r->v[FM_PACE] = pace_us > 0 ? (uint32_t)pace_us : 0; r->v[FM_IDLE] = idle_us > 0 ? (uint32_t)idle_us : 0;
     r->flags = 0;
@@ -168,6 +196,10 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
 
 void fps_lab_drawn(const fl_drawn_t *d) {
     L.misses = d->misses;
+    if (fps_lab(FL_BAND) < 0) {                      /* (the drawer's side: its own time, less the band's) */
+        const uint32_t own = d->cells_us + d->send_us - (d->ct ? d->ct[FLUID_CT_BAND] : 0) - d->s_band;
+        L.e_drawer += ((float)own - L.e_drawer) * 0.1f;
+    }
     fl_ring_t *R = atomic_load(&A.ring);
     if (!R || !L.pend_ok) return;
     const int64_t t0 = now_us();
@@ -180,6 +212,13 @@ void fps_lab_drawn(const fl_drawn_t *d) {
     r->v[FM_C_PRE] = d->pre_us < rest ? d->pre_us : rest; rest -= r->v[FM_C_PRE];
     for (int c = 0; c < FLUID_CT_N; c++) { const uint32_t v = d->ct && d->ct[c] < rest ? d->ct[c] : d->ct ? rest : 0; r->v[FM_C_CHANGE + c] = v; rest -= v; }
     r->v[FM_C_OTHER] = rest;
+    {   /* the send stage: its parts, the rest; the band and the sender's core beside (inside the parts, on the other core) */
+        rest = d->send_us;
+        const uint32_t part[6] = { d->s_move, d->s_cache, d->s_draw, d->s_cmp > d->s_move + d->s_cache + d->s_draw ? d->s_cmp - d->s_move - d->s_cache - d->s_draw : 0,
+                                   d->s_push, d->wait_us };
+        for (int p = 0; p < 6; p++) { const uint32_t v = part[p] < rest ? part[p] : rest; r->v[FM_S_MOVE + p] = v; rest -= v; }
+        r->v[FM_S_OTHER] = rest; r->v[FM_S_BAND] = d->s_band; r->v[FM_S_TX] = d->s_tx;
+    }
     r->te_pres = d->te_pres;
     r->flags |= (uint8_t)((d->pres ? FR_PRES : 0) | (d->failed ? FR_FAIL : 0));
     r->lab += (uint32_t)(now_us() - t0);

@@ -646,6 +646,9 @@ enum { FLUID_CT_CHANGE, FLUID_CT_CLEAR, FLUID_CT_SHAPES, FLUID_CT_HALO, FLUID_CT
        FLUID_CT_CHECK, FLUID_CT_LOOP, FLUID_CT_AFTER, FLUID_CT_BAND, FLUID_CT_N };
 /** The sparse cells pass's check (sparse 2): the cells it would have passed over that the full look found not settled. */
 uint32_t fluid_draw_misses(const fluid_draw_t *d);
+/** The creature's second band's cycles on its core so far (creature_dots.c; 0 off the device), and cycles as us. */
+uint32_t fluid_band_cyc(void);
+uint32_t fluid_band_us(uint32_t cyc);
 
 /** A scene on fine dust: where the water shifts the dots (wave slope x 3.3, in sub-dots: half a dot across, a quarter
  *  down) by this much or more, its drawing breaks into its dots and they ride the water ("lines wobble with water");
@@ -692,6 +695,9 @@ typedef struct {
     bool  words;                       /* the letters are a say's words: over a change of picture they are drawn as they
                                         * are, live, in their cells (the change never writes there), never read into its
                                         * new picture (fluid_draw_morph_*)                                           */
+    const uint64_t *changed;           /* a mask a cell row: the cells its producer may have changed since the frame
+                                        * before (the sparse pass's cells 3: a rigged creature's, cpk_changed); NULL:
+                                        * not known, any                                                          */
 } fluid_draw_opts_t;
 
 /* crisp dots' interlace: frame n of the dots' maker, its water's rows taking turns over m frames (2..9) */

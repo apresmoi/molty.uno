@@ -38,6 +38,10 @@ void  cd_destroy(cd_t *d);
 void  cd_draw(cd_t *d, const cc_t *c, uint32_t frame);
 /** The cells of the last draw: a braille byte (fluid_braille_bit order) and a colour 0xRRGGBB a cell. */
 void  cd_cells(const cd_t *d, const uint8_t **dots, const uint32_t **rgb);
+/** The cells the last draw may have changed in those, a mask a cell row (bit i: cell i; the creature's box now and
+ *  before, the motes that twinkled, the sky's cells; every cell when the floor moved, with water or with weather): the
+ *  rest are as the draw before left them. NULL for a grid over 64 a side. */
+const uint64_t *cd_changed(const cd_t *d);
 /** Per cell of the last draw: 1 where the creature's own dots are (not the world's). */
 const uint8_t *cd_creature(const cd_t *d);
 /** The sky behind the creature (sky.h) for the next draws: the moon's cells, then a falling star's (n 0: none). The

@@ -44,6 +44,8 @@ struct cpk {
     cp_mark_t marks[MARKS_MAX];
     bool moment;                /* the gesture playing is one of its moments (cpk_moment), not an agent's */
     bool rz_key, rz_skip; int rz_n;   /* the lab's reuse for its dots (cpk_reuse)                         */
+    bool rang, rings;                 /* the rings showed in its last frame; in it or the one before (cpk_changed: every cell) */
+    uint32_t draw_cyc[3];             /* the last cd_draw: its cycles on this core, its wait for the band, the band's (cpk_draw_cyc) */
 };
 
 /* the life layers' signals by name (creature.life.layers[i].by and .w), as the player's slots */
@@ -136,6 +138,8 @@ const cc_t *cpk_clip(const cpk_t *k) { return k ? k->clip : NULL; }
 int  cpk_floor(cpk_t *k, int floor) { if (!k || !k->clip) return CC_GROUND; if (!cc_floor(k->clip, floor)) cc_floor(k->clip, CC_GROUND); return cc_floor_now(k->clip); }
 bool cpk_floor_home_water(const cpk_t *k) { return k && k->clip && cc_floor_home(k->clip, CC_WATER); }
 void cpk_reuse(cpk_t *k, bool key, bool skip, int n) { if (k) { k->rz_key = key; k->rz_skip = skip; k->rz_n = n; } }
+const uint64_t *cpk_changed(const cpk_t *k) { return k && k->dots && !k->rings ? cd_changed(k->dots) : NULL; }
+const uint32_t *cpk_draw_cyc(const cpk_t *k) { return k && k->dots ? k->draw_cyc : NULL; }
 const cd_reuse_t *cpk_reuse_stats(const cpk_t *k) { return k && k->dots ? cd_reuse_stats(k->dots) : NULL; }
 
 static const char *const MOOD_NAMES[7] = { "idle", "listening", "thinking", "speaking", "happy", "sleepy", "surprised" };
@@ -169,10 +173,13 @@ static void clip_frame(cpk_t *k, fluid_sim_t *s, float dt) {
     cd_weather(k->dots, k->wx, s->h);
     cd_floor(k->dots, cc_wet(k->clip));
     cd_reuse(k->dots, k->rz_key, k->rz_skip, k->rz_n);
+    const uint32_t dc0 = fluid_cycles();
     cd_draw(k->dots, k->clip, k->frame++);
+    k->draw_cyc[0] = fluid_cycles() - dc0;
     {   /* the dots' stages into the fluid's profile (GET /api/creature/state prof_ms.k_*) */
         uint32_t st[CD_STAGES] = { 0 };
         cd_prof(k->dots, st);
+        k->draw_cyc[1] = st[CD_STAGES - 2]; k->draw_cyc[2] = st[CD_STAGES - 1];
         for (int i = 0; i < CD_STAGES; i++) fluid_prof[FP_K_PROJ + i] += st[i];
     }
     for (int i = 0; i < s->N; i++) s->T[i] = 0;    /* no ink: the dots are the creature */
@@ -198,7 +205,8 @@ void cpk_paint(cpk_t *k, fluid_sim_t *s) {
     /* the rings (a listen's, a question's, the agent's progress: the target's ink at the rim, after the creature's frame
      * cleared it) over them, as dust */
     if (!k->ring) k->ring = cr_create(s);
-    if (k->ring) cr_paint(k->ring, s, k->dt, k->frame, cd_creature(k->dots), k->cells, s->col);
+    const bool rang = k->ring && cr_paint(k->ring, s, k->dt, k->frame, cd_creature(k->dots), k->cells, s->col);
+    k->rings = rang || k->rang; k->rang = rang;
 }
 
 static void impulse(void *ctx, float x, float y, float s, float r) { fluid_sim_impulse(ctx, x, y, s, r); }

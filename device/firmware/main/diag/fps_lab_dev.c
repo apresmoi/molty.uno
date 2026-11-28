@@ -58,7 +58,8 @@ static cJSON *lab_json(void) {
         const int wake[4] = { (int)s.wake[0], (int)s.wake[1], (int)s.wake[2], (int)s.wake[3] }, pres[4] = { (int)s.pres[0], (int)s.pres[1], (int)s.pres[2], (int)s.pres[3] };
         cJSON_AddItemToObject(f, "wake_pulses", cJSON_CreateIntArray(wake, 4));   /* 1 or less, 2, 3, 4 or more */
         cJSON_AddItemToObject(f, "pres_pulses", cJSON_CreateIntArray(pres, 4));
-        cJSON_AddNumberToObject(f, "cells_misses", fps_lab_misses());   /* (cells 2: the sparse pass's check, none may) */
+        cJSON_AddNumberToObject(f, "cells_misses", fps_lab_misses());
+        if (fps_lab(FL_BAND) < 0) cJSON_AddNumberToObject(f, "band_frame_us", fps_lab_band_frame());   /* (the balance's prediction) */   /* (cells 2: the sparse pass's check, none may) */
         cJSON_AddNumberToObject(f, "late", s.late); cJSON_AddNumberToObject(f, "late_pres", s.late_pres); cJSON_AddNumberToObject(f, "repeats", s.repeats);
         cJSON *t = cJSON_AddObjectToObject(f, "tracked");
         cJSON_AddNumberToObject(t, "track", fps_lab(FL_TRACK));
@@ -123,6 +124,9 @@ static void lab_log(void) {
         mole_diag_event(false, "lab c pre=%.1f chg=%.1f clr=%.1f shp=%.1f halo=%.1f dust=%.1f diff=%.1f let=%.1f chk=%.1f loop=%.1f aft=%.1f band=%.1f oth=%.1f ms",
                         CM(FM_C_PRE), CM(FM_C_CHANGE), CM(FM_C_CLEAR), CM(FM_C_SHAPES), CM(FM_C_HALO), CM(FM_C_DUST), CM(FM_C_DIFF),
                         CM(FM_C_LETTERS), CM(FM_C_CHECK), CM(FM_C_LOOP), CM(FM_C_AFTER), CM(FM_C_BAND), CM(FM_C_OTHER));
+        mole_diag_event(false, "lab s move=%.1f cache=%.1f draw=%.1f cut=%.1f push=%.1f wait=%.1f oth=%.1f band=%.1f tx=%.1f k draw=%.1f wait=%.1f band=%.1f ms",
+                        CM(FM_S_MOVE), CM(FM_S_CACHE), CM(FM_S_DRAW), CM(FM_S_CUT), CM(FM_S_PUSH), CM(FM_S_WAIT), CM(FM_S_OTHER), CM(FM_S_BAND),
+                        CM(FM_S_TX), CM(FM_K_DRAW), CM(FM_K_WAIT), CM(FM_K_BAND));
         #undef CM
         mole_diag_event(false, "lab t wake=%lu/%lu/%lu/%lu pres=%lu/%lu/%lu/%lu late=%lu/%lu rep=%lu pos=%.1f/s moves=%.1f/s hold=%lu lab=%.3f/%.3fms",
                         (unsigned long)s.wake[0], (unsigned long)s.wake[1], (unsigned long)s.wake[2], (unsigned long)s.wake[3],

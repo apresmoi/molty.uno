@@ -1837,6 +1837,7 @@ static void draw_task(void *arg) {
         const unsigned ask_seq = s_dask;
         const uint32_t word_tag = s_dword;
         int64_t t1 = t0, tc = t0;
+        uint32_t b1 = 0;                                /* (the band's cycles at the send's start: the lab) */
         s_tx_frame = false;
         if (fb && s_draw && s_frame) {
             if (full) s_draw->force = true;
@@ -1849,7 +1850,7 @@ static void draw_task(void *arg) {
             s_draw->sparse = (int8_t)fps_lab(FL_CELLS); s_draw->ctime = fps_lab(FL_REC);   /* (the lab: the sparse pass, its split) */
             tc = esp_timer_get_time();
             nc = fluid_draw_cells(s_draw, s_frame, &s_dopts);
-            t1 = esp_timer_get_time();
+            t1 = esp_timer_get_time(); b1 = fluid_band_cyc();
             /* a scene's windows of its kept glass go to the sender (core 1) while this core draws the next band; a sender
              * that did not answer last frame: nothing goes to the panel until it has */
             const bool txok = tx_idle() || tx_drain();
@@ -2027,7 +2028,10 @@ static void draw_task(void *arg) {
         if (touch_t) mole_diag_touch_latency((uint32_t)(t2 - touch_t));
         fps_lab_drawn(&(fl_drawn_t){ (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), s_last_wait_us, (uint32_t)s_send_n, (uint32_t)s_send_px, (uint32_t)nc,
                                      s_draw ? (uint32_t)s_draw->nowed : 0, s_draw ? s_draw->nlook : 0u, fluid_draw_misses(s_draw),
-                                     (uint32_t)(tc - t0), s_draw ? s_draw->ct : NULL, atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
+                                     (uint32_t)(tc - t0), s_draw ? s_draw->ct : NULL,
+                                     s_draw ? (uint32_t)s_draw->move_us : 0, s_draw ? (uint32_t)s_draw->cache_us : 0, s_draw ? (uint32_t)s_draw->draw_us : 0,
+                                     s_draw ? (uint32_t)s_draw->m.cmp_us : 0, s_draw ? (uint32_t)s_draw->m.push_us : 0, b1 ? fluid_band_us(fluid_band_cyc() - b1) : 0,
+                                     s_tx_frame ? s_tx_last.busy_us : 0, atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
         if (s_draw) memset(s_draw->ct, 0, sizeof(s_draw->ct));
         dms = dms * 0.9f + (t1 - t0) / 1000.f * 0.1f;
         lms = lms * 0.9f + (t2 - t1) / 1000.f * 0.1f;
@@ -2626,6 +2630,12 @@ static void fluid_task(void *arg) {
                 s_dnshp = s_nshp;
             }
             if (s_hd.gen && s_dnshp >= 0) { s_dopts.shapes = s_dshp; s_dopts.nshapes = s_dnshp; s_dopts.kdots = s_kdots_d; }
+            {   /* the cells the creature's frame may have changed (the sparse pass's cells 3), as the drawer's own copy */
+                static uint64_t *chg;
+                const uint64_t *c = s_crisp && s_cpk && !asking && !s_dark ? cpk_changed(s_cpk) : NULL;
+                if (c && !chg) chg = heap_caps_calloc(64, sizeof(uint64_t), MALLOC_CAP_SPIRAM);
+                if (c && chg) { memcpy(chg, c, sizeof(uint64_t) * (size_t)(s_sim->H < 64 ? s_sim->H : 64)); s_dopts.changed = chg; }
+            }
             if (s_fine) {   /* the fine dust: a set built since swaps in (the drawer is idle); none once no scene shows */
                 if (s_hd.gen && s_dnshp >= 0) {
                     if (s_cur == ST_SCENE && !s_hd.out) {      /* (its set swapped in above) */
@@ -2740,8 +2750,9 @@ static void fluid_task(void *arg) {
             const float step = fminf(5.f, fabsf(d) * 0.5f);   /* faster the further apart (the ring's wave comes and goes in a second) */
             share += d > 1.f ? step : kw > 1.5f ? 1.f : d < -1.f && kw < 1.f ? -step : 0.f;
             share = share < 30.f ? 30.f : share > 90.f ? 90.f : share;
-            const int fixed = fps_lab(FL_BAND);           /* (the lab: a share held, 100 none on core 0) */
-            cpk_set_share(s_cpk, fixed ? fixed : (int)share); s_stats.share = fixed ? fixed : (int)share;
+            const int fixed = fps_lab(FL_BAND);           /* (the lab: a share held, 100 none on core 0; -1 its balance) */
+            const int sh = fixed < 0 ? fps_lab_band(s_stats.share >= 30 ? s_stats.share : 55) : fixed ? fixed : (int)share;
+            cpk_set_share(s_cpk, sh); s_stats.share = sh;
         }
         s_stats.inside = s_sim->inside; s_stats.grid_w = s_sim->W; s_stats.grid_h = s_sim->H;
         s_stats.internal = s_sim->internal;

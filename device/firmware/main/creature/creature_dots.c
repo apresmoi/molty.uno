@@ -95,6 +95,7 @@ struct cd {
     uint8_t *fcell; uint32_t *fccol;        /* the floor layer as cells (bits, colour), made with it                 */
     bool water;                             /* the floor is water (cd_floor, creature_water.h)                       */
     layer_t live; const layer_t *L;         /* the raster's layer; the one this frame's world goes round              */
+    uint64_t chg[64]; int lb[4];            /* per cell row, a bit a cell: what a draw changed (cd_changed); the last box */
     int lx0, lx1, ly0, ly1;                 /* the live layer's box before this raster (what it clears)               */
     uint8_t *catm;                          /* per cell: the creature is in it (cd_creature), kept for the frame       */
     const float *world; const cc_shape_t *sh; int ns; uint32_t frame;
@@ -776,7 +777,7 @@ static void ph_cells(cd_t *d, int part) {
         if (((L->pri[k] | L->fh[k]) & bit) || d->catm[k]) continue;
         const int ph = (int)((d->frame + (uint32_t)((((Y >> 2) * 11) % d->H) * TWINKLE / d->H)) / TWINKLE);
         if (ph != d->mote_ph[m]) {                                /* its twinkle moved on: every third frame or so */
-            d->mote_ph[m] = ph;
+            d->mote_ph[m] = ph; d->chg[Y >> 2 & 63] |= 1ull << (X >> 1 & 63);
             const float tw = hash3f(X, Y, ph);
             const float al = (0.3f + 0.55f * tw) * (0.55f + 0.45f * d->mote_band[m]), kv = minf(1.f, al * d->vig[i]);
             const float *col = tw > 0.8f ? MOTE : DIM, cc3[3] = { col[0] * kv, col[1] * kv, col[2] * kv };
@@ -1062,10 +1063,28 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
         for (int Y = 0; Y < DH; Y++) d->wrow[Y] = (Y >= d->by0 && Y < d->by1 ? 2 * (d->bx1 - d->bx0) : 0) + (Y > d->horizon && (d->floor_new || d->water) ? (d->floor_new ? DW : DW / WATER_EVERY) : 0) + 8;
         d->csplit = balance(d->wrow, 0, DH, d->share) >> 2;
     }
+    memset(d->chg, 0, sizeof(d->chg));
     split_run(d, ph_cells);
     if (d->water) water_ring(d);
     if (d->nsky[0] || d->nsky[1]) sky_merge(d);
     if (weather_drawn(d->wx)) wx_merge(d);
+    {   /* the cells this draw may have changed: the motes that twinkled (ph_cells), the creature's box now and before (a
+         * box round both), the sky's cells; every cell when the floor moved, with water or weather (cd_changed: the
+         * drawer's sparse pass, the lab's cells 3) */
+        const int W = d->W;
+        const uint64_t all = W >= 64 ? ~0ull : (1ull << W) - 1;
+        if (d->floor_new || d->water || weather_drawn(d->wx)) for (int j = 0; j < d->H && j < 64; j++) d->chg[j] = all;
+        for (int l = 0; l < 2; l++) for (int q = 0; q < d->nsky[l]; q++) d->chg[d->sky[l][q].k / W & 63] |= 1ull << (d->sky[l][q].k % W & 63);
+        const layer_t *L = d->L;
+        const bool was = d->lb[1] > d->lb[0] && d->lb[3] > d->lb[2], is = L->x1 > L->x0 && L->y1 > L->y0;
+        if (was || is) {
+            const int x0 = !is || (was && d->lb[0] < L->x0) ? d->lb[0] : L->x0, x1 = !is || (was && d->lb[1] > L->x1) ? d->lb[1] : L->x1;
+            const int y0 = !is || (was && d->lb[2] < L->y0) ? d->lb[2] : L->y0, y1 = !is || (was && d->lb[3] > L->y1) ? d->lb[3] : L->y1;
+            const uint64_t cols = (x1 >= 64 ? ~0ull : (1ull << x1) - 1) & ~((1ull << x0) - 1);
+            for (int j = y0; j < y1 && j < 64; j++) d->chg[j] |= cols;
+        }
+        d->lb[0] = L->x0; d->lb[1] = L->x1; d->lb[2] = L->y0; d->lb[3] = L->y1;
+    }
     if (d->rz.key) {
         if (how == CD_RASTER && d->rz.n) reuse_keep(d);
         cd_reuse_t *st = &d->rz.st;
@@ -1076,6 +1095,7 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
 }
 
 void cd_cells(const cd_t *d, const uint8_t **dots, const uint32_t **rgb) { *dots = d->cdots; *rgb = d->ccol; }
+const uint64_t *cd_changed(const cd_t *d) { return d->W <= 64 && d->H <= 64 ? d->chg : NULL; }
 const uint8_t *cd_creature(const cd_t *d) { return d->catm; }
 void cd_set_share(cd_t *d, int pct) { d->share = pct < 20 ? 20 : pct > 100 ? 100 : pct; }
 void cd_prof(cd_t *d, uint32_t *out) { for (int i = 0; i < CD_STAGES; i++) { out[i] += d->prof[i]; d->prof[i] = 0; } }
