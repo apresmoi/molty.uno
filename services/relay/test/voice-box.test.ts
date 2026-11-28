@@ -85,6 +85,8 @@ function box(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
   const got: Record<string, Array<{ at: number; bytes: number }>> = {};
   const tts: any[] = [];
   const control: any[] = [];
+  const frames: number[] = []; // when the box sent each audio frame (stream): what the relay's pacing is timed against
+  const cancels: number[] = []; // when the box sent its error end (stream.failAfterMs): the moment a cancel is timed from
   const text = sock.sendText.bind(sock);
   const say = (m: unknown) => void room.socketMessage(sock, JSON.stringify(m));
   sock.sendText = (t: string) => {
@@ -99,14 +101,15 @@ function box(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
         if (o.words) for (const bad of [{ i: 0, start_s: -1 }, { i: 0, start_s: 9999 }, { i: 0, start_s: "x" }, { i: 0.5, start_s: 0 }, { i: -1, start_s: 0 }]) say({ t: "tts.word", id: f.id, ...bad });
         if (o.words) f.text.split(" ").slice(0, -1).forEach((_: string, i: number) => say({ t: "tts.word", id: f.id, i, text: "x", start_s: 0.05 + 0.1 * i }));
         if (o.stream) {
-          const { frames, everyMs, samples = 1280, failAfterMs } = o.stream;
-          for (let k = 0; k < frames; k++)
+          const { frames: n, everyMs, samples = 1280, failAfterMs } = o.stream;
+          for (let k = 0; k < n; k++)
             setTimeout(() => {
               if (sock.closed) return;
+              frames.push(Date.now());
               void room.socketMessage(sock, encodeAudioFrame({ s: f.id, seq: k, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(samples).fill(500).buffer)));
-              if (k === frames - 1 && failAfterMs === undefined) say({ t: "tts.end", id: f.id });
+              if (k === n - 1 && failAfterMs === undefined) say({ t: "tts.end", id: f.id });
             }, k * everyMs);
-          if (failAfterMs !== undefined) setTimeout(() => say({ t: "tts.end", id: f.id, error: "cancelled" }), failAfterMs);
+          if (failAfterMs !== undefined) setTimeout(() => (cancels.push(Date.now()), say({ t: "tts.end", id: f.id, error: "cancelled" })), failAfterMs);
           return;
         }
         void room.socketMessage(sock, encodeAudioFrame({ s: f.id, seq: 0, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(500).buffer)));
@@ -127,7 +130,7 @@ function box(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
     }
   };
   const hello = () => room.socketMessage(sock, JSON.stringify({ t: "voice.hello", name: "gpu box", version: "0.1.0", voices: ["a.wav", "b.wav"], stt: o.stt ?? true, tts: o.tts ?? true }));
-  return { got, tts, control, hello };
+  return { got, tts, control, hello, cancels, frames };
 }
 
 async function pairAs(room: DeviceRoom, link: string, name: string, role?: "agent" | "voice") {
@@ -476,9 +479,9 @@ describe("box drops mid-job", () => {
     const job = ((await w.room.command(w.token, "say", { text: "Hello there." })) as any).result.job;
     await w.room.job(w.token, job, 5000);
     const frames = w.dev.log.filter((l) => l.kind === "frame" && l.args.s === job);
-    const t1 = w.box!.tts[0].at + 5; // the first 80 ms frame reaches the relay
-    expect(frames[0].at - t1).toBeGreaterThanOrEqual(30); // waited for the second frame (40 ms later)...
-    expect(frames[0].at - t1).toBeLessThan(80); // ...not for the 100 ms hold or a full chunk (~120 ms)
+    // timed from the box's own sends (its timers run late on a slow runner): it waited for the second 80 ms frame...
+    expect(frames[0].at).toBeGreaterThanOrEqual(w.box!.frames[1]);
+    expect(frames[0].at - w.box!.frames[1]).toBeLessThan(30); // ...and went with it: not the 100 ms hold, not a full chunk
     const bytes = frames.map((f) => f.bytes!);
     expect(bytes[0]).toBe(2560 * 2);
     expect(bytes.reduce((a, b) => a + b, 0)).toBe(12 * 1280 * 2); // nothing lost
@@ -496,7 +499,7 @@ describe("say pacing to the device (live 2026-11-27: a front reply's burst stall
     await w.room.job(w.token, job, 4000);
     const frames = sent(w, job);
     const t0 = frames[0].at;
-    expect(t0 - (w.box!.tts[0].at + 5)).toBeLessThan(20); // first sound as fast as before
+    expect(t0 - w.box!.frames[0]).toBeLessThan(20); // first sound as fast as before: from the box's first frame
     let audio = 0;
     for (const f of frames) {
       audio += (f.bytes! / 2 / 16000) * 1000;
@@ -512,19 +515,20 @@ describe("say pacing to the device (live 2026-11-27: a front reply's burst stall
     const job = ((await w.room.command(w.token, "say", { text: "Hello there." })) as any).result.job;
     await w.room.job(w.token, job, 4000);
     const frames = sent(w, job).filter((f) => f.bytes! > 0);
-    const t1 = w.box!.tts[0].at + 5;
-    frames.forEach((f, k) => expect(f.at - (t1 + 100 * k)).toBeLessThan(30));
+    frames.forEach((f, k) => expect(f.at - w.box!.frames[k]).toBeLessThan(30)); // each within 30 ms of the box sending it
   });
 
   it("a cancel mid stream flushes what is still queued: the end frame at once, no more audio", async () => {
     const w = await setup({ timings: PACED, box: { delayMs: 5, stream: { frames: 15, everyMs: 3, samples: 1600, failAfterMs: 400 } } });
     const job = ((await w.room.command(w.token, "say", { text: "Hey there, all good here." })) as any).result.job;
     await w.room.job(w.token, job, 3000);
-    const failAt = w.box!.tts[0].at + 400;
-    const after = sent(w, job).filter((f) => f.at > failAt + 5);
-    expect(after.filter((f) => f.bytes! > 0)).toEqual([]);
-    expect(after.length).toBe(1); // the header-only end frame, so the device frees its speaker
-    expect(after[0].at - failAt).toBeLessThan(60);
+    // timed from the cancel itself (the box's own timers run late on a slow runner), once its end frame is out
+    await until(() => sent(w, job).some((f) => f.args.end), 2000);
+    const failAt = w.box!.cancels[0];
+    const after = sent(w, job).filter((f) => f.at >= failAt);
+    expect(after.filter((f) => f.bytes! > 0)).toEqual([]); // no more audio
+    expect(after.map((f) => f.args.end)).toEqual([true]); // the header-only end frame, so the device frees its speaker
+    expect(after[0].at - failAt).toBeLessThan(60); // at once
   });
 });
 

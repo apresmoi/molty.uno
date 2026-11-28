@@ -6,8 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../src/core/events.js";
 import { decodeAudioFrame, encodeAudioFrame } from "../src/core/protocol.js";
 import type { DeviceRoom } from "../src/core/room.js";
-import { FRONT_ROLE, FRONT_SETUP, FrontTalk, frontText, frontTurnSummary, stopPhrase } from "../src/core/front.js";
-import { realClock } from "../src/core/store.js";
+import { FRONT, FRONT_ROLE, FRONT_SETUP, FrontTalk, frontText, frontTurnSummary, stopPhrase } from "../src/core/front.js";
 import { DEVICE, type FakeHost, type FakeSocket, LINK, connect, makeRoom } from "./helpers.js";
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300, boxSttFinalMs: 400, frontWaitMs: 150, frontSaidWaitMs: 300 };
@@ -867,12 +866,22 @@ describe("voice front: helpers", () => {
   it("a front say's first text waits for its sentence only on a device that cannot take the rest later (cap say_text)", async () => {
     // live 2026-11-28 (rig run 4): every reply's first audio waited the whole 150 ms text hold
     const sp = { final: false, feed: { done: false }, said: "Got", changed: () => new Promise(() => {}) } as any;
-    let t0 = Date.now();
-    expect(await frontText(sp, realClock, t0, ["say", "say_text"])).toBe("Got");
-    expect(Date.now() - t0).toBeLessThan(20);
-    t0 = Date.now();
-    await frontText(sp, realClock, t0, ["say"]);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(140);
+    // a manual clock (no real timer on a slow runner): time moves only when a timer it holds is fired
+    let now = 0;
+    const timers: Array<{ at: number; fn: () => void }> = [];
+    const clock = { now: () => now, setTimeout: (fn: () => void, ms: number) => timers.push({ at: now + ms, fn }), clearTimeout: () => {} };
+    expect(await frontText(sp, clock, 0, ["say", "say_text"])).toBe("Got");
+    expect(timers).toEqual([]); // the first word is enough: no wait at all
+    let done = false;
+    const p = frontText(sp, clock, 0, ["say"]).then(() => (done = true));
+    for (let i = 0; i < 10 && !done; i++) {
+      await Promise.resolve();
+      const t = timers.shift();
+      if (t) (now = t.at), t.fn();
+      await new Promise((r) => setImmediate(r));
+    }
+    await p;
+    expect(now).toBe(FRONT.textHoldMs); // it waited the whole hold for its sentence, and no longer
   });
 
   it("stop phrases are only the whole utterance", () => {
