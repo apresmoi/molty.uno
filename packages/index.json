@@ -36,12 +36,12 @@
   },
   "duck": {
     "name": "Duck",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "kind": "creature",
-    "description": "A round little duck that lives on the screen, with its own moods and gestures. Built into every Molty; install only for a newer version.",
+    "description": "A duck that lives on the screen, on land or on the water, with its own moods and gestures. Built into every Molty; install only for a newer version.",
     "path": "packages/duck/duck.json",
-    "size": 31234,
-    "sha256": "5cd96bc09830bb3a3f168ab0a66b7ec957777518cea00f185ff6dcbf487a7cd4"
+    "size": 219027,
+    "sha256": "8217f832a22acff33ecaf6c561086792f0e53c4f853c975217656fc94055ace7"
   },
   "octopus": {
     "name": "Octopus",

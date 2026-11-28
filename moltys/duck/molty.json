@@ -1,0 +1,122 @@
+{
+  "molty": "molty/2",
+  "id": "duck",
+  "name": "Duck",
+  "version": "2.0.0",
+  "about": "A duck that lives on the screen, on land or on the water, with its own moods and gestures. Built into every Molty; install only for a newer version.",
+  "look": "A white duck drawn as a fine outline: a round body, wings folded along it, a long neck, an orange bill and orange webbed feet, a little tail tipped up. It waddles, sits, sleeps with its head on its back, swims.",
+  "body": "duck.glb",
+  "colors": {
+    "eye": "#0d0a12", "shine": "#ffffff", "body": "#f2efe6", "belly": "#fffdf6", "ear": "#8fb4ff",
+    "nose": "#ff9a3c", "iris": "#8a6a48", "maw": "#3a1a08", "bowl": "#e8b867", "yarn": "#a9d8ef", "milk": "#dff2ff"
+  },
+  "poses": ["stand", "sit", "sleep", "walk", "float", "fsleep"],
+  "moods": {
+    "idle": "stands and breathes, shifting its weight, now and then flicking its tail",
+    "listening": "cocks its head to turn one eye toward you and goes still",
+    "thinking": "tilts its head and looks up and away, the tail sweeping slowly",
+    "speaking": "quacks: the bill opens, the neck pushes forward, the body pumps",
+    "happy": "marches in place on its feet, wagging its tail, the head bobbing",
+    "sleepy": { "about": "sits down on its belly and sleeps with its head turned back on its back, eyes shut", "plays": "sleep_idle" },
+    "surprised": "jumps on the spot with its wings flared and stands tall, neck stretched, head jerking about"
+  },
+  "gestures": {
+    "wiggle": { "about": "wags its tail quickly from side to side", "plays": "tail_wag" },
+    "nod": { "about": "bobs its head up and down a few times", "plays": "head_bob" },
+    "shake_head": "shakes its head quickly from side to side, then flicks its tail",
+    "bounce": { "about": "a little hop on the spot with a flick of its wings", "plays": "hop" },
+    "peek": "goes low on bent legs, the neck stretched out over the ground, peering to each side",
+    "inspect": { "about": "goes low and peers along the ground", "plays": "peek" },
+    "glance_left": "turns its head to look to its left, blinks, looks back",
+    "glance_right": "turns its head to look to its right, blinks, looks back",
+    "blink": "blinks twice",
+    "wobble": { "about": "shakes its whole body dry, feathers fluffed, then wags its tail", "plays": "shake_off" },
+    "stretch": { "about": "stretches one wing and the same leg back together, standing on the other foot", "chain": { "then": ["stretch_l", "stretch_r"], "rounds": [1, 1] } },
+    "look_up": "rolls its head over to look up at the sky with one eye",
+    "quack": "two loud quacks, the bill wide and the neck pushing out",
+    "yawn": "stretches its neck up and gapes its bill wide, then a little shake of the head",
+    "paddle": { "about": "paddles its feet in place, stamping at the ground and looking down", "plays": "puddle" },
+    "flap": "stands tall and beats its wings a few times, then folds them and wags its tail",
+    "run": "dashes off a few steps with its wings half open and fluttering",
+    "turn": { "about": "turns round on its feet, stepping", "chain": { "then": ["turn_l", "turn_r"], "rounds": [1, 1] } },
+    "eat": { "about": "bread is thrown in; it goes to each piece, pecks it and swallows it, then looks for more",
+      "chain": { "first": ["bread_near", "bread_left", "bread_right", "bread_far"], "then": ["bread_near", "bread_left", "bread_right", "bread_far"], "rounds": [1, 2], "last": "bread_look" } },
+    "shaken": "jostled, it staggers a step each way with its head wobbling, then shakes it off",
+    "walk": { "about": "waddles off a few steps, then stops", "hold": 6, "lasts": 8 },
+    "preen": { "about": "preens: runs its bill through its breast feathers, over each wing and along its tail", "habit": true,
+      "chain": { "then": ["preen_breast", "preen_wing_l", "preen_wing_r", "preen_tail"], "rounds": [3, 6] } },
+    "oil": { "about": "takes oil from the gland at the base of its tail and rolls its head over its back to spread it", "habit": true,
+      "chain": { "first": "oil_gland", "then": ["oil_spread", "preen_breast", "oil_gland"], "rounds": [2, 4] } },
+    "scratch": { "about": "balances on one foot and scratches its head with the other", "habit": true,
+      "chain": { "then": ["scratch_l", "scratch_r"], "rounds": [1, 2] } }
+  },
+  "floors": {
+    "water": {
+      "moods": {
+        "idle": { "about": "floats, bobbing on the water, its feet paddling slowly under it", "plays": "float_idle" },
+        "listening": { "about": "floats still, its head cocked to turn one eye toward you", "plays": "float_listening" },
+        "thinking": { "about": "floats with its head tilted, looking up and away", "plays": "float_thinking" },
+        "speaking": { "about": "quacks as it floats, the bill wide and the neck pushing out", "plays": "float_speaking" },
+        "happy": { "about": "bobs on the water wagging its tail, its feet paddling fast", "plays": "float_happy" },
+        "sleepy": { "about": "drifts asleep on the water with its head turned back on its back", "plays": "fsleep_idle" },
+        "surprised": { "about": "floats tall and alert, the neck stretched, the head jerking about", "plays": "float_surprised" }
+      },
+      "gestures": {
+        "wiggle": { "about": "wags its tail quickly on the water", "plays": "float_wag" },
+        "nod": { "about": "bobs its head up and down a few times", "plays": "float_bob" },
+        "shake_head": { "about": "shakes the water off its head", "plays": "float_shake_head" },
+        "glance_left": { "about": "turns its head to look to its left, blinks, looks back", "plays": "float_glance_l" },
+        "glance_right": { "about": "turns its head to look to its right, blinks, looks back", "plays": "float_glance_r" },
+        "wobble": { "about": "shakes its whole body on the water, then wags its tail", "plays": "float_shake" },
+        "shaken": { "about": "rocked by the shake, it shakes itself and wags its tail", "plays": "float_shake" },
+        "quack": { "about": "two loud quacks on the water", "plays": "float_quack" },
+        "flap": { "about": "rises up out of the water on its paddling feet and beats its wings", "plays": "float_flap" },
+        "bounce": { "about": "rises up out of the water and beats its wings", "plays": "float_flap" },
+        "turn": { "about": "turns round on the water, paddling with one foot", "chain": { "then": ["float_turn_l", "float_turn_r"], "rounds": [1, 1] } },
+        "walk": { "about": "swims off a little way, paddling, and turns round to float facing back", "plays": "swim_lap" },
+        "eat": { "about": "bread lands on the water; it paddles to each piece, scoops it up and swallows it",
+          "chain": { "first": ["wbread_near", "wbread_left", "wbread_right"], "then": ["wbread_near", "wbread_left", "wbread_right"], "rounds": [1, 2], "last": "float_glance_l" } },
+        "fish": { "about": "watches a fish under the water, lunges or tips up after it, flips it and swallows it",
+          "chain": { "first": "fish_watch", "then": ["fish_miss"], "rounds": [0, 1], "last": ["fish_lunge", "fish_dabble"] } },
+        "dabble": "tips up, tail in the air and head under, feeding, then rights itself and swallows",
+        "dive": "dives under for a moment and comes up a little further on, shaking its head",
+        "drink": "dips its bill and tips its head back to swallow, twice",
+        "bathe": "ducks under and throws water over its back, beating its wings in the water",
+        "preen": { "about": "preens its breast and wings as it floats", "habit": true,
+          "chain": { "then": ["fpreen_breast", "fpreen_wing_l", "fpreen_wing_r"], "rounds": [3, 5] } },
+        "oil": { "about": "takes oil from the gland at its tail and preens it into its breast", "habit": true,
+          "chain": { "first": "foil_gland", "then": ["fpreen_breast", "foil_gland"], "rounds": [2, 3] } }
+      },
+      "moments": [
+        { "every": [30, 75], "pick": { "dabble": 3, "preen": 3, "oil": 1, "bathe": 1, "drink": 1, "wobble": 1, "flap": 1, "wiggle": 1, "dive": 0.5, "glance_left": 1, "glance_right": 1 } }
+      ]
+    }
+  },
+  "feet": ["foot.L", "foot.R"],
+  "center": ["pelvis", "head"],
+  "blend": 0.15,
+  "life": {
+    "signals": {
+      "energy": { "mood": { "_": 0.45, "listening": 0.7, "speaking": 0.7, "happy": 0.9, "sleepy": 0.1, "surprised": 1 } },
+      "tired": { "from": "idle_time", "map": [[60, 0], [300, 1]] },
+      "calm": { "sum": [["energy", 1], ["tired", -0.3]] },
+      "breath_rate": { "from": "calm", "map": [[0, 0.2], [1, 0.5]] },
+      "breath": { "wave": "breath_rate", "vary": 0.15, "rise": 0.4, "scale": { "_": 0.6, "sleepy": 0.9, "happy": 0.5, "surprised": 0.8 } },
+      "blink": { "every": { "_": [2.5, 6.5], "listening": [2, 4], "speaking": [2, 4], "sleepy": [8, 14] }, "lasts": 0.25, "double": 0.15 },
+      "look_x": { "hold": { "_": [0.5, 2.5], "thinking": [1.5, 4.5] }, "range": { "_": [-1, 1], "listening": [-0.3, 0.3] }, "move": 0.1, "home": 0.4, "waits": "blink" },
+      "look_y": { "hold": [0.8, 3.5], "range": { "_": [-0.3, 0.3], "thinking": [-0.9, -0.2] }, "move": 0.12, "waits": "blink" },
+      "head_x": { "follow": "look_x", "lag": 0.12, "bounce": 0.1 },
+      "head_y": { "follow": "look_y", "lag": 0.15 }
+    },
+    "layers": [
+      { "layer": "breathing", "clip": "breath", "by": "breath", "zero": 0.5 },
+      { "layer": "blink", "clip": "blink_pose", "by": "blink" },
+      { "layer": "eyes", "clip": "look_lr", "by": "look_x", "zero": 0.5, "bones": ["eye.L", "eye.R"], "weight": "free" },
+      { "layer": "gaze", "clip": "look_lr", "by": "head_x", "zero": 0.5, "bones": ["neck1-neck4", "head"], "weight": "free" },
+      { "layer": "gaze_up", "clip": "look_ud", "by": "head_y", "zero": 0.5, "bones": ["neck1-neck4", "head"], "weight": "free" }
+    ],
+    "moments": [
+      { "every": [40, 90], "pick": { "preen": 3, "oil": 2, "scratch": 2, "stretch": 1, "wobble": 1, "flap": 1, "wiggle": 1, "glance_left": 1, "glance_right": 1, "look_up": 0.5, "yawn": 0.5 } }
+    ]
+  }
+}

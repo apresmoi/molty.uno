@@ -13,7 +13,7 @@ of them are about. It has no idea what a planet, a zodiac sign or a cat is.
 | Package | What it is | Version | Size | On a new Molty |
 |---|---|---|---|---|
 | Cat | a creature | 2.0.0 | 242 KB | already there |
-| Duck | a creature | 1.0.0 | 31 KB | already there |
+| Duck | a creature | 2.0.0 | 214 KB | already there |
 | Octopus | a creature | 1.0.0 | 33 KB | already there |
 | Astrology | scenes: the moon, the planets, the zodiac chart, eclipses | 1.7.1 | 73 KB | your agent installs it |
 
