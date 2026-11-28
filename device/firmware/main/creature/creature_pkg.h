@@ -103,6 +103,11 @@ const uint32_t *cpk_draw_cyc(const cpk_t *k);
 /** The cells its last frame may have changed, after cpk_paint (cd_changed); NULL (every cell) before its first frame,
  *  while a ring shows and the frame after. */
 const uint64_t *cpk_changed(const cpk_t *k);
+/** The frame rate lab's stepped idle life (`life_hz`): hz > 0, while nothing but its mood plays (no gesture, call,
+ *  moment, way between moods or walk: cc_free) its life layers and its mood's clip play their time hz times a second,
+ *  all of it at once, the pose the same to the bit between; everything else on every frame, the held time played first
+ *  (a gesture starts when it would have). 0: every frame, as ever. */
+void cpk_life_hz(cpk_t *k, int hz);
 
 #ifdef __cplusplus
 }

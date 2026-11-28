@@ -27,8 +27,9 @@ extern "C" {
  * creature's cells of its last cache_n distinct poses kept, PSRAM), cells (the sparse cells pass, fluid_rows.c: 0 the full
  * pass, 1 sparse, 2 the check: every cell looked at, the misses counted), runs (the wave outline's stretches a frame:
  * 0 one, as ever), band (a rigged creature's rows on the fluid task's core, percent, 30..100; 100: none on the drawer's
- * core; 0 the fluid's own balance, as ever; -1 the lab's balance: fps_lab_band) */
-enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_N };
+ * core; 0 the fluid's own balance, as ever; -1 the lab's balance: fps_lab_band), life_hz (a rigged creature's idle
+ * life stepped this many times a second, cpk_life_hz; skip implied; 0 continuous, as ever) */
+enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_LIFE_HZ, FL_N };
 /** Knob k's value now (any task: a word read). */
 int  fps_lab(int k);
 const char *fps_lab_name(int k);

@@ -44,7 +44,7 @@ static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter
 static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
-    [FL_CELLS] = { "cells", 0, 0, 3 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 },
+    [FL_CELLS] = { "cells", 0, 0, 3 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 }, [FL_LIFE_HZ] = { "life_hz", 0, 0, 30 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -148,7 +148,8 @@ void fps_lab_cpk(struct cpk *k) {
         for (int i = 0; i < 6; i++) L.k_st[i] = cyc_us(dc[3 + i]);
         L.k_st[6] = dc[9];
     }
-    cpk_reuse(k, fps_lab(FL_POSE) || fps_lab(FL_REC), fps_lab(FL_SKIP), fps_lab(FL_CACHE) ? fps_lab(FL_CACHE_N) : 0);
+    cpk_life_hz(k, fps_lab(FL_LIFE_HZ));
+    cpk_reuse(k, fps_lab(FL_POSE) || fps_lab(FL_REC), fps_lab(FL_SKIP) || fps_lab(FL_LIFE_HZ), fps_lab(FL_CACHE) ? fps_lab(FL_CACHE_N) : 0);
 }
 const cd_reuse_t *fps_lab_creature(void) { return L.cr_have ? &L.cr : NULL; }
 const char *fps_lab_shapes(void) { return L.kinds; }
