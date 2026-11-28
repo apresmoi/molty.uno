@@ -3539,7 +3539,7 @@ static void glass_cache(fluid_draw_t *d, const fluid_draw_opts_t *o, int64_t t0)
         if (!d->dirty[k] || (d->why[k] & WHY_LEAD)) continue;
         const int px = cell_px(d, k);
         if (d->ndrawn + px <= GLASS_DRAW_PX && (!cache_wanted(d, k) || now_us() - t0 < (o->fine && o->fine->hold ? GLASS_CACHE_HOLD_US : GLASS_CACHE_US))) {
-            if (cache_wanted(d, k)) hdc_cell(d, o, k, nc);
+            if (cache_wanted(d, k)) strokes_run(d, o, k, nc);
             d->ndrawn += px;
             continue;
         }

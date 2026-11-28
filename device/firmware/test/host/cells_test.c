@@ -13,7 +13,7 @@
  * cache's pixels the fast way made otherwise. cells_build.sh runs it with each value of the knobs and wants the same
  * panel on every frame, and no miss.
  *
- *   cells_test <repo root> <chords.json> <lib.json> <atlas.jsonl> <cells 0..3> [strokes 0..3]
+ *   cells_test <repo root> <chords.json> <lib.json> <atlas.jsonl> <cells 0..4> [strokes 0..4] [group 0..1]
  */
 #include "../../web/web_molty.c"
 
@@ -89,6 +89,7 @@ int main(int argc, char **argv) {
     web_sdk_cpu(0.);                                   /* (its clock stands still in a task: the same pixels every run) */
     fps_lab_set("cells", atoi(argv[5]));
     fps_lab_set("strokes", argc > 6 ? atoi(argv[6]) : 0);
+    fps_lab_set("group", argc > 7 ? atoi(argv[7]) : 0);
     frames(240);                                       /* the boot word, then the idle cat */
     wm_state("{\"act\":\"nod\"}"); frames(120);
     wm_state("{\"act\":\"stretch\"}"); frames(150);

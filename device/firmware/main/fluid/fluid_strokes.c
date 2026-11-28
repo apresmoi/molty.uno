@@ -527,6 +527,19 @@ static bool hdc_cell(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int nca
     st->val[k] = d->hdcv[k]; st->sig[k] = h;
     return r;
 }
+/* glass_cache's cell k made; with the lab's `group` the changed cells of its row next to it too, left to right (each one's
+ * shapes, spans and the glass's lines it shares with its neighbour still in the data cache: the same pixels, made a few
+ * cells sooner than their turn) */
+static void strokes_run(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int nc) {
+    if (!d->group || !d->strokes) { hdc_cell(d, o, k, nc); return; }
+    const int W = d->W, j = k / W;
+    int a = k % W, b = a + 1;
+#define ST_RUN(q) (d->dirty[j * W + (q)] && !(d->why[j * W + (q)] & WHY_LEAD) && cache_wanted(d, j * W + (q)))
+    while (a > 0 && ST_RUN(a - 1)) a--;
+    while (b < W && ST_RUN(b)) b++;
+#undef ST_RUN
+    for (int i = a; i < b; i++) if (cache_wanted(d, j * W + i)) hdc_cell(d, o, j * W + i, nc);
+}
 /* glass_cache's changed cells (a mover's aside) in its own order, (k0 + 997 q) % N for q from 0, into *n: NULL (its whole
  * walk, *n the cells) when strokes is off or they are many, and with strokes 2 (the walk, each cell out of its place in
  * the list counted) */
