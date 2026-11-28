@@ -1,7 +1,7 @@
 """Text-to-voice sync of a say, as the glass shows it: each word's reveal against when it is really spoken.
 
 The reveal is the device's rule (link_audio.c cue_follow): word k shows when the speaker reaches its latest
-cue received (CUE_LEAD_SAMPLES before, which only covers the way to the glass), never before word k-1, and a
+cue received and its text is there (the cmd say's, or a say_text's) (CUE_LEAD_SAMPLES before, which only covers the way to the glass), never before word k-1, and a
 cue that arrives after its sample has played shows the word at once. Truth, never the box's own estimator:
 
 - `exact`: the fake provider's own word starts (FakeRealtime(bursts=True) logs them; its audio is the tail
@@ -40,13 +40,15 @@ def reveals(rec, n: int) -> list[float | None]:
         by.setdefault(w, []).append((at, s))
     out, last = [], -np.inf
     for k in range(n):
+        # the word's text: from the cmd say, or the say_text that brought it (a device shows no word before its text)
+        known = next((t for t, m in rec.texts if m > k), np.inf) if rec.texts else -np.inf
         cs = sorted(by.get(k, []), key=lambda c: c[0])  # by arrival, in the order received (one header may move a word twice)
-        if not cs:
+        if not cs or known == np.inf:  # no cue, or its text never came: never shown
             out.append(None)
             continue
         r = None
         for j, (at, s) in enumerate(cs):
-            shown = max(s, _playing(rec, at))  # a late cue: at once
+            shown = max(s, _playing(rec, max(at, known)))  # a late cue, or a word whose text came late: at once
             until = cs[j + 1][0] if j + 1 < len(cs) else np.inf
             if _playing(rec, until) >= shown:  # the speaker got there before the next cue came
                 r = shown

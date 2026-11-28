@@ -90,6 +90,8 @@ it is really spoken, mean and worst per say and over the run, failing a word off
 80 ms or with no cue (`molty_sim/sync.py`). The truth never comes from the box's estimator: with
 the fake provider its own word starts (it speaks each word as a speech-like burst, `bursts`);
 live, the sound's return after each pause, matched to the words after punctuation.
+The sim device has the 1.46 firmware's `say_text` (a say's text as it grows: the prefix rule, `taken`,
+a word shown only once its text and its cue are there); `--old-device` runs it without the cap.
 `--model` and `--transcribe` set the box's realtime
 and transcription models for the run (A/B on one script); the end prints the model and the run's
 provider cost (the box's own estimate).

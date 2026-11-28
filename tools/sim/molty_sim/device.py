@@ -61,7 +61,7 @@ ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz23456789"
 SIM_PREFIX = "molty-sim"
 
 # The Waveshare 1.46's hello (device/firmware/main/link/link_identity.c: speaker + mic + touch).
-CAPS_146 = ["fluid", "say", "say_cues", "listen", "listen_stop", "listen_window", "ack", "shake_talk", "trace", "hints",
+CAPS_146 = ["fluid", "say", "say_cues", "say_text", "listen", "listen_stop", "listen_window", "ack", "shake_talk", "trace", "hints",
             "show", "mood", "act", "creature", "react", "ask", "update"]
 ADOPT_WINDOW_MS = 3000  # LINK_SHAKE_ADOPT_MS: a shake's listen nobody adopted by then ends quietly
 RETRY_S = 0.1  # a failed uplink send is retried this often
@@ -153,6 +153,7 @@ class SayRec:
     ms: int = 0
     frames: list[dict] = field(default_factory=list)  # {at, seq, n, offset, play_at, cues}
     cues: list[tuple[int, int, float]] = field(default_factory=list)  # (word, sample, arrival)
+    texts: list[tuple[float, int]] = field(default_factory=list)  # (arrival, words known): cmd say, then each say_text that grew it
     pcm: list[bytes] = field(default_factory=list)
     samples: int = 0
     first_at: float | None = None
@@ -344,6 +345,8 @@ class SimDevice:
             return await self._reply(f, True, {})
         if name == "say":
             return await self._cmd_say(f, a)
+        if name == "say_text" and "say_text" in self.caps:
+            return await self._cmd_say_text(f, a)
         if name == "listen":
             return await self._cmd_listen(f, a)
         if name == "listen_stop":
@@ -360,8 +363,26 @@ class SimDevice:
             return await self._reply(f, False, error="busy")
         self._busy = job
         self.says[job] = SayRec(job=job, text=text, cmd_at=time.monotonic(), cues_on=a.get("cues") is True, ms=int(a["ms"]))
+        self.says[job].texts.append((time.monotonic(), len(text.split())))
         self.mood = "speaking"
         await self._reply(f, True, {})
+
+    async def _cmd_say_text(self, f: dict, a: dict) -> None:
+        """The say's whole text so far (docs/AGENT-LINK.md "Text in pieces"): it continues the device's text for
+        that say (taken, its new words show as their cues are reached) or is its beginning (taken, nothing new)."""
+        job, text = a.get("job"), a.get("text")
+        if not isinstance(job, str) or not job or not isinstance(text, str) or not text or len(text.encode()) > 4096:
+            return await self._reply(f, False, error="invalid_args")
+        rec = self.says.get(job)
+        if rec is None or self._busy != job or rec.end_at is not None and rec.done.is_set():
+            return await self._reply(f, True, {"job": job, "taken": False})
+        if text.startswith(rec.text) and (len(text) == len(rec.text) or text[len(rec.text)].isspace()):
+            if len(text) > len(rec.text):
+                rec.text = text
+                rec.texts.append((time.monotonic(), len(text.split())))
+        elif not rec.text.startswith(text):
+            return await self._reply(f, False, error="invalid_args")
+        await self._reply(f, True, {"job": job, "taken": True})
 
     def _listen_args(self, a: dict) -> tuple[int, bool, int, int, str] | None:
         """The listen's window / VAD / ack args, checked like the firmware (None: invalid_args)."""

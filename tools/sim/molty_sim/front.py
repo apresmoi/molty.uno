@@ -29,7 +29,7 @@ import numpy as np
 
 from . import stack
 from .agent import EventPump, Rest
-from .device import SimDevice, new_device_id
+from .device import CAPS_146, SimDevice, new_device_id
 from .voice import Clip, Mic, read_wav, resample
 
 ANSWER = "Your next meeting is the team standup at ten, and you have a dentist appointment at three."
@@ -62,7 +62,7 @@ def load_clip(path: str | None) -> Clip:
 
 
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
-                    model: str | None = None, transcribe: str | None = None) -> int:
+                    model: str | None = None, transcribe: str | None = None, old_device: bool = False) -> int:
     from . import front_script
 
     script = front_script.load(script_path) if script_path else None
@@ -78,7 +78,8 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         procs.append(p)
         device_id = new_device_id()
         fw = (stack.ROOT / "VERSION").read_text().strip()
-        dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500)
+        dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500,
+                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None)
         dev_task = asyncio.create_task(dev.run())
         await asyncio.wait_for(dev.welcomed.wait(), 20)
         rest = Rest(relay_http, device_id)

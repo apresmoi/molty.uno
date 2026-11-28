@@ -49,3 +49,10 @@ def test_live_truth_finds_the_sound_after_each_pause():
     words = text.split()
     assert sorted(truth) == [i + 1 for i, w in enumerate(words[:-1]) if w[-1] in ",.:"]
     assert all(abs(truth[i] / 16000 - starts[i]) < 0.03 for i in truth)
+
+
+def test_a_word_shows_no_sooner_than_its_text_and_never_without_it():
+    r = rec([(0, 0, 0.5), (1, 8000, 0.5), (2, 12000, 0.5), (3, 16000, 0.5)])
+    r.texts = [(0.5, 2), (1.0 + 13000 / 16000, 3)]  # cmd say: two words; say_text: the third, after its sound
+    rv = sync.reveals(r, 4)
+    assert rv[:2] == [0, 8000] and round(rv[2]) == 13000 and rv[3] is None
