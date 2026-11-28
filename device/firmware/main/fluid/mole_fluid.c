@@ -992,6 +992,9 @@ static void wx_tick(void) {
         weather_shook(s_wx);
 }
 
+/* the glass is to go dark (the screen off by hand or the nap, the goodbye's end, a restart): s_dark from the handoff on */
+static bool dark_wanted(void) { return !atomic_load(&s_screen_want) || fd_bye_dark(&s_dir) || atomic_load(&s_dark_req); }
+
 static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     fluid_sim_t *s = s_sim;
     s->p.speed_mul = cfg->speed;
@@ -1038,8 +1041,9 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     }
     fd_set_scene(&s_dir, scene_playing(&s_sp));
     fd_set_busy(&s_dir, s_listen || s_follow, covered);
-    /* (a habit is motion inside one picture: none starts while the picture changes or the glass goes dark) */
-    fd_set_creature_free(&s_dir, cpk_free(s_cpk) && !s_dark && !fluid_draw_morphing(s_draw));
+    /* (a habit is motion inside one picture: none starts while the picture changes or the glass goes dark, nor in the
+     * frame it is asked to: s_dark follows at this frame's handoff) */
+    fd_set_creature_free(&s_dir, cpk_free(s_cpk) && !s_dark && !dark_wanted() && !fluid_draw_morphing(s_draw));
     if (atomic_load(&s_bye) && !s_dir.bye) fd_bye(&s_dir);
     fd_tick(&s_dir, rdt, s_cur == ST_TEXT && s_word_until > 1e8f && !s_follow);
     direct(cfg);
@@ -2502,7 +2506,7 @@ static void fluid_task(void *arg) {
         ho_at = te_at;
         {   /* dark: the screen off (by hand, the nap), the goodbye's end, a restart: the picture dissolves to an empty
              * glass (FLUID_LOOK_EMPTY), then the panel sleeps, the power goes, the chip restarts */
-            s_dark = !atomic_load(&s_screen_want) || fd_bye_dark(&s_dir) || atomic_load(&s_dark_req);
+            s_dark = dark_wanted();
             const bool empty = s_dark && glass_empty();
             atomic_store(&s_dark_done, empty);
             if (empty && s_dir.bye) atomic_store(&s_bye_done, true);
