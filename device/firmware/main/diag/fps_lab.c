@@ -182,8 +182,8 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
     fl_rec_t *r = &R->r[seq % FL_FRAMES];
     r->done = 0; r->seq = seq;
     r->t_us = (uint32_t)t0; r->te_wake = te; r->te_target = L.have_last ? L.last_te + 2 : te; r->te_pres = 0;
-    r->v[FM_K_DRAW] = L.k_draw; r->v[FM_K_WAIT] = L.k_wait; r->v[FM_K_BAND] = L.k_band;
-    for (int i = 0; i < 7; i++) r->v[FM_K_PROJ + i] = L.k_st[i];
+    r->v[FM_K_DRAW] = crisp ? L.k_draw : 0; r->v[FM_K_WAIT] = crisp ? L.k_wait : 0; r->v[FM_K_BAND] = crisp ? L.k_band : 0;
+    for (int i = 0; i < 7; i++) r->v[FM_K_PROJ + i] = crisp ? L.k_st[i] : 0;   /* (no creature drawn: none, not its last) */
     r->v[FM_SIM] = (uint32_t)c1[0]; r->v[FM_DUST] = (uint32_t)(c1[1] + c1[2]); r->v[FM_JOB] = (uint32_t)c1[3];
     r->v[FM_PACE] = pace_us > 0 ? (uint32_t)pace_us : 0; r->v[FM_IDLE] = idle_us > 0 ? (uint32_t)idle_us : 0;
     r->flags = 0;
