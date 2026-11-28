@@ -1014,7 +1014,9 @@ static void stale_box(fluid_draw_t *d, const int16_t *b) {
 }
 /* the cells a shape covers redrawn next: a stroke's own cells only (a long diagonal's box is most of the panel), the
  * others' box */
+static void strokes_mark(fluid_draw_t *d, const fluid_shape_t *sh, const int16_t *b), strokes_all(fluid_draw_t *d);
 static void stale_shape(fluid_draw_t *d, const fluid_shape_t *sh, const int16_t *b) {
+    strokes_mark(d, sh, b);                             /* (the lab's strokes 4: the pixels it may reach) */
     if (sh->k == FLUID_SHAPE_RING) {                    /* its line's cells, in its (arc's) box */
         const float kx = (float)d->W / d->stage, ky = (float)d->H / d->stage, cw = 1.f / kx, ch = 1.f / ky;
         const float reach = sh->hw + 2.f + 0.5f * sqrtf(cw * cw + ch * ch);
@@ -1215,7 +1217,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         if (d->sd_kind) sd_alive(d, o);
         else caption_box(d, o);
         hold_box(d, o); CT(DUST);
-        if (d->force && d->hdcv) memset(d->hdcv, 0, (size_t)W * H);   /* the drawing's cache, drawn again */
+        if (d->force && d->hdcv) { memset(d->hdcv, 0, (size_t)W * H); strokes_all(d); }   /* the drawing's cache, drawn again */
         /* a change just ended: the cells of the drawing it drew without it (no line of its new picture there: a hairline
          * too faint for one, its cache never made) drawn again, over the next frames. The fine dust's drift would redraw
          * them now and then; held still (fluid_fine_t.hold), nothing would */
@@ -1236,7 +1238,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
             int i = 0, j = 0;                               /* this frame's, the last one's */
             if (d->m.on) {                                  /* (a change's one pass: the whole look is new, every cell stale) */
                 for (int k = 0; k < W * H; k++) d->key[k] = KEY_STALE;
-                if (cache) memset(cache, 0, (size_t)W * H);
+                if (cache) { memset(cache, 0, (size_t)W * H); strokes_all(d); }
                 i = n1; j = d->nsh0;
             }
             while (i < n1 || j < d->nsh0) {

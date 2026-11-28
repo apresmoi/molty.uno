@@ -17,7 +17,7 @@ echo '{"name":"Berlin","lat":52.5,"lon":13.4,"tz":"Europe/Berlin"}' > "$OUT/plac
 MOLTY_CONFIG_DIR="$OUT/place" node "$ROOT/skills/molty-atlas/scripts/atlas.mjs" show orion --at 2026-11-27T21:00:00Z --dry-run | grep '^{' > "$OUT/atlas.jsonl"
 "$HERE/../../web/build.sh" test "$OUT" "$HERE/cells_test.c"
 # runs: "cells strokes"; the first is the reference
-RUNS=("0 0" "1 0" "2 0" "3 0" "4 0" "0 1" "0 2" "0 3" "3 1")
+RUNS=("0 0" "1 0" "2 0" "3 0" "4 0" "0 1" "0 2" "0 3" "0 4" "3 1" "3 4")
 for r in "${RUNS[@]}"; do
   t="${r// /-}"
   "$OUT/cells_test" "$ROOT" "$OUT/chords.json" "$OUT/lib.json" "$OUT/atlas.jsonl" $r > "$OUT/panel$t.txt" 2> "$OUT/log$t.txt" || { cat "$OUT/log$t.txt"; echo "FAIL cells, strokes $r: a part of the run did not show"; exit 1; }
@@ -34,5 +34,5 @@ grep -q 'misses 0$' "$OUT/log2-0.txt" || { echo "FAIL cells 2: cells passed over
 grep -q 'misses 0$' "$OUT/log4-0.txt" || { echo "FAIL cells 4: cells changed that no producer flagged"; fail=1; }
 grep -q 'otherwise 0$' "$OUT/log0-2.txt" || { echo "FAIL strokes 2: the cache's pixels made otherwise"; fail=1; }
 n=$(wc -l < "$OUT/panel0-0.txt" | tr -d ' ')
-[ "$fail" = 0 ] && echo "cells_test: the same panel on all $n frames with cells 0 to 4 and strokes 1, 2, 3 (and cells 3 with strokes 1), no miss"
+[ "$fail" = 0 ] && echo "cells_test: the same panel on all $n frames with cells 0 to 4 and strokes 1 to 4 (and cells 3 with strokes 1 and 4), no miss"
 exit $fail

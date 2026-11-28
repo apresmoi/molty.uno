@@ -30,7 +30,7 @@ extern "C" {
  * core; 0 the fluid's own balance, as ever; -1 the lab's balance: fps_lab_band), life_hz (a rigged creature's idle
  * life stepped this many times a second, cpk_life_hz; skip implied; 0 continuous, as ever), strokes (the drawing's cache's
  * cells made the fast way, fluid_strokes.c: 0 as ever, 1 fast, 2 the check: both, the pixels that differ counted; 3 as 1
- * with no spans kept) */
+ * with no spans kept; 4 as 1 with only the pixels of the shapes that came or went made again) */
 enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_LIFE_HZ, FL_STROKES, FL_N };
 /** The drawer's knobs for its frame (its task): the sparse pass (`cells`), its split (`rec`), the cache's cells (`strokes`). */
 void fps_lab_knobs(fluid_draw_t *d);
@@ -83,7 +83,7 @@ typedef struct { float mean; uint32_t p50, p95, p99, max; } fl_stat_t;
 enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED, FM_LOOKED,
        FM_C_PRE, FM_C_CHANGE, FM_C_CLEAR, FM_C_SHAPES, FM_C_HALO, FM_C_DUST, FM_C_DIFF, FM_C_LETTERS, FM_C_CHECK, FM_C_LOOP,
        FM_C_AFTER, FM_C_BAND, FM_C_OTHER,
-       FM_S_MOVE, FM_S_CACHE, FM_S_DRAW, FM_S_CUT, FM_S_PUSH, FM_S_WAIT, FM_S_OTHER, FM_S_BAND, FM_S_TX, FM_S_CELLS, FM_S_KEPT,
+       FM_S_MOVE, FM_S_CACHE, FM_S_DRAW, FM_S_CUT, FM_S_PUSH, FM_S_WAIT, FM_S_OTHER, FM_S_BAND, FM_S_TX, FM_S_CELLS, FM_S_KEPT, FM_S_INDEX, FM_S_NEAR, FM_S_SPAN, FM_S_PX, FM_S_MARK, FM_S_PIXELS,
        FM_K_DRAW, FM_K_WAIT, FM_K_BAND, FM_K_PROJ, FM_K_SOLID, FM_K_LINES, FM_K_FEAT, FM_K_HALO, FM_K_CELLS, FM_K_MOVED,
        FM_W_TRACE, FM_W_SIMP, FM_W_ITEMS, FM_W_FILL, FM_W_DUST, FM_W_REST,
        FM_FRAME, FM_LAB, FM_N };
@@ -91,7 +91,7 @@ extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {
     int n;                                  /* frames summarised (drawn, newest first, at most FL_FRAMES - 2)         */
     float span_s;                           /* ... their time                                                         */
-    fl_stat_t m[FM_N];                      /* us, but wins px changed owed looked s_cells s_kept k_moved (counts)    */
+    fl_stat_t m[FM_N];                      /* us, but wins px changed owed looked s_cells s_kept s_pixels k_moved (counts) */
     uint32_t wake[4], pres[4];              /* intervals in pulses (1 or less, 2, 3, 4 or more): handoffs, first windows */
     uint32_t late, late_pres, repeats;      /* handoffs past their target pulse (2 on); first windows over 2 apart;
                                              * frames that sent nothing (the same picture shown again)                */

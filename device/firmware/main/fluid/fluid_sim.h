@@ -644,14 +644,17 @@ typedef struct {
      * diff, the letters, the sparse pass's check, the row loop, what follows it; and the creature's second band on this
      * core inside them (taken out of each: it preempts the drawer) */
     bool      ctime;
-    uint32_t  ct[14];                  /* .. then counts: the drawing's cache's cells made, kept, and (strokes 2) wrong */
+    uint32_t  ct[20];                  /* .. then counts: the drawing's cache's cells made, kept, (strokes 2) wrong; its parts
+                                        * (cycles, rec on): row lists, near tests and hashes, preps and spans, pixels, the
+                                        * changed shapes' pixels marked; and the pixels made (a count)               */
     int8_t    strokes;                 /* the lab's knob `strokes` (fluid_strokes.c): 0 the cache's cells made as ever */
     struct fluid_strokes *st;
 } fluid_draw_t;
 enum { FLUID_CT_CHANGE, FLUID_CT_CLEAR, FLUID_CT_SHAPES, FLUID_CT_HALO, FLUID_CT_DUST, FLUID_CT_DIFF, FLUID_CT_LETTERS,
        FLUID_CT_CHECK, FLUID_CT_LOOP, FLUID_CT_AFTER, FLUID_CT_BAND, FLUID_CT_N,
-       FLUID_CT_SCELLS = FLUID_CT_N, FLUID_CT_SKEPT, FLUID_CT_SMISS, FLUID_CT_ALL };   /* (counts, not times) */
-_Static_assert(FLUID_CT_ALL == 14, "fluid_draw_t.ct");
+       FLUID_CT_SCELLS = FLUID_CT_N, FLUID_CT_SKEPT, FLUID_CT_SMISS,   /* (counts, not times) */
+       FLUID_CT_SINDEX, FLUID_CT_SNEAR, FLUID_CT_SSPAN, FLUID_CT_SPX, FLUID_CT_SMARK, FLUID_CT_SPIX, FLUID_CT_ALL };   /* (cycles; a count) */
+_Static_assert(FLUID_CT_ALL == 20, "fluid_draw_t.ct");
 /** The sparse cells pass's check (sparse 2): the cells it would have passed over that the full look found not settled. */
 uint32_t fluid_draw_misses(const fluid_draw_t *d);
 /** A scene's dots into the drawer's copy (dst, W x H), and the cells whose dots changed ORed into chg (a mask a cell row,

@@ -45,7 +45,7 @@ static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
     [FL_CELLS] = { "cells", 0, 0, 4 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 }, [FL_LIFE_HZ] = { "life_hz", 0, 0, 30 },
-    [FL_STROKES] = { "strokes", 0, 0, 3 },
+    [FL_STROKES] = { "strokes", 0, 0, 4 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -85,7 +85,7 @@ const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle"
                                             "changed", "owed", "looked",
                                             "c_pre", "c_change", "c_clear", "c_shapes", "c_halo", "c_dust", "c_diff", "c_letters",
                                             "c_check", "c_loop", "c_after", "c_band", "c_other",
-                                            "s_move", "s_cache", "s_draw", "s_cut", "s_push", "s_wait", "s_other", "s_band", "s_tx", "s_cells", "s_kept",
+                                            "s_move", "s_cache", "s_draw", "s_cut", "s_push", "s_wait", "s_other", "s_band", "s_tx", "s_cells", "s_kept", "s_index", "s_near", "s_span", "s_px", "s_mark", "s_pixels",
                                             "k_draw", "k_wait", "k_band", "k_proj", "k_solid", "k_lines", "k_feat", "k_halo", "k_cells",
                                             "k_moved", "w_trace", "w_simp", "w_items", "w_fill", "w_dust", "w_rest", "frame", "lab" };
 _Static_assert(FM_C_OTHER - FM_C_CHANGE == FLUID_CT_N, "the cells stage's parts, as fluid_draw_t.ct has them");
@@ -243,6 +243,8 @@ void fps_lab_drawn(const fl_drawn_t *d) {
         for (int p = 0; p < 6; p++) { const uint32_t v = part[p] < rest ? part[p] : rest; r->v[FM_S_MOVE + p] = v; rest -= v; }
         r->v[FM_S_OTHER] = rest; r->v[FM_S_BAND] = d->s_band; r->v[FM_S_TX] = d->s_tx;
         r->v[FM_S_CELLS] = d->ct ? d->ct[FLUID_CT_SCELLS] : 0; r->v[FM_S_KEPT] = d->ct ? d->ct[FLUID_CT_SKEPT] : 0;
+        for (int p = 0; p < 5; p++) r->v[FM_S_INDEX + p] = d->ct ? fluid_band_us(d->ct[FLUID_CT_SINDEX + p]) : 0;   /* (cycles: us) */
+        r->v[FM_S_PIXELS] = d->ct ? d->ct[FLUID_CT_SPIX] : 0;
     }
     r->te_pres = d->te_pres;
     r->flags |= (uint8_t)((d->pres ? FR_PRES : 0) | (d->failed ? FR_FAIL : 0));

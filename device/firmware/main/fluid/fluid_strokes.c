@@ -251,6 +251,10 @@ struct fluid_strokes {
                                                          * a list's length; strokes 2: the fast way's cell (the largest)    */
     uint8_t *ri, *val, *nr;                             /* per cell row: its shapes; per cell: hdcv as made (0: not known);
                                                          * FLUID_MAX_SHAPES: the shapes the cell being made draws           */
+    uint32_t *dirty; int dw, pal;                       /* strokes 2, 4: per fb row, a bit a pixel some shape that came or went
+                                                         * may reach since its cell was made (dw words a row); the palette  */
+    int8_t pm;                                          /* the knob these bits were kept for                                */
+    uint64_t dm[64];                                    /* the cell being made: each pixel row's pixels to make             */
 };
 /* the room, as the knob and the glass want it (false: none, the reference way) */
 static bool strokes_room(fluid_draw_t *d) {
@@ -261,20 +265,51 @@ static bool strokes_room(fluid_draw_t *d) {
     int cw = 0, chh = 0;
     for (int i = 0; i < d->W; i++) cw = d->cx[i + 1] - d->cx[i] > cw ? d->cx[i + 1] - d->cx[i] : cw;
     for (int j = 0; j < H; j++) chh = d->cy[j + 1] - d->cy[j] > chh ? d->cy[j + 1] - d->cy[j] : chh;
-    const size_t z = sizeof(*st) + sizeof(shape_prep_t) * S + 4 * ((size_t)S + H + N + ST_ORDER) + 8 * (size_t)ST_SPANS +
+    if (chh > 64) return false;                         /* (a cell's rows: st->dm) */
+    const int dw = (d->fb_w + 31) / 32;
+    const size_t z = sizeof(*st) + sizeof(shape_prep_t) * S + 4 * ((size_t)S + H + N + ST_ORDER + (size_t)dw * d->fb_h) + 8 * (size_t)ST_SPANS +
                      2 * ((size_t)H * S + H + (size_t)cw * chh) + (size_t)H * S + N + S;
     if (!(st = FLUID_CALLOC(z))) { d->strokes = 0; return false; }
     st->n = N; st->fw = d->fb_w; st->ox = d->ox; st->oy = d->oy; st->gen = 1; st->nc = -1;
     st->prep = (shape_prep_t *)(st + 1); st->pgen = (uint32_t *)(st->prep + S); st->rgen = st->pgen + S; st->sig = st->rgen + H;
-    st->ord = st->sig + N; st->sp = (int16_t (*)[4])(st->ord + ST_ORDER); st->ro = (uint16_t *)(st->sp + ST_SPANS);
+    st->ord = st->sig + N; st->dirty = st->ord + ST_ORDER; st->dw = dw; st->pm = -1; st->pal = -1;
+    st->sp = (int16_t (*)[4])(st->dirty + (size_t)dw * d->fb_h); st->ro = (uint16_t *)(st->sp + ST_SPANS);
     st->rn = st->ro + (size_t)H * S; st->cell = st->rn + H; st->ri = (uint8_t *)(st->cell + (size_t)cw * chh);
     st->val = st->ri + (size_t)H * S; st->nr = st->val + N;
     for (int x = 1; x < N && !st->inv; x++) if ((997 % N) * x % N == 1) st->inv = x;   /* (997's inverse mod N, if coprime) */
     d->st = st;
     return true;
 }
+/* strokes 2, 4 (the changed shapes' pixels alone remade): every pixel of the cache to be made again (a full repaint, a
+ * change of picture, the palette) */
+static void strokes_all(fluid_draw_t *d) {
+    if (d->st) memset(d->st->dirty, 0xff, sizeof(uint32_t) * (size_t)d->st->dw * d->fb_h);
+}
+static inline bool strokes_partial(const fluid_draw_t *d) { return d->strokes == 2 || d->strokes == 4; }
+static void stroke_span(const fluid_shape_t *sh, const int16_t *b, const shape_prep_t *p, int ox, int oy, int y, int16_t out[4]);
+/* .. a shape that came or went (stale_shape: its box b): each pixel it may reach, as its spans (stroke_span) have them */
+static void strokes_mark(fluid_draw_t *d, const fluid_shape_t *sh, const int16_t *b) {
+    struct fluid_strokes *st = d->st;
+    if (!st || !strokes_partial(d)) return;
+    const uint32_t c0 = d->ctime ? fluid_cycles() : 0;
+    shape_prep_t p;
+    shape_prep(sh, FLUID_PAL_PASTEL, &p);               /* (its spans read no colour) */
+    for (int y = b[2] < 0 ? 0 : b[2]; y < b[3] && y < d->fb_h; y++) {
+        int16_t sp[4];
+        stroke_span(sh, b, &p, d->ox, d->oy, y, sp);
+        uint32_t *br = st->dirty + (size_t)y * st->dw;
+        for (int q = 0; q < 2; q++)
+            for (int x = sp[2 * q] < 0 ? 0 : sp[2 * q], e = sp[2 * q + 1] > d->fb_w ? d->fb_w : sp[2 * q + 1]; x < e; x++) br[x >> 5] |= 1u << (x & 31);
+    }
+    if (d->ctime) d->ct[FLUID_CT_SMARK] += fluid_cycles() - c0;
+}
 /* the frame's start (fluid_draw_cells): what the caches hold is the last frame's until shape_boxes */
-static void strokes_frame(fluid_draw_t *d) { if (strokes_room(d)) d->st->ok = false; }
+static void strokes_frame(fluid_draw_t *d) {
+    if (!strokes_room(d)) return;
+    struct fluid_strokes *st = d->st;
+    st->ok = false;
+    if (st->pm != d->strokes) { st->pm = d->strokes; strokes_all(d); }   /* (bits not kept till now: every pixel) */
+}
 /* this frame's boxes and hashes are in (shape_boxes) */
 static void strokes_boxes(fluid_draw_t *d) {
     if (!d->st) return;
@@ -312,6 +347,29 @@ static void stroke_span(const fluid_shape_t *sh, const int16_t *b, const shape_p
         out[2 * q] = (int16_t)l; out[2 * q + 1] = (int16_t)r;
     }
 }
+/* the dirty bits of fb row br's pixels [x0, x0 + n) (n <= 64), bit 0 the first; and a cell's cleared or set */
+static inline uint64_t dirty_bits(const uint32_t *br, int x0, int n) {
+    uint64_t m = 0;
+    for (int x = x0, e = x0 + n; x < e; ) {
+        const int sft = x & 31, take = 32 - sft < e - x ? 32 - sft : e - x;
+        m |= (uint64_t)(br[x >> 5] >> sft & (take == 32 ? ~0u : (1u << take) - 1)) << (x - x0);
+        x += take;
+    }
+    return m;
+}
+static void dirty_set(struct fluid_strokes *st, int x0, int x1, int y0, int y1, bool on) {
+    for (int y = y0; y < y1; y++) {
+        uint32_t *br = st->dirty + (size_t)y * st->dw;
+        for (int x = x0; x < x1; ) {
+            const int sft = x & 31, take = 32 - sft < x1 - x ? 32 - sft : x1 - x;
+            const uint32_t m = (take == 32 ? ~0u : (1u << take) - 1) << sft;
+            br[x >> 5] = on ? br[x >> 5] | m : br[x >> 5] & ~m;
+            x += take;
+        }
+    }
+}
+#define dirty_clear(st, x0, x1, y0, y1) dirty_set(st, x0, x1, y0, y1, false)
+#define dirty_mark(st, x0, x1, y0, y1)  dirty_set(st, x0, x1, y0, y1, true)
 /* a cell of the drawing's cache the fast way, into dst (fb row y at dst + (y - ry) * stride, fb x x at [x - bx]); its hdcv
  * value (1 black, 2 drawn), the cell's shapes' hash into *hash, and kept: its pixels as they are (dst untouched) */
 static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int nc, uint16_t *dst, int stride, int bx, int ry,
@@ -319,6 +377,10 @@ static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int 
     struct fluid_strokes *st = d->st;
     const int S = FLUID_MAX_SHAPES, i = k % d->W, j = k / d->W, x0 = d->cx[i], x1 = d->cx[i + 1], y0 = d->cy[j], y1 = d->cy[j + 1];
     const int pal = o->palette >= 0 && o->palette < FLUID_PAL_COUNT ? o->palette : FLUID_PAL_PASTEL, ox = d->ox, oy = d->oy;
+    const bool part = strokes_partial(d) && x1 - x0 <= 64, tm = d->ctime;
+    uint32_t c0 = tm ? fluid_cycles() : 0, c1;
+#define ST_T(slot) do { if (tm) { c1 = fluid_cycles(); d->ct[slot] += c1 - c0; c0 = c1; } } while (0)
+    if (part && pal != st->pal) { st->pal = pal; strokes_all(d); }
     if (nc != st->nc) { st->nc = nc; st->gen++; st->nsp = 0; }
     uint8_t *li = st->ri + (size_t)j * S;
     uint16_t *lo = st->ro + (size_t)j * S;
@@ -327,6 +389,7 @@ static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int 
         for (int q = 0; q < nc; q++) { const int16_t *b = d->sb[q]; if (b[3] > y0 && b[2] < y1) { li[m] = (uint8_t)q; lo[m++] = 0; } }
         st->rn[j] = (uint16_t)m; st->rgen[j] = st->gen;
     }
+    ST_T(FLUID_CT_SINDEX);
     const int m = st->rn[j];
     /* the near ones (hdc_ref's tests, the same floats); more than ST_NEAR: every one whose box is over it (its way too) */
     const float ccx = (x0 + x1) * 0.5f - d->ox, ccy = (y0 + y1) * 0.5f - d->oy;
@@ -362,7 +425,8 @@ static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int 
     h = (h ^ (uint32_t)nd) * 16777619u;
     *hash = h;
     *kept = st->val[k] && st->sig[k] == h;
-    if (*kept) return st->val[k];
+    ST_T(FLUID_CT_SNEAR);
+    if (*kept) { if (part) dirty_clear(st, x0, x1, y0, y1); return st->val[k]; }
     for (int a = 0; a < nd; a++) {                      /* their preps, once a frame; (b) their spans on the row's pixel rows */
         const int e = st->nr[a], q = li[e];
         if (st->pgen[q] != st->gen) { shape_prep(&o->shapes[q], pal, &st->prep[q]); st->pgen[q] = st->gen; }
@@ -371,29 +435,46 @@ static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int 
             lo[e] = (uint16_t)(1 + st->nsp); st->nsp += y1 - y0;
         }
     }
+    ST_T(FLUID_CT_SSPAN);
+    const uint64_t cell = x1 - x0 >= 64 ? ~0ull : (1ull << (x1 - x0)) - 1;
+    uint64_t *dms = st->dm;                             /* (each pixel row's pixels to make; the shapes then over them, a shape
+                                                         * at a time: each pixel still takes them in their order) */
+    int ya = y1, yb = y0;
     for (int y = y0; y < y1; y++) {
         uint16_t *row = dst + (size_t)(y - ry) * stride;
-        memset(row + (x0 - bx), 0, sizeof(uint16_t) * (size_t)(x1 - x0));
-        if (!n) continue;
-        const float Y = (float)(y - oy) + 0.5f;
-        for (int a = 0; a < nd; a++) {
-            const int e = st->nr[a], q = li[e];
-            const int16_t *b = d->sb[q];
-            if (y < b[2] || y >= b[3]) continue;
-            const fluid_shape_t *sh = &o->shapes[q];
-            const shape_prep_t *p = &st->prep[q];
+        /* (strokes 2, 4: only the pixels a shape that came or went may reach; the others are as they were made) */
+        const uint64_t dm = dms[y - y0] = part ? dirty_bits(st->dirty + (size_t)y * st->dw, x0, x1 - x0) : cell;
+        if (!dm) continue;
+        if (y < ya) ya = y;
+        yb = y + 1;
+        if (dm == cell) memset(row + (x0 - bx), 0, sizeof(uint16_t) * (size_t)(x1 - x0));
+        else for (int x = x0; x < x1; x++) if (dm >> (x - x0) & 1) row[x - bx] = 0;
+        d->ct[FLUID_CT_SPIX] += (uint32_t)__builtin_popcountll(dm);
+    }
+    for (int a = 0; n && a < nd; a++) {
+        const int e = st->nr[a], q = li[e];
+        const int16_t *b = d->sb[q];
+        const int ys = b[2] > ya ? b[2] : ya, ye = b[3] < yb ? b[3] : yb;
+        if (ys >= ye) continue;
+        const fluid_shape_t *sh = &o->shapes[q];
+        const shape_prep_t *p = &st->prep[q];
+        const bool mask = sh->k == FLUID_SHAPE_MASK || sh->k == FLUID_SHAPE_CHAR;
+        float em = 0.f, du = 0.f, dv = 0.f;
+        if (mask) {
+            const float kx = sh->mw / sh->w, ky = sh->mh / sh->h;
+            em = 0.5f * (kx > ky ? kx : ky);
+            em = em < 0.02f ? 0.02f : em > 0.45f ? 0.45f : em;
+            du = sh->co / sh->w * sh->mw; dv = sh->si / sh->h * sh->mh;
+        }
+        const int w = HD_LEVELS;
+        for (int y = ys; y < ye; y++) {
+            const uint64_t dm = dms[y - y0];
+            if (!dm) continue;
+            const bool whole = dm == cell;
+            uint16_t *row = dst + (size_t)(y - ry) * stride;
             int16_t own[4];
             const int16_t *sp = lo[e] ? st->sp[lo[e] - 1 + y - y0] : (stroke_span(sh, b, p, ox, oy, y, own), own);
-            const float dy = Y - sh->y;
-            const bool mask = sh->k == FLUID_SHAPE_MASK || sh->k == FLUID_SHAPE_CHAR;
-            float em = 0.f, du = 0.f, dv = 0.f;
-            if (mask) {
-                const float kx = sh->mw / sh->w, ky = sh->mh / sh->h;
-                em = 0.5f * (kx > ky ? kx : ky);
-                em = em < 0.02f ? 0.02f : em > 0.45f ? 0.45f : em;
-                du = sh->co / sh->w * sh->mw; dv = sh->si / sh->h * sh->mh;
-            }
-            const int w = HD_LEVELS;
+            const float dy = ((float)(y - oy) + 0.5f) - sh->y;
             for (int s = 0; s < 2; s++) {
                 const int l = sp[2 * s] < x0 ? x0 : sp[2 * s], r = sp[2 * s + 1] > x1 ? x1 : sp[2 * s + 1];
                 if (l >= r) continue;
@@ -401,23 +482,30 @@ static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int 
                     const float dx0 = (float)(l - ox) + 0.5f - sh->x;
                     float u = ((sh->co * dx0 - sh->si * dy) / sh->w + 0.5f) * sh->mw - 0.5f, v = ((sh->si * dx0 + sh->co * dy) / sh->h + 0.5f) * sh->mh - 0.5f;
                     for (int x = l; x < r; x++, u += du, v += dv) {
+                        if (!whole && !(dm >> (x - x0) & 1)) continue;
                         const float c = mask_cover(sh, u, v, em);
                         if (c > 0.f) blend565(&row[x - bx], p->le, (int)(c * w * (256.f / HD_LEVELS) + 0.5f));
                     }
                 } else for (int x = l; x < r; x++) {
+                    if (!whole && !(dm >> (x - x0) & 1)) continue;
                     const float c = shape_cover(sh, (float)(x - ox) + 0.5f - sh->x, dy, p->il2);
                     if (c > 0.f) blend565(&row[x - bx], p->le, (int)(c * w * (256.f / HD_LEVELS) + 0.5f));
                 }
             }
         }
     }
+    if (part) dirty_clear(st, x0, x1, y0, y1);
+    ST_T(FLUID_CT_SPX);
+#undef ST_T
     return n > 0 ? 2 : 1;
 }
 static bool hdc_cell(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int ncache) {
     d->ct[FLUID_CT_SCELLS]++;
     struct fluid_strokes *st = d->st;
-    if (!d->strokes || !st || !st->ok || !d->sh1) {     /* (no room, or before this frame's boxes: the reference way) */
-        if (st) st->val[k] = 0;
+    /* (no room, or before this frame's boxes: the reference way; its pixels drawn over the last frame's boxes are no base
+     * to remake a part of: the cell whole next time) */
+    if (!d->strokes || !st || !st->ok || !d->sh1) {
+        if (st) { const int i = k % d->W, j = k / d->W; st->val[k] = 0; dirty_mark(st, d->cx[i], d->cx[i + 1], d->cy[j], d->cy[j + 1]); }
         return hdc_ref(d, o, k, ncache);
     }
     uint32_t h;
@@ -430,8 +518,8 @@ static bool hdc_cell(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int nca
     }
     /* strokes 2: the fast way into its own cell (or the cell as it is, kept), the reference into the cache, compared */
     const int i = k % d->W, j = k / d->W, x0 = d->cx[i], x1 = d->cx[i + 1], y0 = d->cy[j], y1 = d->cy[j + 1], cw = x1 - x0;
-    int v = strokes_make(d, o, k, ncache, st->cell, cw, x0, y0, &h, &kept);
-    if (kept) for (int y = y0; y < y1; y++) memcpy(st->cell + (size_t)(y - y0) * cw, d->hdc + (size_t)y * d->fb_w + x0, sizeof(uint16_t) * (size_t)cw);
+    for (int y = y0; y < y1; y++) memcpy(st->cell + (size_t)(y - y0) * cw, d->hdc + (size_t)y * d->fb_w + x0, sizeof(uint16_t) * (size_t)cw);
+    const int v = strokes_make(d, o, k, ncache, st->cell, cw, x0, y0, &h, &kept);   /* (over the cell as it is: kept, or remade in part) */
     const bool r = hdc_ref(d, o, k, ncache);
     uint32_t miss = v != d->hdcv[k];
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) miss += st->cell[(size_t)(y - y0) * cw + x - x0] != d->hdc[(size_t)y * d->fb_w + x];

@@ -138,9 +138,11 @@ static void lab_log(void) {
         mole_diag_event(false, "lab s move=%.1f cache=%.1f draw=%.1f cut=%.1f push=%.1f wait=%.1f oth=%.1f band=%.1f tx=%.1f k draw=%.1f wait=%.1f band=%.1f ms",
                         CM(FM_S_MOVE), CM(FM_S_CACHE), CM(FM_S_DRAW), CM(FM_S_CUT), CM(FM_S_PUSH), CM(FM_S_WAIT), CM(FM_S_OTHER), CM(FM_S_BAND),
                         CM(FM_S_TX), CM(FM_K_DRAW), CM(FM_K_WAIT), CM(FM_K_BAND));
-        mole_diag_event(false, "lab w trace=%.1f simp=%.1f items=%.1f fill=%.1f dust=%.1f rest=%.1f ms; cache cells=%.1f kept=%.1f miss=%lu",
-                        CM(FM_W_TRACE), CM(FM_W_SIMP), CM(FM_W_ITEMS), CM(FM_W_FILL), CM(FM_W_DUST), CM(FM_W_REST),
-                        sp->m[FM_S_CELLS].mean, sp->m[FM_S_KEPT].mean, (unsigned long)fps_lab_stroke_misses(NULL, NULL));
+        mole_diag_event(false, "lab w trace=%.1f simp=%.1f items=%.1f fill=%.1f dust=%.1f rest=%.1f ms",
+                        CM(FM_W_TRACE), CM(FM_W_SIMP), CM(FM_W_ITEMS), CM(FM_W_FILL), CM(FM_W_DUST), CM(FM_W_REST));
+        mole_diag_event(false, "lab k cells=%.1f kept=%.1f px=%.0f miss=%lu index=%.2f near=%.2f span=%.2f px=%.2f mark=%.2f ms",
+                        sp->m[FM_S_CELLS].mean, sp->m[FM_S_KEPT].mean, sp->m[FM_S_PIXELS].mean, (unsigned long)fps_lab_stroke_misses(NULL, NULL),
+                        CM(FM_S_INDEX), CM(FM_S_NEAR), CM(FM_S_SPAN), CM(FM_S_PX), CM(FM_S_MARK));
         #undef CM
         mole_diag_event(false, "lab t wake=%lu/%lu/%lu/%lu pres=%lu/%lu/%lu/%lu late=%lu/%lu rep=%lu pos=%.1f/s moves=%.1f/s hold=%lu lab=%.3f/%.3fms",
                         (unsigned long)sp->wake[0], (unsigned long)sp->wake[1], (unsigned long)sp->wake[2], (unsigned long)sp->wake[3],
