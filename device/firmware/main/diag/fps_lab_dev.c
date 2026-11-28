@@ -7,7 +7,7 @@
 #include "fps_lab_dev.h"
 #include "fps_lab.h"
 #include "mole_diag.h"
-#include "rhythm_dev.h"   /* rhythm_fill_part: the knob `fill` */
+#include "rhythm_dev.h"   /* rhythm_busy_us (w_audio), rhythm_prio (aprio) */
 #include "http.h"
 
 #include <stdlib.h>
@@ -139,8 +139,8 @@ static void lab_log(void) {
         mole_diag_event(false, "lab s move=%.1f cache=%.1f draw=%.1f cut=%.1f push=%.1f wait=%.1f oth=%.1f band=%.1f tx=%.1f k draw=%.1f wait=%.1f band=%.1f ms",
                         CM(FM_S_MOVE), CM(FM_S_CACHE), CM(FM_S_DRAW), CM(FM_S_CUT), CM(FM_S_PUSH), CM(FM_S_WAIT), CM(FM_S_OTHER), CM(FM_S_BAND),
                         CM(FM_S_TX), CM(FM_K_DRAW), CM(FM_K_WAIT), CM(FM_K_BAND));
-        mole_diag_event(false, "lab w trace=%.1f simp=%.1f items=%.1f fill=%.1f dust=%.1f now=%.1f water=%.1f rest=%.1f ms",
-                        CM(FM_W_TRACE), CM(FM_W_SIMP), CM(FM_W_ITEMS), CM(FM_W_FILL), CM(FM_W_DUST), CM(FM_W_NOW), CM(FM_W_WATER), CM(FM_W_REST));
+        mole_diag_event(false, "lab w trace=%.1f simp=%.1f items=%.1f fill=%.1f dust=%.1f now=%.1f water=%.1f rest=%.1f audio=%.1f ms",
+                        CM(FM_W_TRACE), CM(FM_W_SIMP), CM(FM_W_ITEMS), CM(FM_W_FILL), CM(FM_W_DUST), CM(FM_W_NOW), CM(FM_W_WATER), CM(FM_W_REST), CM(FM_W_AUDIO));
         mole_diag_event(false, "lab k cells=%.1f kept=%.1f px=%.0f miss=%lu index=%.2f near=%.2f span=%.2f px=%.2f mark=%.2f ms",
                         sp->m[FM_S_CELLS].mean, sp->m[FM_S_KEPT].mean, sp->m[FM_S_PIXELS].mean, (unsigned long)fps_lab_stroke_misses(NULL, NULL),
                         CM(FM_S_INDEX), CM(FM_S_NEAR), CM(FM_S_SPAN), CM(FM_S_PX), CM(FM_S_MARK));
@@ -184,7 +184,7 @@ static void lab_task(void *arg) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
         if (!lab_guard()) continue;
         fps_lab_reconcile();
-        rhythm_fill_part = fps_lab(FL_FILL);
+        rhythm_prio = fps_lab(FL_APRIO);
         const int64_t now = esp_timer_get_time();
         if (!fps_lab_nondefault()) { logged = 0; continue; }
         if (!logged) logged = now;                  /* (the first line 10 s after a knob moved: something to summarise) */
@@ -239,6 +239,7 @@ static esp_err_t http_post(httpd_req_t *r) {
 }
 
 esp_err_t fps_lab_http_register(httpd_handle_t server) {
+    fps_lab_audio_us = &rhythm_busy_us;
     const httpd_uri_t routes[] = {
         { .uri = "/api/lab", .method = HTTP_GET, .handler = http_get },
         { .uri = "/api/lab", .method = HTTP_POST, .handler = http_post },

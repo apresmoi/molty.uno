@@ -2,10 +2,11 @@
  * SPDX-License-Identifier: MIT
  *
  * fps_lab.h: the frame rate lab (FPS-LAB.md). Named integer knobs, set at run time (GET / POST /api/lab, fps_lab_dev.c),
- * back to their defaults at boot (cells 3 and strokes 1 are the drawer's way, 0 their reference; every other default is
+ * back to their defaults at boot (cells 3 and strokes 4 are the drawer's way, 0 their reference; every other default is
  * the firmware as before the lab). While `rec` is on, a record a frame goes into a ring in PSRAM (the sim's side at the
- * handoff, the drawer's when it is done), summarised outside the frame (the lab's task, the HTTP task): each stage's mean and percentiles, the intervals in tearing pulses, and the tracked item's
- * distinct completed positions a second and its longest hold. While `pose` is on, the creature's pose key a frame goes
+ * handoff, the drawer's when it is done), summarised outside the frame (the lab's task, the HTTP task): each stage's
+ * mean and percentiles, the intervals in tearing pulses, and the tracked item's distinct completed positions a second
+ * and its longest hold. While `pose` is on, the creature's pose key a frame goes
  * into a second ring: how often a pose repeats, idle and in gestures, and what a cache of N poses would hit.
  *
  * The rings are made and freed by fps_lab_reconcile (the lab's task), never by the frame's tasks; those only write.
@@ -24,16 +25,18 @@ extern "C" {
 
 /* the knobs: rec (the frame records), track (the tracked item: -1 the scene's whole drawing, i its shape i), pose (the
  * creature's pose repeats), skip (experiment 1: an unchanged pose's cells kept), cache and cache_n (experiment 2: the
- * creature's cells of its last cache_n distinct poses kept, PSRAM), cells (the sparse cells pass, fluid_rows.c: 0 the full
- * pass, 1 sparse, 2 the check: every cell looked at, the misses counted; 3, the default, the producers' flags with a row a
- * frame swept; 4 their check), runs (the wave outline's stretches a frame:
- * 0 one, as ever), band (a rigged creature's rows on the fluid task's core, percent, 30..100; 100: none on the drawer's
- * core; 0 the fluid's own balance, as ever; -1 the lab's balance: fps_lab_band), life_hz (a rigged creature's idle
- * life stepped this many times a second, cpk_life_hz; skip implied; 0 continuous, as ever), strokes (the drawing's cache's
- * cells made the fast way, fluid_strokes.c: 0 the reference, 1 fast (the default), 2 the check: both, the pixels that differ counted; 3 as 1
- * with no spans kept; 4 as 1 with only the pixels of the shapes that came or went made again), fill (the speaker's
- * block of 256 samples made in parts of this many, rhythm_dev.c, the tone player's lock let go between: 0 whole) */
-enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_LIFE_HZ, FL_STROKES, FL_FILL, FL_N };
+ * creature's cells of its last cache_n distinct poses kept, PSRAM), cells (the sparse cells pass, fluid_rows.c: 0 the
+ * full pass, 1 sparse, 2 the check: every cell looked at, the misses counted; 3, the default, the producers' flags with a
+ * row a frame swept; 4 their check), runs (the wave outline's stretches a frame: 0 one, as ever), band (a rigged
+ * creature's rows on the fluid task's core, percent, 30..100; 100: none on the drawer's core; 0 the fluid's own balance,
+ * as ever; -1 the lab's balance: fps_lab_band), life_hz (a rigged creature's idle life stepped this many times a second,
+ * cpk_life_hz; skip implied; 0 continuous, as ever), strokes (the drawing's cache's cells made the fast way,
+ * fluid_strokes.c: 0 the reference, 1 fast, 2 the check: both, the pixels that differ counted; 3 as 1 with no spans kept;
+ * 4, the default, as 1 with only the pixels of the shapes that came or went made again), calm (the default 1: while a wave scope holds
+ * its dust: its water's last hum, |h| at most 16 in Q10, set to rest, and no wave steps while it rests), group (the
+ * cache's changed cells of a row made together: fluid_strokes.c strokes_run), aprio (the speaker's task's priority while
+ * a tone or beat plays, rhythm_dev.c; it runs on the sim's core: 1 below the sim, 0 its own 4) */
+enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_LIFE_HZ, FL_STROKES, FL_CALM, FL_GROUP, FL_APRIO, FL_N };
 /** The drawer's knobs for its frame (its task): the sparse pass (`cells`), its split (`rec`), the cache's cells (`strokes`). */
 void fps_lab_knobs(fluid_draw_t *d);
 /** Knob k's value now (any task: a word read). */
@@ -87,7 +90,7 @@ enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM
        FM_C_AFTER, FM_C_BAND, FM_C_OTHER,
        FM_S_MOVE, FM_S_CACHE, FM_S_DRAW, FM_S_CUT, FM_S_PUSH, FM_S_WAIT, FM_S_OTHER, FM_S_BAND, FM_S_TX, FM_S_CELLS, FM_S_KEPT, FM_S_INDEX, FM_S_NEAR, FM_S_SPAN, FM_S_PX, FM_S_MARK, FM_S_PIXELS,
        FM_K_DRAW, FM_K_WAIT, FM_K_BAND, FM_K_PROJ, FM_K_SOLID, FM_K_LINES, FM_K_FEAT, FM_K_HALO, FM_K_CELLS, FM_K_MOVED,
-       FM_W_TRACE, FM_W_SIMP, FM_W_ITEMS, FM_W_FILL, FM_W_DUST, FM_W_NOW, FM_W_WATER, FM_W_REST,
+       FM_W_TRACE, FM_W_SIMP, FM_W_ITEMS, FM_W_FILL, FM_W_DUST, FM_W_NOW, FM_W_WATER, FM_W_REST, FM_W_AUDIO,
        FM_FRAME, FM_LAB, FM_N };
 extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {
@@ -123,6 +126,9 @@ uint32_t fps_lab_stroke_misses(uint32_t *made, uint32_t *kept);
  *  (scene_wheel.c); any scene's fill (its shapes, dots and rings), its fine dust's calm set, and the water (its
  *  background, steps, colour and view) (mole_fluid.c). The rest of the sim's frame is w_rest. */
 enum { FL_W_TRACE, FL_W_SIMP, FL_W_ITEMS, FL_W_FILL, FL_W_DUST, FL_W_NOW, FL_W_WATER, FL_W_N };
+/** The speaker's blocks' making so far (us, wraps; NULL: none): w_audio, a frame's share of it, made on the sim's core
+ *  above the sim (fps_lab_dev.c sets it). */
+extern volatile const uint32_t *fps_lab_audio_us;
 void fps_lab_wave(int part, uint32_t us);
 /** The ring's summary (false: no ring). Allowed on any task but the frame's (it sorts). */
 bool fps_lab_summary(fl_sum_t *s);

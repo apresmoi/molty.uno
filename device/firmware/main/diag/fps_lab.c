@@ -45,7 +45,7 @@ static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
     [FL_CELLS] = { "cells", 3, 0, 4 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 }, [FL_LIFE_HZ] = { "life_hz", 0, 0, 30 },
-    [FL_STROKES] = { "strokes", 1, 0, 4 }, [FL_FILL] = { "fill", 0, 0, 256 },
+    [FL_STROKES] = { "strokes", 4, 0, 4 }, [FL_CALM] = { "calm", 1, 0, 1 }, [FL_GROUP] = { "group", 0, 0, 1 }, [FL_APRIO] = { "aprio", 0, 0, 5 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -62,7 +62,7 @@ int fps_lab_set(const char *name, int v) {
     s_off[k] = v - KNOB[k].def;
     return 0;
 }
-void fps_lab_knobs(fluid_draw_t *d) { d->sparse = (int8_t)fps_lab(FL_CELLS); d->ctime = fps_lab(FL_REC); d->strokes = (int8_t)fps_lab(FL_STROKES); }
+void fps_lab_knobs(fluid_draw_t *d) { d->sparse = (int8_t)fps_lab(FL_CELLS); d->ctime = fps_lab(FL_REC); d->strokes = (int8_t)fps_lab(FL_STROKES); d->group = (int8_t)fps_lab(FL_GROUP); }
 void fps_lab_reset(void) { for (int k = 0; k < FL_N; k++) s_off[k] = 0; }
 bool fps_lab_nondefault(void) { for (int k = 0; k < FL_N; k++) if (s_off[k]) return true; return false; }
 
@@ -87,7 +87,7 @@ const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle"
                                             "c_check", "c_loop", "c_after", "c_band", "c_other",
                                             "s_move", "s_cache", "s_draw", "s_cut", "s_push", "s_wait", "s_other", "s_band", "s_tx", "s_cells", "s_kept", "s_index", "s_near", "s_span", "s_px", "s_mark", "s_pixels",
                                             "k_draw", "k_wait", "k_band", "k_proj", "k_solid", "k_lines", "k_feat", "k_halo", "k_cells",
-                                            "k_moved", "w_trace", "w_simp", "w_items", "w_fill", "w_dust", "w_now", "w_water", "w_rest", "frame", "lab" };
+                                            "k_moved", "w_trace", "w_simp", "w_items", "w_fill", "w_dust", "w_now", "w_water", "w_rest", "w_audio", "frame", "lab" };
 _Static_assert(FM_C_OTHER - FM_C_CHANGE == FLUID_CT_N, "the cells stage's parts, as fluid_draw_t.ct has them");
 const int FL_LRU[FL_LRU_N] = { 1, 4, 16, 64 };
 
@@ -106,6 +106,7 @@ FL_PSRAM static struct {
     uint32_t misses;                        /* the sparse cells pass's check (fps_lab_misses)                         */
     uint32_t smiss, smade, skept;           /* the drawing's cache's check, its cells made and kept (fps_lab_stroke_misses) */
     uint32_t w[FL_W_N]; bool w_on;          /* the wave scope's parts of the sim's frame, for the next handoff         */
+    uint32_t audio0;                        /* the speaker's making at the last handoff (w_audio)                     */
     uint32_t k_draw, k_wait, k_band, k_st[7];   /* the creature's last cd_draw (fps_lab_cpk), us (moved: a count), for the next handoff */
     float e_core1, e_raster, e_own1, e_drawer, e_band;   /* the balance's averages (fps_lab_band), us                 */
     uint32_t band_frame;
@@ -163,6 +164,7 @@ uint32_t fps_lab_stroke_misses(uint32_t *made, uint32_t *kept) {
     if (kept) *kept = L.skept;
     return L.smiss;
 }
+volatile const uint32_t *fps_lab_audio_us;
 void fps_lab_wave(int part, uint32_t us) { if (part >= 0 && part < FL_W_N && fps_lab(FL_REC)) { L.w[part] += us; L.w_on = true; } }
 
 int fps_lab_band(int cur) {
@@ -189,6 +191,8 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
     for (int i = 0; i < FL_W_N; i++) { w[i] = L.w[i]; wsum += w[i]; L.w[i] = 0; }
     const bool w_on = L.w_on;
     L.w_on = false;
+    const uint32_t au = fps_lab_audio_us ? *fps_lab_audio_us : 0, audio = au - L.audio0;   /* (the speaker's since the last) */
+    L.audio0 = au;
     fl_ring_t *R = atomic_load(&A.ring);
     if (!R) { L.have_last = false; L.pend_ok = false; L.cr_cost = 0; return; }
     const int64_t t0 = now_us();
@@ -200,6 +204,7 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
     for (int i = 0; i < 7; i++) r->v[FM_K_PROJ + i] = crisp ? L.k_st[i] : 0;   /* (no creature drawn: none, not its last) */
     for (int i = 0; i < FL_W_N; i++) r->v[FM_W_TRACE + i] = w[i];
     r->v[FM_W_REST] = w_on && (uint32_t)c1[0] > wsum ? (uint32_t)c1[0] - wsum : 0;
+    r->v[FM_W_AUDIO] = audio;
     r->v[FM_SIM] = (uint32_t)c1[0]; r->v[FM_DUST] = (uint32_t)(c1[1] + c1[2]); r->v[FM_JOB] = (uint32_t)c1[3];
     r->v[FM_PACE] = pace_us > 0 ? (uint32_t)pace_us : 0; r->v[FM_IDLE] = idle_us > 0 ? (uint32_t)idle_us : 0;
     r->flags = 0;
