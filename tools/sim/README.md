@@ -54,7 +54,7 @@ A whole conversation, end to end, with its checks: a script of the person's turn
 the pause before, how long, voiced or not), what the fake provider's front does with each (answers
 itself, or a holding line and a hand-off), and a fake agent that behaves like a real webhook agent
 (it answers EVERY utterance seconds later with a chatty line in_reply_to that turn, sometimes twice).
-`scenarios/front-run5.yaml` is the fifth live run (2026-11-27) as a script; `scenarios/front-talker.yaml`
+`scenarios/front-run5.yaml` is the fifth live run (2026-11-27) as a script; `services/molty-voice/molty_voice/talker.yaml` (the talker script, shared with the box)
 adds turns the talker must answer at once and in character from what the agent said (`front: self`,
 `mentions`), with the agent paired as "Dude" (`agent:`).
 
