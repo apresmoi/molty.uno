@@ -1682,7 +1682,7 @@ void scene_wave(scene_t *sc, const scene_wave_t *w) {
         for (int q = g * WAVE_RUN; q < (g + 1) * WAVE_RUN; q++) most[g] = fmaxf(most[g], fabsf(TARGET(q) - scr->last[q]));
     }
     const bool turn = (++scr->tick & 3) == 0;            /* (one frame in four: the next in turn, so none waits for long) */
-    for (int pick = 0; pick < (fresh ? RUNS : w->still ? 0 : 1); pick++) {
+    for (int pick = 0; pick < (fresh ? RUNS : w->still ? 0 : w->runs > 1 ? w->runs : 1); pick++) {
         int g = 0;
         if (!turn || fresh) for (int c = 1; c < RUNS; c++) { if (most[c] > most[g]) g = c; }
         else for (int c = 0; c < RUNS; c++) { g = (scr->turn + c) % RUNS; if (most[g] >= WAVE_STILL / WAVE_PX) break; }

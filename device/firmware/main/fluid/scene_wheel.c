@@ -374,6 +374,7 @@ static void wave_frame(float rdt) {
         w->name_rgb = s->name_rgb; w->top_rgb = s->top_rgb; w->unit_rgb = s->unit_rgb; w->tone = s->tone; w->land = s->land;
         w->mark = !(s_wh.gen == s_sp.gen && (s_wh.w.turning || s_wh.w.since < SCENE_WHEEL_SHOW_S));
     }
+    w->runs = fps_lab(FL_RUNS);                         /* (the lab: the outline's stretches a frame) */
     w->budget = FLUID_MAX_SHAPES - 16 - SCENE_HOLD_DOTS - 4 - (s_listen || s_rg.on > 0.f || s_pg.on > 0.f ? SCENE_RING_SEGS : 0) - (s_sub ? 20 : 0);
     scene_wave(sc, w);
 }
