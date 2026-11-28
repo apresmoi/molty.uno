@@ -84,7 +84,13 @@ provider only), `not_cut` (no end while a reply is made or the front waits for a
 `first_audio` (the script's bound), `no_session` (no box session opened for a line that is only
 context). With `--live` the front's behaviour is the real model's: the script's `front` / `said`
 are ignored, the agent's lines and the checks are the same. The run directory keeps
-`activity.json` and the logs (no key in them). `--model` and `--transcribe` set the box's realtime
+`activity.json` and the logs (no key in them). After the table, **sync**: for every say with cues, each word's reveal on the glass (the device's
+rule: its latest cue in time, never before the word before it, a late cue at once) minus when
+it is really spoken, mean and worst per say and over the run, failing a word off by more than
+80 ms or with no cue (`molty_sim/sync.py`). The truth never comes from the box's estimator: with
+the fake provider its own word starts (it speaks each word as a speech-like burst, `bursts`);
+live, the sound's return after each pause, matched to the words after punctuation.
+`--model` and `--transcribe` set the box's realtime
 and transcription models for the run (A/B on one script); the end prints the model and the run's
 provider cost (the box's own estimate).
 

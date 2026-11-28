@@ -1,0 +1,137 @@
+"""Text-to-voice sync of a say, as the glass shows it: each word's reveal against when it is really spoken.
+
+The reveal is the device's rule (link_audio.c cue_follow): word k shows when the speaker reaches its latest
+cue received (CUE_LEAD_SAMPLES before, which only covers the way to the glass), never before word k-1, and a
+cue that arrives after its sample has played shows the word at once. Truth, never the box's own estimator:
+
+- `exact`: the fake provider's own word starts (FakeRealtime(bursts=True) logs them; its audio is the tail
+  of the say's stream, after the opener when there is one);
+- `pauses`: live, the words that follow a pause (an independent detector: quiet below -30 dB of the say's
+  loud level for PAUSE_MS or more), whose start is the sound's return: the cue must be within PAUSE_TOL_MS.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+RATE = 16000
+PAUSE_MS = 120
+PAUSE_TOL_MS = 60
+TARGET_MS = 80
+
+
+def _playing(rec, wall: float) -> float:
+    """The stream sample the speaker plays at `wall` (before the first sound: -inf, after the last: +inf)."""
+    frames = [f for f in rec.frames if f["n"] and f["play_at"] is not None]
+    if not frames or wall < frames[0]["play_at"]:
+        return -np.inf
+    for f in frames:
+        if wall < f["play_at"]:
+            return float(f["offset"])  # the speaker ran dry: it waits at this frame
+        if wall < f["play_at"] + f["n"] / RATE:
+            return f["offset"] + (wall - f["play_at"]) * RATE
+    return np.inf
+
+
+def reveals(rec, n: int) -> list[float | None]:
+    """The stream sample at which each of the say's first n words shows (None: never cued)."""
+    by: dict[int, list[tuple[float, int]]] = {}
+    for w, s, at in rec.cues:
+        by.setdefault(w, []).append((at, s))
+    out, last = [], -np.inf
+    for k in range(n):
+        cs = sorted(by.get(k, []), key=lambda c: c[0])  # by arrival, in the order received (one header may move a word twice)
+        if not cs:
+            out.append(None)
+            continue
+        r = None
+        for j, (at, s) in enumerate(cs):
+            shown = max(s, _playing(rec, at))  # a late cue: at once
+            until = cs[j + 1][0] if j + 1 < len(cs) else np.inf
+            if _playing(rec, until) >= shown:  # the speaker got there before the next cue came
+                r = shown
+                break
+        r = max(r if r is not None else cs[-1][1], last)
+        out.append(r)
+        last = r
+    return out
+
+
+def errors(rec, truth: dict[int, int]) -> list[dict]:
+    """Per word with a truth (word -> stream sample): reveal minus truth, ms (+ late)."""
+    rv = reveals(rec, max(truth) + 1 if truth else 0)
+    final = {w: s for w, s, _ in sorted(rec.cues, key=lambda c: c[2])}  # each word's last cue: where the box put it
+    return [{"i": k, "word": (rec.text.split() + [""] * (k + 1))[k], "err_ms": None if rv[k] is None else round((rv[k] - t) * 1000 / RATE),
+             "placed_ms": None if k not in final else round((final[k] - t) * 1000 / RATE)} for k, t in sorted(truth.items())]
+
+
+def exact_truth(rec, starts_s: list[float], total_s: float) -> dict[int, int]:
+    """The fake's word starts on the say's stream: its response is the stream's tail (an opener before it)."""
+    words = rec.text.split()
+    off = rec.samples - round(total_s * RATE)
+    lead = len(words) - len(starts_s)  # the opener's word(s), if any, come first
+    return {lead + i: off + round(s * RATE) for i, s in enumerate(starts_s) if 0 <= lead + i < len(words)}
+
+
+def pause_truth(rec) -> dict[int, int]:
+    """Live: the onsets after the say's pauses, matched in order to the words after its punctuation (as many
+    as both have: a pause the text does not mark is left out)."""
+    x = rec.audio().astype(np.float32) / 32768
+    if x.size < RATE // 10:
+        return {}
+    e = np.sqrt(np.mean(x[: x.size // 160 * 160].reshape(-1, 160) ** 2, axis=1))
+    loud = float(np.percentile(e, 90))
+    on = e >= loud * 10 ** (-30 / 20)
+    onsets, run = [], 0
+    for j, v in enumerate(on):
+        if v and run * 10 >= PAUSE_MS and j > 0:
+            onsets.append(j * 160)
+        run = 0 if v else run + 1
+    words = rec.text.split()
+    after = [i + 1 for i, w in enumerate(words[:-1]) if w[-1:] in ",.;:!?"]
+    return dict(zip(after, onsets)) if len(onsets) == len(after) else {}
+
+
+def summary(errs: list[dict]) -> dict:
+    e = [x["err_ms"] for x in errs if x["err_ms"] is not None]
+    missing = sum(1 for x in errs if x["err_ms"] is None)
+    if not e:
+        return {"words": 0, "missing": missing}
+    a = np.abs(e)
+    return {"words": len(e), "missing": missing, "mean_ms": round(float(a.mean())), "worst_ms": int(a.max()),
+            "late_worst_ms": int(max(0, max(e))), "within": round(float(np.mean(a <= TARGET_MS)) * 100)}
+
+
+def report(says: dict, fake_log: list[dict] | None) -> tuple[list[str], list[str], dict]:
+    """Every say that had cues: its words' sync (one line each), the violations, and all words together."""
+    lines, bad, every = [], [], []
+    used: set[int] = set()
+    for rec in says.values():
+        if not rec.cues_on or not rec.samples or not rec.text.strip():
+            continue
+        words = rec.text.split()
+        truth, how = {}, "pauses"
+        if fake_log is not None:
+            how = "exact"
+            for k, e in enumerate(fake_log):
+                if e.get("ev") == "words" and k not in used and words[-len(e["words"]):] == e["words"]:
+                    used.add(k)
+                    truth = exact_truth(rec, e["starts"], e["total_s"])
+                    break
+        else:
+            truth = pause_truth(rec)
+        cued = {w for w, _, _ in rec.cues}
+        uncued = [i for i in range(len(words)) if i not in cued]
+        errs = errors(rec, truth)
+        every += errs
+        sm = summary(errs)
+        lines.append(f"  {rec.text[:44]:44}  {len(words):>2} words  " + (
+            f"{sm['words']} timed ({how}): mean {sm['mean_ms']} ms, worst {sm['worst_ms']} ms, late at most {sm['late_worst_ms']} ms"
+            if sm.get("words") else f"no truth ({how})") + (f", NOT CUED: {uncued}" if uncued else ""))
+        if uncued:
+            bad.append(f"sync: {rec.text[:40]!r}: words {uncued} have no cue (the device holds every later word back)")
+        if sm.get("words") and sm["worst_ms"] > TARGET_MS:
+            worst = max((x for x in errs if x["err_ms"] is not None), key=lambda x: abs(x["err_ms"]))
+            bad.append(f"sync: {rec.text[:40]!r}: word {worst['i']} {worst['word']!r} shows {worst['err_ms']:+d} ms from its sound (at most {TARGET_MS}; "
+                       f"its last cue is {worst['placed_ms']:+d} ms: {'placed wrong' if abs(worst['placed_ms'] or 0) > TARGET_MS else 'a move that came too late'})")
+    return lines, bad, summary(every)
