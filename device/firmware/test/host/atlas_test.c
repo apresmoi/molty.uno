@@ -34,6 +34,9 @@ static int s_pass, s_fail;
 #define CHECK(cond, ...) do { if (cond) s_pass++; else { s_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 #define DT 16667u
 #define S 466
+
+int atlas_held(void);                  /* atlas.c's lock depth on the host (taskENTER_CRITICAL on the device) */
+static void released(const char *test) { CHECK(atlas_held() == 0, "%s: every lock released (depth %d)", test, atlas_held()); }
 static void frames(int n) { for (int i = 0; i < n; i++) wm_frame(DT); }
 static char *slurp(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
@@ -470,15 +473,15 @@ int main(int argc, char **argv) {
     if (wm_start(S, 7, 0) != 0 || wm_package(pkg, len) != 0) { fprintf(stderr, "atlas_test: no start\n"); return 2; }
     wm_sense(1);
     frames(60);
-    test_load(argv[2]);
-    test_levels();
-    test_cards();
-    test_glass();
-    test_browse();
-    test_cost();
-    test_stays(argv[2]);
-    test_close(argv[2]);
-    test_noplace(argv[3]);
+    test_load(argv[2]); released("load");
+    test_levels(); released("levels");
+    test_cards(); released("cards");
+    test_glass(); released("glass");
+    test_browse(); released("browse");
+    test_cost(); released("cost");
+    test_stays(argv[2]); released("stays");
+    test_close(argv[2]); released("close");
+    test_noplace(argv[3]); released("noplace");
     if (argc > 4) { test_load(argv[2]); renders(argv[4], argv[3]); }
     free(pkg);
     printf("atlas_test: %d passed, %d failed\n", s_pass, s_fail);

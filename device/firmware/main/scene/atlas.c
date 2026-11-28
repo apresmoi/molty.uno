@@ -27,8 +27,10 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #else
 #define ATLAS_CALLOC(n) calloc(1, (n))
 #define ATLAS_FREE(p)   free(p)
-#define lock()   ((void)0)
-#define unlock() ((void)0)
+static int s_held;                              /* the host's lock depth: atlas_test checks every call leaves it 0 */
+#define lock()   (s_held++)
+#define unlock() (s_held--)
+int atlas_held(void) { return s_held; }
 #define ATLAS_BSS
 #endif
 
@@ -440,6 +442,7 @@ void atlas_local_centre(void) {
         if (S.level == ATLAS_AT_KINDS) { if (S.kinds[S.kind].nobj) { S.level = ATLAS_AT_OBJECTS; S.index = 0; S.face = ATLAS_DRAWING; } }
         else if (S.place) S.face = S.face == ATLAS_DRAWING ? ATLAS_WHERE : ATLAS_DRAWING;   /* (no place: no where face) */
     }
+    unlock();
 }
 void atlas_local_up(void) {
     lock();
