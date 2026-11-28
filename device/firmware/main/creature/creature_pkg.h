@@ -57,6 +57,11 @@ struct weather;
 void   cpk_weather(cpk_t *k, const struct weather *w);
 /** Its dots of the weather in the last frame (cd_weather_dots: mirrored, behind, in front, on the glass). */
 void   cpk_weather_dots(const cpk_t *k, int out[4]);
+/** The floor it stands on (0 the ground, 1 the water: creature_clip.h CC_GROUND, CC_WATER; docs/CREATURE.md, "Another
+ *  floor"): its moods, gestures and habits that floor's, the water drawn while it is in it. A creature without that floor's
+ *  tables stays on the ground (the cat). Returns the floor it is on; cpk_floor_home_water: it says it lives on the water. */
+int    cpk_floor(cpk_t *k, int floor);
+bool   cpk_floor_home_water(const cpk_t *k);
 /** A rigged creature plays a gesture of its own by name now, only if nothing but its mood plays (cc_free): true if it
  *  started. */
 bool   cpk_gesture(cpk_t *k, const char *name);

@@ -180,7 +180,13 @@ export function clipPlayer(rig, { seed = 1 } = {}) {
   const s = { clip: byName[g.rest.sit] ?? 0, t: 0, ox: 0, oz: 0, queue: [], blendT: 1, blendD: g.blend, lockX: 0, lockZ: 0,
     mood: 'idle', gesture: null, gestureT: 0, pending: false, oyaw: 0, chain: null, rng: mixSeed(seed), cam: { x: 0, z: 0, yaw: clips[0].view, snap: true }, hd: 0, hbase: 0, sense: 0, come: 0, comeT: 0, px: 0, pz: 0, tx: 0, tz: 0, cx0: 0, cz0: 0 };
   const clipOf = (name) => byName[name];
-  const loopOfMood = (m) => byName[g.moods?.[m] ?? m] ?? byName[g.rest.sit];
+  // each floor's tables (docs/CREATURE.md, "Another floor"; creature_clip.c table_t): the ground's, the water's (a mood it
+  // does not name as on the ground); T the one it is on. With floors a gesture is only its floor's (no clip by its name)
+  const W = g.floors?.water, tabs = [{ moods: g.moods, gestures: g.gestures, chains: g.chains, hold: g.hold },
+    W ? { moods: { ...g.moods, ...W.moods }, gestures: W.gestures, chains: W.chains, hold: W.hold } : null];
+  let T = tabs[0], floor = 0;
+  const byOwn = (name) => (W ? null : byName[name] != null ? name : null);
+  const loopOfMood = (m) => byName[T.moods?.[m] ?? m] ?? byName[g.rest.sit];
   const rootAt = (ci, t) => { samplePose(rig, rest, clips[ci], t, tmp); return [tmp[rootNode * POSE], tmp[rootNode * POSE + 2]]; };
 
   // the phase of a loop that best matches a pose (every frame of the loop, the summed node distance)
@@ -235,7 +241,7 @@ export function clipPlayer(rig, { seed = 1 } = {}) {
     return list[r];
   };
   function chainStart(gesture) {
-    const h = g.chains?.[gesture.name]; s.chain = null;
+    const h = T.chains?.[gesture.name]; s.chain = null;
     if (!h) return;
     s.chain = { h, stage: 0, prev: null, left: 0 };
     s.rng = (Math.imul(s.rng, 1664525) + 1013904223) >>> 0;
@@ -337,9 +343,10 @@ export function clipPlayer(rig, { seed = 1 } = {}) {
     if (c.loop || c.from === c.to || c.dur - s.t > 1.2) { s.pending = false; advance(); }
   }
   function attend() {
-    if (byName[ATTEND] == null) { s.come = 0; return; }
-    s.gesture = { name: ATTEND, clip: ATTEND, hold: ATTEND_S, started: false }; s.gestureT = 0; s.pending = true; s.come = 2;
-    if (byName[ATTEND] === s.clip) { s.gesture.started = true; s.pending = false; }   // attending already: it holds
+    const clip = floor ? T.moods.listening : ATTEND;   // (on another floor its own listening loop)
+    if (byName[clip] == null) { s.come = 0; return; }
+    s.gesture = { name: ATTEND, clip, hold: ATTEND_S, started: false }; s.gestureT = 0; s.pending = true; s.come = 2;
+    if (byName[clip] === s.clip) { s.gesture.started = true; s.pending = false; }   // attending already: it holds
     interrupt();
   }
 
@@ -351,15 +358,16 @@ export function clipPlayer(rig, { seed = 1 } = {}) {
      *  facing front near the middle already, just perks up; then back to its mood. act and play end a call. */
     come(first) {
       if (first) {                                     // its own reaction first (a shake's)
-        const clip = g.gestures?.[first] ?? (byName[first] != null ? first : null);
-        if (clip != null) { s.gesture = { name: first, clip, hold: g.hold?.[first] ?? 0, started: false }; chainStart(s.gesture); s.gestureT = 0; s.pending = true; interrupt(); s.come = 4; return true; }
+        const clip = T.gestures?.[first] ?? byOwn(first);
+        if (clip != null) { s.gesture = { name: first, clip, hold: T.hold?.[first] ?? 0, started: false }; chainStart(s.gesture); s.gestureT = 0; s.pending = true; interrupt(); s.come = 4; return true; }
       }
       const cc = clips[s.clip], Y = s.cam.yaw * Math.PI / 180, TAU = 2 * Math.PI;
       let fc = s.hd + s.oyaw - (s.cam.yaw - cc.view) * Math.PI / 180; fc -= TAU * Math.floor(fc / TAU + 0.5);
       const ox = s.px - s.cam.x, oz = s.pz - s.cam.z;
       if (Math.abs(fc) < 0.4 && Math.abs(ox * Math.cos(Y) - oz * Math.sin(Y)) < FRONT && cc.to !== 'walk' && cc.from !== 'walk') { attend(); return s.come !== 0; }
-      const clip = g.gestures?.walk; if (clip == null) return false;
-      s.gesture = { name: 'walk', clip, hold: g.hold?.walk ?? 0, started: false }; chainStart(s.gesture); s.gestureT = 0; s.pending = true;
+      if (floor) { attend(); return s.come !== 0; }   // afloat it does not walk over: it turns to listen
+      const clip = T.gestures?.walk; if (clip == null) return false;
+      s.gesture = { name: 'walk', clip, hold: T.hold?.walk ?? 0, started: false }; chainStart(s.gesture); s.gestureT = 0; s.pending = true;
       interrupt();
       s.come = 1; s.comeT = 0;
       return true;
@@ -369,9 +377,15 @@ export function clipPlayer(rig, { seed = 1 } = {}) {
     get place() { const Y = s.cam.yaw * Math.PI / 180, ox = s.px - s.cam.x, oz = s.pz - s.cam.z; return [ox * Math.cos(Y) - oz * Math.sin(Y), -(ox * Math.sin(Y) + oz * Math.cos(Y))]; },
     act(name) {
       s.come = 0;
-      const clip = g.gestures?.[name] ?? (byName[name] != null ? name : null);
+      const clip = T.gestures?.[name] ?? byOwn(name);
       if (clip == null) return false;
-      s.gesture = { name, clip, hold: g.hold?.[name] ?? 0, started: false }; chainStart(s.gesture); s.gestureT = 0; s.pending = true; return true;
+      s.gesture = { name, clip, hold: T.hold?.[name] ?? 0, started: false }; chainStart(s.gesture); s.gestureT = 0; s.pending = true; return true;
+    },
+    /** The floor it stands on (0 the ground, 1 the water; creature_clip.c cc_floor): false for one it has no tables for. */
+    floor(n) {
+      if (!tabs[n]) return false;
+      if (n !== floor) { floor = n; T = tabs[n]; s.gesture = null; s.chain = null; s.come = 0; s.pending = true; }
+      return true;
     },
     /** End the gesture playing (a habit cut short): it goes home to its mood now through the authored ways, as a call
      *  does (creature_clip.c cc_stop). A call is left alone. */

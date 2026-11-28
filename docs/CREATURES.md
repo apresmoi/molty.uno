@@ -546,6 +546,27 @@ still make the longest frames. On the sim task the weather itself
 is about 2 us a frame on a computer (about 0.2 ms on the device) plus its merge, a few hundred dots. Its memory: one
 25 KB block in PSRAM, made at start.
 
+
+### The water floor
+
+A rigged Molty may have tables for the water (`graph.floors.water`, [CREATURE.md](CREATURE.md#another-floor-water)): its
+moods, gestures and habits there. On the device:
+
+- **Choosing it.** An agent tells it (`floor`, RAM), else the owner's setting (`floor_home`: auto, ground, water; NVS),
+  else the creature's own (`floors.water.home`). A creature without the water's tables stays on the ground: the cat.
+- **The player** (creature_clip.c `cc_floor`) takes that floor's tables, and goes there the way it goes between any two
+  poses (the duck's and the duckling's `enter_water` and `leave_water`); afloat a call makes it turn to listen (it does
+  not walk over), and a gesture only the other floor has is not played. Its habits are the floor's (the director is
+  given them again when the floor changes).
+- **The drawing** (creature_water.h, a part of creature_dots.c's world pass): while it is in the water, the ground's
+  dotted floor gives way to rows of short ripple strokes in the same dots, thinning to the horizon and drifting, each
+  cell row moved on every 6 frames (a few rows a frame for the panel). The creature's halo keeps them off it as it keeps
+  the floor off; its cells under the water line are dimmed and cooled, with a few faint ripples in its halo there; a
+  broken ring of ripple dots hugs it at the water line, its far half hidden behind it.
+- **Cost** (floor_test.c, the 1.75C's model in the web module's device mode): the duckling on land 32.8 ms a frame,
+  walking in 32.6, afloat 32.7, swimming 33.1 (the worst frames 37.8 to 41.4, as on land); the duck afloat 30.4. The glass
+  is never behind the drawer's picture more than the test's 3 frames (0 measured), in and out of the water and swimming.
+
 ### Limits and cost
 
 | | limit | the cat |

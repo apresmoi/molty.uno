@@ -235,6 +235,14 @@ static weather_t *s_wx;
 static bool     s_twx_on = true;                /* (the task's) copy of the setting */
 static int64_t  s_wx_t;                         /* (the task's) its last frame, uptime us (0: none yet) */
 static void     wx_setting_load(void);
+/* the floor the creature stands on (docs/CREATURE.md, "Another floor"): the owner's setting (floor_home: 0 the creature's
+ * own, 1 the ground, 2 the water; NVS "fluid"/"floor", written by power.c: mole_fluid_floor_setting), an agent's telling
+ * (floor: -1 none, else CC_GROUND / CC_WATER; RAM only), under s_mutex; what it is on now (s_floor_rep, for GET) */
+static int      s_floor_home, s_floor_told = -1, s_floor_rep;
+static bool     s_floor_loaded;
+static unsigned s_floor_gen;
+static int      s_tfloor = -1;                  /* (the task's) the floor last given the creature */
+static void     floor_setting_load(void);
 static int      s_req_act = -1;                 /* an agent's action (act / a say's mark)  */
 static bool     s_req_spoke = false;            /* a say played to its end                 */
 /* scenes (mole_fluid_scene): ops wait here for the task, which owns the player */
@@ -1044,6 +1052,19 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
 
     const bool asking = s_ask.scr.phase == FLUID_ASK_SHOW;
     sky_tick(rdt);                                         /* (every frame: a star out at once when the creature goes) */
+    if (s_cpk) {   /* the floor: an agent's telling, else the owner's setting, else the creature's own; its habits that floor's */
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        if (!s_floor_loaded) floor_setting_load();
+        const int want = s_floor_told >= 0 ? s_floor_told : s_floor_home ? s_floor_home - 1 : cpk_floor_home_water(s_cpk) ? 1 : 0;
+        xSemaphoreGive(s_mutex);
+        const int on = cpk_floor(s_cpk, want);
+        if (on != s_tfloor) {
+            s_tfloor = on;
+            fd_moment_t mom[FD_MOMENTS_MAX];
+            fd_set_moments(&s_dir, mom, cpk_moments(s_cpk, mom, FD_MOMENTS_MAX));
+            xSemaphoreTake(s_mutex, portMAX_DELAY); s_floor_rep = on; xSemaphoreGive(s_mutex);
+        }
+    }
     wx_tick();                                             /* (after the sky: the moon's light on the rain) */
     if (s_ask.scr.phase != FLUID_ASK_NONE) {               /* the question's clocks */
         s_ask.scr.t += rdt;
@@ -2954,6 +2975,8 @@ esp_err_t mole_fluid_creature_state_get_json(char **out) {
     const bool sky = s_sky_on;
     if (!s_wx_loaded) wx_setting_load();
     const bool wx_on = s_wx_on;
+    if (!s_floor_loaded) floor_setting_load();
+    const int floor_on = s_floor_rep, floor_home = s_floor_home;
     const int wx_kind = s_wx_rep.kind;
     const float wx_left = s_wx_rep.left, wx_level = s_wx_rep.level, wx_wet = s_wx_rep.wet;
     char cname[40], cerr[40], cid[PKG_ID_MAX + 1];
@@ -3014,6 +3037,8 @@ esp_err_t mole_fluid_creature_state_get_json(char **out) {
     cJSON_AddNumberToObject(root, "screen_off_usb_s", nap_usb);
     cJSON_AddBoolToObject(root, "sky", sky);
     cJSON_AddBoolToObject(root, "weather_on", wx_on);
+    cJSON_AddStringToObject(root, "floor", floor_on ? "water" : "ground");
+    cJSON_AddStringToObject(root, "floor_home", floor_home == 2 ? "water" : floor_home == 1 ? "ground" : "auto");
     {   /* the weather as the task had it: what was told and how long it still holds, where it is on the way there (level:
          * 0 clear .. 3 downpour) and how wet the floor is */
         cJSON *wj = cJSON_AddObjectToObject(root, "weather");
@@ -3184,6 +3209,19 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
         else if (js) wx_life = (float)js->valuedouble;
         if (wx_kind < 0) ret = ESP_ERR_INVALID_ARG;
     }
+    /* floor: "ground" | "water", what the creature stands on now (an agent's telling, kept in RAM; a creature without the
+     * water's tables stays on the ground); floor_home: "auto" (the creature's own) | "ground" | "water", the owner's
+     * setting, kept in NVS by power.c (mole_fluid_floor_setting). Telling floor_home ends a telling */
+    int floor_told = -2, floor_home = -1;
+    if ((j = cJSON_GetObjectItem(root, "floor"))) {
+        floor_told = cJSON_IsString(j) && !strcmp(j->valuestring, "ground") ? 0 : cJSON_IsString(j) && !strcmp(j->valuestring, "water") ? 1 : -2;
+        if (floor_told < 0) ret = ESP_ERR_INVALID_ARG;
+    }
+    if ((j = cJSON_GetObjectItem(root, "floor_home"))) {
+        static const char *const FH[3] = { "auto", "ground", "water" };
+        for (int q = 0; q < 3; q++) if (cJSON_IsString(j) && !strcmp(j->valuestring, FH[q])) floor_home = q;
+        if (floor_home < 0) ret = ESP_ERR_INVALID_ARG;
+    }
     /* EXPERIMENT scene_dust: 0 | 1 | 2 | 3, scene_hard_pct: 0..25 (mole_fluid_scene_dust, _scene_hard; not kept) */
     if ((j = cJSON_GetObjectItem(root, "scene_dust"))) {
         if (cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint <= 3) mole_fluid_scene_dust(j->valueint);
@@ -3329,6 +3367,12 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
         if (s_wx_on != (wx_on == 1)) { s_wx_on = wx_on == 1; if (++s_wx_gen == 0) s_wx_gen = 1; }
     }
     if (wx_kind >= 0) { s_wx_kind_in = wx_kind; s_wx_life_in = wx_life; s_wx_told++; }
+    if (floor_home >= 0) {
+        if (!s_floor_loaded) floor_setting_load();
+        if (s_floor_home != floor_home) { s_floor_home = floor_home; if (++s_floor_gen == 0) s_floor_gen = 1; }
+        s_floor_told = -1;
+    }
+    if (floor_told >= 0) s_floor_told = floor_told;
     if (act >= 0) s_req_act = act;
     bool told_only = true;                             /* the weather alone (an agent keeping it): not someone driving */
     for (const cJSON *it = root->child; it && told_only; it = it->next) told_only = it->string && (!strcmp(it->string, "weather") || !strcmp(it->string, "weather_on"));
@@ -3705,6 +3749,28 @@ unsigned mole_fluid_weather_setting(bool *on) {
     if (!s_wx_loaded) wx_setting_load();
     if (on) *on = s_wx_on;
     const unsigned gen = s_wx_gen;
+    xSemaphoreGive(s_mutex);
+    return gen;
+}
+
+/* (under s_mutex) */
+static void floor_setting_load(void) {
+    nvs_handle_t h;
+    int32_t v = 0;
+    if (nvs_open("fluid", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_i32(h, "floor", &v) != ESP_OK) v = 0;
+        nvs_close(h);
+    }
+    s_floor_home = v >= 0 && v <= 2 ? (int)v : 0;
+    s_floor_loaded = true;
+}
+
+unsigned mole_fluid_floor_setting(int *home) {
+    if (!s_mutex) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (!s_floor_loaded) floor_setting_load();
+    if (home) *home = s_floor_home;
+    const unsigned gen = s_floor_gen;
     xSemaphoreGive(s_mutex);
     return gen;
 }
