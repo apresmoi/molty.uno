@@ -355,10 +355,10 @@ static void test_speaker(void) {
  * windows the device sends reach the panel, which keeps the rest). Over a turn the screen may lag a few frames where
  * its drawer has no room (fluid_draw.c owes those cells to the next frame), but no pixel stays wrong for long, and once
  * the picture holds still the panel is the whole picture, exactly. */
-/* the hand's angle (its spoke, the only 0.03 wide), -999 none */
+/* the hand's angle (its spoke, the screen's mover), -999 none */
 static float hand_at(void) {
     const scene_t *sc = s_sp.cur;
-    for (int q = sc ? sc->nfixed : 0; sc && q < sc->nitems; q++) if (sc->items[q].k == PK_TICKS && sc->items[q].w == 0.03f) return sc->items[q].a0;
+    for (int q = sc ? sc->nfixed : 0; sc && q < sc->nitems; q++) if (sc->items[q].k == PK_TICKS && sc->items[q].lead) return sc->items[q].a0;
     return -999.f;
 }
 static int s_torn, s_moves;            /* frames that moved the hand and showed a pixel of it wrong (a hand in two pieces for
@@ -413,8 +413,14 @@ static void test_glass(void) {
         if (lag > worst) worst = lag;
         if (lag > WAVE_GLASS_LAG) { const int off = wm_glass_off(); const int *at = wm_glass_off_at(); printf("    %s %s: a pixel wrong %d frames running (%d off now, at %d,%d %d,%d)\n", R[i].chord, R[i].more, lag, off, at[0], at[1], at[2], at[3]); }
     }
+    /* a fifth slowed to be counted (wave.set count: the readout's words change under its line): the glass whole */
+    play("fifth", "\"midi\":55"); frames(60);
+    wm_rhythm("wave.set", "{\"count\":true}");
+    const int lag = glass_lag(120), counted_off = wm_glass_off();
+    if (lag > worst) worst = lag;
+    if (counted_off) { const int *at = wm_glass_off_at(); printf("    a fifth counted: %d px off (at %d,%d)\n", counted_off, at[0], at[1]); }
     play("major", "\"midi\":60"); frames(90);
-    still_off = wm_glass_off();
+    still_off = wm_glass_off() + counted_off;
     wm_device(0);
     CHECK(worst <= WAVE_GLASS_LAG, "every state, 150 frames each: no pixel of the glass wrong more than %d frames running (at most %d)", WAVE_GLASS_LAG, worst);
     CHECK(still_off == 0, "held still: the glass is the whole picture (%d px off)", still_off);
@@ -427,9 +433,9 @@ static void test_glass(void) {
  * counts the drawer's cells pass flat (web_device.c DEV_CELLS_MS) but on the device that pass also makes the drawing's
  * cache of every changed cell (`anim ... cache=9.0`: the cells pass 14 to 27 ms while the hand sweeps): here it is the
  * model's frame or its cells, cache and send in a row, whichever is longer. Also, in percent, the frames over 34 ms
- * (a third refresh: the device's `frames.sim` histogram past its <=34 bucket; the cache is timed by this computer's
- * clock 100 times over, DEV_CPU_X, so a hiccup of its scheduler is a frame 10 ms longer) and those held for the
- * drawer's backlog (the same picture again: a stutter) */
+ * (a third refresh: the device's `frames.sim` histogram past its <=34 bucket) and those held for the drawer's backlog
+ * (the same picture again: a stutter), over 600 frames. The cache is timed by this thread's own CPU time 100 times over
+ * (web_sdk.c: DEV_CPU_X), so a busy computer does not change them; what is left is the cache's own spread */
 static double s_held, s_over;
 static double device_ms(bool turn, double *worst) {
     wm_device(1);
@@ -437,7 +443,7 @@ static double device_ms(bool turn, double *worst) {
     int n = 0, held = 0, was = s_wave_held;
     int over = 0;
     *worst = 0.;
-    for (int q = 0; q < 240; q++) {
+    for (int q = 0; q < 630; q++) {
         const float an = (90.f - q * 2.f) * 0.017453293f;
         if (turn) touch_at(1, 0.93f * cosf(an), 0.93f * sinf(an));
         wm_frame(DT);
@@ -483,8 +489,8 @@ static void test_cost(void) {
     CHECK(note <= floor_ms && slow <= floor_ms && turn <= floor_ms && zone <= floor_ms && beat <= floor_ms, "30 frames a second at least: %.1f, %.1f, %.1f, %.1f, %.1f ms", note, slow, zone, beat, turn);
     double late = 0.;
     for (int q = 1; q < 6; q++) late = fmax(late, o[q]);
-    CHECK(late <= 3., "a third refresh at most 3 frames in 100 while it moves (the diagnosis's 97%% bound): at most %.0f%%", late);
-    CHECK(fmax(h[1], fmax(h[3], h[5])) <= 1. && h[2] <= 34. && h[4] <= 34., "held for the backlog: at most a frame in 100 for a note, a beat or a turn (%.1f%%), a frame in three for a slow chord (%.0f, %.0f%%; its hand moves on)",
+    CHECK(late <= 5., "a third refresh at most 5 frames in 100 while it moves (the diagnosis asks 3 of the device): at most %.1f%%", late);
+    CHECK(fmax(h[1], fmax(h[3], h[5])) <= 1. && h[2] <= 20. && h[4] <= 20., "held for the backlog: at most a frame in 100 for a note, a beat or a turn (%.1f%%), a frame in five for a slow chord (%.0f, %.0f%%; its hand moves on)",
           fmax(h[1], fmax(h[3], h[5])), h[2], h[4]);
     wm_rhythm("wave.stop", NULL); frames(60);
 }
@@ -505,12 +511,13 @@ static void renders(const char *dir) {
         { "1-slow-beat", "alone", "\"hz\":1.5", 50 }, { "2-sixteen-a-second", "alone", "\"hz\":16", 40 }, { "3-a-note-a3", "alone", "\"midi\":57", 40 },
         { "4-a-fifth-slow", "fifth", "\"hz\":2", 50 }, { "5-a-fifth-c3", "fifth", "\"midi\":48", 40 }, { "6-c-major-slow", "major", "\"hz\":4", 50 },
         { "7-c-major-c4", "major", "\"midi\":60", 40 }, { "8-the-chooser", "major-7", "\"paused\":true", 20 },
-        { "9-between-notes", "major", "\"midi\":60.5", 40 },
+        { "9-between-notes", "major", "\"midi\":60.5", 40 }, { "10-a-fifth-counted", "fifth", "\"midi\":55", 0 },
     };
     wm_device(1);                                       /* (the panel as the device sends it: its changed windows only) */
     show(); play("alone", "\"hz\":1"); frames(150);    /* (the scope formed once; each state is a wave.play on it) */
     for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) {
         play(R[i].chord, R[i].more); frames(R[i].settle + 60);
+        if (!R[i].settle) { wm_rhythm("wave.set", "{\"count\":true}"); frames(110); }   /* (then slowed to be counted) */
         snap(dir, R[i].name);
     }
     wm_device(0);

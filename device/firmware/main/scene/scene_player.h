@@ -78,6 +78,7 @@ typedef struct {
     bool live;                          /* drawn anew each frame (a beat's hand, its swelling hits): a shape only,
                                          * never in the kept dots, the fine dust or a key                         */
     bool lead;                          /* ... its shapes the screen's mover (FLUID_TAG_LEAD: a wave's hand)       */
+    bool exact;                         /* ... its strokes as wide as asked, never the grid's 1 px hairline        */
     int8_t layer;                       /* a beat's hit: its layer (a tap mutes it), else -1                      */
     /* a dial: a click every step degrees adds by (fast turning fast) to val, vmin..vmax; or steps through its labels
      * (nlab of them, in scene_t.say from lab, '\n' between); sets the beat player's (1 tempo, 2 pick); on face 0 or 1;

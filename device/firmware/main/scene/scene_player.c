@@ -431,8 +431,9 @@ static inline float spx(const ctx_t *c, float v) { return v * 0.5f * c->s->stage
 /* a stroke's half width at the panel's pixels: a hairline (no wider than a dot) is one fine
  * anti-aliased pixel */
 #define HD_HAIR 0.5f
+static bool s_exact;                                   /* the item painting now keeps its width (scene_item_t.exact) */
 static inline float hd_hw(const ctx_t *c, float hw) {
-    return hw <= 1.f / (float)(c->s->W < c->s->H ? c->s->W : c->s->H) ? HD_HAIR : fmaxf(HD_HAIR, spx(c, hw));
+    return !s_exact && hw <= 1.f / (float)(c->s->W < c->s->H ? c->s->W : c->s->H) ? HD_HAIR : fmaxf(HD_HAIR, spx(c, hw));
 }
 /* the cells a tapped spot's drawing covers (scene_shapes_t.still): marked while its items are painted */
 static uint8_t *s_mark;                                /* W x H: 2 under it, then 1 round it */
@@ -899,6 +900,7 @@ static void paint_items(const ctx_t *c, const scene_t *sc, float t, float grow, 
         for (int q = 0; fs && it->grp && q < SCENE_LIGHTS; q++) lit |= fs->lights[q] == it->grp;
         if (it->when_lit && !(lit && glow > 0.f)) continue;   /* only while its group is lit */
         s_mark_on = lit || (fs && !fs->lights[0] && covered(sc, fs, it) && it->npts <= GROW_PTS);
+        s_exact = it->exact;
         if (lit) {
             /* a lit group's item: grown about its own centre, brighter (or fading in), every frame of it */
             const float k = grow, a = glow;
@@ -1498,7 +1500,10 @@ void scene_wheel(scene_t *sc, const scene_wheel_t *w) {
 
 #define WAVE_RC     0.5f                /* the design's circle (the item's r scales it all)                        */
 #define WAVE_HAND0  0.3f                /* the hand from here out to just inside the circle, clear of the middle    */
-#define WAVE_DOT    0.034f
+#define WAVE_DOT    0.023f              /* a hit's dot (the root's WAVE_ROOT_DOT times it): an accent on the lines      */
+#define WAVE_ROOT_DOT 1.15f
+#define WAVE_SWELL  0.6f                /* a dot as the hand hits it: this much larger                              */
+#define WAVE_HAND_W 0.013f              /* the hand: a thin bar (3 px on the 1.75C)                                */
 #define WAVE_SWELL_S 0.25f
 #define WAVE_MUTED  0.3f                /* a muted voice: this much of its colour                                  */
 #define WAVE_TOL    1.0f                /* px: the outline's strokes stay this close to its points, at first        */
@@ -1509,8 +1514,12 @@ void scene_wheel(scene_t *sc, const scene_wheel_t *w) {
 #define WAVE_STILL  1.5f                /* px: a point that moved less than this stays where it was drawn (a hit's tail
                                          * settles in steps: the strokes the screen sends again a frame stay few)       */
 #define WAVE_SNAP   0.6f                /* px: this near the circle it is the circle                                 */
-#define WAVE_STROKE 0.018f              /* the outline's and the shapes' width: 4 px on the 1.75C (a thinner one is drawn as
-                                         * the grid's hairline, 1 px, which the glass barely shows)                     */
+#define WAVE_STROKE 0.0095f             /* the outline's width: 2.2 px on the 1.75C, and the shapes' 2 px, a little dimmer
+                                         * (WAVE_SHAPE_RGB): the outline leads. Kept as it is (scene_item_t.exact): the
+                                         * grid's hairline rule would draw either 1 px, which the glass barely shows    */
+#define WAVE_SHAPE  0.0086f
+#define WAVE_SHAPE_RGB 0.8f
+#define WAVE_CHOOSE_DOT 0.8f            /* the chooser's dots, of WAVE_DOT: a chord's 20-odd beads round the circle     */
 #define WAV_MAX_CORNERS 48               /* a voice's hits a turn, at most (wave_player.h WAV_MAX_N)                  */
 #define WAVE_PX     233.f               /* px a glass unit on the 1.75C (466 px across), for that tolerance         */
 static inline float wsmooth(float u) { u = u < 0.f ? 0.f : u > 1.f ? 1.f : u; return u * u * (3.f - 2.f * u); }
@@ -1520,7 +1529,7 @@ float scene_wave_fuse(float hz) { return wsmooth((log2f(fmaxf(hz, 1e-3f)) - log2
 static scene_item_t *wave_pts(scene_t *sc, uint32_t rgb, float w, int n) {   /* a live polyline of n points, after the rest */
     if (sc->npts + n > SCENE_PTS_MAX + SCENE_LIVE_PTS) return NULL;
     scene_item_t *o = beat_item(sc, PK_LINE, true);
-    if (o) { o->rgb = rgb; o->w = w; o->pts = (uint16_t)sc->npts; o->npts = (uint16_t)n; sc->npts += n; }
+    if (o) { o->rgb = rgb; o->w = w; o->pts = (uint16_t)sc->npts; o->npts = (uint16_t)n; sc->npts += n; o->exact = true; }
     return o;
 }
 static int wave_text(scene_t *sc, const char *str, float x, float y, float size, uint32_t rgb, int layer, float reach) {
@@ -1579,7 +1588,7 @@ static bool clip_box(const float *a, const float *b, const float *box, float *t0
  * dim, so the words over it stay legible */
 static void wave_shape(scene_t *sc, const float (*c)[2], int n, float (*run)[2], uint32_t rgb, uint32_t dim, const float *box) {
     int nr = 0;
-    #define FLUSH(col) do { scene_item_t *o_ = nr >= 2 ? wave_pts(sc, col, WAVE_STROKE, nr) : NULL; \
+    #define FLUSH(col) do { scene_item_t *o_ = nr >= 2 ? wave_pts(sc, col, WAVE_SHAPE, nr) : NULL; \
         for (int q_ = 0; o_ && q_ < nr; q_++) { sc->pts[o_->pts + q_][0] = run[q_][0]; sc->pts[o_->pts + q_][1] = run[q_][1]; } } while (0)
     run[nr][0] = c[0][0]; run[nr++][1] = c[0][1];
     for (int e = 0; e < (n == 2 ? 1 : n); e++) {
@@ -1636,7 +1645,10 @@ void scene_wave(scene_t *sc, const scene_wave_t *w) {
             for (int q = 3; q >= 1; q--) beat_spoke(sc, deg + span * q / 3.f, WAVE_HAND0 * k, len, BEAT_HAIR, scale_rgb(0xffffffu, trail * (1.f - q / 4.f)), true);
             budget -= 3;
         }
-        if (crisp > 0.01f) { beat_spoke(sc, deg, WAVE_HAND0 * k, len, 0.03f, scale_rgb(0xffffffu, crisp), true); budget--; sc->items[sc->nitems - 1].lead = true; }
+        if (crisp > 0.01f) {
+            beat_spoke(sc, deg, WAVE_HAND0 * k, len, WAVE_HAND_W * k, scale_rgb(0xffffffu, crisp), true); budget--;
+            sc->items[sc->nitems - 1].lead = sc->items[sc->nitems - 1].exact = true;
+        }
     } else { beat_spoke(sc, 90.f, WAVE_HAND0 * k, RC * 0.97f - WAVE_HAND0 * k, 0.012f, BEAT_GRID, true); budget--; }
     scene_item_t *ring = beat_item(sc, PK_RING, true);
     if (ring) { ring->r = RC; ring->rgb = BEAT_GRID; }
@@ -1719,8 +1731,8 @@ void scene_wave(scene_t *sc, const scene_wave_t *w) {
             HIT_X(q, x, at);
             scr->corner[at][0] = RC * cosf((90.f - 360.f * x) * DEG); scr->corner[at][1] = RC * sinf((90.f - 360.f * x) * DEG);
         }
-        if (poly) wave_shape(sc, (const float (*)[2])scr->corner, n, scr->run, scale_rgb(col[j], 0.9f * show), scale_rgb(col[j], 0.2f * show), box);
-        const float size = fminf(WAVE_DOT * k, 0.42f * (6.2831853f * RC / n / 2.f)) * (0.35f + 0.65f * show);
+        if (poly) wave_shape(sc, (const float (*)[2])scr->corner, n, scr->run, scale_rgb(col[j], WAVE_SHAPE_RGB * show), scale_rgb(col[j], 0.16f * show), box);
+        const float size = fminf(WAVE_DOT * (j ? 1.f : WAVE_ROOT_DOT) * (playing ? 1.f : WAVE_CHOOSE_DOT) * k, 0.42f * (6.2831853f * RC / n / 2.f)) * (0.35f + 0.65f * show);
         for (int q = 0; q < n; q++) {
             /* where the hand is when it hits: in whole numbers exactly a k / n (snapped, so its dot and its shape's corner
              * are the same floats frame after frame, the k-th corner the k-th point: nothing drawn again for a rounding) */
@@ -1740,7 +1752,7 @@ void scene_wave(scene_t *sc, const scene_wave_t *w) {
                 else if (sw != scr->sw[j][at]) scr->nsw++;
                 scr->sw[j][at] = sw;
             }
-            beat_disc(sc, r * cosf(a), r * sinf(a), size * (1.f + 0.9f * sw), scale_rgb(col[j], fminf(1.f, show * 1.4f)),
+            beat_disc(sc, r * cosf(a), r * sinf(a), size * (1.f + WAVE_SWELL * sw), scale_rgb(col[j], fminf(1.f, show * 1.4f)),
                       true, playing && !MUTED(j) && show > 0.3f ? j : -1);
         }
         #undef HIT_X
