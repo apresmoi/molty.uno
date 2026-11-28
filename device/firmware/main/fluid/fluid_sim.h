@@ -632,7 +632,12 @@ typedef struct {
     uint8_t  *sd_hard;                 /* N (kind 3): the hard dots among the cell's dots as drawn, on black only ..  */
     uint16_t *sd_hcol;                 /* N: .. and their colour                                                  */
     int16_t   hold[4];                 /* cells [i0, i1] x [j0, j1] the water never breaks: the caption and its backdrop */
+    int8_t    sparse;                  /* the sparse cells pass (fluid_rows.c; the lab's knob `cells`): 0 every row      */
+    uint16_t  nlook;                   /* .. the cells the last pass looked at                                        */
+    struct fluid_rows *rows;
 } fluid_draw_t;
+/** The sparse cells pass's check (sparse 2): the cells it would have passed over that the full look found not settled. */
+uint32_t fluid_draw_misses(const fluid_draw_t *d);
 
 /** A scene on fine dust: where the water shifts the dots (wave slope x 3.3, in sub-dots: half a dot across, a quarter
  *  down) by this much or more, its drawing breaks into its dots and they ride the water ("lines wobble with water");

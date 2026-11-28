@@ -222,6 +222,7 @@ typedef struct {
     bool mark;                          /* the centre's mark shows (playing: not while the rim turns)            */
     bool still;                         /* the same as last frame, the outline too: nothing moves                */
     int budget;                         /* shapes it may make                                                    */
+    int runs;                           /* the outline's stretches moved a frame (0: one, as ever; the lab's `runs`) */
 } scene_wave_t;
 /** The wave's items after the layout's own (a no-op without a wave item). Each frame, after scene_beat. */
 void scene_wave(scene_t *sc, const scene_wave_t *w);

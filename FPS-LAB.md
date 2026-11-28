@@ -89,7 +89,71 @@ cache uses the cached layer; either way the world is made over it as ever.
   words); with `pose`, `skip` or `cache`: the pose key (about 520 words). Host: 1.7 us a frame for a scene with 64
   shapes, 0.6 us for the key; expected well under 0.2 ms on the device, where the `lab` column measures it.
 
-## Stage 2: designs (not built)
+## Stage 2: what was built (2026-11-28)
+
+| knob | values | default | what it does |
+|---|---|---|---|
+| `cells` | 0, 1, 2 | 0 | the sparse cells pass: 0 the full pass, 1 sparse, 2 the check (every cell looked at; cells it would have passed over that were not settled counted in `frames.cells_misses`, none may) |
+| `runs` | 0 .. 8 | 0 | the wave outline's stretches moved a frame (0 and 1: one, as ever) |
+
+### A. The sparse cells pass (built)
+
+`main/fluid/fluid_rows.c`, included by fluid_draw.c (its size cap). A cell is passed over when its last look left it
+settled (it took the calm cell's first way out, nothing written but dirty 0, or lies outside the glass and stayed empty)
+and nothing it reads has changed: the mask, its key (every writer of a stale cell writes it), its dots and its four
+neighbours' (a scene), its dust's signature (a scene), its colour (crisp dots), no letter or halo change on it, and the
+water calm under it (each slope at most 0.35 of the half sub-dot hd_still and crisp_flat allow). A row the same as
+before is one memcmp of each input; a row that differs finds its changed cells. Anything global (a change of picture,
+a full repaint, the dust experiments, haze riding the water) and every cell is looked at. It is exact by construction:
+a settled cell with the same inputs takes the same way out again.
+
+- Identity: `test/host/cells_build.sh` plays the idle cat, nod, stretch, the rhythm clock, the scope (slow chord, a
+  still note, turned by the rim), the atlas's cards turned, and changes of picture between them, 1,766 frames in device
+  mode with the module's clock standing still in a task (no wall clock, the same pixels on any load), with `cells` 0, 1
+  and 2: the same panel hash on every frame, and no miss in the check.
+- Cells looked at a frame (of 2,124), host model: idle cat 119, waves still note 175, waves slow chord 223, rhythm
+  clock 262; over the identity run 422 (changes of picture look at all).
+- Host time of `fluid_draw_cells` in a slow chord: 0.57 of the full pass (the pre-loop work stays: the halo field, the
+  shapes' diff, the memsets; the check itself is a third of what is left, half of that the water's slopes). The device
+  pays more per cell than the host (the diagnosis: about 680 times for this pass), so the loop's share there is larger;
+  expected 3 to 7 ms from 11.7, to be measured.
+- The per-shape setup is already hoisted for the cached drawing (`shape_prep_t`, the waves work); not duplicated.
+- Off: one branch a row and a bit set a cell. Internal RAM: 0. PSRAM while on: 42.5 KB. Stack: under 100 bytes on the
+  drawer (no arrays), none on the fluid task.
+
+### C. The outline's stretches (knob built)
+
+`runs` moves that many of the outline's 15-point stretches a frame (the ones that moved most). What holds the outline
+(`wave.frames held`) is the drawer's raster of changed cells (a frame that owes cells or whose cache took more than
+WAVE_HEAVY_US), not the cells pass; the time the sparse pass frees on core 0 is what more stretches can use. The host
+model's budgets run on a modelled clock that does not reproduce the device's raster cost (held 2 percent there against
+30 on the device), so the answer is the device's: run `{"rec":1,"cells":1,"runs":N}` for N = 1, 2, 3, 4 in a slow
+major chord and keep the largest N whose `wave.frames held` stays under 5 percent of n and whose `frames.send` p95
+stays under the gate.
+
+### B. The 60 lane (not built: the design, and why)
+
+- The rhythm clock's hand does not sweep: it jumps to its step's angle (`scene_beat`, `beat_spoke(angle[step])`), 6 to
+  10 positions a second at 100 bpm. Presenting it every pulse brings each step up to 16.7 ms sooner, not 59 positions
+  a second. The wave scope's hand is the one that sweeps (`deg = 90 - 360 * w->hand`, continuous); start there.
+- Presenting a whole scene frame every pulse (the pace knob) cannot hold for waves: the device's sim p95 is 21.2 ms,
+  over a 14 ms gate on its own. It has to be a lane: the hand alone on the odd pulses.
+- What the lane needs: the hand taken out of the scene's shapes while the lane runs (the lead spoke, scene_wave), its
+  angle extrapolated to the odd pulse's scanout from the clock that drives it (`hand + fc * dt`, the tone player's
+  turns), and drawn as a sprite over the kept glass (`d->m.snap`, the panel as sent, without the hand): per pulse, the
+  union of its old and new place cut into thin windows along the line, each copied from the snap with the spoke
+  composited (`fluid_shapes_row_dim` on one shape), sent after the frame's own windows. The drawer waits for the odd
+  pulse after its frame (the fluid task keeps its two-pulse handoff, so animation time and audio phase stay as they
+  are). A governor counts consecutive eligible frames (critical path under `lane_gate_us`, nothing owed, no change of
+  picture) and enters after 30, leaves at once on a predicted overrun or anything owed, with the reason counted.
+- Why it is not in this build: the hand must leave the kept glass and the cells pass (otherwise every frame redraws its
+  cells twice), every send path that copies from the snap must composite it (or a window erases it until the lane's
+  own goes out: a refresh without the hand), and the odd-pulse wait must be legal on the drawer task. None of that can
+  be checked against tearing off the device: the web model has no tearing pulse (`molty_display_te` returns nothing).
+  It needs its own session, with a host pixel check (the panel after every pulse equals the scene drawn whole with the
+  hand at that pulse's angle) and then the device.
+
+## Stage 2: the first designs
 
 Each hangs off a knob, default today's behaviour, and is judged by the Stage 1 counters plus its own.
 
@@ -217,3 +281,32 @@ The tracked item in a scene (the clock's hand, the waves' outline): play the sce
 `frames.tracked`; to follow one shape, set `track` to its index in `frames.tracked.shapes` (a letter a shape: s segment,
 r ring, d disc, m mask, c char), e.g. `curl -fsS -X POST "$D/api/lab" -d '{"track":3}'`. Better means `done_s` near 29.8 (59.6 with the hand
 lane) and `hold_pulses` 2 (1 with the lane).
+
+The sparse cells pass (A):
+
+```sh
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"cells":2}'   # the check first: every cell looked at, misses counted
+# 2 minutes: idle cat, a gesture, the clock, a slow chord, a still note, the atlas turned, a change of picture
+curl -fsS "$D/api/lab" | jq '.frames.cells_misses'        # must be 0
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1}'             # baseline, 40 s in a calm scene (a still note)
+curl -fsS "$D/api/lab" | jq '.frames.cells, .frames.looked'
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"cells":1}'   # sparse, the same 40 s
+curl -fsS "$D/api/lab" | jq '.frames.cells, .frames.looked'
+```
+
+Pass: `cells_misses` 0 everywhere; with `cells` 1 the calm scene's `frames.cells.p95` at most 4500 (us), `looked` a
+small share of 2,124, and `frames.wake_pulses` no worse than the baseline.
+
+The outline's stretches (C), in a slow major chord with `cells` 1:
+
+```sh
+for n in 1 2 3 4; do
+  curl -fsS -X POST "$D/api/lab" -d "{\"rec\":1,\"cells\":1,\"runs\":$n}" >/dev/null; sleep 40
+  curl -fsS "$D/api/lab" | jq -c '{runs: .knobs.runs, done_s: .frames.tracked.done_s, send95: .frames.send.p95}'
+  curl -fsS "$D/api/log" | grep 'wave.frames' | tail -1
+done
+```
+
+Keep the largest `runs` whose `wave.frames held` is under 5 percent of `n` (15 of 300) with `send` p95 under the gate.

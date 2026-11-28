@@ -24,8 +24,10 @@ extern "C" {
 
 /* the knobs: rec (the frame records), track (the tracked item: -1 the scene's whole drawing, i its shape i), pose (the
  * creature's pose repeats), skip (experiment 1: an unchanged pose's cells kept), cache and cache_n (experiment 2: the
- * creature's cells of its last cache_n distinct poses kept, PSRAM) */
-enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_N };
+ * creature's cells of its last cache_n distinct poses kept, PSRAM), cells (the sparse cells pass, fluid_rows.c: 0 the full
+ * pass, 1 sparse, 2 the check: every cell looked at, the misses counted), runs (the wave outline's stretches a frame:
+ * 0 one, as ever) */
+enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_N };
 /** Knob k's value now (any task: a word read). */
 int  fps_lab(int k);
 const char *fps_lab_name(int k);
@@ -55,6 +57,8 @@ const cd_reuse_t *fps_lab_creature(void);
 typedef struct {
     uint32_t cells_us, send_us, wait_us;    /* the drawer's cells, its send, its wait for the last transfer           */
     uint32_t wins, px, changed, owed;       /* windows and pixels sent, cells changed, cells owed to the next frame   */
+    uint32_t looked;                        /* the cells the cells pass looked at (fluid_draw_t.nlook)                 */
+    uint32_t misses;                        /* its check (cells 2): cells it would have passed over, not settled (all along) */
     uint32_t te_pres;                       /* the pulse at the frame's first window (pres: 0 if none)                */
     bool pres, failed;                      /* a window went out; a window failed (all repainted next)                */
 } fl_drawn_t;
@@ -62,7 +66,7 @@ typedef struct {
 void fps_lab_drawn(const fl_drawn_t *d);
 
 typedef struct { float mean; uint32_t p50, p95, p99, max; } fl_stat_t;
-enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED,
+enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED, FM_LOOKED,
        FM_FRAME, FM_LAB, FM_N };
 extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {
@@ -81,6 +85,8 @@ typedef struct {
  *  FL_KINDS): the index to give `track`. */
 #define FL_KINDS 64
 const char *fps_lab_shapes(void);
+/** The sparse cells pass's check, as of the newest frame (cells 2: none may). */
+uint32_t fps_lab_misses(void);
 /** The ring's summary (false: no ring). Allowed on any task but the frame's (it sorts). */
 bool fps_lab_summary(fl_sum_t *s);
 /** The newest n records as CSV into out (at most len bytes, a header first): the bytes written. */

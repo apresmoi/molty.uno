@@ -58,6 +58,7 @@ static cJSON *lab_json(void) {
         const int wake[4] = { (int)s.wake[0], (int)s.wake[1], (int)s.wake[2], (int)s.wake[3] }, pres[4] = { (int)s.pres[0], (int)s.pres[1], (int)s.pres[2], (int)s.pres[3] };
         cJSON_AddItemToObject(f, "wake_pulses", cJSON_CreateIntArray(wake, 4));   /* 1 or less, 2, 3, 4 or more */
         cJSON_AddItemToObject(f, "pres_pulses", cJSON_CreateIntArray(pres, 4));
+        cJSON_AddNumberToObject(f, "cells_misses", fps_lab_misses());   /* (cells 2: the sparse pass's check, none may) */
         cJSON_AddNumberToObject(f, "late", s.late); cJSON_AddNumberToObject(f, "late_pres", s.late_pres); cJSON_AddNumberToObject(f, "repeats", s.repeats);
         cJSON *t = cJSON_AddObjectToObject(f, "tracked");
         cJSON_AddNumberToObject(t, "track", fps_lab(FL_TRACK));

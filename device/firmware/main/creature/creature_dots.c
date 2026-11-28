@@ -1074,17 +1074,17 @@ void cd_prof(cd_t *d, uint32_t *out) { for (int i = 0; i < CD_STAGES; i++) { out
 
 /* ── the lab's reuse (cd_reuse) ─────────────────────────────────────────── */
 
-static inline uint32_t rotl(uint32_t x, int r) { return x << r | x >> (32 - r); }
 static inline uint32_t fmix(uint32_t h) { h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; return h ^ h >> 16; }
 uint64_t cd_pose_key(const cc_t *c) {
-    /* the raster's inputs bit for bit, two 32-bit hashes of them (murmur3's step and FNV-1a, a word at a time) */
+    /* the raster's inputs bit for bit, two 32-bit hashes of them a word at a time (FNV-1a, and its step with another
+     * odd multiplier from another start: two multiplies a word) */
     float cam[3]; cc_cam(c, &cam[0], &cam[1], &cam[2]);
     const float *w = cc_world(c);
     const int n = 12 * cc_nodes(c);
     uint32_t a = 0x9747b28cu, b = 0x811c9dc5u;
     for (int i = 0; i < n + 3; i++) {
         uint32_t u; memcpy(&u, i < n ? w + i : cam + (i - n), 4);
-        a ^= rotl(u * 0xcc9e2d51u, 15) * 0x1b873593u; a = rotl(a, 13) * 5u + 0xe6546b64u;
+        a = (a ^ u) * 0x9e3779b1u;
         b = (b ^ u) * 16777619u;
     }
     const uint64_t key = (uint64_t)fmix(a ^ (uint32_t)n) << 32 | fmix(b);
