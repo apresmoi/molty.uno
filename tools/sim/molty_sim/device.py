@@ -167,6 +167,7 @@ class SayRec:
     bad: list[str] = field(default_factory=list)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     tap_at: float | None = None  # the human tapped the screen while this say played (wall)
+    truth: dict[int, int] = field(default_factory=dict)  # the sync check's word starts (stream samples), once measured
 
     def play_time(self, sample: int) -> float | None:
         """Wall time the speaker plays `sample` (None before that audio arrived)."""

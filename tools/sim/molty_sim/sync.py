@@ -177,6 +177,7 @@ def report(says: dict, fake_log: list[dict] | None, truth: str = "pauses") -> tu
             truth = word_truth(rec, os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY") or "")
         else:
             truth = pause_truth(rec)
+        rec.truth = truth
         cued = {w for w, _, _ in rec.cues}
         uncued = [i for i in range(len(words)) if i not in cued]
         errs = errors(rec, truth)

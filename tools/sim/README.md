@@ -92,6 +92,25 @@ the fake provider its own word starts (it speaks each word as a speech-like burs
 live, the sound's return after each pause, matched to the words after punctuation. With `--live --truth words`
 every word's start comes from `whisper-1`'s word timestamps on the audio each say played ($0.006 a
 minute, under a cent a run; the key from the environment, never printed).
+Each run keeps every say's audio, cues and truth under `says/` (the aligners' bench on live voice).
+`--align ctc|energy` picks the box's word aligner (`molty-voice --realtime-align`); `--voice say` makes
+the fake provider speak real speech from macOS's synthesizer, each word's start from the synthesizer's
+own marks, so forced alignment is checked through the whole rig with exact truth.
+
+### The word aligners (`molty-sim align-bench`)
+
+```sh
+cd tools/sim && .venv/bin/molty-sim align-bench      # --rebuild renders the truth again
+```
+
+Molty's lines (the ones that failed live among them) rendered by macOS's speech synthesizer in four
+natural and three robotic voices, each word's start from the synthesizer's own marks
+(`molty_sim/say_marks.swift`, calibrated per voice on the sound's return after a pause), cached under
+`.cache/align-bench/`; and the runs' kept says with whisper-1's word starts (a second opinion, noisy to
+about 100 ms). For the envelope (`cues.py`) and forced alignment (`ctc.py`): mean, p95 and worst error
+per word, the share within 30 and 80 ms, and the time a line takes. `tests/test_align_bench.py` holds
+both to fixed thresholds (macOS only).
+
 The sim device has the 1.46 firmware's `say_text` (a say's text as it grows: the prefix rule, `taken`,
 a word shown only once its text and its cue are there); `--old-device` runs it without the cap.
 `--model` and `--transcribe` set the box's realtime

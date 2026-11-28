@@ -2144,9 +2144,20 @@ The added wait to first sound is the line's length over 7: a composed line or a 
 0.3 s; an agent's answer (5 s) about 0.7 s, after seconds of waiting for the agent anyway; a fixed
 line from its rendered audio none. A line still coming past its budget (`realtime_hold_ms` 500,
 `realtime_hold_answer_ms` 2000 after its first audio) goes on span by span as below. **Word cues come
-from the audio** (`services/molty-voice/molty_voice/cues.py`), never from when the text arrived
-(the provider's transcript runs ahead of or behind its audio; measured on the rig, those cues were
-532 ms early on average, 1.3 s at worst): the box finds the spans of sound between pauses (140 ms
+from the audio**, never from when the text arrived (the provider's transcript runs ahead of or behind
+its audio; measured on the rig, those cues were 532 ms early on average, 1.3 s at worst). A held
+line's words are placed by **forced alignment** when the box has `molty-voice[align]`
+(`realtime_align: "ctc"`, `services/molty-voice/molty_voice/ctc.py`): a small CTC speech model
+(wav2vec2-base-960h, 95 MB, on the CPU) finds the one path through the line's letters the audio makes
+most likely; a word starts at its first letter's frame less the model's lead, or exactly where the
+sound comes back after a pause. Every whitespace word gets one cue, in order (a token with nothing
+to say goes between its neighbours); a line after the opener is aligned on its own audio; a fixed
+line's clip once. It adds 40 to 100 ms per line on top of the hold (a 2 s to a 6 s line), at most
+300 ms plus 30 ms a second of audio; a line it does not hear, a failure or a timeout falls back on
+the envelope below, logged. On speech with known word starts (`tools/sim` `molty-sim align-bench`:
+macOS's synthesizer, its own word marks) every word lands 21 ms from its sound on average, 98% within
+80 ms; the envelope, 122 ms and 59%. **The envelope** (`services/molty-voice/molty_voice/cues.py`),
+without the model and for a line past its budget: the box finds the spans of sound between pauses (140 ms
 of quiet or more), gives each span the run of words whose predicted length fits it best (a run
 ending on punctuation, never across a full stop without a pause), places them across it by the
 one path through its envelope where each word lasts about its syllables' share and starts on a

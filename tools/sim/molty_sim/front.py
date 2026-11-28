@@ -62,7 +62,8 @@ def load_clip(path: str | None) -> Clip:
 
 
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
-                    model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses") -> int:
+                    model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses",
+                    align: str | None = None, voice: str | None = None) -> int:
     from . import front_script
 
     script = front_script.load(script_path) if script_path else None
@@ -88,14 +89,19 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
 
         env: dict[str, str] = {}
         args = ["run", "--engine", "realtime", "--name", "front e2e", *(["--realtime-model", model] if model else []),
-                *(["--realtime-transcribe", transcribe] if transcribe else [])]
+                *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else [])]
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
         else:
             from molty_voice.fake_realtime import FakeRealtime
 
-            fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?", bursts=True,
+            speak = None
+            if voice == "say":  # real speech with known word starts: macOS's synthesizer (molty_sim/align_bench.py)
+                from .align_bench import available, speak
+                if not available():
+                    raise SystemExit("--voice say needs macOS and swiftc")
+            fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?", bursts=True, voice=speak,
                                       script=front_script.fake_script(script) if script else None).__aenter__()
             args += ["--realtime-url", fake.url]
             env = {"MOLTY_REALTIME_KEY": "fake-local-key", "OPENAI_API_KEY": ""}
@@ -273,6 +279,12 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,
                                                 "frames": [{k: f[k] for k in ("at", "n", "offset", "play_at", "cues")} for f in r.frames]}
                                                for r in dev.says.values() if r.cues_on], indent=0))
+    says = out / "says"  # each say's audio, words, cues and truth: the aligners' bench on live voice (molty-sim align-bench)
+    says.mkdir(exist_ok=True)
+    for k, r in enumerate(r for r in dev.says.values() if r.cues_on and r.samples):
+        (says / f"{k:02d}.pcm").write_bytes(r.audio().tobytes())
+        (says / f"{k:02d}.json").write_text(json.dumps({"text": r.text, "cues": {w: s for w, s, _ in sorted(r.cues, key=lambda c: c[2])},
+                                                        "truth": r.truth, "how": truth if fake is None else "exact"}))
     print("\nchecks: " + ("all passed" if not bad else f"{len(bad)} failed"))
     for b in bad:
         print("  FAIL " + b)
