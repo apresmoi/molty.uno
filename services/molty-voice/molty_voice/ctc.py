@@ -27,7 +27,12 @@ from .cues import syllables
 RATE = 16000
 STRIDE = 320  # samples a frame (20 ms)
 HOP = 160  # cues.py's envelope step: two words never start closer
-# calibrated on the bench (tools/sim align-bench: synthetic speech with the synthesizer's own word positions)
+# Sign convention: a cue is the stream sample where the word's SOUND starts; an error is cue minus truth (+ late).
+# The device's own lead (link_audio.c CUE_LEAD_SAMPLES, 30 ms) covers its decision-to-glass latency, not the
+# alignment: the box never subtracts it, and the bench (tools/sim align-bench) scores cues with no device lead.
+# LEAD below is the model's own lag only (its first letter is emitted after the sound starts), calibrated on that
+# bench against acoustic truth. A fixed extra lead for words starting on p, t, k, d, j (their closure is silent)
+# was measured and left out: it moved those words' bias from +10.6 to -2.2 ms but every mean got worse.
 LEAD = 960  # a word's sound starts this long before the frame of its first letter
 ENV = 80  # 5 ms of envelope, to find the sound's return after a pause
 QUIET = 10 ** (-40 / 20)  # quiet: 40 dB under the line's loud level
@@ -84,12 +89,13 @@ def said(token: str) -> str:
     return " ".join(x for x in out + after if x)
 
 
-def viterbi(lp: np.ndarray, target: list[int], blank: int = 0) -> np.ndarray | None:
+def viterbi(lp: np.ndarray, target: list[int], blank: int = 0, partial: bool = False) -> np.ndarray | None:
     """The most likely CTC path of `target` through `lp` (frames x tokens, log probabilities): for each target
-    token, the first and the last frame it holds (None: too few frames)."""
+    token, the first and the last frame it holds (None: too few frames). `partial`: the audio may end inside the
+    text (a line still coming): the path ends where it is likeliest, the tokens past it at -1."""
     T, L = lp.shape[0], len(target)
     S = 2 * L + 1
-    if L == 0 or T < L:
+    if L == 0 or T < (1 if partial else L):
         return None
     lab = np.full(S, blank)
     lab[1::2] = target
@@ -105,7 +111,7 @@ def viterbi(lp: np.ndarray, target: list[int], blank: int = 0) -> np.ndarray | N
         best = np.maximum(score, np.maximum(one, two))
         back[t] = np.where(best == score, 0, np.where(best == one, 1, 2))
         score = best + lp[t, lab]
-    s = S - 1 if score[S - 1] >= score[S - 2] else S - 2
+    s = int(np.argmax(score)) if partial else S - 1 if score[S - 1] >= score[S - 2] else S - 2
     first, last = np.full(L, -1), np.full(L, -1)
     for t in range(T - 1, -1, -1):
         if s % 2:
@@ -113,7 +119,9 @@ def viterbi(lp: np.ndarray, target: list[int], blank: int = 0) -> np.ndarray | N
             if last[s // 2] < 0:
                 last[s // 2] = t
         s -= back[t, s]
-    return None if (first < 0).any() else np.stack([first, last])
+    if first[0] < 0 or (first < 0).any() and not partial:
+        return None
+    return np.stack([first, last])
 
 
 class CtcAligner:
@@ -143,16 +151,28 @@ class CtcAligner:
         """Each word's start in `x` (16 kHz float), in samples: one per word, in order, each after the one before
         (a word with nothing the model can place is put between its neighbours). None: the model does not hear
         these words here (the path's letters are unlikely: a hum, a sound that is not speech, other words)."""
+        return self._starts(x, words, False)
+
+    def prefix(self, x: np.ndarray, words: list[str]) -> list[int | None] | None:
+        """A line still coming: `x` is its audio so far, `words` its text known so far (it may run ahead of the
+        audio). Each word spoken in `x` gets its start, in order; the words past the audio's end None. The last
+        ones placed may still move as more audio comes: the caller keeps a margin (realtime._stream)."""
+        return self._starts(x, words, True)
+
+    def _starts(self, x: np.ndarray, words: list[str], partial: bool) -> list[int | None] | None:
         letters = [[self.ids[c] for c in said(w) if c in self.ids] for w in words]
         target = [c for ls in letters for c in ls]
         if not target or x.size < STRIDE * 2:
             return None
-        n, x = x.size, np.pad(x.astype(np.float32), PAD)
+        n, x = x.size, np.pad(x.astype(np.float32), (PAD, 0 if partial else PAD))  # a line still coming has no end yet
         lp = self.logprobs(x)
-        path = viterbi(lp, target, self.blank)
-        if path is None or float(np.mean(lp[path[0], target])) < MIN_CONF:
+        path = viterbi(lp, target, self.blank, partial)
+        if path is None:
             return None
         first, last = path
+        seen = first >= 0
+        if float(np.mean(lp[first[seen], np.array(target)[seen]])) < MIN_CONF:
+            return None
         env = envelope(x)
         quiet = np.percentile(env, 99) * QUIET
         got: list[float | None] = []
@@ -161,10 +181,16 @@ class CtcAligner:
             if not ls:
                 got.append(None)
                 continue
-            f0, f1 = int(first[k]), int(first[k + 1] if len(ls) > 1 else first[k])
+            if first[k] < 0:  # past the audio's end
+                break
+            f0, f1 = int(first[k]), int(first[k + 1] if len(ls) > 1 and first[k + 1] >= 0 else first[k])
             got.append(max(0, word_start(env, quiet, f0, f1, int(last[k - 1]) if k else -1) - PAD))
             k += len(ls)
-        return fill(got, words, n)
+        if not partial:
+            return fill(got, words, n)
+        while got and got[-1] is None:  # a token with nothing to say after the last word heard: not placed yet
+            got.pop()
+        return fill(got, words[: len(got)], n) + [None] * (len(words) - len(got))
 
 
 def envelope(x: np.ndarray) -> np.ndarray:

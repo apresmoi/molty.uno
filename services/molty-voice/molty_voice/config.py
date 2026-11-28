@@ -91,10 +91,11 @@ class Config:
     # the config and played from there: no request, no wait.
     realtime_clips: bool = True
     # Word sync: a line's audio is held until it is all here, then its words are aligned once and it goes on with
-    # final cues. Past this long after its first audio a line still coming goes on span by span: a composed line
-    # or a talker reply (realtime_hold_ms), an agent's answer read aloud (realtime_hold_answer_ms: the person has
-    # waited for it already). 0: never held whole.
-    realtime_hold_ms: int = 500
+    # final cues. Past this long after its first audio a line still coming is aligned as it comes (the forced
+    # aligner; without it, span by span on the envelope): a composed line or a talker reply (realtime_hold_ms;
+    # at about 7x real time 800 ms holds a 5.6 s line whole; a composed line's first sound is the opener anyway),
+    # an agent's answer read aloud (realtime_hold_answer_ms: the person has waited for it already). 0: never held whole.
+    realtime_hold_ms: int = 800
     realtime_hold_answer_ms: int = 2000
     # How a held line's words are placed on its audio: "ctc", forced alignment by a small speech model on the CPU
     # (molty_voice/ctc.py; needs `pip install 'molty-voice[align]'`, ~100 MB with its model), or "energy", from the

@@ -43,6 +43,12 @@ ONSET_S = 0.02  # sound this long after quiet is an onset
 PACE_S = 0.2  # seconds a syllable until a span measures it
 SPREAD, DIP_W, SHARE_W = 0.4, 4.0, 0.2  # a word's start: how far from its syllables' share it may be (of its length), and a dip's worth
 FIRST_HOLD_S = 3.0
+# a line still coming past its budget, placed by a forced aligner as it comes (release): a word is final once the
+# word after it starts this far before the audio's end (its boundary can no longer move); audio goes on up to the
+# next word's start, less SLACK (on the bench the next start, once estimated, moved up to ~0.1 s earlier: with 40 ms
+# a word was pushed 200 ms late behind audio already gone on)
+MARGIN, SLACK = 4800, 1600
+CONTEXT = 16000  # a streamed line is aligned again from a word at least 1 s back
 SPAN_HOLD_S = 2.0  # any later span is held until it closes too (this much of its audio at most), its cues then exact  # a line's first span is held until it closes (this much audio at most): its cues are then measured
 # the whole line's fit (_refit): a run's length against its span, a run ending with no punctuation, and a comma or
 # a sentence's end read inside a run with no pause (live: commas often are, sentence ends rarely)
@@ -84,6 +90,8 @@ class Aligner:
         self._line0 = 0  # the line's first word (1 after an opener)
         self._refit_done = False
         self.placed = False  # every word placed by a forced aligner (place): nothing more to find
+        self.streamed = False  # past its budget: placed as it comes by a forced aligner (release), never the envelope
+        self._released = 0  # streamed: audio before this sample may go on
         self._unsure = False  # a span's words are not clear: nothing more is cued until the line is all here
         self._sure = True
         self._paced = 0.0  # syllables the pace was measured on
@@ -141,12 +149,66 @@ class Aligner:
         self.placed = True
         return True
 
+    def stream(self) -> None:
+        """Past its budget with a forced aligner: from now on placed as it comes (window, release)."""
+        self._released = self.safe
+        self.whole, self.streamed = False, True
+
+    def unstream(self) -> bool:
+        """Back to the envelope, span by span (the aligner does not hear this line): only while no word of the
+        line itself is cued."""
+        if len(self.starts) > self._line0:
+            return False
+        self.streamed = False
+        return True
+
+    def window(self) -> tuple[int, int]:
+        """Where a streamed line is aligned next: (its first word, the stream sample its audio starts at), from a cued
+        word (an anchor, never moved) at least CONTEXT before the last cued one (the model hears a word better with
+        some speech before it) to the audio's end; words[i:] on the audio from that sample."""
+        i = max(len(self.starts) - 1, self._line0)
+        if i >= len(self.starts):
+            return i, self._barrier if self._line0 else 0
+        while i > self._line0 and self.starts[-1] - self.starts[i] < CONTEXT:
+            i -= 1
+        return i, self.starts[i]
+
+    def from_sample(self, at: int) -> np.ndarray:
+        x = np.concatenate(self.pcm) if self.pcm else np.zeros(0, np.float32)
+        return x[at:]
+
+    def release(self, i: int, base: int, rel: list[int | None], final: bool = False) -> None:
+        """Words i, i+1.. placed by a forced aligner at `rel` (samples from `base`; None: not heard yet). A word is
+        cued once the word after it starts MARGIN before the audio's end (`final`: every word, the line is all
+        here); a cued word is never placed again, never before the one before it nor before audio already gone on."""
+        at = [None if r is None else base + r for r in rel]
+        edge = self.n - MARGIN
+        for j in range(len(self.starts) - i, len(at)):
+            if at[j] is None or not final and (j + 1 >= len(at) or at[j + 1] is None or at[j + 1] > edge):
+                break
+            self._set(i + j, max(at[j], (self.starts[-1] if self.starts else -HOP) + HOP, self._released))
+        nxt = len(self.starts) - i
+        cap = min(at[nxt] if nxt < len(at) and at[nxt] is not None else edge, edge) - SLACK
+        self._released = self.n if final else max(self._released, cap)
+
+    def envelope(self) -> list[int]:
+        """Every word's start from the envelope, the line all here (for a streamed line the aligner failed at its end)."""
+        a = Aligner()
+        a.text(self.words, final=True)
+        if self._line0:
+            a.barrier(self._barrier)
+        a.feed(self.from_sample(0))
+        a.step()
+        a.finish()
+        a.step()
+        return a.starts
+
     # ---- output ----
 
     def step(self) -> list[tuple[int, int]]:
         """New cues (word, sample); a word cued again comes again, moved (its span closed). While the line is held
         whole (`whole`), only an opener's word: the rest once its audio is all here, each cue final."""
-        if self.placed:
+        if self.placed or self.streamed:
             out, self._out = self._out, []
             return out
         if self.whole and not self.done:
@@ -292,6 +354,8 @@ class Aligner:
         line's first span)."""
         if self.done:
             return self.n
+        if self.streamed:
+            return min(self.n, self._released)
         if self.whole:
             return min(self.n, self._barrier) if self.starts else 0  # the opener goes on; the line waits for its end
         cap = FIRST_HOLD_S if self._a == self._line0 else SPAN_HOLD_S
