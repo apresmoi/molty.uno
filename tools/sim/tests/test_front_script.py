@@ -118,3 +118,9 @@ def test_a_turn_the_talker_must_answer_fails_when_handed_off_or_out_of_character
         assert any(b.startswith("self:") for b in bad) is fails, (said, bad)
         assert rows[0]["decided"] == "classifier 'SELF' -> SELF, 131 ms"
     assert fs.decisions("front f2: not asked (identity) for 'who are you?'") == [("who are you", "not asked: identity")]
+
+
+def test_a_reply_started_early_and_replaced_unheard_is_not_a_cut_reply():
+    log = ("front f1 (reply): response created\nfront f1 (reply, replaced unheard): response cancelled, said ''\n"
+           "front f1 (reply): response created\nfront f1 (reply): response completed, said 'Okay, your calendar, let me check.'\n")
+    assert fs.reply_ends(log) == []

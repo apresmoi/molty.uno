@@ -263,9 +263,9 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     lines, sbad, every = sync.report(dev.says, fake.log if fake is not None else None)
     print("\nsync, text against voice (each word's reveal on the glass minus its sound):")
     print("\n".join(lines) or "  no say with cues")
-    if every.get("words"):
-        print(f"  all: {every['words']} words, mean {every['mean_ms']} ms, worst {every['worst_ms']} ms, "
-              f"late at most {every['late_worst_ms']} ms, {every['within']}% within {sync.TARGET_MS} ms")
+    print(f"  all: {every['words']} words timed, mean {every['mean_ms']} ms, worst {every['worst_ms']} ms, late at most "
+          f"{every['late_worst_ms']} ms, {every['within']}% within {sync.TARGET_MS} ms" if every.get("words")
+          else f"  all: no word could be timed ({'the fake logged no word starts' if fake is not None else 'no pause onset matched the text'})")
     bad += sbad
     (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,
                                                 "frames": [{k: f[k] for k in ("at", "n", "offset", "play_at", "cues")} for f in r.frames]}

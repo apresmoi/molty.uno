@@ -89,7 +89,21 @@ def pause_truth(rec) -> dict[int, int]:
         run = 0 if v else run + 1
     words = rec.text.split()
     after = [i + 1 for i, w in enumerate(words[:-1]) if w[-1:] in ",.;:!?"]
-    return dict(zip(after, onsets)) if len(onsets) == len(after) else {}
+    if not after or not onsets:
+        return {}
+    # each punctuated boundary takes the onset nearest its place by characters (one onset each, within 0.6 s):
+    # a pause the text does not mark, or punctuation read without a pause, is left out
+    first = int(np.argmax(on)) * 160
+    last = (len(on) - int(np.argmax(on[::-1]))) * 160
+    chars = np.cumsum([0] + [len(w) + 1 for w in words])
+    out, used = {}, set()
+    for i in after:
+        guess = first + (last - first) * chars[i] / chars[-1]
+        k = min((k for k in range(len(onsets)) if k not in used), key=lambda k: abs(onsets[k] - guess), default=None)
+        if k is not None and abs(onsets[k] - guess) <= 0.6 * RATE:
+            out[i] = onsets[k]
+            used.add(k)
+    return out
 
 
 def summary(errs: list[dict]) -> dict:

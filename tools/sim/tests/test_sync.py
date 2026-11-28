@@ -32,3 +32,20 @@ def test_an_uncued_word_has_no_reveal_and_the_report_fails_it():
 def test_two_cues_for_a_word_in_one_header_count_in_the_order_received():
     r = rec([(0, 0, 0.5), (1, 9000, 0.5), (1, 8000, 0.5), (2, 12000, 0.5), (3, 16000, 0.5)])
     assert sync.reveals(r, 4)[1] == 8000
+
+
+def test_live_truth_finds_the_sound_after_each_pause():
+    import numpy as np
+    from molty_voice.audio import Resampler
+    from molty_voice.fake_realtime import spoken_words
+
+    text = "Got it: You have the team standup at ten and the dentist at three. Then nothing until 6, enjoy the evening."
+    y, starts = spoken_words(text, 4)
+    rs = Resampler(24000, 16000)
+    z = np.concatenate([rs.process(y), rs.flush()])
+    r = SayRec(job="j", text=text, cmd_at=0.0, cues_on=True)
+    r.pcm = [(z * 32767).astype("<i2").tobytes()]
+    truth = sync.pause_truth(r)
+    words = text.split()
+    assert sorted(truth) == [i + 1 for i, w in enumerate(words[:-1]) if w[-1] in ",.:"]
+    assert all(abs(truth[i] / 16000 - starts[i]) < 0.03 for i in truth)
