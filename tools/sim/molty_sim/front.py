@@ -80,7 +80,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         dev_task = asyncio.create_task(dev.run())
         await asyncio.wait_for(dev.welcomed.wait(), 20)
         rest = Rest(relay_http, device_id)
-        rest.token = await rest.pair(dev.link_code, "front e2e agent")
+        rest.token = await rest.pair(dev.link_code, script.agent if script else "front e2e agent")
         await asyncio.to_thread(stack.pair_bridge, voice_cfg, relay_http, device_id, dev.link_code, out / "bridge.log")
 
         env: dict[str, str] = {}

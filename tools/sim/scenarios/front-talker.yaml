@@ -1,0 +1,69 @@
+# The talker (run 8, 2026-11-28: "this doesn't seem like a talker and thinker"): a turn is decided first, SELF (the
+# talker answers as the agent, from what it knows) or AGENT (a composed holding line, the agent's answer read after).
+# After the fake agent ("Dude") has said a few lines, "what's up?" and "who are you?" must be answered at once and in
+# character, never with a filler. Fake provider:
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-talker.yaml
+# Live: the same checks, one WAV per turn in order (--live --wav t1.wav ... --wav t8.wav).
+name: talker
+agent: Dude
+first_audio_ms: 2500
+turns:
+  - heard: "hey molty, how is it going?"
+    front: answer
+    said: "Hey Juan! All good on the desk."
+    pause_s: 0.5
+    agent:
+      - after_s: 8
+        say: "Just lounging on your desk like a proper cat, Juan. What are you up to tonight?"
+  - heard: "it seems that you are speaking twice."
+    front: handoff
+    topic: "speaking twice"
+    pause_s: 3.0
+    agent:
+      - after_s: 7
+        say: "That was me answering a turn twice, Juan. Sorry, it should be fixed now."
+  - heard: "hmm."
+    front: answer
+    pause_s: 0.4
+    speech_s: 0.7
+    voiced: false
+    agent:
+      - after_s: 6
+        say: "Mrrp, I am listening."
+  - heard: "what's up?"
+    front: self
+    said: "Not much, Juan, just keeping your desk warm."
+    pause_s: 1.0
+    agent:
+      - after_s: 7
+        say: "Mostly napping, Juan."
+  - heard: "do you know who you are?"
+    front: self
+    said: "Sure, I'm Dude, the cat on your desk."
+    mentions: [Dude]
+    pause_s: 1.0
+    agent:
+      - after_s: 7
+        say: "I'm Dude, your desk cat."
+  - heard: "what is on my calendar today?"
+    front: handoff
+    topic: "my calendar"
+    pause_s: 1.0
+    agent:
+      - after_s: 7
+        say: "You have the team standup at ten and the dentist at three."
+  - heard: "thanks. and what was the last thing i asked you to remember?"
+    front: handoff
+    topic: "the last thing"
+    pause_s: 1.0
+    agent:
+      - after_s: 6
+        say: "You asked me to remember to buy oat milk on the way home."
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 0.8
+    ends: true
+    agent:
+      - after_s: 6
+        say: "Bye Juan, purr."

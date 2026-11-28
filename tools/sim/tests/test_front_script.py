@@ -103,3 +103,17 @@ def test_a_handed_off_turn_whose_line_answers_or_claims_fails():
     e[8] = reply(15100, "Yep, this is still a friendly voice, checking in and listening.")
     _, bad = fs.check(SCRIPT, e, None, next(x for x in e if x.get("ev") == "front.end"))
     assert [b.split(":")[0] for b in bad] == ["holding"]
+
+
+def test_a_turn_the_talker_must_answer_fails_when_handed_off_or_out_of_character():
+    # live 2026-11-28 (run 8): "who are you?" got "let me check on that" from a front that did not know who it was
+    script = fs.Script(name="t", turns=[fs.Turn(heard="do you know who you are?", front="self", mentions=["Dude"])])
+    utter = {"ts": 900, "kind": "device", "ev": "utterance", "job": "j1", "data": {"text": "do you know who you are?"}}
+    end = {"ts": 9000, "kind": "voice_box", "ev": "front.end", "data": {"reason": "idle"}}
+    log = "front f1: decided 'SELF' -> SELF in 131 ms for 'do you know who you are?'"
+    for said, waiting, fails in (("Sure, I'm Dude, the cat on your desk.", False, False),
+                                 ("Let me check on that.", True, True),
+                                 ("Sure, I'm your assistant.", False, True)):
+        rows, bad = fs.check(script, [utter, trace(1000, "j1", waiting=waiting), reply(1100, said), end], None, end, log)
+        assert any(b.startswith("self:") for b in bad) is fails, (said, bad)
+        assert rows[0]["decided"] == "'SELF' -> SELF, 131 ms"
