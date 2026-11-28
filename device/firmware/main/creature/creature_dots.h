@@ -42,6 +42,9 @@ void  cd_cells(const cd_t *d, const uint8_t **dots, const uint32_t **rgb);
  *  before, the motes that twinkled, the sky's cells; every cell when the floor moved, with water or with weather): the
  *  rest are as the draw before left them. NULL for a grid over 64 a side. */
 const uint64_t *cd_changed(const cd_t *d);
+/** The shapes whose place moved a quarter dot or more since the raster before, summed since the last call (the lab: with
+ *  cd_reuse's key on). */
+int   cd_moved(cd_t *d);
 /** Per cell of the last draw: 1 where the creature's own dots are (not the world's). */
 const uint8_t *cd_creature(const cd_t *d);
 /** The sky behind the creature (sky.h) for the next draws: the moon's cells, then a falling star's (n 0: none). The

@@ -95,6 +95,7 @@ struct cd {
     uint8_t *fcell; uint32_t *fccol;        /* the floor layer as cells (bits, colour), made with it                 */
     bool water;                             /* the floor is water (cd_floor, creature_water.h)                       */
     layer_t live; const layer_t *L;         /* the raster's layer; the one this frame's world goes round              */
+    float at0[CC_SHAPES_MAX][2]; int moved; /* each shape's place last raster, screen units; how many moved past a quarter dot (cd_moved) */
     uint64_t chg[64]; int lb[4];            /* per cell row, a bit a cell: what a draw changed (cd_changed); the last box */
     int lx0, lx1, ly0, ly1;                 /* the live layer's box before this raster (what it clears)               */
     uint8_t *catm;                          /* per cell: the creature is in it (cd_creature), kept for the frame       */
@@ -995,6 +996,12 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
                 b = cap_box(d, &w);
             }
             d->pok[q] = 1;
+            if (d->rz.key) {   /* (the lab: the shapes that moved, a quarter dot or more, since the last raster) */
+                const float u = s->kind == CC_BLOB || s->kind == CC_ELL || s->kind == CC_PATCH ? d->pe[q].u : d->pc[q].a[0],
+                            v = s->kind == CC_BLOB || s->kind == CC_ELL || s->kind == CC_PATCH ? d->pe[q].v : d->pc[q].a[1];
+                d->moved += fabsf(u - d->at0[q][0]) > 0.25f * d->dsx || fabsf(v - d->at0[q][1]) > 0.25f * d->dsy;
+                d->at0[q][0] = u; d->at0[q][1] = v;
+            }
             d->sbx[q].x0 = (int16_t)b.x0; d->sbx[q].x1 = (int16_t)b.x1; d->sbx[q].y0 = (int16_t)b.y0; d->sbx[q].y1 = (int16_t)b.y1;
             grow(&bb, b);
             if (s->kind != CC_PATCH && s->group < CG_NSTRUCT) for (int Y = b.y0; Y <= b.y1; Y++) d->wrow[Y] += b.x1 - b.x0 + 1;
@@ -1095,6 +1102,7 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
 }
 
 void cd_cells(const cd_t *d, const uint8_t **dots, const uint32_t **rgb) { *dots = d->cdots; *rgb = d->ccol; }
+int cd_moved(cd_t *d) { const int n = d->moved; d->moved = 0; return n; }
 const uint64_t *cd_changed(const cd_t *d) { return d->W <= 64 && d->H <= 64 ? d->chg : NULL; }
 const uint8_t *cd_creature(const cd_t *d) { return d->catm; }
 void cd_set_share(cd_t *d, int pct) { d->share = pct < 20 ? 20 : pct > 100 ? 100 : pct; }

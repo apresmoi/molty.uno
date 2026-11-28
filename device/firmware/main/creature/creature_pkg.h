@@ -97,7 +97,8 @@ void   cpk_paint(cpk_t *k, fluid_sim_t *s);
 void   cpk_reuse(cpk_t *k, bool key, bool skip, int n);
 const cd_reuse_t *cpk_reuse_stats(const cpk_t *k);
 /** A rigged creature's last cd_draw, cycles (ESP; 0 on the host): on the calling core, of those its wait for the other
- *  core's band, and the band's own there; NULL: none yet. */
+ *  core's band, and the band's own there; then its stages on the calling core (cd_prof: projection, solid, lines,
+ *  features, halo, cells), then the shapes that moved (a count, cd_moved); NULL: none yet. */
 const uint32_t *cpk_draw_cyc(const cpk_t *k);
 /** The cells its last frame may have changed, after cpk_paint (cd_changed); NULL (every cell) before its first frame,
  *  while a ring shows and the frame after. */

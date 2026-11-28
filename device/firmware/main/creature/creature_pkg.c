@@ -45,7 +45,8 @@ struct cpk {
     bool moment;                /* the gesture playing is one of its moments (cpk_moment), not an agent's */
     bool rz_key, rz_skip; int rz_n;   /* the lab's reuse for its dots (cpk_reuse)                         */
     bool rang, rings;                 /* the rings showed in its last frame; in it or the one before (cpk_changed: every cell) */
-    uint32_t draw_cyc[3];             /* the last cd_draw: its cycles on this core, its wait for the band, the band's (cpk_draw_cyc) */
+    uint32_t draw_cyc[3 + CD_STAGES]; /* the last cd_draw: its cycles on this core, its wait for the band, the band's;
+                                       * its stages (cd_prof); the shapes that moved (cpk_draw_cyc) */
 };
 
 /* the life layers' signals by name (creature.life.layers[i].by and .w), as the player's slots */
@@ -180,6 +181,8 @@ static void clip_frame(cpk_t *k, fluid_sim_t *s, float dt) {
         uint32_t st[CD_STAGES] = { 0 };
         cd_prof(k->dots, st);
         k->draw_cyc[1] = st[CD_STAGES - 2]; k->draw_cyc[2] = st[CD_STAGES - 1];
+        for (int i = 0; i < CD_STAGES - 2; i++) k->draw_cyc[3 + i] = st[i];
+        k->draw_cyc[3 + CD_STAGES - 2] = (uint32_t)cd_moved(k->dots);
         for (int i = 0; i < CD_STAGES; i++) fluid_prof[FP_K_PROJ + i] += st[i];
     }
     for (int i = 0; i < s->N; i++) s->T[i] = 0;    /* no ink: the dots are the creature */

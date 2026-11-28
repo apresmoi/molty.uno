@@ -138,6 +138,7 @@ static bool same_cells(const uint8_t *da, const uint32_t *ca, const uint8_t *ma,
     return true;
 }
 
+static bool st_g(const cpk_t *k) { const cd_reuse_t *r = cpk_reuse_stats(k); return r && r->gesture; }
 /* three cats in step (one seed, the same calls): the raster, skip, a cache of 32; idle 20 s, nod, idle, stretch, idle */
 static void test_life(const char *json, size_t len) {
     const char *err = NULL;
@@ -149,6 +150,7 @@ static void test_life(const char *json, size_t len) {
     fluid_sim_t *s = fluid_sim_create(W, H, FLUID_STAGE_REF);
     fps_lab_set("pose", 1); fps_lab_reconcile();
     int bad = 0, frames = 0, gframes = 0, started = 0;
+    long moved = 0, mf = 0, gmoved = 0, gmf = 0;      /* (the shapes that moved a quarter dot, a frame: idle, in gestures) */
     for (int f = 0; f < 1500; f++) {
         const char *g = started == 0 && f >= 600 ? "nod" : started == 1 && f >= 900 ? "stretch" : NULL;   /* (each when it is free) */
         bool go = false;
@@ -164,10 +166,14 @@ static void test_life(const char *json, size_t len) {
         const uint8_t *d[3], *m[3]; const uint32_t *c[3];
         for (int i = 0; i < 3; i++) { cpk_cells(w[i].k, &d[i], &c[i]); m[i] = cpk_cells_creature(w[i].k); }
         bad += !same_cells(d[0], c[0], m[0], d[1], c[1], m[1], W * H) || !same_cells(d[0], c[0], m[0], d[2], c[2], m[2], W * H);
+        { const uint32_t *dc = cpk_draw_cyc(w[1].k); if (dc) { moved += dc[9]; mf++; if (st_g(w[1].k)) { gmoved += dc[9]; gmf++; } } }
         const cd_reuse_t *st = cpk_reuse_stats(w[1].k);
         fps_lab_pose(st->key, st->gesture, (uint32_t)(f * 1000 / 30));
         frames++; gframes += st->gesture;
     }
+    {   const cc_shape_t *sh; const int ns = cc_shapes(cpk_clip(w[1].k), &sh);
+        printf("  cat life: shapes that moved a quarter dot or more a frame: %.1f of %d idle, %.1f in gestures\n",
+               (double)(moved - gmoved) / (double)(mf - gmf > 0 ? mf - gmf : 1), ns, (double)gmoved / (double)(gmf ? gmf : 1)); }
     CHECK(started == 2, "both gestures played (%d)", started);
     CHECK(bad == 0, "the idle life and two gestures: %d of %d frames differ from the raster", bad, frames);
     const cd_reuse_t *a = cpk_reuse_stats(w[1].k), *b = cpk_reuse_stats(w[2].k);
