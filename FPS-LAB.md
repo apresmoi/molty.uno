@@ -449,3 +449,112 @@ for n in 0 15 10 8; do
   curl -fsS "$D/api/lab" | jq -c "{life_hz: $n, k_draw: .frames.k_draw.mean, k_band: .frames.k_band.mean, sim: .frames.sim.mean, sim95: .frames.sim.p95, same: .creature.same.frames, raster: .creature.raster.frames}"
 done
 ```
+
+## Round 6 (2026-11-28): the cache's cells made fast, the scenes' producer flags, the sim's split
+
+### Knob `strokes`: the drawing's cache made with less (`s_cache`)
+
+`main/fluid/fluid_strokes.c` (included by fluid_draw.c; the shapes' pixel code moved there whole, so fluid_draw.c
+shrank from 261 to 248 KB). What `hdc_cell` cost, read in the code and counted on the host (slow major chord, a cell
+made): it tried every shape's box (about 197), copied and prepared each near shape (colour, two divides, a root), and
+on every pixel row worked out each near shape's span and, for any kind, a mask's (u, v): two divides a shape and a row
+(about 39 shape rows, 145 pixel tests a cell). Divides are library calls on the device.
+
+| strokes | what |
+|---|---|
+| 0 | as ever |
+| 1 | (a) each cell row's shapes listed once a frame (the first time a cell of it is made); a shape's preparation once a frame; (b) a shape's span on a pixel row once a frame for all the cells of the row (the same floats), (u, v) only for masks; (c) a cell whose drawn shapes (their hashes in order, and the palette) are as when it was made keeps its pixels; glass_cache visits only the changed cells, in its own order |
+| 2 | the check: the reference makes every cell; the fast way's pixels, its black or drawn, and glass_cache's order are compared, each difference counted (`frames.strokes_misses`, none may) |
+| 3 | as 1 without the span store (b): each span made where it is used (8.6 KB of PSRAM a frame less, a few multiplies and roots more) |
+
+- Identity: cells_test (now 3,106 frames: the idle cat, two gestures, the clock, the scope with one voice slow, a fifth, a
+  slow major chord, one voice at 1 and 16 a second, a still note, a say as its subtitle and turned by the rim, the atlas's
+  cards, a say's words, a question, the cat in the rain, changes of picture) gives the same panel on every frame with
+  strokes 1, 2, 3 and cells 3 with strokes 1. strokes 2: 52,597 cells compared pixel for pixel, 4,061 kept cells
+  checked, 0 differences; glass_cache's order checked in the device model with cells owed: 0.
+- Host, slow major chord, best of 3, model ms (host x 100): `s_cache` 10.1 (0), 6.2 (1), 7.4 (3); a frame makes 40.1
+  cells and keeps 7.7 of the 47.8 it made before. Per cell made (host): its shapes 0.09 us, near tests 0.10, preps and
+  spans 0.12, the raster 1.3: the host's cost is the pixels; the device's has the divides cut here on top, so its ratio
+  should be better than the host's 0.61. The target (under 3 ms on the device) is not shown by the host.
+- Cost: internal RAM 0; PSRAM 78 KB while on (spans 32 KB, row lists 9 KB, their places 18 KB, preps 5 KB, per cell
+  hash and value 10.6 KB, the rest small); stack (host estimate) the fast chain 624 bytes against the reference's 896;
+  touched a frame in a slow chord about 13 KB (spans 8.6 KB, about 8 row lists, the preps of the shapes used); strokes 3
+  about 4 KB.
+
+### `cells` 3 for scenes, and 4: the producers' check (`c_loop`, `c_check`)
+
+The producers now flag what they change, gathered until the drawer takes them (it clears what it takes), and a scene
+uses them as the creature does; no compare of the inputs:
+
+- the drawer's own (`fluid_draw_t.flag`): a shape's stale cells (old and new boxes), an overlay's, the halo's and the
+  caption box's changes, a letter's cells;
+- a scene's dots: the handoff's copy (`fluid_rows_copy`) ORs the cells whose dots changed (read by their four
+  neighbours too); a rigged creature's draw as before (`cpk_changed`), now ORed, never overwritten;
+- the fine dust: its build compares its new signatures with the ones out (`fluid_fine_t.schg`, on the sim's core when
+  worked out ahead);
+- the water: the snapshot keeps each row's largest |h| (`fluid_frame_t.hmax`); a row whose bound cannot make a slope past
+  the calm one skips the slope test (exact, so cells 1 and 2 use it too);
+- the glass's mask is the sim's own, fixed; whole-screen events stay "every cell".
+
+`cells` 4 runs both and counts each settled cell the compare finds changed that no producer flagged
+(`frames.cells_misses`, none may). Found on the way: a creature's last weather drops were left on screen in cells 3 (the
+draw after the weather stops changed cells it did not flag); the draw after one that flagged every cell now flags every
+cell too.
+
+- Identity: cells_test with cells 0 to 4: the same panel on all 3,106 frames, cells 4 misses 0.
+- Host, scope slow major chord: cells looked 71 a frame (as cells 1); `c_loop` 1.04 (0) to 0.14 (3); `c_check` 0.11
+  (1) to 0.02 (3). If the device scales as the host, `c_loop` 6.3 goes to about 0.9 ms with `c_check` near 0.
+- Cost: internal RAM 0; PSRAM 512 bytes (the drawer's flags), 1 KB (the dust's masks), 512 bytes (the gathered
+  flags), 72 bytes (the rows' bounds); per frame the rows' bound on the sim's core (2,124 absolute values), always on.
+
+### Together, and the outline's stretches
+
+Host model (clock 100 times the host's, budgets on), slow major chord, 300 frames:
+
+| knobs | cells | send | drawer | wave held |
+|---|---|---|---|---|
+| cells 0, strokes 0 | 1.52 | 8.20 | 9.72 | 64 (21%) |
+| cells 3, strokes 1 | 0.68 | 6.84 | 7.52 | 10 (3.3%) |
+
+`runs` with cells 3, strokes 1: held 3.3% (1), 5.7% (2), 8.7% (3), 12% (4). The model's largest under 5 percent is 1;
+the model does not reproduce the device's raster cost (round 2), so the device decides.
+
+### The sim's split for a scene (`w_`)
+
+With `rec` on, a scene's frame splits `sim` into `w_trace` (the tone's state and its trace), `w_simp` (the outline's
+simplification), `w_items` (the scope's other items), `w_fill` (the scene's fill and rings), `w_dust` (the dust's calm
+set) and `w_rest` (the water, the colours, everything else); a `lab w` log line every 10 s. Host shares, slow major
+chord: trace 28%, simplification 19%, items 8%, fill 12%, dust under 1%, rest 33%. The host's p95 is about 1.1 times its
+mean, so the device's p95 (20.6 against 13.3) comes from what the host does not have (PSRAM and cache contention, the
+tone player above the sim). At the host's shares the trace and the simplification are about 6 ms of the device's 13.3:
+no knob here bounds a hit frame under 14 ms; the device's `w_*` p95 says which part spikes, and the outline simplified
+only where it moved (diagnosis F3) is the first candidate.
+
+### Operator's procedure
+
+```sh
+D=http://molty.local
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'
+# the checks first, 2 minutes each over the scope (slow chord, a fifth, a note, the rim), the clock, the atlas, a say, the cat:
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"strokes":2}'
+curl -fsS "$D/api/lab" | jq '.frames | {strokes_misses, strokes_made, strokes_kept}'   # misses must stay 0
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"cells":4}'
+curl -fsS "$D/api/lab" | jq '.frames.cells_misses'                                     # must stay 0
+# then a slow major chord, 40 s each:
+for k in '{"rec":1}' '{"rec":1,"strokes":1}' '{"rec":1,"strokes":3}' '{"rec":1,"cells":3}' '{"rec":1,"cells":3,"strokes":1}'; do
+  curl -fsS -X POST "$D/api/lab" -d '{"reset":1}' >/dev/null; curl -fsS -X POST "$D/api/lab" -d "$k" >/dev/null; sleep 40
+  curl -fsS "$D/api/lab" | jq -c "{k: $k, s_cache: .frames.s_cache.mean, made: .frames.s_cells.mean, kept: .frames.s_kept.mean, c_loop: .frames.c_loop.mean, c_check: .frames.c_check.mean, cells: .frames.cells.p95, send: .frames.send.p95, pres: .frames.pres_pulses}"
+  curl -fsS "$D/api/log" | grep 'wave.frames' | tail -1
+done
+# the sim's split, and the stretches:
+curl -fsS "$D/api/lab" | jq '.frames | with_entries(select(.key|startswith("w_"))) | map_values({mean, p95, max})'
+for n in 1 2 3 4; do
+  curl -fsS -X POST "$D/api/lab" -d "{\"rec\":1,\"cells\":3,\"strokes\":1,\"runs\":$n}" >/dev/null; sleep 40
+  curl -fsS "$D/api/log" | grep 'wave.frames' | tail -1
+done
+```
+
+Pass: both checks 0; `strokes` 1 `s_cache` under 3000 us in the slow chord (3 if it beats 1); cells 3 `c_loop` about
+1300 us with `c_check` near 0; `pres_pulses` no worse; keep the largest `runs` whose `wave.frames held` is under 15 of
+300.
