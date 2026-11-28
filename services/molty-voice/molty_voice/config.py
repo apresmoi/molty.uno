@@ -80,6 +80,8 @@ class Config:
     # Transcript of what the person said (the agent's utterance). The realtime model hears the audio
     # itself; this is a separate transcription model the provider runs on the same turn.
     realtime_transcribe: str = "gpt-4o-mini-transcribe"
+    # The front's opener ("Mm,"): rendered once per voice and played while the turn's line is made (sooner first sound).
+    realtime_opener: bool = True
     # End of the person's turn: "semantic" (semantic_vad, by meaning; eagerness low | medium | high | auto)
     # or "server" (server_vad, by silence: realtime_silence_ms).
     realtime_turn: str = "semantic"

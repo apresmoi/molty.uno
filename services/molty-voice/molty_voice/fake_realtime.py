@@ -26,7 +26,7 @@ _log.setLevel(logging.WARNING)  # its handshake log would show the Authorization
 class FakeRealtime:
     def __init__(self, *, first_audio_ms: int = 300, speed: float = 3.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
-                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, hold=None, transcribe_ms: int = 250, extra_item=None):
+                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250):
         self.first_audio_ms = first_audio_ms
         self.speed = speed  # audio is generated this many times faster than real time
         self.silence_ms = silence_ms
@@ -50,10 +50,7 @@ class FakeRealtime:
         self.ends_together = ends_together
         # a read-aloud request (out of band, its own input): what the model says for the text (live: it changed facts)
         self.misread = misread or (lambda text: text)
-        self.extra_item = extra_item or (lambda words, instr: None)  # (words, instructions) -> a second output item's words
         self.transcribe_ms = transcribe_ms  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
-        # a holding line asked for on the person's words (out of band): what the model says
-        self.hold = hold or (lambda heard: f"Okay, {' '.join(heard.split()[:3])}, let me check.")
         self.final = final or (lambda words: words)  # the output transcript's done event (a model may restate it)
         self.threshold = threshold
         self.sessions: list[dict] = []
@@ -143,10 +140,7 @@ class FakeRealtime:
             self.log.append({"t": time.monotonic(), "ev": "create", "kind": kind, "speaking": st["speech"]})
             m = re.search(r"word for word, and nothing else: (.*)$", instr, re.S)
             tool = False
-            if given and "holding line" in instr:
-                said = next((t["said"] for t in self.script if t["heard"] == " ".join(given).strip() and t.get("handoff")), None)
-                words = said if said is not None else self.hold(" ".join(given).strip())
-            elif given:
+            if given:
                 words = self.misread(" ".join(given).strip())
             elif m:
                 words = m.group(1).strip()
@@ -165,10 +159,7 @@ class FakeRealtime:
             await asyncio.sleep(self.first_audio_ms / 1000)
             n = max(1, len(words.split()))
             sent = 0
-            # as a model seen live: a holding line's response may go on with a second output item (its own answer,
-            # or the line again)
-            more = self.extra_item(words, instr) if given else None
-            for item, text in [(nid("out"), words)] + ([(nid("out"), more)] if more else []):
+            for item, text in [(nid("out"), words)]:
                 total = int(RATE * 0.3 * len(text.split())) if text else 0  # 300 ms a word
                 parts = text.split()
                 said = 0
