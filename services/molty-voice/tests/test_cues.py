@@ -21,9 +21,9 @@ def test_the_word_after_the_opener_starts_at_the_lines_first_sound_whatever_the_
         line = np.concatenate([np.zeros(int(gap * 16000), np.float32), line])
         a = Aligner()
         a.text("Mm, see you.".split(), final=True)
+        a.barrier(opener.size)  # before its audio, as the box does
         a.feed(opener)
         a.step()
-        a.barrier()
         assert a.safe == opener.size  # the opener goes on whole: no word can start inside it
         for k in range(0, line.size, 1600):
             a.feed(line[k:k + 1600])

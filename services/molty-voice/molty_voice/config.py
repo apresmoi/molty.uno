@@ -87,6 +87,15 @@ class Config:
     # The talker starts at each turn's end, held until the turn is decided (kept for chit-chat, cancelled unheard
     # otherwise): chit-chat sounds about as soon as a composed line does.
     realtime_speculate: bool = True
+    # The fixed lines ("Mm-hm?", "Sorry, say that again?", "Yep, it's <name>.") rendered once per voice, kept next to
+    # the config and played from there: no request, no wait.
+    realtime_clips: bool = True
+    # Word sync: a line's audio is held until it is all here, then its words are aligned once and it goes on with
+    # final cues. Past this long after its first audio a line still coming goes on span by span: a composed line
+    # or a talker reply (realtime_hold_ms), an agent's answer read aloud (realtime_hold_answer_ms: the person has
+    # waited for it already). 0: never held whole.
+    realtime_hold_ms: int = 500
+    realtime_hold_answer_ms: int = 2000
     # The 2.x models reason; their reasoning tokens count against a response's cap (live, the decision's 24 went
     # on reasoning and it said nothing). "": never sent.
     realtime_reasoning: str = "minimal"

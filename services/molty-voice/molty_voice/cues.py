@@ -1,5 +1,10 @@
 """Word cues from the audio itself: where each word of a line starts, in the samples Molty plays.
 
+WHOLE LINES first: the box holds a line's audio until it is all here (live it comes about 7x faster than it
+plays: a 5 s answer is complete 0.7 s after its first audio), aligns every word once (step, then _refit), and
+only then sends its audio with final cues: no early guess, no later move. Only a line still coming after the
+box's budget is cued span by span as below.
+
 The device shows word i when its speaker reaches word i's cue, and takes a word's latest cue (a frame may
 carry it again, moved), so the text is exactly as synchronised as these positions. The provider gives no
 word timing (its transcript runs ahead of or behind its audio): the box places the words it knows on the
@@ -35,8 +40,12 @@ MIN_WORD_S = 0.08
 HOLD_S = 0.35
 ONSET_S = 0.02  # sound this long after quiet is an onset
 PACE_S = 0.2  # seconds a syllable until a span measures it
-SPREAD, DIP_W = 0.4, 4.0  # a word's start: how far from its syllables' share it may be (of its length), and a dip's worth
-FIRST_HOLD_S = 1.5  # a line's first span is held until it closes (this much audio at most): its cues are then measured
+SPREAD, DIP_W, SHARE_W = 0.4, 4.0, 0.2  # a word's start: how far from its syllables' share it may be (of its length), and a dip's worth
+FIRST_HOLD_S = 3.0
+SPAN_HOLD_S = 2.0  # any later span is held until it closes too (this much of its audio at most), its cues then exact  # a line's first span is held until it closes (this much audio at most): its cues are then measured
+# the whole line's fit (_refit): a run's length against its span, a run ending with no punctuation, and a comma or
+# a sentence's end read inside a run with no pause (live: commas often are, sentence ends rarely)
+FIT_DUR, FIT_OPEN_END, FIT_COMMA, FIT_STOP, FIT_PATH = 2.5, 0.5, 0.2, 1.5, 2.0
 PUNCT_WAIT_S = 0.45  # a word after punctuation starts after a pause: predicted only if none came this long after
 _PUNCT = re.compile("[,.;:!?\u2014\u2026]$")
 _STOP = re.compile("[.!?:\u2026]$")
@@ -71,6 +80,13 @@ class Aligner:
         self._out: list[tuple[int, int]] = []
         self._barrier = 0  # no word after the first starts before this sample (the opener's end)
         self._line0 = 0  # the line's first word (1 after an opener)
+        self._refit_done = False
+        self._unsure = False  # a span's words are not clear: nothing more is cued until the line is all here
+        self._sure = True
+        self._paced = 0.0  # syllables the pace was measured on
+        # the whole line is aligned at once, when its audio is all here (the box's default: generated ~7x faster
+        # than it plays); off when it takes too long to come (realtime_hold_ms): then span by span, as it comes
+        self.whole = True
 
     # ---- input ----
 
@@ -90,9 +106,10 @@ class Aligner:
             self.words = list(words)
         self.final = self.final or final
 
-    def barrier(self) -> None:
-        """Everything fed so far is the first word (the opener, rendered apart): the next one starts after it."""
-        self._barrier = self.n
+    def barrier(self, at: int | None = None) -> None:
+        """The first word (the opener, rendered apart) is everything up to `at` (default: all fed so far): the next
+        word starts after it. Given before the opener's audio, no word of the line is ever placed inside it."""
+        self._barrier = self.n if at is None else at
         self._line0 = 1
 
     def finish(self) -> None:
@@ -101,30 +118,144 @@ class Aligner:
     # ---- output ----
 
     def step(self) -> list[tuple[int, int]]:
-        """New cues (word, sample); a word cued again comes again, moved (its span closed)."""
+        """New cues (word, sample); a word cued again comes again, moved (its span closed). While the line is held
+        whole (`whole`), only an opener's word: the rest once its audio is all here, each cue final."""
+        if self.whole and not self.done:
+            if self._barrier and not self.starts:
+                on = self._line_onset(0) if self._on is None else self._on
+                if on is not None:
+                    self._on = on
+                    self._set(0, on)
+            out, self._out = self._out, []
+            return out
         if self._on is None:
-            self._on = self._onset(0)
+            self._on = self._line_onset(0)  # the words' own start: never a breath or a click before them
             if self._on is None:
                 if not (self.done and self.words):
                     return []
                 self._on = 0
             self._scan = self._on // HOP
+        if self._barrier > self.n:  # the opener is still coming in: only its own word
+            out, self._out = self._out, []
+            if not self.starts:
+                self._set(0, self._on)
+                out, self._out = self._out, []
+            return out
         if self._barrier and self._a == 0 and len(self.words) > 1:
             # the opener is a span of its own (rendered apart): the line's first word is the first onset after it,
             # whatever the quiet between them (live, "see" after "Mm," came 120 ms late, the join being too short a pause)
-            on = self._onset(self._barrier)
+            on = self._line_onset(self._barrier)
             if on is None and not self.done:
-                return []
+                if not self.starts:
+                    self._set(0, self._on)  # the opener's own word, as soon as its sound is there
+                out, self._out = self._out, []
+                return out
             loud = np.nonzero(self.env[: self._barrier // HOP] >= self._quiet())[0]
             self._span(int(loud[-1] + 1) * HOP if loud.size else self._barrier, on if on is not None else self._barrier, k=1)
-        while self._a < len(self.words):
+        while self._a < len(self.words) and not self._unsure:
             close = self._close()
             if close is None:
                 break
+            if not self.done and self._a > self._line0:
+                self._run(close[0])
+                if not self._sure:
+                    # which words this span holds is not clear yet (a pause the text does not mark, a comma read
+                    # straight on): its audio waits for the whole line's fit (_refit), never a guess sent early
+                    self._unsure = True
+                    break
             self._span(*close)
-        self._ahead()
-        out, self._out = self._out, []
+        if not self._unsure:
+            self._ahead()
+        if self.done and self._unsure:
+            self._unsure = False
+            while self._a < len(self.words):  # the rest, plainly, before the whole line's fit
+                close = self._close()
+                if close is None:
+                    break
+                self._span(*close)
+            self._ahead()
+        if self.done and not self._refit_done and len(self.starts) == len(self.words):
+            self._refit_done = True
+            self._refit()
+        last = {w: at for w, at in self._out}  # a word placed twice in one step goes once, at its final place
+        out, self._out = sorted(last.items()), []
         return out
+
+    def _spans(self, frm: int) -> list[tuple[int, int]]:
+        """The whole line's voiced spans from `frm`: (onset, end), split at every pause."""
+        q, need = self._quiet(), int(PAUSE_S * RATE / HOP)
+        out, j, start, run = [], frm // HOP, None, 0
+        for j in range(frm // HOP, len(self.env)):
+            if self.env[j] >= q:
+                if start is None:
+                    start = j
+                elif run >= need:
+                    out.append((start, j - run))
+                    start = j
+                run = 0
+            elif start is not None:
+                run += 1
+        if start is not None:
+            out.append((start, len(self.env) - run))
+        return [(a * HOP, b * HOP) for a, b in out if b > a]
+
+    def _refit(self) -> None:
+        """The line is all here: its words placed again over all of its spans at once (DP): each span takes the
+        run of words that fits it (syllables at the line's own pace; runs ending on punctuation preferred, never
+        across a sentence's end without a pause; a short span may be a breath and take none), so a pause the text
+        does not mark, a comma read without one, or a long pause after a bridge never parks a word a pause away."""
+        a = self._line0
+        if len(self.words) - a < 1:
+            return
+        frm = self.starts[a] if a < len(self.starts) else self._barrier
+        spans = self._spans(max(0, frm - 2 * HOP))
+        ws = self.words[a:]
+        syl = [max(syllables(w), 0.3) for w in ws]
+        if not spans or len(spans) > 40:
+            return
+        voiced = sum(e - o for o, e in spans) / RATE
+        pace = voiced / sum(syl)
+        n, m = len(ws), len(spans)
+        inf = math.inf
+        dp = [[inf] * (n + 1) for _ in range(m + 1)]
+        arg = [[0] * (n + 1) for _ in range(m + 1)]
+        dp[0][0] = 0.0
+        cum = np.cumsum([0.0] + syl)
+        loud = [float(self.env[o // HOP:e // HOP].max()) for o, e in spans]
+        for j in range(1, m + 1):
+            o, e = spans[j - 1]
+            dur = (e - o) / RATE
+            for k in range(n + 1):
+                for i in range(k + 1):
+                    if dp[j - 1][i] == inf:
+                        continue
+                    if i == k:  # this span says no word: a breath, a click (quiet next to the words), never a word
+                        c = 0.5 if loud[j - 1] < 0.35 * self.peak else 6.0
+                    else:
+                        group = ws[i:k]
+                        fit = abs(math.log(max((cum[k] - cum[i]) * pace, 1e-3) / max(dur, 1e-3)))
+                        if fit > 0.7:
+                            continue  # far from its length: not this span's words
+                        path: list = []
+                        if k - i > 1:
+                            self._path(syl[i:k], o, e, path)  # how well its words sit on the span's dips
+                        c = (FIT_DUR * fit + FIT_PATH * (path[0] if path else 0.0)
+                             + (0 if _PUNCT.search(group[-1]) or k == n else FIT_OPEN_END)
+                             + sum(FIT_STOP if _STOP.search(w) else FIT_COMMA if _PUNCT.search(w) else 0 for w in group[:-1]))
+                    if dp[j - 1][i] + c < dp[j][k]:
+                        dp[j][k], arg[j][k] = dp[j - 1][i] + c, i
+        if dp[m][n] == inf:
+            return
+        k, groups = n, []
+        for j in range(m, 0, -1):
+            i = arg[j][k]
+            if k > i:
+                groups.append((spans[j - 1], i, k))
+            k = i
+        for (o, e), i, k in reversed(groups):
+            self._set(a + i, o)
+            for mm, at in enumerate(self._path(syl[i:k], o, e), 1):
+                self._set(a + i + mm, at)
 
     @property
     def safe(self) -> int:
@@ -132,11 +263,16 @@ class Aligner:
         line's first span)."""
         if self.done:
             return self.n
-        first = self._a == self._line0 and self._on is not None and self.n - self._on < FIRST_HOLD_S * RATE
-        if first and len(self.starts) > self._line0:
+        if self.whole:
+            return min(self.n, self._barrier) if self.starts else 0  # the opener goes on; the line waits for its end
+        cap = FIRST_HOLD_S if self._a == self._line0 else SPAN_HOLD_S
+        held = self._a >= self._line0 and self._on is not None and self.n - self._on < cap * RATE
+        if held and len(self.starts) > self._a:
             # the line's first span: none of its audio past its first word goes on until it closes and is measured
             # (live the audio comes ~7x faster than it plays: a few tens of ms, once a line)
             return min(self.n, self._on + int(MIN_WORD_S * RATE))
+        if self._unsure:
+            return min(self.n, self.starts[-1] + int(MIN_WORD_S * RATE)) if self.starts else 0
         if self.final and len(self.starts) >= len(self.words):
             return self.n
         if not self.starts:
@@ -156,6 +292,23 @@ class Aligner:
             run = run + 1 if self.env[j] >= q else 0
             if run >= need:
                 return (j - need + 1) * HOP
+        return None
+
+    def _line_onset(self, frm: int) -> int | None:
+        """Where a line's speech starts after `frm` (the opener's end): sound that lasts, at a quarter of the level
+        of what follows it, so a breath or click before the words is not taken for them (None: not in the audio
+        held yet)."""
+        q, need, ahead = self._quiet(), int(0.05 * RATE / HOP), int(0.6 * RATE / HOP)
+        j = frm // HOP
+        stop = self._barrier // HOP if frm < self._barrier else None  # the opener's own word: look within it only
+        while j < len(self.env):
+            end = j + ahead if stop is None else min(j + ahead, stop)
+            if end > len(self.env) and not self.done:
+                return None
+            level = max(q, 0.25 * float(self.env[j:max(end, j + 1)].max()))
+            if all(self.env[j:j + need] >= level) and len(self.env[j:j + need]) == need:
+                return j * HOP
+            j += 1
         return None
 
     def _close(self) -> tuple[int, int | None] | None:
@@ -199,16 +352,21 @@ class Aligner:
         if self.done or left == 1:
             return left
         span = max(end - self._on, HOP) / RATE
-        best, cost = 1, math.inf
+        best, cost, second, fit = 1, math.inf, math.inf, math.inf
         for k in range(1, left + 1):
             syl = sum(max(syllables(w), 0.3) for w in self.words[self._a:self._a + k])
             inside = self.words[self._a:self._a + k - 1]  # a sentence's end crossed with no pause: unlikely
             c = (0.7 * abs(math.log(syl * self.pace / span)) + (0 if _PUNCT.search(self.words[self._a + k - 1]) else 0.35)
                  + sum(1.2 if _STOP.search(w) else 0.6 if _PUNCT.search(w) else 0 for w in inside))
             if c < cost:
-                best, cost = k, c
+                best, cost, second, fit = k, c, cost, abs(math.log(syl * self.pace / span))
+            elif c < second:
+                second = c
             if syl * self.pace > 2.5 * span:
                 break
+        # sure only on a measured pace (4 syllables or more so far), a length within 15 % and a clear margin
+        self._sure = (self._paced >= 4 and fit < 0.15 and second - cost > 0.5
+                      and bool(_PUNCT.search(self.words[self._a + best - 1])))
         return best
 
     def _span(self, end: int, nxt: int | None, k: int | None = None) -> None:
@@ -220,13 +378,14 @@ class Aligner:
             self._set(a + m, at)
         if sum(syl) >= 2:
             self.pace = float(np.clip(0.5 * self.pace + 0.5 * (end - self._on) / RATE / sum(syl), 0.1, 0.4))
+        self._paced += sum(syl) if a >= self._line0 else 0
         self._a = a + k
         if len(self.starts) > self._a:  # cued ahead into the next span: they move with it
             del self.starts[self._a:]
         self._on = nxt if nxt is not None else end
         self._scan = self._on // HOP
 
-    def _path(self, syl: list[float], on: int, end: int) -> list[int]:
+    def _path(self, syl: list[float], on: int, end: int, cost: list | None = None) -> list[int]:
         """The starts of a closed span's words after its first: the one path through the envelope where each word
         lasts about its syllables' share of the span (measured from the word before it, and the last one up to the
         span's end) and starts on a dip (the quiet between two words)."""
@@ -248,13 +407,15 @@ class Aligner:
             trans = ((length - dur[m - 1]) / (SPREAD * dur[m - 1] + 5)) ** 2 + np.where(length >= gap, 0.0, 1e6)
             total = trans + prev_cost[None, :]
             arg = np.argmin(total, axis=1)
-            here = DIP_W * env[np.clip(pos - f0, 0, len(env) - 1)] + 0.2 * ((pos - share[m]) / (dur[m - 1] + 5)) ** 2
+            here = DIP_W * env[np.clip(pos - f0, 0, len(env) - 1)] + SHARE_W * ((pos - share[m]) / (dur[m - 1] + 5)) ** 2
             back.append(arg)
             prev_pos, prev_cost = pos, total[np.arange(pos.size), arg] + here
             if m == len(syl) - 1:  # the last word lasts to the span's end
                 prev_cost = prev_cost + (((f1 - pos) - dur[m]) / (SPREAD * dur[m] + 5)) ** 2
             back[-1] = (back[-1], pos)
         j = int(np.argmin(prev_cost))
+        if cost is not None:
+            cost.append(float(prev_cost[j]) / (len(syl) - 1))
         out = []
         for arg, pos in reversed(back):
             out.append(int(pos[j]))
@@ -264,6 +425,9 @@ class Aligner:
     def _ahead(self) -> None:
         """The open span's words not cued yet, from the last cued one, as far as the audio held tells."""
         i = max(len(self.starts), self._a)
+        cap = FIRST_HOLD_S if self._a == self._line0 else SPAN_HOLD_S
+        if not self.done and i > self._a and self._on is not None and self.n - self._on < cap * RATE:
+            return  # the open span: its audio is held until it closes, and its words cued then (exactly)
         while i < len(self.words):
             if i == self._a:
                 s = self._on

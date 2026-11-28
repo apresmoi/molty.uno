@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import random
@@ -183,6 +184,7 @@ class RealtimeFront:
         self._n = 0
         self._persona = ""  # who the agent is (front {context, persona}), in every session's brief: none, a neutral voice
         self._facts = ""  # the agent's fresh facts (front {context, facts}), replaced as they change
+        self._clips: dict[str, np.ndarray] = {}  # fixed lines' rendered audio (ACK, AGAIN, the identity lines), per voice
         self._agent = ""  # the agent's paired name (the relay tells it): the talker speaks as it, persona or not
         self._lines: list[str] = []  # everything the agent said lately (voiced or not), with what it answered: LINES caps
         self._turns: list[tuple[str, str]] = []  # the conversation's last turns: (what the person said, what Molty said)
@@ -285,6 +287,9 @@ class RealtimeFront:
                 await self._send_json({"t": "front.session", "state": "open", "model": self.cfg.realtime_model})
                 if self.cfg.realtime_opener and self.opener is None:
                     await self._render_opener()
+                for line in (brief.ACK, brief.AGAIN) + tuple(brief.identity_line(self._agent, n) for n in range(3) if self._agent):
+                    if self.cfg.realtime_clips and self._clip(line) is None:  # the fixed lines, once per voice: instant
+                        self._enqueue(_Speech(sid=self._new_id(), kind="render", asked=line))
             self.last_activity = time.monotonic()
             return True
 
@@ -600,9 +605,9 @@ class RealtimeFront:
         if s.fwd and self.opener is not None:
             # the opener already went out (a device that takes the text as it grows): the line goes on after it,
             # on the same stream, its cues counted from it
+            new.al.barrier(s.fwd)
             new.al.feed(self.opener[: s.fwd])
             new.al.step()
-            new.al.barrier()
             new.seq, new.samples, new.fwd, new.first = s.seq, s.fwd, s.fwd, s.first
             new.opener, new.said = "done", brief.OPENER + " "
         return new
@@ -643,6 +648,8 @@ class RealtimeFront:
             s.opener = s.opener or "planned"
         if s.talk:
             s.vetted = False  # its first words are read before any of it sounds (_vet)
+        elif not s.wait and not s.opener and self.cfg.realtime_clips and (clip := self._clip(s.asked)) is not None:
+            return await self._play_clip(s, clip)
         self._queue.insert(0, s)
         await self._next()
 
@@ -655,8 +662,8 @@ class RealtimeFront:
         await self._announce(s)
         s.said = brief.OPENER + " "
         await self._said(s, False)  # its word (and, the line not known yet, the say's text so far)
+        s.al.barrier(s.al.n + self.opener.size)  # no word of the line inside it (live: "your" cued in the opener)
         await self._audio_out(s, self.opener)
-        s.al.barrier()  # the line's first word comes after it: the opener goes on whole, now
         await self._cue(s)
         s.opener_end = time.monotonic() + len(self.opener) / DEVICE_RATE
         while s.held:  # the line's audio that came while the opener went out: right after it
@@ -675,6 +682,40 @@ class RealtimeFront:
         base = getattr(self.book, "path", None)
         return None if base is None else base.parent / f"opener-{self.cfg.realtime_voice}.pcm"
 
+    def _clip_path(self, line: str):
+        base = getattr(self.book, "path", None)
+        return None if base is None else base.parent / f"line-{self.cfg.realtime_voice}-{hashlib.sha1(line.encode()).hexdigest()[:12]}.pcm"
+
+    def _clip(self, line: str) -> np.ndarray | None:
+        """A fixed line's audio, rendered before (kept on disk per voice), or None."""
+        if line not in self._clips:
+            path = self._clip_path(line)
+            if path is None or not path.exists():
+                return None
+            self._clips[line] = np.frombuffer(path.read_bytes(), dtype="<i2").astype(np.float32) / 32768
+        return self._clips[line]
+
+    def _keep_clip(self, line: str, y: np.ndarray) -> None:
+        self._clips[line] = y
+        path = self._clip_path(line)
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.write_bytes(float_to_pcm16(y))
+
+    async def _play_clip(self, s: _Speech, y: np.ndarray) -> None:
+        """A fixed line from its rendered audio: no request, it sounds as soon as the turn is decided (live, a hum's
+        "Mm-hm?" and "Yep, Dude here." took 1.0 to 1.1 s through a read-aloud, the slowest of all lines)."""
+        s.plan = s.said = s.asked
+        s.first = time.monotonic()
+        await self._announce(s)
+        log.info("front %s (reply): response completed from its rendered audio, %.0f ms after the end of the turn, said %r", s.sid,
+                 (s.first - s.lst.t_stop) * 1000 if s.lst and s.lst.t_stop else 0, s.asked)
+        await self._said(s, False)
+        await self._audio_out(s, y)
+        if s.lst is not None:
+            self._turns = (self._turns + [(s.lst.heard_text[:200], s.asked[:200])])[-TURNS:]
+        await self._end_speech(s, None)
+
     def _enqueue(self, s: _Speech) -> None:
         s.t0 = time.monotonic()
         self._queue.append(s)
@@ -686,6 +727,8 @@ class RealtimeFront:
         lst = self._listen
         if lst is not None and lst.front and lst.speech and not lst.turned and self._queue[0].kind != "render":
             return  # the person is talking: nothing is said over them
+        if self._queue[0].kind == "render" and self._queue[0].asked != brief.OPENER and lst is not None and lst.front and not lst.turned:
+            return  # a fixed line renders after a turn, never while one is open (it would delay its reply)
         s = self._queue.pop(0)
         self._creating = s
         meta, eid = {"molty": s.sid}, f"rc_{s.sid}"
@@ -734,7 +777,7 @@ class RealtimeFront:
             return
         s.rid = rid
         self._active = s
-        log.info("front %s (%s): response created", s.sid, s.kind)
+        log.info("front %s (%s): response created", s.sid, s.kind + (", started early" if s.spec else ""))
         if s.dropped and not s.cancelled:
             s.cancelled = True
             await self._send({"type": "response.cancel"})
@@ -765,6 +808,8 @@ class RealtimeFront:
         y = s.rs.process(pcm16_to_float(pcm))
         if s.first is None:
             s.first = time.monotonic()
+            if s.kind != "render":
+                asyncio.get_running_loop().create_task(self._hold_budget(s))
             if s.sent and not s.talk:
                 self._ahead_ms = 0.7 * self._ahead_ms + 0.3 * (s.first - s.sent) * 1000  # the read-aloud's own delay, as it goes
             lst = s.lst
@@ -783,6 +828,17 @@ class RealtimeFront:
             return
         await self._announce(s)
         await self._audio_out(s, y)
+
+    async def _hold_budget(self, s: _Speech) -> None:
+        """A line is held whole until its audio is all here (cues.Aligner.whole); one still coming past its budget
+        goes on span by span (its words cued as each span closes)."""
+        ms = self.cfg.realtime_hold_answer_ms if s.kind in ("inner", "wait", "plain") else self.cfg.realtime_hold_ms
+        if ms > 0:
+            await asyncio.sleep(ms / 1000)
+        if s.al.whole and not s.al.done and not s.cancelled and not s.replaced:
+            s.al.whole = False
+            log.info("front %s (%s): still coming %d ms after its first audio: cued span by span", s.sid, s.kind, ms)
+            await self._cue(s)
 
     async def _play_opener_now(self, s: _Speech) -> None:
         s.opener = "planned"
@@ -860,7 +916,10 @@ class RealtimeFront:
             return await self._next()
         if s.kind == "render":
             y = np.concatenate(s.held) if s.held else np.zeros(0, np.float32)
-            if y.size:
+            if y.size and s.asked != brief.OPENER:
+                self._keep_clip(s.asked, y)
+                log.info("front: %r is rendered (%.2f s)", s.asked, y.size / DEVICE_RATE)
+            elif y.size:
                 self.opener = y
                 path = self._opener_path()
                 if path is not None:
