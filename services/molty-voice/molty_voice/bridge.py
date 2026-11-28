@@ -24,7 +24,8 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
   The conversational front (engine "realtime", molty_voice/front.py, docs/AGENT-LINK.md "Voice front"):
   box -> relay   voice.hello adds "front": 1 (the front protocol's version) and "engine": "realtime"
   relay -> box   stt.start adds "front": true: answer this listen yourself when the person's turn ends
-                 ("hold": true: held to talk, the release ends it, never the model's turn detection)
+                 ("hold": true: held to talk, the release ends it, never the model's turn detection;
+                  "text_later": true: the device takes a say's text as it grows, cap say_text)
                  {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?}: an agent line (voiced only when the front
                  waits for listen `turn`, or with no turn between conversations; else context: tts.end absorbed;
                  exact: keep its wording) / "still waiting" (a plain tts is verbatim);
@@ -253,7 +254,7 @@ class Bridge:
         if t == "stt.start" and isinstance(mid, str):
             ns = m.get("no_speech_ms")
             no_speech_s = ns / 1000 if isinstance(ns, int) and not isinstance(ns, bool) and 1000 <= ns <= 10000 else None
-            await f.listen_start(mid, m.get("front") is True, no_speech_s, m.get("hold") is True)
+            await f.listen_start(mid, m.get("front") is True, no_speech_s, m.get("hold") is True, m.get("text_later") is True)
         elif t == "stt.end" and isinstance(mid, str):
             await f.listen_end(mid)
         elif t == "stt.cancel" and isinstance(mid, str):

@@ -623,6 +623,36 @@ def test_the_opener_plays_only_with_its_whole_line_known(tmp_path):
         assert all("instructions" not in c for c in fake.sessions[0]["creates"] if "conversation" not in c)
 
 
+def test_with_a_device_that_takes_text_later_the_opener_covers_the_decision(tmp_path):
+    # the 1.46 firmware has say_text: the opener sounds at the turn's end, the line's whole text follows it
+    # (before any of the line's audio), so the glass shows "Mm," then the rest, never "\u2026"
+    async def scenario(relay, fake, bridge):
+        await asyncio.sleep(0.6)
+        await relay.send({"t": "stt.start", "id": "s1", "rate": 16000, "front": True, "text_later": True})
+        await relay.mic("s1", speech(500) + silence(700))
+        await relay.until(lambda: relay.of("front.reply", stt="s1") and relay.of("tts.end", id=relay.of("front.reply", stt="s1")[0]["id"]))
+        await relay.send({"t": "stt.end", "id": "s1"})
+
+    book = tmp_path / "realtime-usage.json"
+    for out, kinds in (("AGENT: the FPS", ["decide", "read"]), ("SELF", ["decide", "talk"])):
+        relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_opener": True},
+                                         fake_kw={"transcript": "is the FPS faster now?", "classify": lambda h, o=out: o}, usage_path=book))
+        creates = [c for c in fake.sessions[0]["creates"] if not (c.get("instructions") == brief.READ_ALOUD and _read(c) == brief.OPENER)]  # not its render
+        assert [_kind(c) for c in creates] == kinds
+        rid = relay.of("front.reply", stt="s1")[0]["id"]
+        mine = [e for e in relay.order if e[1] == rid]
+        texts = [m["text"] for m in relay.of("tts.text", id=rid)]
+        assert mine[0][0] in ("bin", "word") and texts[0] == brief.OPENER  # the opener first, with its own text
+        assert all(b == a or b.startswith(a + " ") for a, b in zip(texts, texts[1:])) and texts[-1].startswith(brief.OPENER + " ")
+        if kinds[1] == "read":
+            k = next(i for i, e in enumerate(mine) if e[0] == "plan")
+            opener_n = max(e[2] + e[3] for e in mine[:k] if e[0] == "bin")
+            assert all(e[2] >= opener_n for e in mine[k:] if e[0] == "bin")  # the line's audio comes after its text
+            assert relay.of("tts.plan", id=rid)[0]["text"] == texts[-1]
+        else:
+            assert creates[-1]["instructions"].endswith(brief.AFTER_OPENER)  # it goes on after "Mm,"
+
+
 def test_plainly_the_agents_turn_is_handed_off_without_the_classifier():
     # live 2026-11-28 (run 10, turn 7): the classifier said SELF and the talker said "I don't remember that request."
     async def scenario(relay, fake, bridge):

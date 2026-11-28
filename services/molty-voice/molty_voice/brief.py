@@ -48,6 +48,10 @@ def talker(name: str, persona: str, facts: str, lines: list[str]) -> str:
     return out
 
 
+# A SELF reply after the opener ("Mm," already sounded, while the turn was decided): it continues that sentence.
+AFTER_OPENER = "\nYou already said \"Mm,\" aloud: go straight on with the rest of the sentence, lower case, no interjection of your own."
+
+
 CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
             "SELF, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
             "words (never the question itself, never a verb or a question word first).\n"

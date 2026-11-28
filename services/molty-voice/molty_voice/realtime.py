@@ -87,6 +87,7 @@ class _Listen:
     front: bool
     no_speech_s: float | None
     hold: bool = False  # held to talk: the release ends it, never the model
+    text_later: bool = False  # the device takes a say's text as it grows (cap say_text): an opener may come first
     rs: Resampler = field(default_factory=lambda: Resampler(DEVICE_RATE, PROVIDER_RATE))
     samples: int = 0  # 16 kHz samples in
     speech: bool = False
@@ -353,12 +354,12 @@ class RealtimeFront:
 
     # ---------------- relay -> engine ----------------
 
-    async def listen_start(self, mid: str, front: bool, no_speech_s: float | None, hold: bool = False) -> None:
+    async def listen_start(self, mid: str, front: bool, no_speech_s: float | None, hold: bool = False, text_later: bool = False) -> None:
         log.info("listen %s: start (%s%s)", mid, "front" if front else "transcript only", ", held" if hold else "")
         if not await self._ensure():
             await self._send_json({"t": "stt.final", "id": mid, "error": "realtime unavailable"})
             return
-        self._listen = _Listen(mid, front, no_speech_s, hold)
+        self._listen = _Listen(mid, front, no_speech_s, hold, text_later)
         self._talking = self._talking or front
         # a clean start: nothing left in the buffer, the detector's state reset (or off while held)
         await self._send({"type": "input_audio_buffer.clear"})
@@ -577,6 +578,10 @@ class RealtimeFront:
             d = _Speech(sid=self._new_id(), kind="decide", lst=lst, reply=s)
             d.asked = brief.classify_input(name, self._persona, self._facts, self._lines, self._turns, heard)
             self._queue.insert(0, d)
+            if self.opener is not None and lst.text_later:
+                # the device takes the line's text when it is known (say_text): the opener covers the decision
+                s.opener = "planned"
+                asyncio.get_running_loop().create_task(self._play_opener(s, 0.0))
             return await self._next()
         log.info("front %s: not asked (%s) for %r", s.sid, s.how, heard[:80])
         await self._go(s)
@@ -591,7 +596,16 @@ class RealtimeFront:
             await self._send({"type": "response.cancel"})
         if s.item:
             await self._send({"type": "conversation.item.delete", "event_id": f"cd_{s.sid}", "item_id": s.item})
-        return _Speech(sid=s.sid, kind="reply", listen=s.listen, t0=s.t0, lst=s.lst, announced=s.announced, **kw)
+        new = _Speech(sid=s.sid, kind="reply", listen=s.listen, t0=s.t0, lst=s.lst, announced=s.announced, **kw)
+        if s.fwd and self.opener is not None:
+            # the opener already went out (a device that takes the text as it grows): the line goes on after it,
+            # on the same stream, its cues counted from it
+            new.al.feed(self.opener[: s.fwd])
+            new.al.step()
+            new.al.barrier()
+            new.seq, new.samples, new.fwd, new.first = s.seq, s.fwd, s.fwd, s.first
+            new.opener, new.said = "done", brief.OPENER + " "
+        return new
 
     async def _vet(self, s: _Speech, done: bool = False) -> None:
         """A talker reply's first words, before any of it sounds: a "don't know" is the agent's turn after all (the
@@ -621,9 +635,10 @@ class RealtimeFront:
     async def _go(self, s: _Speech) -> None:
         log.info("front %s: %s %r for %r", s.sid, "handed to the agent," if s.wait else "the talker answers" if s.talk else "the front's line",
                  s.asked, s.lst.heard_text[:80])
-        if self.opener is not None and s.asked not in (brief.ACK, brief.AGAIN) and not s.talk and s.how != "identity":
-            # only a line known whole before its first sound: the device takes a say's text once (with cmd say), so
-            # an opener before its line is known would leave only "Mm," on the glass (live: "\u2026")
+        if self.opener is not None and s.asked not in (brief.ACK, brief.AGAIN) and (s.opener or not s.talk) and s.how != "identity":
+            # a line known whole before its first sound; or one the opener already covered (a device that takes the
+            # text as it grows): without say_text a device takes a say's text once, so an opener before its line
+            # is known would leave only "Mm," on the glass (live: "\u2026")
             s.asked = brief.after_opener(s.asked) if s.asked else ""
             s.opener = s.opener or "planned"
         if s.talk:
@@ -639,6 +654,7 @@ class RealtimeFront:
         s.opener = "playing"
         await self._announce(s)
         s.said = brief.OPENER + " "
+        await self._said(s, False)  # its word (and, the line not known yet, the say's text so far)
         await self._audio_out(s, self.opener)
         s.al.barrier()  # the line's first word comes after it: the opener goes on whole, now
         await self._cue(s)
@@ -679,7 +695,8 @@ class RealtimeFront:
                 "max_output_tokens": DECIDE_MAX_TOKENS, "input": [_user(s.asked)], "metadata": meta}})
         elif s.talk:  # the talker, in the conversation (it heard the turn): two short sentences, no tools
             await self._send({"type": "response.create", "event_id": eid, "response": {
-                "tool_choice": "none", "max_output_tokens": brief.SELF_MAX_TOKENS, "metadata": meta}})
+                "tool_choice": "none", "max_output_tokens": brief.SELF_MAX_TOKENS, "metadata": meta,
+                **({"instructions": self._instructions() + brief.AFTER_OPENER} if s.opener else {})}})
         else:  # a line the box composed (or the agent's), read aloud out of band: its own input, no context, no tools
             await self._send({"type": "response.create", "event_id": eid, "response": {
                 "conversation": "none", "output_modalities": ["audio"], "instructions": brief.READ_ALOUD, "tool_choice": "none",
