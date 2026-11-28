@@ -1861,27 +1861,31 @@ and the box's session decides deterministically (`services/molty-voice/molty_voi
 (a response is made or played), WAITING (the front handed the turn to the agent with a holding
 line), IDLE (no session).
 
-1. **Every turn of the person gets exactly one line, composed by the box and read aloud.** The
-   realtime model generates nothing itself: it detects turns, transcribes them and reads aloud the
-   text it is given, out of band (`response.create` with `conversation: "none"`, read-aloud
-   instructions, no tools), the one thing it did dependably live. (Every rule attached to free
-   generation broke live: answers in holding lines, doubled lines, lines cut by caps, hand-offs on
-   greetings.) The box waits for the person's words (the transcript: 1.5 s at most; it came 0.26 to
-   0.91 s after the commit live, with `gpt-4o-mini-transcribe`; its delay is logged every turn) and
-   decides on them, never guessing: small talk (every phrase a greeting, how-are-you, thanks,
-   acknowledgement or goodbye: `molty_voice/brief.py` `kinds`; "is this Dude?" once the agent set
-   its persona) gets a short line from a table, with the agent's name when it has one; a bare hum
-   gets "Mm-hm?"; anything else is the agent's turn (WAITING) and gets a holding line built by
-   template from the person's own words ("Okay, your calendar, let me check.", "Checking your
-   calendar.", a neutral "Okay, let me check that." when nothing can be pulled): never an answer
-   or a claim, by construction. No words at all: "Sorry, say that again?", and Molty listens again
-   (never a hand-off without words). The box asks for every response itself (`create_response` is
-   off) and cancels any it did not ask for. A turn has one end: the model's and Molty's may arrive
-   in either order or together; a provider error fails only the request it names (`event_id`).
-   Every response's end is logged with its status and reason. **The opener:** "Mm,", rendered once
-   per voice with the same read-aloud and kept on disk next to the config, plays while the line is
-   made, timed to end as the line's first audio comes (the line then follows without its first
-   word, "Mm, checking your calendar."); `realtime_opener` turns it off.
+1. **Every turn of the person gets exactly one line, decided first with judgement.** The realtime
+   model is a fast TALKER that speaks for the agent (the chat supervisor pattern of OpenAI's
+   openai-realtime-agents: the realtime agent handles small talk itself and defers the rest to a
+   slower, smarter one). The box waits for the person's words (the transcript: 1.5 s at most; 0.26
+   to 0.91 s after the commit live, with `gpt-4o-mini-transcribe`; logged every turn), then:
+   no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?";
+   plain small talk or "who are you?" (a word list, `brief.py` `kinds`, `realtime_prefilter`):
+   SELF at once; anything else is **decided** by one out-of-band text-only request
+   (`conversation: "none"`, 24 output tokens, `brief.CLASSIFY`; its input: the turn, who the agent
+   is, its facts, its recent lines and the last turns) that must answer `SELF` or `AGENT: <2 to 6
+   of the person's words>`; the box checks it (`brief.decision`: the form, and every topic word
+   one the person said) and anything else is AGENT with a neutral topic. Its line and latency are
+   logged every turn. **SELF:** the talker answers in the conversation, as the agent, one or two
+   short sentences (a token cap with margin, no tools, its first output item only). **AGENT**
+   (WAITING): a holding line composed by the box from the topic ("Okay, your calendar, let me
+   check.", a neutral "Okay, let me check that."), read aloud out of band: never an answer or a
+   claim, by construction. The box asks for every response itself (`create_response` is off) and
+   cancels any it did not ask for. A turn has one end: the model's and Molty's may arrive in
+   either order or together; a provider error fails only the request it names (`event_id`). Every
+   response's end is logged with its status and reason. **The opener:** "Mm,", rendered once per
+   voice and kept on disk next to the config, plays as soon as a turn goes to the decision (else
+   while the line is made), and the line follows without its first word ("Mm, your calendar, let
+   me check."); `realtime_opener` turns it off. A line known before its first sound (a composed
+   line, an agent's answer) is announced whole (`tts.plan`, opener included): the device shows all
+   of it in `cmd say`, every word cued.
 2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
    WAITING for T: at once, a short bridge ("Ok, got it:", the box's own) and the agent's words,
    then LISTENING. A voiced agent line is a read-aloud job out of band (`response.create` with
@@ -1904,10 +1908,15 @@ line), IDLE (no session).
    aloud, naming the task in the person's words when that is easy ("Still checking your calendar."),
    never free words; when the agent's answer comes before it has sounded, it is dropped (`tts.end
    absorbed`) and the answer plays.
-5. **Background** (the agent's lines, context, its persona) is part of the session instructions,
-   marked as already said or known with the rule never to recite it; never conversation items.
-   The agent's last 8 lines (2000 characters, none older than 15 minutes) and its persona line
-   carry over to later sessions.
+5. **Who the talker is, and what the agent knows** is the session's instructions, background never
+   recited, refreshed in the open session as it changes (`session.update`) and kept for later
+   sessions: who it speaks for (the agent's paired name, from the relay's pairing records: "You
+   are the voice of Dude, the person's agent. Dude thinks slowly in the background; you speak for
+   it right away."), the persona and fresh facts (`front {context, persona | facts}`), and every
+   line the agent sent, voiced or absorbed, with the question it answered (the last 8, 300
+   characters each). A voiced agent answer is also added to the conversation as the talker's own
+   speech. With only the name known the talker is friendly and brief and never invents anything
+   about itself. The box logs at each session's open whom it speaks for and the sizes it was given.
 
 Answering itself is final for that turn, so the front leans to handing off whenever the agent
 would know better (`services/molty-voice/molty_voice/brief.py`).
@@ -1964,8 +1973,9 @@ and then the box is a plain STT / TTS box):
 | box → relay | `{"t":"front.reply","id","stt","ms"?:{created}}`: the front answers listen `stt`; audio frames `s=id`, `tts.word`, `tts.text`, `tts.end` follow as for a `tts` |
 | relay → box | `{"t":"tts",…,"front":"inner"\|"wait","exact"?,"turn"?}`: an agent line (`turn`: the box's listen id of the turn it answers, `"-"` for one the box never heard), voiced only by rules 2 and 3 above, else `tts.end absorbed` at once (`exact`: keep its wording as close as it can) / "still waiting", naming the task (no text needed). A plain `tts` is word for word; an older relay's `own` / `exact` are `inner` |
 | box → relay | `{"t":"tts.text","id","text","final"?}`: what is being said (the model's output transcript), once per word, `final` at the end |
+| box → relay | `{"t":"tts.plan","id","text"}`: a line's whole text, known before its first sound (a composed line, an agent's answer; the opener included): the device's say shows all of it |
 | box → relay | `tts.end` adds `"wait": true` when the front handed the turn to the agent (a holding line), `"absorbed": true` when an agent line is context only (no audio, no error, sent at once), and `ms: {first_audio, total}` |
-| relay → box | `{"t":"front.context","text","persona"?}`: silent context, kept across the box's sessions (its last 8 lines, 2000 characters; never a session opened for it); `persona`: the agent's standing persona line, in every session's brief. `{"t":"front.end","reason"}`: the conversation is over, close the session |
+| relay → box | `{"t":"front.context","text","persona"?,"facts"?,"name"?}`: the talker's background, kept across the box's sessions (never a session opened for it): `name` who it speaks for, `persona`, `facts`, else one more line the agent said or knows. `{"t":"front.end","reason"}`: the conversation is over, close the session |
 | box → relay | `{"t":"front.session","state":"open"\|"closed","reason"?,"s"?,"usage"?,"today_s"?}`: for the activity log |
 
 **A turn.** The person shakes Molty (or an agent's `talk` listens). The relay adopts the listen as
@@ -2016,13 +2026,14 @@ estimated by the box from when each word's text arrived, word i of the same whit
   **Who the front speaks for**, the handshake: with `persona: true` the context is who the agent is
   and how it talks (2 or 3 sentences, at most 1500 characters), with `facts: true` its 3 to 5 fresh
   facts (what it is doing, recent memories; at most 1500 characters, replaced whenever they change).
-  The relay keeps both per device (KV `front:persona`, `front:facts`; the persona prefixed with the
-  agent's paired name, "Your agent's name: Dude.") and gives them to every box that connects; the box
-  puts them in each session's instructions as background, never recited (both full: about 750 text
-  tokens a response, cached after the first, well under a cent a session). Until the agent sets its
-  persona, the front is an unnamed, neutral voice (it never claims to be anyone) and every
-  utterance's `front.role` says how to set it (an agent with an old skill reads it too); once set,
-  the front may answer "is this Dude?" itself, from it. `end: true` ends the conversation.
+  The relay keeps both per device (KV `front:persona`, `front:facts`) and gives them to every box
+  that connects (background, never recited; both full: about 750 text tokens a response, cached
+  after the first, well under a cent a session). **Who** the talker speaks for comes from the
+  relay's pairing records, never from who sent the persona: the agent that last answered a turn,
+  else the one with a webhook, else the one paired first; the box hears its name at connect and
+  whenever it changes (`front.context {name: true}`). Until the agent sets its persona, every
+  utterance's `front.role` says how to set it (an agent with an old skill reads it too).
+  `end: true` ends the conversation.
   `{skipped:"front_off", reason}` when the front is not serving.
 - The agent never answers a `waiting` turn: after 8 s Molty says it is still on it, once, naming
   the task (`tts front:"wait"`), then listens again (a new turn from the person wins). Molty shows
