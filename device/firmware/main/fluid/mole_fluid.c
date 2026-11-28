@@ -1321,6 +1321,7 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     }
     const bool still = (s_hd.gen != 0 && s_cur == ST_SCENE && !asking) || s_crisp || held;
     s->p.still = still;
+    const int64_t water_t0 = esp_timer_get_time();     /* (the lab: the water's part) */
     if (!still || held_fresh) fluid_sim_background(s, s_tnow, breath, (s_frame_no & 1) == 0 || s_frame_no < 2);
 
     /* surface drivers (main.js): thinking = the motor's fine standing shimmer; the creature's
@@ -1357,6 +1358,7 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     }
     if (held_fresh) memcpy(s->ink, s->T, sizeof(int16_t) * (size_t)s->N);
     if (!still || held_fresh) fluid_sim_view(s);
+    fps_lab_wave(FL_W_WATER, (uint32_t)(esp_timer_get_time() - water_t0));
     s_shimmer = 0.12f + (thinking ? 0.35f : 0.f) + cfg->mic * 0.4f;
 
     /* the question over it all, from the water as it is now */

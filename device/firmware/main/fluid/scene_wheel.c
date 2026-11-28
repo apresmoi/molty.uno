@@ -325,7 +325,7 @@ static void wave_items(scene_t *sc, const scene_wave_t *w, bool lab, int64_t t0)
     scene_wave(sc, w);
     if (!lab) return;
     const uint32_t items = (uint32_t)(esp_timer_get_time() - t1);
-    fps_lab_wave(FL_W_TRACE, (uint32_t)(t1 - t0)); fps_lab_wave(FL_W_SIMP, scene_wave_outline_us);
+    fps_lab_wave(FL_W_NOW, (uint32_t)(t1 - t0)); fps_lab_wave(FL_W_SIMP, scene_wave_outline_us);
     fps_lab_wave(FL_W_ITEMS, items > scene_wave_outline_us ? items - scene_wave_outline_us : 0);
 }
 static void wave_frame(float rdt) {
@@ -380,7 +380,9 @@ static void wave_frame(float rdt) {
             /* (from 3 turns a second the afterglow holds, whole by 7: a faster hand would turn the whole outline every frame,
              * more than the screen redraws in one) */
             const float spin = fminf(1.f, fmaxf(0.f, (s->v.fc - 3.f) / 4.f)), held = fmaxf(scene_wave_fuse(s->v.f[0]), spin * spin * (3.f - 2.f * spin));
+            const int64_t tr = lab ? esp_timer_get_time() : 0;
             wav_trace(s->t, &s->v, s->v.hold ? held : 1.f, 0.5f, SCENE_WAVE_REACH, SCENE_WAVE_AFTERGLOW, f->trace, SCENE_WAVE_PTS);
+            if (lab) { const int64_t te = esp_timer_get_time(); fps_lab_wave(FL_W_TRACE, (uint32_t)(te - tr)); t0 += te - tr; }   /* (the trace alone) */
             w->trace = f->trace;
         }
         w->name = s->name; w->top = s->top; w->big = s->big; w->unit = s->unit;

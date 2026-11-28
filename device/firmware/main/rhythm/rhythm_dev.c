@@ -74,6 +74,7 @@ uint64_t rhythm_heard(int32_t ahead_us) {
 }
 
 #define BLOCK 256                                /* 16 ms */
+volatile int rhythm_fill_part;                   /* (the lab's `fill`, fps_lab_dev.c: 0 the block whole) */
 void rhythm_dev_play(bool (*job_waiting)(void)) {
     rhythm_yield(false);                          /* back from a job: the count-in, then on */
     if (!rhythm_sounding()) return;
@@ -91,7 +92,12 @@ void rhythm_dev_play(bool (*job_waiting)(void)) {
     for (;;) {
         if (!yielded && job_waiting()) { rhythm_yield(true); yielded = true; }   /* a say, a listen: it fades, then gives way */
         const int64_t f0 = esp_timer_get_time();
-        const size_t n = rhythm_fill(buf, BLOCK);
+        /* (the lab's `fill`: the block made in parts of that many samples, the lock let go between them, so the screen's
+         * readers wait for a part at most, not the whole block) */
+        const size_t ch = (size_t)rhythm_fill_part;
+        size_t n = 0;
+        if (ch > 0 && ch < BLOCK) for (size_t a = 1; n < BLOCK && a; n += a) a = rhythm_fill(buf + n, ch < BLOCK - n ? ch : BLOCK - n);
+        else n = rhythm_fill(buf, BLOCK);
         busy += esp_timer_get_time() - f0;
         if (!n) break;
         if ((e = molty_speaker_stream_write(buf, n)) != ESP_OK) break;
