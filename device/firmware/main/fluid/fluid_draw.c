@@ -3720,7 +3720,7 @@ static int crisp_send(const fluid_draw_t *d, const fluid_draw_opts_t *o, const f
  * shape change) arrives over two or three frames, never as one long one. Every frame of a tap or a reading stays under
  * the bound (bench6: 15-31 kpx drawn a frame). A light frame makes the cache ahead (GLASS_AHEAD_US). */
 #define GLASS_CACHE_US 8000
-#define GLASS_CACHE_HOLD_US 11000                       /* .. with the dust held still (a wave): its sends are a few kpx, its
+#define GLASS_CACHE_HOLD_US 10000                       /* .. with the dust held still (a wave): its sends are a few kpx, its
                                                          * frame has the room the dust's would take */
 #define GLASS_DRAW_PX  40000                            /* (~19 ms at bench4's 0.47 us a px drawn into the glass) */
 #define GLASS_LIGHT_US 12000
