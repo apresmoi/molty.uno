@@ -247,8 +247,11 @@ static bool wheel_touch(int n, float x, float y, float t) {
     }
     if (s_wh.zone == ZONE_RING) {
         const int d = scene_dial(sc, s_wh.w.face);
-        bool fast;
-        if (d >= 0) wheel_turn(ring_move(&s_wh.drag, sc->items[d].step, x, y, t, &fast), fast);
+        if (d >= 0) {   /* (the clicks first: an argument's order is the compiler's, and `fast` is ring_move's to set) */
+            bool fast;
+            const int clicks = ring_move(&s_wh.drag, sc->items[d].step, x, y, t, &fast);
+            wheel_turn(clicks, fast);
+        }
         return true;
     }
     if (s_wh.zone != ZONE_NONE) return true;

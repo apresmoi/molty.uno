@@ -50,11 +50,26 @@ static char *slurp(const char *path, size_t *len) {
 static void touch_at(int down, float x, float y) { wm_touch(down, (int)lrintf((x + 1.f) * 0.5f * S), (int)lrintf((1.f - y) * 0.5f * S)); }
 static void lift(void) { touch_at(0, 0.f, 0.f); frames(2); }
 static void tap(float x, float y) { touch_at(1, x, y); frames(2); lift(); }
-/* a drag round the rim from `from` degrees, `deg` clockwise, `per` frames a degree */
+/* a drag round the rim from `from` degrees, `deg` clockwise, `per` frames a degree; what the wheel took of it, a frame
+ * a line, for a check that fails (drag_dump: the finger's time and angle as the wheel saw them, its speed, the pitch) */
+static char s_trace[16384];
+static float midi_now(void);
+static int s_ntrace;
 static void drag(float from, int deg, int per) {
+    s_ntrace = 0; s_trace[0] = 0;
     touch_at(1, 0.93f * cosf(from * 0.017453293f), 0.93f * sinf(from * 0.017453293f)); frames(1);
-    for (int q = 1; q <= deg; q++) { const float an = (from - q) * 0.017453293f; touch_at(1, 0.93f * cosf(an), 0.93f * sinf(an)); frames(per); }
+    for (int q = 1; q <= deg; q++) {
+        const float an = (from - q) * 0.017453293f;
+        touch_at(1, 0.93f * cosf(an), 0.93f * sinf(an));
+        for (int f = 0; f < per; f++) {
+            frames(1);
+            if (s_ntrace < (int)sizeof s_trace - 96)
+                s_ntrace += snprintf(s_trace + s_ntrace, sizeof s_trace - (size_t)s_ntrace, "    %d.%d touch %lld us, wheel t %.6f a %.3f dps %.1f midi %.2f\n",
+                                     q, f, (long long)s_tp.t, s_wh.drag.t, s_wh.drag.a, s_wh.drag.dps, midi_now());
+        }
+    }
 }
+static void drag_dump(void) { fputs(s_trace, stdout); }
 static const char *str(const cJSON *j) { const char *s = cJSON_GetStringValue(j); return s ? s : ""; }
 static int events_named(const char *name, cJSON **last) {
     char *e = wm_events();
@@ -173,6 +188,7 @@ static void test_faces(void) {
     /* a turn of the rim: the pitch a fine step a click, the note a detent */
     drag(90.f, 6 * 8 + 3, 2); lift();
     CHECK(fabsf(midi_now() - 61.5f) < 1e-3f, "8 clicks: held a click on C, 25 cents each to C#, held, then two more (%.2f)", midi_now());
+    if (fabsf(midi_now() - 61.5f) >= 1e-3f) drag_dump();
     CHECK(events_named("ring", &last) == 1 && !strcmp(str(cJSON_GetObjectItem(cJSON_GetObjectItem(last, "data"), "spot")), "pitch"), "ring {spot: pitch}");
     w = now();
     CHECK(!strcmp(w.unit, "HZ D4 -50") || !strcmp(w.unit, "HZ C#4 +50"), "between notes: the nearest and its cents (%s)", w.unit);
