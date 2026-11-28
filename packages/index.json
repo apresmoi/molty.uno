@@ -43,6 +43,15 @@
     "size": 219027,
     "sha256": "8217f832a22acff33ecaf6c561086792f0e53c4f853c975217656fc94055ace7"
   },
+  "duckling": {
+    "name": "Duckling",
+    "version": "1.0.0",
+    "kind": "creature",
+    "description": "A duckling that lives on the screen, on land or on the water, with its own moods and gestures.",
+    "path": "packages/duckling/duckling.json",
+    "size": 247750,
+    "sha256": "72792ee02a79d11ff79f8a941104c10610e7a7cc0fd4040d216cf2427ca7e0a8"
+  },
   "octopus": {
     "name": "Octopus",
     "version": "1.0.0",

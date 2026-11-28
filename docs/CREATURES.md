@@ -19,11 +19,12 @@ Each creature has a build script that writes its package with a shared kit. The 
 40 KB (a rigged creature: 256 KB). Two players read it: the reference one in JavaScript and its C port on the device.
 They give bone transforms, colours and marks.
 
-What ships, all three built into the firmware (the duck 1.0.0, made of channel layers, is kept as a test fixture):
+What ships (the duck 1.0.0, made of channel layers, is kept as a test fixture; the duck and the duckling are two takes on one creature, to choose between):
 
 | creature | version | how it is made | how the device draws it | its own gestures |
 |---|---|---|---|---|
 | duck | 2.0.0 | a Blender rig with baked clips, a life block and a water floor (section 12, `moltys/duck`) | crisp dots, straight on the panel's lattice | `run`, `turn`, `quack`, `flap`, `eat`, `fish`, `dabble`, `dive`, `drink`, `bathe`, `walk`, `shaken` (and its own habits: `preen`, `oil`, `scratch`) |
+| duckling | 1.0.0 | the duck's rig approach with a baby's body and its own clips (`moltys/duckling`), on land and water | crisp dots, straight on the panel's lattice | `peep`, `tumble`, `snuggle`, `run`, `turn`, `flap`, `eat`, `fish`, `dabble`, `drink`, `bathe`, `walk`, `shaken` (and its own habits: `preen`, `scratch`) |
 | octopus | 1.0.0 | channel layers | a body the fluid flows toward | none |
 | cat | 2.3.2 | a Blender rig with baked clips and a life block (section 12) | crisp dots, straight on the panel's lattice | `eat`, `yarn`, `walk`, `shaken` (and its own habits: `groom`, `wash_l`, `wash_r`, `leg_up`) |
 

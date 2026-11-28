@@ -14,6 +14,7 @@ of them are about. It has no idea what a planet, a zodiac sign or a cat is.
 |---|---|---|---|---|
 | Cat | a creature | 2.0.0 | 242 KB | already there |
 | Duck | a creature | 2.0.0 | 214 KB | already there |
+| Duckling | a creature | 1.0.0 | 241 KB | your agent installs it |
 | Octopus | a creature | 1.0.0 | 33 KB | already there |
 | Astrology | scenes: the moon, the planets, the zodiac chart, eclipses | 1.7.1 | 73 KB | your agent installs it |
 
