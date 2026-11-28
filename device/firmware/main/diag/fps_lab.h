@@ -79,7 +79,8 @@ enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM
        FM_C_PRE, FM_C_CHANGE, FM_C_CLEAR, FM_C_SHAPES, FM_C_HALO, FM_C_DUST, FM_C_DIFF, FM_C_LETTERS, FM_C_CHECK, FM_C_LOOP,
        FM_C_AFTER, FM_C_BAND, FM_C_OTHER,
        FM_S_MOVE, FM_S_CACHE, FM_S_DRAW, FM_S_CUT, FM_S_PUSH, FM_S_WAIT, FM_S_OTHER, FM_S_BAND, FM_S_TX,
-       FM_K_DRAW, FM_K_WAIT, FM_K_BAND, FM_FRAME, FM_LAB, FM_N };
+       FM_K_DRAW, FM_K_WAIT, FM_K_BAND, FM_K_PROJ, FM_K_SOLID, FM_K_LINES, FM_K_FEAT, FM_K_HALO, FM_K_CELLS, FM_K_MOVED,
+       FM_FRAME, FM_LAB, FM_N };
 extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {
     int n;                                  /* frames summarised (drawn, newest first, at most FL_FRAMES - 2)         */

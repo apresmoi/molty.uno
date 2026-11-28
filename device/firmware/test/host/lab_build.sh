@@ -21,3 +21,6 @@ cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 -ffp-contract=of
   "$MAIN/fluid/fluid_sim.c" "$MAIN/fluid/fluid_target.c" "$MAIN/fluid/glyph_font.c" "$MAIN/fluid/fluid_draw.c" "$MAIN/fluid/fluid_fine.c" \
   "$OUT/cJSON.o" -lm -o "$OUT/lab_test"
 "$OUT/lab_test" "$REPO/packages/cat/cat.json"
+# the lab's frames are bounded (its task's stack is fixed: fps_lab_dev.c LAB_STACK): no function of fps_lab.c over 512 bytes
+cc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -fstack-usage -I"$MAIN/creature" -I"$MAIN/fluid" -I"$MAIN/diag" -c "$MAIN/diag/fps_lab.c" -o "$OUT/fps_lab.o"
+awk -F'\t' '{ n = $2 + 0; if (n > max) { max = n; f = $1 } } END { printf "  fps_lab.c: the deepest frame %d bytes (%s)\n", max, f; exit max > 512 }' "$OUT"/fps_lab.su

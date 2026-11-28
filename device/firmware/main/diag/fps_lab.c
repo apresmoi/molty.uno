@@ -84,7 +84,8 @@ const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle"
                                             "c_pre", "c_change", "c_clear", "c_shapes", "c_halo", "c_dust", "c_diff", "c_letters",
                                             "c_check", "c_loop", "c_after", "c_band", "c_other",
                                             "s_move", "s_cache", "s_draw", "s_cut", "s_push", "s_wait", "s_other", "s_band", "s_tx",
-                                            "k_draw", "k_wait", "k_band", "frame", "lab" };
+                                            "k_draw", "k_wait", "k_band", "k_proj", "k_solid", "k_lines", "k_feat", "k_halo", "k_cells",
+                                            "k_moved", "frame", "lab" };
 _Static_assert(FM_C_OTHER - FM_C_CHANGE == FLUID_CT_N, "the cells stage's parts, as fluid_draw_t.ct has them");
 const int FL_LRU[FL_LRU_N] = { 1, 4, 16, 64 };
 
@@ -101,7 +102,7 @@ FL_PSRAM static struct {
     uint32_t cr_sig, cr_cost; bool cr_on;   /* the creature's pose key for the next handoff, its cost                 */
     cd_reuse_t cr; bool cr_have; uint64_t upkeep;   /* its reuse counters, its last frame's; their upkeep seen so far */
     uint32_t misses;                        /* the sparse cells pass's check (fps_lab_misses)                         */
-    uint32_t k_draw, k_wait, k_band;        /* the creature's last cd_draw (fps_lab_cpk), us, for the next handoff    */
+    uint32_t k_draw, k_wait, k_band, k_st[7];   /* the creature's last cd_draw (fps_lab_cpk), us (moved: a count), for the next handoff */
     float e_core1, e_raster, e_own1, e_drawer, e_band;   /* the balance's averages (fps_lab_band), us                 */
     uint32_t band_frame;
     char kinds[FL_KINDS + 1];               /* the newest scene frame's shapes by kind (fps_lab_shapes)               */
@@ -142,7 +143,11 @@ void fps_lab_cpk(struct cpk *k) {
         if (fps_lab(FL_POSE)) fps_lab_pose(st->key, st->gesture, (uint32_t)(now_us() / 1000));
     }
     const uint32_t *dc = cpk_draw_cyc(k);
-    if (dc) { L.k_draw = cyc_us(dc[0]); L.k_wait = cyc_us(dc[1]); L.k_band = cyc_us(dc[2]); }
+    if (dc) {
+        L.k_draw = cyc_us(dc[0]); L.k_wait = cyc_us(dc[1]); L.k_band = cyc_us(dc[2]);
+        for (int i = 0; i < 6; i++) L.k_st[i] = cyc_us(dc[3 + i]);
+        L.k_st[6] = dc[9];
+    }
     cpk_reuse(k, fps_lab(FL_POSE) || fps_lab(FL_REC), fps_lab(FL_SKIP), fps_lab(FL_CACHE) ? fps_lab(FL_CACHE_N) : 0);
 }
 const cd_reuse_t *fps_lab_creature(void) { return L.cr_have ? &L.cr : NULL; }
@@ -177,6 +182,7 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
     r->done = 0; r->seq = seq;
     r->t_us = (uint32_t)t0; r->te_wake = te; r->te_target = L.have_last ? L.last_te + 2 : te; r->te_pres = 0;
     r->v[FM_K_DRAW] = L.k_draw; r->v[FM_K_WAIT] = L.k_wait; r->v[FM_K_BAND] = L.k_band;
+    for (int i = 0; i < 7; i++) r->v[FM_K_PROJ + i] = L.k_st[i];
     r->v[FM_SIM] = (uint32_t)c1[0]; r->v[FM_DUST] = (uint32_t)(c1[1] + c1[2]); r->v[FM_JOB] = (uint32_t)c1[3];
     r->v[FM_PACE] = pace_us > 0 ? (uint32_t)pace_us : 0; r->v[FM_IDLE] = idle_us > 0 ? (uint32_t)idle_us : 0;
     r->flags = 0;
@@ -226,11 +232,25 @@ void fps_lab_drawn(const fl_drawn_t *d) {
     r->done = r->seq + 1;
 }
 
-static int cmp_u32(const void *a, const void *b) { const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+/* heapsorts: no recursion, a few words of stack whatever the data (newlib's qsort recurses, deep on some columns) */
+#define HEAPSORT(name, T)                                                                                              \
+    static void name##_sift(T *a, int r, int end) {                                                                    \
+        for (int c; (c = 2 * r + 1) < end; r = c) {                                                                    \
+            if (c + 1 < end && a[c + 1] > a[c]) c++;                                                                   \
+            if (a[r] >= a[c]) return;                                                                                  \
+            const T t = a[r]; a[r] = a[c]; a[c] = t;                                                                   \
+        }                                                                                                              \
+    }                                                                                                                  \
+    static void name(T *a, int n) {                                                                                    \
+        for (int i = n / 2 - 1; i >= 0; i--) name##_sift(a, i, n);                                                     \
+        for (int end = n - 1; end > 0; end--) { const T t = a[0]; a[0] = a[end]; a[end] = t; name##_sift(a, 0, end); } \
+    }
+HEAPSORT(sort_u32, uint32_t)
+HEAPSORT(sort_u64, uint64_t)
 static void stat_of(uint32_t *a, int n, fl_stat_t *s) {
     memset(s, 0, sizeof(*s));
     if (n <= 0) return;
-    qsort(a, (size_t)n, sizeof(uint32_t), cmp_u32);
+    sort_u32(a, n);
     double sum = 0; for (int i = 0; i < n; i++) sum += a[i];
     s->mean = (float)(sum / n);
     s->p50 = a[(n * 50 + 99) / 100 - 1]; s->p95 = a[(n * 95 + 99) / 100 - 1]; s->p99 = a[(n * 99 + 99) / 100 - 1]; s->max = a[n - 1];
@@ -330,7 +350,6 @@ void fps_lab_pose(uint64_t key, bool gesture, uint32_t t_ms) {
     L.total++; L.plast = key; L.pn++;
 }
 
-static int cmp_u64(const void *a, const void *b) { const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 
 bool fps_lab_pose_summary(fl_pose_sum_t *s) {
     memset(s, 0, sizeof(*s));
@@ -353,7 +372,7 @@ bool fps_lab_pose_summary(fl_pose_sum_t *s) {
         if (q > first && P->key[i] == P->key[(q - 1) % FL_POSES]) { s->same++; s->same_g += g; }
         P->tmp[n++] = (P->key[i] & ~1ull) | (uint64_t)g;   /* (a pose idle and in a gesture: two) */
     }
-    qsort(P->tmp, (size_t)n, sizeof(uint64_t), cmp_u64);
+    sort_u64(P->tmp, n);
     for (int i = 0; i < n;) {
         int j = i;
         while (j < n && P->tmp[j] == P->tmp[i]) j++;
