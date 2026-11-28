@@ -25,6 +25,7 @@
     "gestures": { "type": "object", "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/plays" }, "description": "What it can do once when asked, in words. A gesture plays the action of the same name." },
     "floors": { "type": "object", "propertyNames": { "enum": ["water"] }, "description": "What it does on another floor than the ground (water): its moods, gestures and habits there, played instead while the device shows that floor. The way between the two is found as any way between poses is.",
       "additionalProperties": { "type": "object", "additionalProperties": false, "properties": {
+        "home": { "type": "boolean", "description": "It lives on this floor: the device puts it there unless its owner or an agent says otherwise." },
         "moods": { "type": "object", "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/plays" }, "description": "Its moods there, as moods says them; one not named stays as on the ground." },
         "gestures": { "type": "object", "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/plays" }, "description": "Its gestures there, as gestures says them; one not named here is not played there." },
         "moments": { "$ref": "#/properties/life/properties/moments" } } } },
