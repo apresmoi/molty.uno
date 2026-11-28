@@ -21,7 +21,8 @@
  * The cases: a filler ("Hmm.", "Good question."), a long say on the cloud voice (cues estimated, the audio there with
  * the command), the voice box's (the command first, the audio 300 ms later, its own word timing), a faster voice path
  * (the audio 40 ms after the command), the cloud's cues coming late (300 ms after the first sound), a say right after a
- * listen and its chirp, a say whose text comes in three pieces while its voice plays (the fast voice's: cmd say_text,
+ * listen and its chirp, a long answer read a sentence a page (each word at its own sentence's type size, the size changed
+ * only when a page's first word is cued, nothing left once the creature is back), a say whose text comes in three pieces while its voice plays (the fast voice's: cmd say_text,
  * each piece the whole text so far, sent again once, an older one after it; never a word early, none lost).
  *
  *   say_flow_test <repo root> <case>   (say_flow_build.sh runs every case)
@@ -47,7 +48,7 @@ static int s_pass, s_fail;
 #define BY1 280
 #define BW (BX1 - BX0)
 #define BH (BY1 - BY0)
-#define MAXW 24
+#define MAXW 40
 #define TH 0.6f
 #define LATE_MS 34.0                   /* a word on the glass this long after its sound at most (a frame) */
 #define GATE_MS 70.0                   /* link_audio.c SAY_GATE_MS: the voice held for the picture at most */
@@ -122,10 +123,12 @@ static void power_on(void) {
     for (int i = 0; i < 150; i++) frame();
 }
 
-/* each word as the reader shows it standing: its letters' pixels (in a process of its own: the module starts once) */
-static void refs_of(const char *text, int nw, uint8_t (*ref)[BW * BH]) {
-    uint8_t (*sh)[BW * BH] = mmap(NULL, sizeof(*sh) * MAXW, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+/* each word as the reader shows it standing: its letters' pixels and their type size (in a process of its own: the module
+ * starts once) */
+static void refs_of(const char *text, int nw, uint8_t (*ref)[BW * BH], float *font) {
+    uint8_t (*sh)[BW * BH] = mmap(NULL, sizeof(*sh) * MAXW + sizeof(float) * MAXW, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (sh == MAP_FAILED) exit(2);
+    float *shf = (float *)(sh + MAXW);
     const pid_t pid = fork();
     if (pid == 0) {
         power_on();
@@ -136,14 +139,15 @@ static void refs_of(const char *text, int nw, uint8_t (*ref)[BW * BH]) {
         for (int k = 0; k < nw; k++) {
             mole_fluid_text_cue(k);
             for (int i = 0; i < (k ? 30 : 120); i++) frame();
-            band(sh[k]);
+            band(sh[k]); shf[k] = s_tx->plain_font;
         }
         _exit(0);
     }
     int st = 0;
     if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st)) { fprintf(stderr, "refs failed\n"); exit(2); }
     memcpy(ref, sh, sizeof(*sh) * (size_t)nw);
-    munmap(sh, sizeof(*sh) * MAXW);
+    memcpy(font, shf, sizeof(float) * (size_t)nw);
+    munmap(sh, sizeof(*sh) * MAXW + sizeof(float) * MAXW);
 }
 
 /* the device's log line for the say (mole_fluid.c say_log) */
@@ -163,6 +167,8 @@ typedef struct {
     const char *const *pieces;         /* the text in pieces (NULL: whole with the command): the first with the command,
                                         * each next the whole text so far (mole_fluid_say_text), the last the text */
     const double *piece_at;            /* .. ms after the first sound: each next piece arrives */
+    const char *const *pages;          /* a long say's sentences, each the reader's page (NULL: none): each word as the
+                                        * reader shows it in its sentence said alone, at that sentence's type size */
 } say_case_t;
 
 /* when a word must be on the glass: LATE_MS after its sound; a cue that reaches the device later than that (the cloud's,
@@ -176,7 +182,20 @@ static void run(const say_case_t *c) {
     int off[MAXW], len[MAXW];
     const int nw = split(c->text, off, len);
     static uint8_t ref[MAXW][BW * BH], now[BW * BH];
-    refs_of(c->text, nw, ref);
+    float font[MAXW];                  /* each word's type size, as its reference shows it */
+    int page[MAXW], npage = 0;         /* each word's page */
+    if (c->pages) {
+        for (int p = 0, k = 0; c->pages[p]; p++, npage++) {
+            int po[MAXW], pl[MAXW];
+            const int n = split(c->pages[p], po, pl);
+            refs_of(c->pages[p], n, ref + k, font + k);
+            for (int i = 0; i < n; i++) page[k + i] = p;
+            k += n;
+        }
+    } else {
+        refs_of(c->text, nw, ref, font);
+        for (int k = 0; k < nw; k++) page[k] = 0;
+    }
     static uint8_t refd[MAXW][BW * BH], nowd[BW * BH];
     int refn[MAXW];
     for (int k = 0; k < nw; k++) { refn[k] = 0; for (int i = 0; i < BW * BH; i++) refn[k] += ref[k][i]; dilate(ref[k], refd[k]); }
@@ -213,11 +232,12 @@ static void run(const say_case_t *c) {
     double sound = -1., gate = 0.;     /* the first sound's time; how long it waited */
     int next = 0;                      /* the next word to reveal */
     bool ended = false, home = false, was = false;
-    double spoken_at[MAXW], shown_at[MAXW];
-    for (int k = 0; k < nw; k++) spoken_at[k] = shown_at[k] = -1.;
+    double spoken_at[MAXW], shown_at[MAXW], cued_at[MAXW];
+    for (int k = 0; k < nw; k++) spoken_at[k] = shown_at[k] = cued_at[k] = -1.;
     int changes = 0, cuts = 0, slow = 0, nchg[2] = { 0, 0 }, not_still = 0, missing = 0;
     double chg0[2] = { -1., -1. }, chg1[2] = { -1., -1. }, back_at = -1., last_shown_at = -1.;
-    int after = 0;
+    int after = 0, left = 0, wrong_font = 0, odd_turns = 0;
+    float font_was = -1.f;
     char miss[160] = "";
     for (int i = 0; i < 600; i++) {
         const double t0 = s_t;         /* this frame: from t0 to s_t */
@@ -240,6 +260,7 @@ static void run(const say_case_t *c) {
                 const double due = sound + cue[next] - LEAD_MS, at = sound + ceil((due - sound) / WRITE_MS) * WRITE_MS;
                 if (t0 < at) break;
                 mole_fluid_text_cue(next);
+                cued_at[next] = s_t + FRAME;   /* (the frame that takes it) */
             }
             if (!ended && t0 >= sound + c->audio_ms + DRAIN_MS) {
                 mole_fluid_text_cue_end();
@@ -298,12 +319,25 @@ static void run(const say_case_t *c) {
             const float rec = refn[k] ? (float)got / (float)refn[k] : 0.f, prec = lit ? (float)own / (float)lit : 0.f;
             if (rec >= TH && prec >= TH && rec * prec > bs + 1e-4f) { best = k; bs = rec * prec; }
         }
-        if (best >= 0) {                       /* (a word said twice looks the same: the first of them not shown yet) */
+        if (best >= 0) {                       /* (a word said twice looks the same, at one type size: the first of them not
+                                                * shown yet) */
             for (int k = 0; k < nw; k++)
-                if (len[k] == len[best] && !memcmp(c->text + off[k], c->text + off[best], (size_t)len[k]) && shown_at[k] < 0.) { best = k; break; }
+                if (len[k] == len[best] && !memcmp(c->text + off[k], c->text + off[best], (size_t)len[k]) && font[k] == font[best] &&
+                    shown_at[k] < 0.) { best = k; break; }
             if (shown_at[best] < 0.) shown_at[best] = s_t;
         }
         if (best >= 0) last_shown_at = s_t;
+        /* the reader's type size: its page's (a word on the glass at its own sentence's size, its reference's), changed only
+         * in the frame that takes the cue of a page's first word (the page turned) */
+        if (s_cur == ST_TEXT && best >= 0 && fabsf(s_tx->plain_font - font[best]) > 1e-3f) wrong_font++;
+        if (s_cur == ST_TEXT && font_was >= 0.f && s_tx->plain_font != font_was) {
+            bool turn = false;
+            for (int k = 1; k < nw; k++) turn |= page[k] != page[k - 1] && cued_at[k] == s_t;
+            odd_turns += !turn;
+        }
+        if (s_cur == ST_TEXT) font_was = s_tx->plain_font;
+        /* nothing of the say left once the creature is back */
+        if (home && !on && s_cur == ST_CREATURE && best >= 0) left++;
         if (due >= 0 && best < due && s_cur == ST_TEXT && sound >= 0. && s_t < sound + c->audio_ms) {
             missing++;
             if (strlen(miss) < sizeof(miss) - 24) snprintf(miss + strlen(miss), sizeof(miss) - strlen(miss), " %.0f:%d/%d", s_t, best, due);
@@ -346,6 +380,19 @@ static void run(const say_case_t *c) {
     if (getenv("SAY_FLOW_WORDS"))                      /* (each word: spoken at, shown at, ms after the command) */
         for (int k = 0; k < nw; k++) printf("    %2d %-10.*s %6.0f %6.0f\n", k, len[k], c->text + off[k], spoken_at[k], shown_at[k]);
     CHECK(lost == 0, "%s: %d words spoken but never shown:%s", c->name, lost, lost_w);
+    CHECK(wrong_font == 0, "%s: a word on the glass at another type size than its page's on %d frames", c->name, wrong_font);
+    CHECK(odd_turns == 0, "%s: the type size changed %d times but at a page's first cue", c->name, odd_turns);
+    CHECK(left == 0, "%s: a word of the say on the glass %d frames after the creature came back", c->name, left);
+    if (c->pages) {                    /* the first page: its sentence's type size, larger than the whole say's at once */
+        float least = font[0];
+        printf("  %d pages, type px:", npage);
+        for (int k = 0; k < nw; k++) {
+            least = fminf(least, font[k]);
+            if (!k || page[k] != page[k - 1]) printf(" %.1f", font[k]);
+        }
+        printf(" (on the glass: %s)\n", wrong_font ? "not these" : "these");
+        CHECK(npage > 2 && font[0] > least, "%s: the first page's type %.1f px, the say's smallest page %.1f px", c->name, font[0], least);
+    }
     CHECK(early == 0, "%s: %d words on the glass more than the reveal lead before their sound", c->name, early);
     CHECK(!pc || !pc[np + 1], "%s: only %d of the text's pieces came while it played", c->name, np + 1);
     CHECK(first == 0 && late0 <= LATE_MS, "%s: the first word on the glass %.0f ms after its sound (word %d)", c->name, late0, first);
@@ -377,15 +424,22 @@ int main(int argc, char **argv) {
     /* B in three pieces, as its voice plays: each before its first new word is spoken (the relay's lead) */
     static const char *const BP[] = { "All good, Juan. I am timing", "All good, Juan. I am timing each step of this chat.", B, NULL };
     static const double BP_AT[] = { 700., 2500. };
+    /* a long answer (30 words, about 10 s of speech): four sentences, the reader's pages; "Dr." and "10.30" end none */
+    static const char *const LP[] = { "Sure, Juan.", "Dr. Mole said the cafe opens at 10.30 on weekdays.",
+                                      "Unfortunately, the bakery next door stays closed until Monday.",
+                                      "Want me to remind you about it tomorrow morning?", NULL };
+    static const char L[] = "Sure, Juan. Dr. Mole said the cafe opens at 10.30 on weekdays. "
+                            "Unfortunately, the bakery next door stays closed until Monday. Want me to remind you about it tomorrow morning?";
     static const say_case_t cases[] = {
-        { "filler",   "Hmm.",           5.,   320.,  NULL, 0.,   false, NULL, NULL },
-        { "filler2",  "Good question.", 5.,   1160., NULL, 0.,   false, NULL, NULL },
-        { "long",     B,                5.,   5200., NULL, 0.,   false, NULL, NULL },
-        { "voicebox", F,                300., 3400., FCUE, 0.,   false, NULL, NULL },
-        { "fast",     F,                40.,  3400., FCUE, 0.,   false, NULL, NULL },
-        { "latecues", B,                5.,   5200., NULL, 300., false, NULL, NULL },
-        { "listen",   B,                5.,   5200., NULL, 0.,   true,  NULL, NULL },
-        { "pieces",   B,                5.,   5200., NULL, 0.,   false, BP, BP_AT },
+        { "filler",   "Hmm.",           5.,   320.,  NULL, 0.,   false, NULL, NULL, NULL },
+        { "filler2",  "Good question.", 5.,   1160., NULL, 0.,   false, NULL, NULL, NULL },
+        { "long",     B,                5.,   5200., NULL, 0.,   false, NULL, NULL, NULL },
+        { "voicebox", F,                300., 3400., FCUE, 0.,   false, NULL, NULL, NULL },
+        { "fast",     F,                40.,  3400., FCUE, 0.,   false, NULL, NULL, NULL },
+        { "latecues", B,                5.,   5200., NULL, 300., false, NULL, NULL, NULL },
+        { "listen",   B,                5.,   5200., NULL, 0.,   true,  NULL, NULL, NULL },
+        { "pieces",   B,                5.,   5200., NULL, 0.,   false, BP, BP_AT, NULL },
+        { "pages",    L,                5.,   10000., NULL, 0.,  false, NULL, NULL, LP },
     };
     const char *c = argv[2];
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)

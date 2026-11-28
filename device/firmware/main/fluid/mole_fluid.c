@@ -41,6 +41,7 @@
 #include "molty_board.h"
 
 #include <string.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -580,9 +581,48 @@ static void read_text(const char *text, int len) {
     s_rd_on = s_rd->n > 0;
 }
 
+/* The reader's pages: a text's sentences, each at its own type size, so a long say's words are as large as a short one's
+ * (one size for the whole text made every word as small as its longest needed). Token i ends a sentence when the word
+ * after it is in and i ends in . ! ? (past closing quotes and brackets) or a paragraph: a "." followed by a lowercase
+ * word, or after an initial or a title ("J.", "e.g.", "Dr."), does not; "10.30" never ends in its dot. */
+static bool sentence_end(int i) {
+    if (i + 1 >= s_ntok) return false;
+    const ftok_t *t = &s_toks[i];
+    if (t->para) return true;
+    const char *w = s_ttext + t->off;
+    int b = t->len - 1;
+    while (b > 0 && strchr("\"')]", w[b])) b--;
+    if (w[b] == '!' || w[b] == '?') return true;
+    if (w[b] != '.') return false;
+    const char *nx = s_ttext + s_toks[i + 1].off;
+    while (*nx && strchr("\"'([", *nx)) nx++;
+    if (*nx >= 'a' && *nx <= 'z') return false;
+    if (b > 0 && w[b - 1] == '.') return true;                                   /* an ellipsis */
+    if (b >= 2 && w[b - 2] == '.' && isalpha((unsigned char)w[b - 1])) return false;   /* "e.g.", "U.S." */
+    if (b == 1 && w[0] >= 'A' && w[0] <= 'Z' && w[0] != 'I') return false;          /* "J." */
+    static const char *const TITLES[] = { "Mr", "Mrs", "Ms", "Dr", "St", "Prof", "Sr", "Jr", "vs" };
+    for (size_t k = 0; k < sizeof(TITLES) / sizeof(TITLES[0]); k++)
+        if ((int)strlen(TITLES[k]) == b && !memcmp(w, TITLES[k], (size_t)b)) return false;
+    return true;
+}
+static bool page_start(int i) { return i == 0 || sentence_end(i - 1); }
+/* the type size of word w's page: the widest pivot half of its words, those in so far (fluid_text_set_sentence) */
+static float page_ext(int w) {
+    while (!page_start(w)) w--;
+    float ext = 1.f;
+    for (int i = w; i < s_ntok; i++) {
+        float a = s_toks[i].orp < 0 ? s_toks[i].len / 2.f : s_toks[i].orp + 0.5f, b = s_toks[i].len - a;
+        if (a > ext) ext = a;
+        if (b > ext) ext = b;
+        if (sentence_end(i)) break;
+    }
+    return ext;
+}
+
 static float s_word_t = -1e9f;                  /* when the reader last showed a word (its clock, s_tnow) */
 static void show_word(int idx) {
     const ftok_t *t = &s_toks[idx];
+    if (idx > 0 && page_start(idx)) fluid_text_set_sentence(s_tx, s_text_ext = page_ext(idx));   /* the next page */
     fluid_text_set_word(s_tx, s_sim, s_ttext + t->off, t->len, t->orp);
     if (s_tint) tint_letters();
     s_word_t = s_tnow;
@@ -639,17 +679,6 @@ static cJSON *gestures_json(uint32_t packed) {
 
 /* ── State machine (task) ───────────────────────────────────────────────────── */
 
-/* the text's type size: the widest pivot half of its words (fluid_text_set_sentence) */
-static float words_ext(void) {
-    float ext = 1.f;
-    for (int i = 0; i < s_ntok; i++) {
-        float a = s_toks[i].orp < 0 ? s_toks[i].len / 2.f : s_toks[i].orp + 0.5f, b = s_toks[i].len - a;
-        if (a > ext) ext = a;
-        if (b > ext) ext = b;
-    }
-    return ext;
-}
-
 /* the screen starts to move (a ripple, a change of picture): from rest, a flash op in flight ends first, none starts
  * meanwhile (mole_flash_motion: a few ms, only when one is in flight); then it counts as moving (fluid_calm_ms) */
 static void motion(void) {
@@ -699,7 +728,7 @@ static void enter_state(int st, const fluid_cfg_t *cfg) {
         s_word = 0; s_word_until = 1e9f; s_text_hidden = false;
     } else if (st == ST_TEXT) {
         if (s_ntok == 0) { strcpy(s_ttext, "..."); tokenize(); }
-        fluid_text_set_sentence(s_tx, s_text_ext = words_ext());
+        fluid_text_set_sentence(s_tx, s_text_ext = page_ext(0));
         s_word = 0;
         if (s_say_log.ver != (unsigned)s_seen_ver || !s_say_log.on) s_say_log = (say_log_t){ (unsigned)s_seen_ver, s_ntok, 0, 0, true, false };
         /* following a say whose voice has not reached word 0 yet: blank until it does (the
@@ -2315,9 +2344,9 @@ static void fluid_task(void *arg) {
         }
         if (text_changed) {
             tokenize();
-            if (text_grew && s_cur == ST_TEXT) {        /* (its type smaller for a longer word to come, never larger: the
-                                                         * words shown stay as they are) */
-                const float ext = words_ext();
+            if (text_grew && s_cur == ST_TEXT && s_ntok > 0) {   /* (its page's type smaller for a longer word to come,
+                                                                  * never larger: the words shown stay as they are) */
+                const float ext = page_ext(s_word < s_ntok ? s_word : s_ntok - 1);
                 if (ext > s_text_ext) fluid_text_set_sentence(s_tx, s_text_ext = ext);
             }
             if (text_grew && s_say_log.ver == (unsigned)s_seen_ver && !s_say_log.logged) s_say_log.words = s_ntok;
