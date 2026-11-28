@@ -1878,7 +1878,9 @@ line), IDLE (no session).
    openai-realtime-agents: the realtime agent handles small talk itself and defers the rest to a
    slower, smarter one). The box waits for the person's words (the transcript: 1.5 s at most; 0.26
    to 0.91 s after the commit live, with `gpt-4o-mini-transcribe`; logged every turn), then:
-   no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?";
+   no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?" (it,
+   "Sorry, say that again?" and the identity lines are rendered once per voice, kept next to the
+   config and then played with no request, `realtime_clips`: live they were the slowest lines);
    who the talker is, in any phrasing ("who are you", "do you know who you are", "is this Dude"):
    a composed line with the paired name ("Yep, it's Dude."); a greeting, thanks or goodbye: a
    composed line from a table ("Hey, Dude here.", "See you."; generated ones ran long and generic
@@ -2023,7 +2025,14 @@ audio, then at most 150 ms for its transcript, and shows those words. Firmware w
 text so far (whole words, each continuing the last; at most every 300 ms and never waiting for the
 device's answer to the last one, the final text always,
 none after the say ended or after `taken: false`; a transcript that changed words already sent
-stops it), and every word is cued. Older firmware shows only the first words. **Word cues come
+stops it), and every word is cued. Older firmware shows only the first words. **Whole lines:** the
+box holds a line's audio until it is all here (live it comes about 7x faster than it plays), aligns
+every word once, then sends the audio with final cues: no cue ever moves or comes after its audio.
+The added wait to first sound is the line's length over 7: a composed line or a table line (1 to
+3 s) about 0.15 to 0.45 s, covered by the opener; a talker reply (one sentence, about 2 s) about
+0.3 s; an agent's answer (5 s) about 0.7 s, after seconds of waiting for the agent anyway; a fixed
+line from its rendered audio none. A line still coming past its budget (`realtime_hold_ms` 500,
+`realtime_hold_answer_ms` 2000 after its first audio) goes on span by span as below. **Word cues come
 from the audio** (`services/molty-voice/molty_voice/cues.py`), never from when the text arrived
 (the provider's transcript runs ahead of or behind its audio; measured on the rig, those cues were
 532 ms early on average, 1.3 s at worst): the box finds the spans of sound between pauses (140 ms
@@ -2031,13 +2040,20 @@ of quiet or more), gives each span the run of words whose predicted length fits 
 ending on punctuation, never across a full stop without a pause), places them across it by the
 one path through its envelope where each word lasts about its syllables' share and starts on a
 dip between words (the span's first word at its onset, exactly), and measures the voice's pace
-on it. An opener is a span of its own: the line's first word is the first sound after it. Ahead of a span's close each word is cued at once from the last
+on it. An opener is a span of its own: the line's first word is the first sound after it that
+lasts, at a quarter of the level of what follows (a breath or a click before the words is not
+them; live, "your" after "Mm," was cued 0.69 s early, inside the opener's audio). Once the line
+is all there, its words are fitted again over all its spans at once: each span takes the run of
+words that fits it best, by length and by how well its words sit on its dips, a run ending on
+punctuation preferred and never across a sentence's end without a pause, a quiet span (a
+breath) taking none; so a long pause after a bridge, a comma read straight on or a pause no
+punctuation marks never parks a word a pause away (live: +0.96 s). Ahead of a span's close each word is cued at once from the last
 one (its predicted length, snapped), and the audio holding a word goes on only once that word is
 cued, so no cue comes after its frame; when the span closes, any word it moved is cued again.
 Time for that: the relay paces frames about one frame (320 ms) ahead of playback and the box gets
 audio faster than real time (about 7x live), so a moved cue reaches the device before its word
-sounds; a line's first span, where no move could come in time, is held until it closes (1.5 s of
-audio at most: a few tens of ms live, once a line). Audio waits for a generated reply's text at most 350 ms. Word i is the same
+sounds; a line's first span, where no move could come in time, is held until it closes and
+cued only then (3 s of audio at most: a few tens of ms live, once a line). Audio waits for a generated reply's text at most 350 ms. Word i is the same
 whitespace-split token everywhere: the plan's (opener included) for a line known before its
 first sound, else the transcript's. On the rig (`molty-sim front`, the fake speaking each word as
 a burst with its true start) every word shows within 49 ms of its sound, 12 ms on average. No auto filler, no first words: the front answered.
