@@ -1825,6 +1825,7 @@ static void draw_task(void *arg) {
             fluid_draw_morph_spent(s_draw, (int)(esp_timer_get_time() - t0));   /* (a change's budget: what the frame leaves) */
             const int64_t gate = s_gate_at;            /* (a change's frame sent on the next pulse: its cells till then) */
             fluid_draw_morph_room(s_draw, gate ? (int)(gate - esp_timer_get_time()) : 0);
+            s_draw->sparse = (int8_t)fps_lab(FL_CELLS);   /* (the lab: the sparse cells pass) */
             nc = fluid_draw_cells(s_draw, s_frame, &s_dopts);
             t1 = esp_timer_get_time();
             /* a scene's windows of its kept glass go to the sender (core 1) while this core draws the next band; a sender
@@ -2003,7 +2004,8 @@ static void draw_task(void *arg) {
         }
         if (touch_t) mole_diag_touch_latency((uint32_t)(t2 - touch_t));
         fps_lab_drawn(&(fl_drawn_t){ (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), s_last_wait_us, (uint32_t)s_send_n, (uint32_t)s_send_px, (uint32_t)nc,
-                                     s_draw ? (uint32_t)s_draw->nowed : 0, atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
+                                     s_draw ? (uint32_t)s_draw->nowed : 0, s_draw ? s_draw->nlook : 0u,
+                                     atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
         dms = dms * 0.9f + (t1 - t0) / 1000.f * 0.1f;
         lms = lms * 0.9f + (t2 - t1) / 1000.f * 0.1f;
         pema[0] = pema[0] * 0.9f + (float)fluid_prof[FP_DSAMPLE] / (float)s_cpu_mhz / 1000.f * 0.1f;

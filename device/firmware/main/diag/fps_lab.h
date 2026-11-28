@@ -25,7 +25,7 @@ extern "C" {
 /* the knobs: rec (the frame records), track (the tracked item: -1 the scene's whole drawing, i its shape i), pose (the
  * creature's pose repeats), skip (experiment 1: an unchanged pose's cells kept), cache and cache_n (experiment 2: the
  * creature's cells of its last cache_n distinct poses kept, PSRAM) */
-enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_N };
+enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_LANE, FL_LANE_GATE, FL_RUNS, FL_N };
 /** Knob k's value now (any task: a word read). */
 int  fps_lab(int k);
 const char *fps_lab_name(int k);
@@ -55,6 +55,7 @@ const cd_reuse_t *fps_lab_creature(void);
 typedef struct {
     uint32_t cells_us, send_us, wait_us;    /* the drawer's cells, its send, its wait for the last transfer           */
     uint32_t wins, px, changed, owed;       /* windows and pixels sent, cells changed, cells owed to the next frame   */
+    uint32_t looked;                        /* the cells the cells pass looked at (fluid_draw_t.nlook)                 */
     uint32_t te_pres;                       /* the pulse at the frame's first window (pres: 0 if none)                */
     bool pres, failed;                      /* a window went out; a window failed (all repainted next)                */
 } fl_drawn_t;
@@ -62,7 +63,7 @@ typedef struct {
 void fps_lab_drawn(const fl_drawn_t *d);
 
 typedef struct { float mean; uint32_t p50, p95, p99, max; } fl_stat_t;
-enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED,
+enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED, FM_LOOKED,
        FM_FRAME, FM_LAB, FM_N };
 extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {

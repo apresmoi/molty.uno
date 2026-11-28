@@ -43,6 +43,8 @@ static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter
 static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
+    [FL_CELLS] = { "cells", 0, 0, 2 }, [FL_LANE] = { "lane", 0, 0, 1 }, [FL_LANE_GATE] = { "lane_gate_us", 14000, 4000, 16000 },
+    [FL_RUNS] = { "runs", 0, 0, 8 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -78,7 +80,7 @@ typedef struct {
     uint64_t tmp[FL_POSES], lk[64]; uint32_t la[64];   /* the summary's scratch: sorted keys, a simulated cache */
 } fl_poses_t;
 const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle", "cells", "send", "wait", "wins", "px",
-                                            "changed", "owed", "frame", "lab" };
+                                            "changed", "owed", "looked", "frame", "lab" };
 const int FL_LRU[FL_LRU_N] = { 1, 4, 16, 64 };
 
 /* the rings and the lock in internal RAM (12 bytes: the S3's atomic read-modify-write is for internal RAM only), the rest
@@ -168,7 +170,7 @@ void fps_lab_drawn(const fl_drawn_t *d) {
     L.pend_ok = false;
     if (r->seq != L.pend) return;
     r->v[FM_CELLS] = d->cells_us; r->v[FM_SEND] = d->send_us; r->v[FM_WAIT] = d->wait_us;
-    r->v[FM_WINS] = d->wins; r->v[FM_PX] = d->px; r->v[FM_CHANGED] = d->changed; r->v[FM_OWED] = d->owed;
+    r->v[FM_WINS] = d->wins; r->v[FM_PX] = d->px; r->v[FM_CHANGED] = d->changed; r->v[FM_OWED] = d->owed; r->v[FM_LOOKED] = d->looked;
     r->te_pres = d->te_pres;
     r->flags |= (uint8_t)((d->pres ? FR_PRES : 0) | (d->failed ? FR_FAIL : 0));
     r->lab += (uint32_t)(now_us() - t0);
@@ -245,7 +247,7 @@ bool fps_lab_summary(fl_sum_t *s) {
 }
 
 int fps_lab_csv(char *out, int len, int n) {
-    int o = snprintf(out, (size_t)len, "seq,t_us,te_wake,te_target,te_pres,kind,flags,sig,sim,dust,job,pace,idle,cells,send,wait,wins,px,changed,owed,lab\n");
+    int o = snprintf(out, (size_t)len, "seq,t_us,te_wake,te_target,te_pres,kind,flags,sig,sim,dust,job,pace,idle,cells,send,wait,wins,px,changed,owed,looked,lab\n");
     if (o < 0 || o >= len) return 0;
     lock();
     fl_ring_t *R = atomic_load(&A.ring);
@@ -255,12 +257,12 @@ int fps_lab_csv(char *out, int len, int n) {
         const fl_rec_t *r = rec_at(R, q);
         if (!r) continue;
         const uint32_t *v = r->v;
-        const int w = snprintf(out + o, (size_t)(len - o), "%lu,%lu,%lu,%lu,%lu,%u,%u,%08lx,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu\n",
+        const int w = snprintf(out + o, (size_t)(len - o), "%lu,%lu,%lu,%lu,%lu,%u,%u,%08lx,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu\n",
                                (unsigned long)r->seq, (unsigned long)r->t_us, (unsigned long)r->te_wake, (unsigned long)r->te_target,
                                (unsigned long)r->te_pres, (unsigned)r->kind, (unsigned)r->flags, (unsigned long)r->sig,
                                (unsigned long)v[FM_SIM], (unsigned long)v[FM_DUST], (unsigned long)v[FM_JOB], (unsigned long)v[FM_PACE],
                                (unsigned long)v[FM_IDLE], (unsigned long)v[FM_CELLS], (unsigned long)v[FM_SEND], (unsigned long)v[FM_WAIT],
-                               (unsigned long)v[FM_WINS], (unsigned long)v[FM_PX], (unsigned long)v[FM_CHANGED], (unsigned long)v[FM_OWED],
+                               (unsigned long)v[FM_WINS], (unsigned long)v[FM_PX], (unsigned long)v[FM_CHANGED], (unsigned long)v[FM_OWED], (unsigned long)v[FM_LOOKED],
                                (unsigned long)r->lab);
         if (w < 0 || w >= len - o) break;
         o += w;

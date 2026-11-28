@@ -261,7 +261,7 @@ fluid_draw_t *fluid_draw_create(int W, int H, int fb_w, int fb_h) {
 void fluid_draw_destroy(fluid_draw_t *d) {
     if (!d) return;
     FLUID_FREE(d->block); FLUID_FREE(d->sd_dist); FLUID_FREE(d->cd0); FLUID_FREE(d->csig); FLUID_FREE(d->shp0); FLUID_FREE(d->sh1); FLUID_FREE(d->near); FLUID_FREE(d->hdc); FLUID_FREE(d->hdcv);
-    mm_free(d->m.mm); mm_free(d->m.jfree); FLUID_FREE(d->m.colx); FLUID_FREE(d->m.wg); FLUID_FREE(d->why);
+    mm_free(d->m.mm); mm_free(d->m.jfree); FLUID_FREE(d->m.colx); FLUID_FREE(d->m.wg); FLUID_FREE(d->why); FLUID_FREE(d->rows);
     FLUID_FREE(d);
 }
 
@@ -1157,6 +1157,8 @@ static void morph_begin(fluid_draw_t *d);
 static void morph_frame(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_opts_t *o);
 static inline bool morph_frozen(const fluid_draw_t *d);
 static void morph_pass(fluid_draw_t *d, bool hd);
+#include "fluid_rows.c"   /* the sparse cells pass (this file's statics) */
+
 int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_opts_t *o) {
     const int W = s->W, H = s->H;
     const char *ramp = o->ramp ? o->ramp : " .:-=+*#";
@@ -1298,13 +1300,18 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         d->sd_m = (uint8_t)(m < 2 ? 2 : m > SD_ILACE_MAX ? SD_ILACE_MAX : m);
     } else d->sd_m = 2;
     d->sd_w = d->sd_o = d->sd_c = 0;
+    const uint64_t *vis = rows_begin(d, s, o, hd, crisp);   /* (cells settled and unchanged: passed over) */
     /* what each cell looks like; which changed */
     for (int j = 0; j < H; j++) {
+        const uint64_t vj = vis ? vis[j] : ~0ull;
+        if (!vj) { rows_pass(d, j); continue; }
         FLUID_PROF_BEGIN(c0);
         int i0 = W, i1 = 0;
+        uint64_t pure = 0;
         const uint8_t seed = hd ? (uint8_t)haze_seed(o, j) : 0;
         for (int i = 0; i < W; i++) {
             const int k = j * W + i;
+            if (!(vj >> i & 1)) { d->dirty[k] = 0; pure |= 1ull << i; continue; }
             /* a scene in high definition, calm: a cell whose drawing, halo, dust seed and wave are as
              * they were is not looked at again */
             const fluid_fine_t *ff = hd ? o->fine : NULL;
@@ -1314,7 +1321,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
                                    hd_still(s, o, i, j, k) && hd_sig(o->dots, W, H, i, j) == d->hds[k];
             if (look_same && dust_same &&
                 (!d->sd_kind || (d->sd_kind == FINE_DUST_FINE_DOTS ? crisp_flat(s, i, j, k) && d->sd_hard[k] == (d->sd_live[k] & ~((d->key[k] & 0xFFu) & ~d->sd_hard[k]))
-                                 : (d->key[k] & 0xFFu) == d->sd_live[k] && d->col[k] == d->sd_lcol[k] && crisp_flat(s, i, j, k)))) { d->dirty[k] = 0; continue; }   /* (EXPERIMENT: its dust on the lattice, the water leaving it there) */
+                                 : (d->key[k] & 0xFFu) == d->sd_live[k] && d->col[k] == d->sd_lcol[k] && crisp_flat(s, i, j, k)))) { d->dirty[k] = 0; pure |= 1ull << i; continue; }   /* (EXPERIMENT: its dust on the lattice, the water leaving it there) */
             if (look_same && ff && !d->sd_kind) {           /* only its fine dust changed (the water or the drift moved it, the
                                                              * light, a word's backdrop): its drawing as it was, the cell sent again */
                 d->why[k] |= ff->why[k]; ff->sig0[k] = ff->sig[k]; d->dirty[k] = 3;   /* (3: its dust alone: glass_move) */
@@ -1335,7 +1342,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
                 const uint32_t sig = (uint32_t)(c->r >> 8) << 24 | (uint32_t)(c->g >> 8) << 16 | (uint32_t)(c->b >> 8) << 8 | (uint32_t)(c->a >> 8);
                 const uint16_t c0 = (uint16_t)(o->dots[k] | (crisp_flat(s, i, j, k) ? 0x100 : 0));
                 const bool same = d->crisp0 && !d->force && sig == d->csig[k] && d->key[k] != KEY_SKIP && d->key[k] != KEY_STALE;
-                if (same && (c0 & 0x100) && c0 == d->cd0[k]) { d->dirty[k] = 0; continue; }
+                if (same && (c0 & 0x100) && c0 == d->cd0[k]) { d->dirty[k] = 0; pure |= 1ull << i; continue; }
                 /* its own dots and colour as they were, only the water moving them (a ripple, the ring's wave): such
                  * cells in every other cell row a frame, alternating, as video interlaces (the panel's cost is by the
                  * row); the creature's own changes go every frame */
@@ -1364,6 +1371,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
             /* (3: its look as it was, its dust alone changed, where the water moves it too: glass_move) */
             const bool dust_only = ff && !d->sd_kind && !d->force && key != KEY_SKIP && key == d->key[k] && col == d->col[k] && sig == d->hds[k];
             d->dirty[k] = (uint8_t)(lt_cell ? 2 : dirty ? (dust_only ? 3 : 1) : 0);
+            if (!d->dirty[k] && !s->mask[k]) pure |= 1ull << i;
             if (dirty) {
                 if (i < i0) i0 = i;
                 i1 = i + 1;
@@ -1373,8 +1381,10 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
             }
         }
         d->span[2 * j] = (int16_t)(i0 < i1 ? i0 : 0); d->span[2 * j + 1] = (int16_t)(i0 < i1 ? i1 : 0);
+        rows_looked(d, j, pure);
         FLUID_PROF_END(FP_DSAMPLE, c0);
     }
+    rows_end(d, s, o, hd, crisp);
     d->force = false;
     d->crisp0 = crisp; d->ilace++;
     if (d->sd_c) { const float a = (float)d->sd_w / d->sd_c; d->sd_a = a > 0.9f * d->sd_a ? a : 0.9f * d->sd_a; }   /* (slow to trust fewer) */
