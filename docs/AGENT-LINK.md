@@ -1966,38 +1966,38 @@ and the box's session decides deterministically (`services/molty-voice/molty_voi
 (a response is made or played), WAITING (the front handed the turn to the agent with a holding
 line), IDLE (no session).
 
-1. **Every turn of the person gets exactly one front response**: its own answer, or a short
-   holding line that echoes the person's words ("ok, let me see... checking your emails") and a
-   hand-off (then WAITING for that turn). Never none, never two. The box asks for that reply
-   itself on the turn's commit (`create_response` is off: live, an auto response was lost when
-   turn detection went off right after the turn's end). A turn has one end: the model's and
-   Molty's may arrive in either order or together, the first wins and the second is a no-op (no
-   second, empty commit); a provider error fails only the request it names (`event_id`). A plain
-   reply is one short sentence (at most about 12 words). **The branch is decided by rule FIRST**:
-   the reply waits for the person's words (0.45 s at most; they came 0.18 to 0.41 s after the commit
-   live), then ONE response is made already told what it is: small talk (every phrase is a greeting,
-   how-are-you, thanks, acknowledgement or goodbye: `molty_voice/brief.py` `answers_alone`; "is
-   this Dude?" too, once the agent has set its persona) is the front's own short reply, tools off;
-   a bare hum ("hmm", "uh", "okay") is "Mm-hm?" read aloud; everything else is the agent's turn
-   (WAITING): a holding line only, out of band on the person's words, instructions that forbid any
-   answer, claim, self-description or talk of handing over, and require naming what they asked
-   ("Okay, your calendar, let me check."). No words in time: a fixed holding line read aloud. The
-   model has no hand-off tool and never decides it (live, a model answered a question itself and the
-   agent's answer followed: two answers). This costs the transcript's wait before the first sound
-   (about a quarter second). Every response's end is logged with its status and reason. **Never
-   silence:** a holding line that came back (almost) empty is followed at once, in the same stream,
-   by a fixed one read aloud ("Okay, let me check.").
+1. **Every turn of the person gets exactly one line, composed by the box and read aloud.** The
+   realtime model generates nothing itself: it detects turns, transcribes them and reads aloud the
+   text it is given, out of band (`response.create` with `conversation: "none"`, read-aloud
+   instructions, no tools), the one thing it did dependably live. (Every rule attached to free
+   generation broke live: answers in holding lines, doubled lines, lines cut by caps, hand-offs on
+   greetings.) The box waits for the person's words (the transcript: 1.5 s at most; it came 0.26 to
+   0.91 s after the commit live, with `gpt-4o-mini-transcribe`; its delay is logged every turn) and
+   decides on them, never guessing: small talk (every phrase a greeting, how-are-you, thanks,
+   acknowledgement or goodbye: `molty_voice/brief.py` `kinds`; "is this Dude?" once the agent set
+   its persona) gets a short line from a table, with the agent's name when it has one; a bare hum
+   gets "Mm-hm?"; anything else is the agent's turn (WAITING) and gets a holding line built by
+   template from the person's own words ("Okay, your calendar, let me check.", "Checking your
+   calendar.", a neutral "Okay, let me check that." when nothing can be pulled): never an answer
+   or a claim, by construction. No words at all: "Sorry, say that again?", and Molty listens again
+   (never a hand-off without words). The box asks for every response itself (`create_response` is
+   off) and cancels any it did not ask for. A turn has one end: the model's and Molty's may arrive
+   in either order or together; a provider error fails only the request it names (`event_id`).
+   Every response's end is logged with its status and reason. **The opener:** "Mm,", rendered once
+   per voice with the same read-aloud and kept on disk next to the config, plays while the line is
+   made, timed to end as the line's first audio comes (the line then follows without its first
+   word, "Mm, checking your calendar."); `realtime_opener` turns it off.
 2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
    WAITING for T: at once, a short bridge ("Ok, got it:", the box's own) and the agent's words,
    then LISTENING. A voiced agent line is a read-aloud job out of band (`response.create` with
    `conversation: "none"`, its own `input`, read-aloud instructions, no tools): the model has no
    conversation to answer from, so it cannot override the agent (live, it said "I can't see your
    calendar" over the agent's answer). The box checks what was said against what it asked for
-   (every number, name and nearly every content word, `molty_voice/brief.py` `faithful`) and adds it
-   to the conversation as the front's own message; a deviation is reported, never hidden
+   (every number, name and nearly every content word, `molty_voice/brief.py` `faithful`); a
+   deviation is reported, never hidden
    (`tts.end faithful: false`, the agent's result `faithful: false` with a hint, the activity log). In every other case (the
    front answered T itself, T is not the latest turn, the person is speaking, a newer turn began)
-   it is context only: kept as background, never voiced, no response, no session opened, and the
+   it is context only: never voiced, no response, no session opened, and the
    agent's result says so at once (`how: "absorbed"`).
 3. **An agent line with no `in_reply_to`** is voiced (one response, opening a session) only when
    no conversation is going on: the agent speaking up on its own. During a conversation it is

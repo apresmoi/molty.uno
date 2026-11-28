@@ -66,10 +66,11 @@ A second kind of voice box: instead of Kyutai on a GPU, `molty-voice` talks to a
 model** (speech in, speech out) with **your own key**, and becomes Molty's fast conversational voice,
 the *voice front* (`docs/AGENT-LINK.md` "Voice front"). It hears you while you speak, decides when
 you are done, and answers within a fraction of a second; your agent stays the brain. **One
-voice:** the front is Molty's only speaker. Which turns it answers is decided by a rule on your
-words before it says anything (about a quarter second): small talk it answers itself, a hum gets
-"Mm-hm?", and anything else gets a short holding line that names what you asked ("checking your
-emails, one sec") while the turn goes to your agent. Every turn of yours gets exactly one answer from the front, and your
+voice:** the front is Molty's only speaker, and every line it says is composed by the box and
+read aloud by the model (which never makes up a line). The box decides each turn on your words:
+small talk gets a short line from a table, a hum gets "Mm-hm?", anything else gets a holding line
+built from your own words ("Okay, your calendar, let me check.") while the turn goes to your agent.
+An opener ("Mm,", rendered once per voice) covers the wait (`realtime_opener`, on by default). Every turn of yours gets exactly one answer from the front, and your
 agent's line is voiced only for a turn the front handed it (at once, with a short "ok, got it"),
 or when no conversation is going on (your agent speaking up); any other line of your agent is
 background the front knows but never says. Your agent's last
@@ -118,7 +119,8 @@ Settings (config file or `run` flags):
 | `realtime_model` | `gpt-realtime-2.1-mini` | `--realtime-model`; `gpt-realtime-2.1` is the larger one |
 | `realtime_voice` | `marin` | `--realtime-voice`; the provider's voices: marin, cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse |
 | `realtime_turn` | `semantic` | `--realtime-turn`: `semantic` ends your turn by meaning (`realtime_eagerness`, default `high`), `server` by silence (`realtime_silence_ms`, 500) |
-| `realtime_transcribe` | `gpt-4o-mini-transcribe` | the transcript your agent gets (a separate model on the same audio) |
+| `realtime_transcribe` | `gpt-4o-mini-transcribe` | the transcript your agent gets and the front decides each turn on (a separate model on the same audio; 0.26 to 0.91 s after the turn live). The provider's guide names `gpt-transcribe` for transcripts inside a realtime session (not tried live yet) |
+| `realtime_opener` | `true` | play "Mm," (rendered once per voice, kept next to the config) while the turn's line is made |
 | `realtime_idle_s` | 45 | a session with nothing going on closes |
 | `realtime_max_session_s` | 600 | a session closes after this long, whatever happens |
 | `realtime_daily_minutes` | 30 | `--daily-minutes`: no session opens once today's minutes are used (0 = no cap); the box then stops offering the front and Molty falls back to the relay's voice |

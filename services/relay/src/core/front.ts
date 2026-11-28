@@ -31,6 +31,8 @@ export const FRONT = {
   maxTurns: 30,
   /** Longest conversation, ms. */
   maxMs: 15 * 60 * 1000,
+  /** A goodbye while the front waits on the agent's answer: the conversation ends when it comes, or after this long. */
+  byeWaitMs: 20000,
   /** The front handed a turn to the agent and nothing came: after this long it says it is still waiting, once. */
   waitMs: 8000,
   /** The utterance waits this long at most for the front's reply to be known (what it said, whether it is waiting). */
@@ -182,7 +184,9 @@ export interface FrontHost {
  * replies, each turn's times, the "still waiting" timer and every way the conversation ends.
  */
 export class FrontTalk {
-  private c: { started: number; turns: number; ending?: string; waitTimer?: unknown; waitSeq?: number } | undefined;
+  private c:
+    | { started: number; turns: number; ending?: string; waitTimer?: unknown; waitSeq?: number; awaiting?: string; byeTimer?: unknown }
+    | undefined;
   /** Front listens by the box's stream id -> their job; the front's reply to each; each turn's times. */
   private readonly listens = new Map<string, string>();
   private readonly replies = new Map<string, FrontSpeech>();
@@ -298,6 +302,9 @@ export class FrontTalk {
       const b = sp?.boxMs ?? {};
       if (typeof b.created === "number" || typeof b.first_audio === "number") t.boxMs = ((b.created as number) ?? 0) + ((b.first_audio as number) ?? 0);
     }
+    // the turn the front waits on the agent for: a new turn of the person replaces it, a "bye" keeps it; its answer ends it
+    if (this.c && replyOf) this.c.awaiting = sp?.wait ? replyOf : this.c.ending ? this.c.awaiting : undefined;
+    if (this.c && sp?.mode === "inner" && !replyOf) this.c.awaiting = undefined;
     if (!this.c && !listen) return;
     const wait = !!replyOf && !!sp?.wait;
     // once the job's audio lock is released: whatever queued behind it goes first
@@ -308,6 +315,11 @@ export class FrontTalk {
   private async next(wait: boolean, listen: boolean) {
     const c = this.c;
     if (!c && !listen) return;
+    if (c?.ending && c.awaiting) {
+      // "bye" while the agent is on an answer: it still comes (Molty thinks), then the goodbye ends it (FRONT.byeWaitMs at most)
+      c.byeTimer ??= this.h.clock.setTimeout(() => void this.end(c.ending!), FRONT.byeWaitMs);
+      return this.h.thinking();
+    }
     if (c?.ending) return this.end(c.ending);
     if (c && (c.turns >= FRONT.maxTurns || this.h.clock.now() - c.started >= FRONT.maxMs)) return this.end("limit");
     if (this.h.busy()) return; // something else speaks or listens: its end brings Molty back here
@@ -432,6 +444,7 @@ export class FrontTalk {
     if (!c) return;
     this.c = undefined;
     this.agentAnswering(c);
+    if (c.byeTimer !== undefined) this.h.clock.clearTimeout(c.byeTimer);
     for (const j of [...this.turns.keys()]) this.flush(j);
     this.h.box.frontEnd(reason);
     const now = this.h.clock.now();
