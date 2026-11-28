@@ -1,4 +1,4 @@
-"""molty-sim run | check | measure | show | reflex-bench | reflex-turns | front: see tools/sim/README.md."""
+"""molty-sim run | check | measure | show | reflex-bench | reflex-turns | front | align-bench: see tools/sim/README.md."""
 
 from __future__ import annotations
 
@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     sh = sub.add_parser("show", help="print the summary table of a finished run")
     sh.add_argument("run_dir")
 
+    ab = sub.add_parser("align-bench", help="the word aligners (envelope, forced) on speech with known word starts: accuracy and time per line")
+    ab.add_argument("--rebuild", action="store_true", help="render the synthetic truth again (macOS's synthesizer)")
+    ab.add_argument("--runs-dir", help="where the rig's kept says are (default tools/sim/runs)")
     fr = sub.add_parser("front", help="the voice front end to end: a WAV into a local relay, a local molty-voice (realtime engine) and a fake provider (or --live)")
     fr.add_argument("--wav", action="append", default=[], help="16 kHz (or any rate) mono PCM16 WAV the person says; repeat for later turns (default: a synthetic clip)")
     fr.add_argument("--live", action="store_true", help="the real provider, with the key from this command's environment (MOLTY_REALTIME_KEY or OPENAI_API_KEY)")
@@ -89,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--old-device", action="store_true", help="the sim device without the say_text cap (older firmware: a say's text once)")
     fr.add_argument("--model", help="the box's realtime model for this run (molty-voice --realtime-model), to A/B models on one script")
     fr.add_argument("--transcribe", help="the box's input transcription model for this run (molty-voice --realtime-transcribe)")
+    fr.add_argument("--align", choices=["ctc", "energy"], help="how the box places a line's words on its voice (molty-voice --realtime-align; default the box's: ctc when installed)")
+    fr.add_argument("--voice", choices=["bursts", "say"], default="bursts", help="the fake provider's speech: word-long bursts, or real speech from macOS's synthesizer (each word's start from its own marks: forced alignment's truth through the whole rig)")
     fr.add_argument("--script", help="a scripted conversation (tools/sim/scenarios/front-*.yaml): the person's turns, the front's and the agent's behaviour, then the checks")
 
     a = p.parse_args(argv)
@@ -105,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         if sc.shake:
             print(f"shake turns, arms {sc.arms}")
         return 0
+    if a.cmd == "align-bench":
+        from . import align_bench
+
+        return align_bench.main(a.rebuild, Path(a.runs_dir) if a.runs_dir else None)
     if a.cmd == "reflex-bench":
         from . import reflex_bench
 
@@ -125,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         from .run import SIM_DIR as _SIM
 
         out = (Path(a.runs_dir) if a.runs_dir else _SIM / "runs") / f"front-{_time.strftime('%Y%m%d-%H%M%S')}"
-        return asyncio.run(front_run(a.wav, a.live, out, a.agent_ms, a.answer or ANSWER, a.fake_first_audio_ms, a.script, a.model, a.transcribe, a.old_device, a.truth))
+        return asyncio.run(front_run(a.wav, a.live, out, a.agent_ms, a.answer or ANSWER, a.fake_first_audio_ms, a.script, a.model, a.transcribe, a.old_device, a.truth, a.align, a.voice))
     if a.cmd == "show":
         d = json.loads((Path(a.run_dir) / "report.json").read_text())
         print(report.shake_table(d["turns"], d["summary"]) if d["turns"] and "arm" in d["turns"][0] else report.table(d["turns"], d["summary"]))
