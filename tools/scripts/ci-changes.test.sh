@@ -150,7 +150,7 @@ schema/molty-2.json                                              | firmware_test
 moltys/cat/molty.json                                            |
 skills/molty-rhythm/scripts/library.mjs                          | firmware_test website
 skills/molty-rhythm/rhythms/samba.json                           | firmware_test website
-skills/molty-astro/scripts/sky.mjs                               | website
+skills/molty-astro/scripts/sky.mjs                               | firmware_test website
 skills/molty-astro/scripts/vendor/astronomy.min.js               | website
 skills/molty-astro/display.yaml                                  | website
 skills/molty-astro/screens/chart.yaml                            |

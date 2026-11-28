@@ -96,7 +96,7 @@ jobs_for() {
     # ── packages, schema, Moltys ──────────────────────────────────────────────────
     # the image bakes the creature packages in packages/index.json; every package plays in the
     # host tests; the website imports some
-    packages/cat/*.json|packages/duck/*.json|packages/octopus/*.json|packages/index.json) echo firmware firmware_test website ;;
+    packages/cat/*.json|packages/duck/*.json|packages/duckling/*.json|packages/octopus/*.json|packages/index.json) echo firmware firmware_test website ;;
     packages/*/*.json) echo firmware_test website ;;
     packages/tools/*) echo firmware_test ;;   # molty-creature build in creature_build.sh
     packages/*/build.mjs|packages/*/description.txt) echo none ;;   # hygiene: check-packages.mjs
@@ -106,6 +106,7 @@ jobs_for() {
     # ── skills ────────────────────────────────────────────────────────────────────
     skills/molty-rhythm/scripts/*|skills/molty-rhythm/rhythms/*) echo firmware_test website ;;
     skills/molty-waves/scripts/*|skills/molty-waves/data/*) echo firmware_test website ;;   # waves_build.sh sends its chords
+    skills/molty-atlas/scripts/*|skills/molty-atlas/data/*|skills/molty-astro/scripts/sky.mjs) echo firmware_test website ;;   # the atlas host test loads the catalog through sky.mjs
     skills/*/scripts/*|skills/molty-astro/display.yaml) echo website ;;   # skills.test.ts, sky.mjs
     skills/*) echo none ;;                    # hygiene: check-skill.mjs, display tests
 
