@@ -197,6 +197,10 @@ void  fluid_sim_floor_track(fluid_sim_t *s, float dt, bool creature);
 /** Stream function for the eddies — once per frame, before the steps. */
 void  fluid_sim_swirl_field(fluid_sim_t *s);
 void  fluid_sim_step(fluid_sim_t *s, float dt);
+/** The water at rest (p.still, no forcing, every h and hp 0: a step changes nothing but its clocks), after first setting
+ *  to rest a hum whose largest |h| is at most snap (Q10; 0 none). fluid_sim_step_rest: such a step, its clocks alone. */
+bool  fluid_sim_rest(fluid_sim_t *s, int snap);
+void  fluid_sim_step_rest(fluid_sim_t *s, float dt);
 /** Advect + relax the carried colour by the current flow over dt (once per frame). */
 void  fluid_sim_color(fluid_sim_t *s, float dt);
 void  fluid_sim_view(fluid_sim_t *s);
@@ -648,6 +652,7 @@ typedef struct {
                                         * (cycles, rec on): row lists, near tests and hashes, preps and spans, pixels, the
                                         * changed shapes' pixels marked; and the pixels made (a count)               */
     int8_t    strokes;                 /* the lab's knob `strokes` (fluid_strokes.c): 0 the cache's cells made as ever */
+    int8_t    group;                   /* .. `group`: a changed cell's changed neighbours in its row made with it      */
     struct fluid_strokes *st;
 } fluid_draw_t;
 enum { FLUID_CT_CHANGE, FLUID_CT_CLEAR, FLUID_CT_SHAPES, FLUID_CT_HALO, FLUID_CT_DUST, FLUID_CT_DIFF, FLUID_CT_LETTERS,

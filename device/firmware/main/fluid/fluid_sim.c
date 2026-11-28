@@ -537,6 +537,25 @@ static inline float bilerp16(const int16_t *a, int W, int k0, float fx, float fy
     return t0 + (t1 - t0) * fy;
 }
 
+bool fluid_sim_rest(fluid_sim_t *s, int snap) {
+    if (!s->p.still || s->osc.amp != 0.f || s->vibe.amp != 0.f || s->sheet.amp != 0.f) return false;
+    int m = 0;
+    for (int k = 0; k < s->N && m <= snap; k++) {
+        const int a = s->h[k] < 0 ? -s->h[k] : s->h[k], b = s->hp[k] < 0 ? -s->hp[k] : s->hp[k];
+        m = a > m ? a : b > m ? b : m;
+    }
+    if (m > snap) return false;
+    if (m) { memset(s->h, 0, sizeof(int16_t) * (size_t)s->N); memset(s->hp, 0, sizeof(int16_t) * (size_t)s->N); }
+    return true;
+}
+void fluid_sim_step_rest(fluid_sim_t *s, float dt) {   /* (fluid_sim_step's clocks: its wave loop makes 0 of 0) */
+    s->t += dt;
+    s->osc.phase += dt * s->osc.freq; s->vibe.phase += dt * s->vibe.freq; s->sheet.phase += dt * s->sheet.freq;
+    if (s->osc.phase > 1e4f) s->osc.phase -= floorf(s->osc.phase);
+    if (s->vibe.phase > 1e4f) s->vibe.phase -= floorf(s->vibe.phase);
+    if (s->sheet.phase > 1e4f) s->sheet.phase -= floorf(s->sheet.phase);
+}
+
 void fluid_sim_step(fluid_sim_t *s, float dt) {
     const int W = s->W, H = s->H, N = s->N;
     const float A = s->A;

@@ -1341,7 +1341,8 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     if (!still && ((s_frame_no & 1) == 1 || s_frame_no < 2)) fluid_sim_swirl_field(s);
     s_acc += rdt;
     int n = 0;
-    while (s_acc >= FLUID_STEP && n < 4) { fluid_sim_step(s, FLUID_STEP); s_acc -= FLUID_STEP; n++; }
+    const bool rest = s_dust_hold && fps_lab(FL_CALM) && fluid_sim_rest(s, 16);   /* (the lab's calm: a scope's still water) */
+    while (s_acc >= FLUID_STEP && n < 4) { (rest ? fluid_sim_step_rest : fluid_sim_step)(s, FLUID_STEP); s_acc -= FLUID_STEP; n++; }
     if (n == 4) s_acc = 0.f;
     fluid_sim_color(s, n * FLUID_STEP);                    /* colour rides the same flow, once per frame */
     if (s_crisp) {                                         /* a rigged creature: each cell its dots' colour, and the rings */
