@@ -63,7 +63,7 @@ def load_clip(path: str | None) -> Clip:
 
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
                     model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses",
-                    align: str | None = None, voice: str | None = None) -> int:
+                    align: str | None = None, voice: str | None = None, speed: float = 7.0) -> int:
     from . import front_script
 
     script = front_script.load(script_path) if script_path else None
@@ -101,7 +101,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
                 from .align_bench import available, speak
                 if not available():
                     raise SystemExit("--voice say needs macOS and swiftc")
-            fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?", bursts=True, voice=speak,
+            fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?", bursts=True, voice=speak, speed=speed,
                                       script=front_script.fake_script(script) if script else None).__aenter__()
             args += ["--realtime-url", fake.url]
             env = {"MOLTY_REALTIME_KEY": "fake-local-key", "OPENAI_API_KEY": ""}

@@ -83,6 +83,8 @@ HOLD_VOICE_RMS = 0.005
 # A held line's forced alignment (molty_voice/ctc.py) takes at most this long, plus this much a second of its audio
 # (measured: 40 ms for a 2 s line, 100 ms for 6 s); past it, or failing, the line is cued from its envelope.
 ALIGN_S, ALIGN_PER_S = 0.3, 0.03
+# A line still coming past its hold budget is aligned again as it comes, every this many new samples (250 ms).
+STREAM_STEP = 4000
 
 
 @dataclass
@@ -140,6 +142,8 @@ class _Speech:
     opener_end: float | None = None
     held: list = field(default_factory=list)  # audio held while the opener goes out (render: all of it)
     aligning: bool = False  # its words are being placed by the forced aligner: the hold budget waits for it
+    streaming: asyncio.Task | None = None  # past its budget: the forced aligner on the audio so far (_stream)
+    aligned_n: int = 0  # ...up to this many samples
     talk: bool = False  # reply: the talker answers (SELF), generated in the conversation
     spec: bool = False  # a talker reply started at the turn's end, before the turn is decided: held until it is
     vetted: bool = True  # a talker reply is held until its first words show it is not a "don't know" (VET_WORDS)
@@ -739,11 +743,64 @@ class RealtimeFront:
 
         asyncio.get_running_loop().create_task(run())
 
+    def _stream_kick(self, s: _Speech) -> None:
+        if (s.streaming is None or s.streaming.done()) and s.al.n - s.aligned_n >= STREAM_STEP:
+            s.streaming = asyncio.get_running_loop().create_task(self._stream(s))
+
+    async def _stream(self, s: _Speech) -> None:
+        """A line still coming past its budget: its audio so far aligned against its text so far (ctc.prefix), again
+        every STREAM_STEP; each word cued once the next one starts a margin before the audio's end (cues.release),
+        its audio going on up to there. A line the model does not hear, with none of its words cued yet, goes on the
+        envelope span by span."""
+        al = s.al
+        while al.streamed and not al.done and not s.cancelled and al.n - s.aligned_n >= STREAM_STEP:
+            s.aligned_n = al.n
+            i, base = al.window()
+            x, words = al.from_sample(base), al.words[i:]
+            try:
+                rel = await asyncio.wait_for(asyncio.to_thread(self.ctc.prefix, x, words), ALIGN_S + ALIGN_PER_S * x.size / DEVICE_RATE)
+            except Exception:  # noqa: BLE001 - too slow or failed: held, and tried again on more audio
+                rel = None
+            if al.done or not al.streamed:
+                return
+            if rel is None and al.n >= 1.5 * DEVICE_RATE and al.unstream():
+                al.whole = False
+                log.info("front %s (%s): the aligner does not hear it: cued from the envelope, span by span", s.sid, s.kind)
+            elif rel is not None:
+                al.release(i, base, rel)
+            await self._cue(s)
+
+    async def _stream_end(self, s: _Speech) -> None:
+        """A streamed line all here: its last words placed on the rest of its audio (the envelope if the model fails)."""
+        al = s.al
+        if s.streaming is not None:
+            with contextlib.suppress(Exception):
+                await s.streaming
+        if not al.streamed:
+            return
+        i, base = al.window()
+        x, t0 = al.from_sample(base), time.monotonic()
+        try:
+            rel = await asyncio.wait_for(asyncio.to_thread(self.ctc.starts, x, al.words[i:]), ALIGN_S + ALIGN_PER_S * x.size / DEVICE_RATE)
+        except Exception:  # noqa: BLE001 - the envelope for its last words
+            rel = None
+        k = len(al.starts)
+        if rel is None:
+            al.release(0, 0, al.envelope(), final=True)
+        else:
+            al.release(i, base, rel, final=True)
+        log.info("front %s (%s): aligned as it came, its last %d words %s in %.0f ms", s.sid, s.kind, len(al.words) - k,
+                 "from the envelope" if rel is None else "aligned", (time.monotonic() - t0) * 1000)
+
     async def _align(self, s: _Speech) -> None:
         """A line held whole and all here: its words placed by the forced aligner, off the event loop and within
         ALIGN_S; none, a failure, too long or words it does not hear: cued from the envelope (cues.py)."""
         al = s.al
-        if self.ctc is None or not al.whole or al.placed or len(al.words) <= al.line0:
+        if self.ctc is None or al.placed or len(al.words) <= al.line0:
+            return
+        if al.streamed:
+            return await self._stream_end(s)
+        if not al.whole:
             return
         words, x = al.words[al.line0:], al.audio()
         t0, key, how, starts = time.monotonic(), (" ".join(words), x.size), "", None
@@ -897,13 +954,21 @@ class RealtimeFront:
 
     async def _hold_budget(self, s: _Speech) -> None:
         """A line is held whole until its audio is all here (cues.Aligner.whole); one still coming past its budget
-        goes on span by span (its words cued as each span closes)."""
+        is aligned as it comes (the forced aligner), else goes on span by span (its words cued as each span closes).
+        With the forced aligner, a line after an opener is aligned as it comes at once: its first words go on while
+        the opener still plays, no silence after it (held whole, a 2.5 s line left 0.15 to 0.55 s after "Mm,")."""
         ms = self.cfg.realtime_hold_answer_ms if s.kind in ("inner", "wait", "plain") else self.cfg.realtime_hold_ms
+        if self.ctc is not None and s.opener:
+            ms = 0
         if ms > 0:
             await asyncio.sleep(ms / 1000)
         if s.al.whole and not s.al.done and not s.aligning and not s.cancelled and not s.replaced:
-            s.al.whole = False
-            log.info("front %s (%s): still coming %d ms after its first audio: cued span by span", s.sid, s.kind, ms)
+            if self.ctc is not None:
+                s.al.stream()
+                log.info("front %s (%s): still coming %d ms after its first audio: aligned as it comes", s.sid, s.kind, ms)
+            else:
+                s.al.whole = False
+                log.info("front %s (%s): still coming %d ms after its first audio: cued span by span", s.sid, s.kind, ms)
             await self._cue(s)
 
     async def _play_opener_now(self, s: _Speech) -> None:
@@ -923,6 +988,8 @@ class RealtimeFront:
         placed again (its phrase measured whole) is cued again: the device takes its latest cue."""
         if s.spec or not s.vetted:
             return  # not decided yet: nothing of it goes on
+        if s.al.streamed and not s.al.done:
+            self._stream_kick(s)
         words = s.al.words
         for i, at in s.al.step():
             await self._send_json({"t": "tts.word", "id": s.sid, "i": i, "text": words[i][:64], "start_s": round(at / DEVICE_RATE, 4)})

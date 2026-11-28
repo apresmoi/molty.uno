@@ -156,3 +156,38 @@ def test_a_fixed_lines_clip_is_aligned_once_and_its_plays_wait_for_nothing(tmp_p
         rid = relay.of("front.reply", stt=sid)[0]["id"]
         assert [w["start_s"] for w in relay.of("tts.word", id=rid)] == [0.0, 0.0625][: len(relay.of("tts.word", id=rid))]
     assert sum("(its clip's, aligned once)" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_a_line_past_its_budget_is_aligned_as_it_comes_each_cue_once_and_before_its_audio(caplog):
+    # the coordinator: a line still arriving after its budget keeps the forced aligner, never the envelope
+    truth = [i * 3000 for i in range(len(LINE.split()))]
+
+    class Prefix(Stand):
+        def prefix(self, x, words):  # the words whose start is in the audio so far (the window's own samples)
+            self.calls.append(len(x))
+            base = truth[len(LINE.split()) - len(words)]
+            return [t - base if t - base < x.size else None for t in truth[len(LINE.split()) - len(words):]]
+
+    stand = Prefix(lambda x, w: [t - truth[len(LINE.split()) - len(w)] for t in truth[len(LINE.split()) - len(w):]])
+
+    async def scenario(relay, fake, bridge):
+        bridge.front.ctc = stand
+        await relay.send({"t": "tts", "id": "t1", "text": LINE, "front": "inner"})
+        await relay.until(lambda: relay.of("tts.end", id="t1"))
+
+    with caplog.at_level("INFO", logger="molty_voice"):
+        relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_hold_answer_ms": 200}, fake_kw={"bursts": True, "speed": 2.0}))
+    assert any("aligned as it comes" in r.getMessage() for r in caplog.records)
+    assert len(stand.calls) >= 3  # aligned again as the audio came
+    sent, cued, before_end = 0, {}, 0
+    for e in relay.order:
+        if e[1] != "t1":
+            continue
+        if e[0] == "bin":
+            sent = e[2] + e[3]
+        elif e[0] == "word":
+            assert e[2] not in cued and e[3] >= sent, e  # once, never moved, before the audio holding it
+            cued[e[2]] = e[3]
+            before_end += sent < sum(x[3] for x in relay.order if x[0] == "bin" and x[1] == "t1")
+    assert cued == dict(enumerate(truth))
+    assert before_end >= len(truth) // 2  # most words went on while the line was still coming

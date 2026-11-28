@@ -2142,8 +2142,10 @@ every word once, then sends the audio with final cues: no cue ever moves or come
 The added wait to first sound is the line's length over 7: a composed line or a table line (1 to
 3 s) about 0.15 to 0.45 s, covered by the opener; a talker reply (one sentence, about 2 s) about
 0.3 s; an agent's answer (5 s) about 0.7 s, after seconds of waiting for the agent anyway; a fixed
-line from its rendered audio none. A line still coming past its budget (`realtime_hold_ms` 500,
-`realtime_hold_answer_ms` 2000 after its first audio) goes on span by span as below. **Word cues come
+line from its rendered audio none. A line still coming past its budget (`realtime_hold_ms` 800,
+`realtime_hold_answer_ms` 2000 after its first audio; at 7x, 800 ms holds a 5.6 s line whole, and a
+3.5 s talker reply sounds about 0.55 s after its first audio) is **aligned as it comes** (below);
+without the model, span by span on the envelope. **Word cues come
 from the audio**, never from when the text arrived (the provider's transcript runs ahead of or behind
 its audio; measured on the rig, those cues were 532 ms early on average, 1.3 s at worst). A held
 line's words are placed by **forced alignment** when the box has `molty-voice[align]`
@@ -2154,7 +2156,17 @@ sound comes back after a pause. Every whitespace word gets one cue, in order (a 
 to say goes between its neighbours); a line after the opener is aligned on its own audio; a fixed
 line's clip once. It adds 40 to 100 ms per line on top of the hold (a 2 s to a 6 s line), at most
 300 ms plus 30 ms a second of audio; a line it does not hear, a failure or a timeout falls back on
-the envelope below, logged. On speech with known word starts (`tools/sim` `molty-sim align-bench`:
+the envelope below, logged. **Aligned as it comes:** a line past its budget, and with the model any
+line after an opener from its first audio (its first words go on while "Mm," still plays), is aligned
+again every 250 ms of new audio: the audio so far against the text known so far, the path free to end
+inside the text; a word is cued once the word after it starts 300 ms before the audio's end (its
+boundary can no longer move), its audio going on up to the next word's start less 100 ms; each
+alignment starts at a cued word at least 1 s back (an anchor, never moved); the line's last words are
+placed on the rest of its audio when it is all here. A cue, once sent, never moves. Measured the same
+as held whole (natural voices: 17.8 ms mean, worst 137, against 17.1 and 138). **Sign convention:**
+a cue is the stream sample where the word's sound starts, an error is cue minus truth (+ late); the
+device's CUE_LEAD_SAMPLES (30 ms) covers its decision-to-glass latency and is never subtracted by the
+box nor counted by the bench. On speech with known word starts (`tools/sim` `molty-sim align-bench`:
 macOS's synthesizer, its own word marks) every word lands 21 ms from its sound on average, 98% within
 80 ms; the envelope, 122 ms and 59%. **The envelope** (`services/molty-voice/molty_voice/cues.py`),
 without the model and for a line past its budget: the box finds the spans of sound between pauses (140 ms

@@ -9,7 +9,9 @@ word starts are noisy to about 100 ms, never the truth.
 
 For the energy aligner (molty_voice/cues.py, a held line as the box aligns it) and forced alignment
 (molty_voice/ctc.py, the envelope when it does not hear the words): each word's error (its cue minus its
-truth), mean, p95, worst, the share within 30 and 80 ms, and the time a line takes.
+truth, + late: a cue is where the word's sound starts, the device's own 30 ms reveal lead not counted, as
+it covers the glass's latency, not the alignment), mean, p95, worst, the share within 30 and 80 ms, and
+the time a line takes.
 """
 
 from __future__ import annotations
