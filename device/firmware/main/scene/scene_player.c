@@ -241,7 +241,7 @@ scene_t *scene_build(pkg_t *p, const char *layout, const cJSON *params, float tt
     snprintf(sc->layout, sizeof(sc->layout), "%s", l->name);
     sc->dur = l->dur;
     sc->caption_y = l->caption_y;
-    sc->ttl = ttl_s > 0.f ? fminf(ttl_s, SCENE_TTL_MAX) : SCENE_TTL_DEFAULT;
+    sc->idle = sc->ttl = ttl_s > 0.f ? fminf(ttl_s, SCENE_TTL_MAX) : SCENE_TTL_DEFAULT;
     *err = NULL;
     return sc;
 }
@@ -377,6 +377,8 @@ float scene_room(const scene_player_t *p) {
     const float own = scene_end(p->cur) - p->t, under = p->back ? scene_end(p->back) - p->back_t : own;
     return own < under ? own : under;
 }
+
+void scene_wake(scene_player_t *p) { if (p->cur) p->cur->ttl = p->t + p->cur->idle; }
 
 void scene_tick(scene_player_t *p, float dt) {
     if (!p->cur) return;

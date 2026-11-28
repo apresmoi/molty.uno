@@ -168,7 +168,7 @@ static void wheel_turn(int clicks, bool fast) {
     if (atlas_item(sc) >= 0) {                            /* the atlas's (passing its first: the firmer tick) */
         const int moved = atlas_turn(clicks, fast);
         if (!moved) return;
-        s_wh.w.flash = 1.f; s_hold.on = false;
+        s_wh.w.flash = 1.f; s_hold.on = false; s_hold.done = true;
         atomic_store(&s_tick_plan, moved == 2 ? WAVE_LAND_TICK : d->tick_ms << 8 | d->tick); atomic_fetch_add(&s_ticks, abs(clicks));
         return;
     }
@@ -179,7 +179,7 @@ static void wheel_turn(int clicks, bool fast) {
         float land;
         wave_where(&level, &s_wh.w.index, &s_wh.w.value, &land);
         s_wh.w.flash = 1.f;
-        s_hold.on = false;
+        s_hold.on = false; s_hold.done = true;
         /* (clicks faster than the motor's gap share one tick: the strongest of them, so a note between fine steps is felt) */
         const int plan = moved == WAVE_TURN_OCTAVE ? WAVE_LAND_TICK : moved == WAVE_TURN_NOTE ? WAVE_NOTE_TICK : d->tick_ms << 8 | d->tick;
         if (!atomic_load(&s_ticks) || (plan >> 8) >= (atomic_load(&s_tick_plan) >> 8)) atomic_store(&s_tick_plan, plan);
@@ -197,7 +197,7 @@ static void wheel_turn(int clicks, bool fast) {
         if (d->sets == 1) rhythm_local_bpm(v);            /* the rhythm keeps playing, at the new tempo at once */
     }
     s_wh.w.flash = 1.f;
-    s_hold.on = false;                                    /* (a turn is never a hold) */
+    s_hold.on = false; s_hold.done = true;                /* (a turn is never a hold: this press closes nothing) */
     atomic_store(&s_tick_plan, d->tick_ms << 8 | d->tick);
     atomic_fetch_add(&s_ticks, abs(clicks));
 }

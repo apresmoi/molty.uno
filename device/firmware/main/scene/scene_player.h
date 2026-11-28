@@ -92,6 +92,7 @@ typedef struct scene {
     pkg_t *pkg;                         /* one reference, dropped by scene_free            */
     char pkg_id[PKG_ID_MAX + 1], layout[PKG_KEY_MAX + 1];
     float dur, ttl;
+    float idle;                         /* the ttl asked: scene_wake runs it again from now      */
     float caption_y;                    /* where the reading's words go (the layout's caption_y) */
     int nitems, npts, nchars, nsay;
     int nfixed, nchars_fixed;           /* what the layout built; a beat's items follow (scene_beat)          */
@@ -280,6 +281,9 @@ void scene_open(scene_player_t *p, scene_t *sc, int spot);
 int scene_open_say(scene_player_t *p, char *out, size_t size);
 /** Back to the scene under an opened one, now. False: none was open. */
 bool scene_back(scene_player_t *p);
+/** The human is using the current scene (a touch, a turn of its wheel): its ttl runs again from now, so it ends only
+ *  after that long untouched. */
+void scene_wake(scene_player_t *p);
 /** Advance by dt: the current scene ends at scene_end, the next one starts. */
 void scene_tick(scene_player_t *p, float dt);
 /** How long until anything ends, s (the scene, or the one under it: its ttl ends both); a large number with no

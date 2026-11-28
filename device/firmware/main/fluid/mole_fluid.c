@@ -887,6 +887,7 @@ static touch_read_t s_tp;
 static void poll_touch(int n, const uint16_t *xs, const uint16_t *ys, int64_t t) {
     if (n <= 0) { hold_touch(0, 0.f, 0.f, t); wheel_touch(0, 0.f, 0.f, 0.f); s_touch_down = false; return; }
     float x = (float)(xs[0] - s_ox) / (float)s_stage * 2.f - 1.f, y = (float)(ys[0] - s_oy) / (float)s_stage * 2.f - 1.f;
+    if (s_cur == ST_SCENE && atlas_item(s_sp.cur) >= 0) scene_wake(&s_sp);   /* (an atlas in use stays: its ttl is its idle time) */
     hold_touch(n, x, y, t);
     if (wheel_touch(n, x, -y, (float)t * 1e-6f)) {           /* the wheel's, the centre's, a dot's: never the water */
         if (!s_touch_down) { s_touch_down = true; s_tpx = x; s_tpy = y; s_last_tx = xs[0]; s_last_ty = ys[0]; motion(); fd_user(&s_dir); }
@@ -1236,7 +1237,10 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
         if (s_fine && hd.n >= 0) {
             static uint32_t wanted;                        /* the shapes are painted again only when they change */
             const uint32_t k0 = scene_full_key(s, s_sp.cur, s_sp.t);
-            if (k0 != wanted || (s_fine->live < 0 && s_fine->ready < 0 && s_fine->build < 0)) {
+            /* (an atlas's rim under the finger: the cards it turns through keep the dust there was, and the card it stops
+             * on gets its own once the finger lifts, so a scan redraws only the cards) */
+            const bool scan = s_wh.drag.down && atlas_item(s_sp.cur) >= 0;
+            if (!scan && (k0 != wanted || (s_fine->live < 0 && s_fine->ready < 0 && s_fine->build < 0))) {
                 uint32_t key;
                 const int nf = scene_full_shapes(s, s_sp.cur, s_sp.t, s_fshp, &key);
                 /* (not now: the scene's calm set is still being made; asked again next frame) */

@@ -722,7 +722,7 @@ void atlas_frame(scene_t *sc, float dt, bool behind) {
     uint32_t key = 2166136261u;
     for (size_t q = 0; q < sizeof parts / sizeof parts[0]; q++) key = (key ^ parts[q]) * 16777619u;
     static uint32_t serials;
-    if (key != S.key) { S.key = key; sc->look = sc->serial = 0x80000000u | ++serials; }   /* (a new picture: the change the drawer spreads over frames) */
+    if (key != S.key) { S.key = key; sc->serial = 0x80000000u | ++serials; }   /* (a new card: drawn again in place, never a change of picture) */
     if (!objects) {
         /* the kinds: the best known of the one chosen, small, the enter mark, its name, how many (and up now) */
         if (k->nobj) draw_object(sc, k, &k->obj[0], 0.f, 0.42f, 0.34f, 0.85f);

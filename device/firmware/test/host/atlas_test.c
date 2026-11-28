@@ -16,7 +16,11 @@
  *   close      the reject button and a held finger close it; with the screen gone its store is freed
  *   glass      device mode (only the windows the device sends reach the panel): turning through the cards, no pixel of
  *              the glass wrong more than ATLAS_GLASS_LAG frames running, and still, exact
+ *   browse     a click of the rim: the next card whole on the panel within ATLAS_BROWSE_FRAMES, drawn again in place,
+ *              never a change of picture (the dissolve)
  *   cost       the 1.75C's frame model on a card and turning
+ *   stays      a finger resting on the rim after a turn closes nothing; a touch or a turn starts its ttl again, and
+ *              untouched for its ttl it ends
  *   renders    with a fourth argument, the screens as PNG there
  *
  *   atlas_test <repo root> <berlin.jsonl> <noplace.jsonl> [render dir]
@@ -250,6 +254,29 @@ static void test_noplace(const char *noplace) {
     CHECK(where_face() == ATLAS_DRAWING && s_sp.cur && has_text(s_sp.cur, "EYE"), "the middle turns nothing; what shows it, with no up or down");
 }
 
+/* ── staying: the human using it keeps it up; untouched, it ends at its ttl ──────────────────────────────────────── */
+static void test_stays(const char *berlin) {
+    int loads;
+    events_named("x", NULL);
+    drag(90.f, 34, 2);                                   /* (turned, then the finger rests on the rim to look) */
+    const unsigned gen = s_sp.gen;
+    frames((int)(SCENE_HOLD_S * 60) * 3);
+    CHECK(s_sp.cur && s_sp.gen == gen && !events_named("scene", NULL), "a finger resting on the rim after a turn closes nothing");
+    lift();
+    wm_scene_op("atlas", "{}", 5, 0); frames(120);
+    const unsigned g2 = s_sp.gen;
+    for (int q = 0; q < 12; q++) { tap(0.68f, 0.f); frames(56); }
+    CHECK(s_sp.cur && s_sp.gen == g2, "touched every second for 12 s, a 5 s ttl: still up");
+    drag(90.f, 17, 2); lift();
+    frames(4 * 60);
+    CHECK(s_sp.cur && s_sp.gen == g2, "a turn of the rim: its 5 s again");
+    events_named("x", NULL);
+    frames(2 * 60);
+    CHECK(!s_sp.cur && events_named("scene", NULL) == 1, "then untouched for its ttl: it ends, the creature back");
+    send_all(berlin, &loads); frames(60);
+    printf("  stays   a finger resting on the rim, a touch or a turn: the atlas stays up; untouched for its ttl, it ends\n");
+}
+
 /* ── closing ────────────────────────────────────────────────────────────────────────────────────────────────────── */
 static void test_close(const char *berlin) {
     int loads;
@@ -300,6 +327,45 @@ static void test_glass(void) {
     CHECK(worst <= ATLAS_GLASS_LAG, "turning through cards, slow and fast, and turning a card: no pixel wrong more than %d frames running (at most %d)", ATLAS_GLASS_LAG, worst);
     CHECK(still == 0, "held still: the glass is the whole picture (%d px off)", still);
     printf("  glass   cards turned slow, fast, faces turned in device mode: the panel at most %d frames behind, none once still\n", worst);
+}
+
+/* ── browsing: a click of the rim to the next card whole on the panel, drawn again in place (never a change of picture) ── */
+#define ATLAS_BROWSE_FRAMES 3           /* frames from a click to the next card whole on the panel */
+static int browse_click(int *morph, double *ms) {
+    char spot[16], id[ATLAS_ID + 1], name[ATLAS_NAME + 1];
+    int i;
+    const int stale = wm_glass_off();                 /* (a dust swap in place may leave a pixel or two: not the card's) */
+    wheel_turn(1, false);
+    atlas_settled(spot, sizeof spot, id, sizeof id, name, sizeof name, &i);
+    for (int n = 1; n <= 120; n++) {
+        frames(1);
+        *ms += wm_frame_info()[FI_FRAME_MS];
+        if (fluid_draw_morphing(s_draw)) { (*morph)++; continue; }
+        if (has_text(s_sp.cur, name) && wm_glass_off() <= stale) { frames(30); return n; }   /* (then its dust comes in) */
+    }
+    return 999;
+}
+static void test_browse(void) {
+    static const char *const K[] = { "constellation", "galaxy", "open", "planet" };
+    int worst = 0, morphs = 0, sum = 0, n = 0;
+    double ms = 0.;
+    char at[64] = "";
+    wm_device(1);
+    for (size_t q = 0; q < sizeof K / sizeof K[0]; q++) {
+        char a[96];
+        snprintf(a, sizeof a, "{\"kind\":\"%s\",\"index\":0,\"level\":\"objects\"}", K[q]);
+        wm_atlas("atlas.show", a); frames(120);
+        for (int c = 0; c < 8; c++, n++) {
+            const int f = browse_click(&morphs, &ms);
+            sum += f;
+            if (f > worst) { worst = f; snprintf(at, sizeof at, "%s %d", K[q], where_index()); }
+        }
+    }
+    wm_device(0);
+    CHECK(!morphs, "a click of the rim never dissolves the card (%d frames of a change of picture)", morphs);
+    CHECK(worst <= ATLAS_BROWSE_FRAMES, "a click to the next card whole on the panel: at most %d frames (%d, %s)", ATLAS_BROWSE_FRAMES, worst, at);
+    printf("  browse  %d clicks: the next card whole on the panel in %.1f frames (%.0f ms on the 1.75C's model) on average, %d at most (%s); %d frames dissolving\n",
+           n, (double)sum / n, ms / n, worst, at, morphs);
 }
 
 /* ── cost ───────────────────────────────────────────────────────────────────────────────────────────────────────── */
@@ -408,7 +474,9 @@ int main(int argc, char **argv) {
     test_levels();
     test_cards();
     test_glass();
+    test_browse();
     test_cost();
+    test_stays(argv[2]);
     test_close(argv[2]);
     test_noplace(argv[3]);
     if (argc > 4) { test_load(argv[2]); renders(argv[4], argv[3]); }

@@ -1161,12 +1161,14 @@ relay refuses `atlas.*` with `unsupported` to a Molty without it.
 - **The screen** is the atlas package's (an `atlas` item, [PACKAGES.md](PACKAGES.md#layouts)); with none on screen for
   2 s (`ATLAS_ORPHAN_S`) the store is freed (a load no screen has shown waits a minute).
 - **On Molty itself:** the kinds on the rim (a bead each in its tint, 30 degrees), the middle opens one; its objects
-  (15 degrees a click, five turned fast, a firmer tick passing the first), each its card: its drawing, its name, its
+  (15 degrees a click, five turned fast, a firmer tick passing the first), each its card, drawn at once in place as the
+  rim turns (no dissolve between cards; its fine dust follows once the finger lifts): its drawing, its name, its
   numbers, what shows it and whether it is up now (each object's path read at the time since the load). With a place
   the middle turns the card to where it is now (the horizon seen from above, north up and east right, its path, the
   direction and height, when it rises, is highest or sets, on the place's clock) and back. The kind's name above a card
   goes back up. A `ring` event `{spot: "kind" | "object", index, label, id}` when the wheel settles somewhere new. The
-  accept button is the middle; the reject button or a held finger closes it.
+  accept button is the middle; the reject button or a held finger closes it. Its `ttl_s` (`scene.play`) is how long it
+  stays up untouched: every touch on it, a turn of the rim included, starts that time again.
 
 ## Closing a screen
 
@@ -1175,7 +1177,8 @@ Every scene a skill shows can be closed by the human on Molty itself, whatever i
 - **The reject button** (the one that is not accept): one press closes the scene whole and the creature comes back,
   whatever the button is bound to. With no scene up it does what it is bound to, as ever. It never buzzes.
 - **A finger held still** anywhere on the glass for a second (`SCENE_HOLD_S`): a ring of dots fills round the rim from
-  a quarter second on; lifting early, moving more than ~12 px, or a wheel's click under it cancels. Complete, it closes
+  a quarter second on; lifting early, moving more than ~12 px, or a wheel's click under it cancels (after a click, that
+  press closes nothing: a finger resting on the rim after turning it never closes). Complete, it closes
   one level with the touch buzz: a layout opened over another goes back to it (a press beside such a layout has already
   gone back, as a tap does), the top one leaves to the creature.
 - Either way the scene leaves as scenes leave when they end, a rhythm on it stops, and the agent gets a `scene` event,
