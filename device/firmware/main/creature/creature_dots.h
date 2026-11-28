@@ -50,7 +50,8 @@ void  cd_sky(cd_t *d, const sky_cell_t *moon, int nmoon, const sky_cell_t *star,
 void  cd_weather(cd_t *d, const weather_t *w, const int16_t *h);
 /** The weather's dots merged in the last draw: mirrored in the wet floor, behind, in front, on the glass. */
 void  cd_weather_dots(const cd_t *d, int out[4]);
-/** The first band's share of the rows' work, percent (20..90; CD_SHARE at first): the caller balances the two cores. */
+/** The first band's share of the rows' work, percent (20..100, 100: all of it on the calling core, the other left alone;
+ *  CD_SHARE at first): the caller balances the two cores. */
 void  cd_set_share(cd_t *d, int pct);
 #define CD_STAGES 8
 /** Cycles spent per stage since the last call, added into out[CD_STAGES]: projection, the body and the solid parts, lines,

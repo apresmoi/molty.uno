@@ -51,7 +51,7 @@ static void frame(uint32_t te, int sim, const fluid_shape_t *sh, int nsh, uint32
     fluid_draw_opts_t o; memset(&o, 0, sizeof(o));
     o.shapes = sh; o.nshapes = nsh;
     fps_lab_handoff(c1, 2000, 300, te, &o, 0, false);
-    const fl_drawn_t d = { 9000, 4000, 500, wins, wins * 100, wins ? 12 : 0, owed, 36, 0, te, wins > 0, false };
+    const fl_drawn_t d = { 9000, 4000, 500, wins, wins * 100, wins ? 12 : 0, owed, 36, 0, 0, NULL, te, wins > 0, false };
     fps_lab_drawn(&d);
 }
 
@@ -99,7 +99,7 @@ static void test_frames(void) {
         static fluid_shape_t many[64]; static uint8_t dots[59 * 36];
         fluid_draw_opts_t o; memset(&o, 0, sizeof(o)); o.shapes = many; o.nshapes = 64; o.dots = dots;
         fps_lab_set("track", -1);
-        const int c1[4] = { 1, 2, 3, 4 }; const fl_drawn_t dr = { 1, 2, 3, 4, 5, 6, 0, 36, 0, 7, true, false };
+        const int c1[4] = { 1, 2, 3, 4 }; const fl_drawn_t dr = { 1, 2, 3, 4, 5, 6, 0, 36, 0, 0, NULL, 7, true, false };
         const double t0 = now_us();
         for (int f = 0; f < 10000; f++) { many[f % 64].x = (float)f; dots[f % 2124]++; fps_lab_handoff(c1, 1, 1, (uint32_t)f, &o, 59 * 36, false); fps_lab_drawn(&dr); }
         printf("  the lab's own cost: host %.2f us a frame (64 shapes, 2,124 dots)\n", (now_us() - t0) / 10000);
@@ -238,6 +238,31 @@ static void test_forced(const char *json, size_t len) {
     cc_destroy(ca); cc_destroy(cb); cJSON_Delete(j);
 }
 
+/* the share of the rows between the cores (the lab's `band`) moves only where the work runs: the same cells at 30, 55,
+ * 90 and 100 (all on one core) as at the default, over gestures */
+static void test_share(const char *json, size_t len) {
+    cJSON *j = cJSON_ParseWithLength(json, len);
+    const char *err = NULL;
+    cc_t *c = cc_create(cJSON_GetObjectItemCaseSensitive(j, "creature"), &err);
+    if (!c) { cJSON_Delete(j); return; }
+    static const int SH[4] = { 30, 55, 90, 100 };
+    cd_t *ref = cd_create(c, 59, 36), *d[4];
+    for (int q = 0; q < 4; q++) { d[q] = cd_create(c, 59, 36); cd_set_share(d[q], SH[q]); }
+    static const char *const ACT[] = { "nod", "stretch", "yawn", "wiggle" };
+    int bad = 0;
+    for (int f = 0; f < 600; f++) {
+        if (f % 150 == 40) cc_act(c, ACT[(f / 150) % 4]);
+        cc_update(c, 1.f / 30.f);
+        cd_draw(ref, c, (uint32_t)f);
+        const uint8_t *d0, *d1; const uint32_t *c0, *c1;
+        cd_cells(ref, &d0, &c0);
+        for (int q = 0; q < 4; q++) { cd_draw(d[q], c, (uint32_t)f); cd_cells(d[q], &d1, &c1); bad += !same_cells(d0, c0, cd_creature(ref), d1, c1, cd_creature(d[q]), 59 * 36); }
+    }
+    CHECK(bad == 0, "the rows' share between the cores: %d of 2400 draws differ from the default's", bad);
+    cd_destroy(ref); for (int q = 0; q < 4; q++) cd_destroy(d[q]);
+    cc_destroy(c); cJSON_Delete(j);
+}
+
 /* a miss's cost: the key and a raster's cells kept, every frame, with no hit (the cache's poses all new) */
 static void test_miss_cost(const char *json, size_t len) {
     cJSON *j = cJSON_ParseWithLength(json, len);
@@ -270,7 +295,7 @@ int main(int argc, char **argv) {
     test_knobs();
     test_frames();
     test_poses();
-    if (json) { test_life(json, len); test_forced(json, len); test_miss_cost(json, len); }
+    if (json) { test_life(json, len); test_forced(json, len); test_share(json, len); test_miss_cost(json, len); }
     free(json);
     printf("lab_test: %d passed, %d failed\n", s_pass, s_fail);
     return s_fail ? 1 : 0;

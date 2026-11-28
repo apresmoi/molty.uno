@@ -1815,7 +1815,7 @@ static void draw_task(void *arg) {
         const fluid_overlay_t ov = s_dov;
         const unsigned ask_seq = s_dask;
         const uint32_t word_tag = s_dword;
-        int64_t t1 = t0;
+        int64_t t1 = t0, tc = t0;
         s_tx_frame = false;
         if (fb && s_draw && s_frame) {
             if (full) s_draw->force = true;
@@ -1825,7 +1825,8 @@ static void draw_task(void *arg) {
             fluid_draw_morph_spent(s_draw, (int)(esp_timer_get_time() - t0));   /* (a change's budget: what the frame leaves) */
             const int64_t gate = s_gate_at;            /* (a change's frame sent on the next pulse: its cells till then) */
             fluid_draw_morph_room(s_draw, gate ? (int)(gate - esp_timer_get_time()) : 0);
-            s_draw->sparse = (int8_t)fps_lab(FL_CELLS);   /* (the lab: the sparse cells pass) */
+            s_draw->sparse = (int8_t)fps_lab(FL_CELLS); s_draw->ctime = fps_lab(FL_REC);   /* (the lab: the sparse pass, its split) */
+            tc = esp_timer_get_time();
             nc = fluid_draw_cells(s_draw, s_frame, &s_dopts);
             t1 = esp_timer_get_time();
             /* a scene's windows of its kept glass go to the sender (core 1) while this core draws the next band; a sender
@@ -2005,7 +2006,8 @@ static void draw_task(void *arg) {
         if (touch_t) mole_diag_touch_latency((uint32_t)(t2 - touch_t));
         fps_lab_drawn(&(fl_drawn_t){ (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), s_last_wait_us, (uint32_t)s_send_n, (uint32_t)s_send_px, (uint32_t)nc,
                                      s_draw ? (uint32_t)s_draw->nowed : 0, s_draw ? s_draw->nlook : 0u, fluid_draw_misses(s_draw),
-                                     atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
+                                     (uint32_t)(tc - t0), s_draw ? s_draw->ct : NULL, atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
+        if (s_draw) memset(s_draw->ct, 0, sizeof(s_draw->ct));
         dms = dms * 0.9f + (t1 - t0) / 1000.f * 0.1f;
         lms = lms * 0.9f + (t2 - t1) / 1000.f * 0.1f;
         pema[0] = pema[0] * 0.9f + (float)fluid_prof[FP_DSAMPLE] / (float)s_cpu_mhz / 1000.f * 0.1f;
@@ -2717,7 +2719,8 @@ static void fluid_task(void *arg) {
             const float step = fminf(5.f, fabsf(d) * 0.5f);   /* faster the further apart (the ring's wave comes and goes in a second) */
             share += d > 1.f ? step : kw > 1.5f ? 1.f : d < -1.f && kw < 1.f ? -step : 0.f;
             share = share < 30.f ? 30.f : share > 90.f ? 90.f : share;
-            cpk_set_share(s_cpk, (int)share); s_stats.share = (int)share;
+            const int fixed = fps_lab(FL_BAND);           /* (the lab: a share held, 100 none on core 0) */
+            cpk_set_share(s_cpk, fixed ? fixed : (int)share); s_stats.share = fixed ? fixed : (int)share;
         }
         s_stats.inside = s_sim->inside; s_stats.grid_w = s_sim->W; s_stats.grid_h = s_sim->H;
         s_stats.internal = s_sim->internal;
