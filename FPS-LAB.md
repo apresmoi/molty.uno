@@ -558,3 +558,79 @@ done
 Pass: both checks 0; `strokes` 1 `s_cache` under 3000 us in the slow chord (3 if it beats 1); cells 3 `c_loop` about
 1300 us with `c_check` near 0; `pres_pulses` no worse; keep the largest `runs` whose `wave.frames held` is under 15 of
 300.
+
+## Round 7 (2026-11-28): the defaults, the cache's parts, the sim's waits
+
+Device, slow major chord (step 71): cells 3 + strokes 1 took `c_loop` 6.2 to 1.35 ms, the outline 12.5 to 25.3 positions
+a second, held frames 34 to 11 percent; `s_cache` only 7.75 to 6.5; sim p95 22.5 with `w_trace` p95 10 against a 3 to 5
+mean.
+
+### The defaults: cells 3, strokes 1
+
+- `cells` 3 and `strokes` 1 are now the knobs' defaults (`{"reset":1}` gives them); `{"cells":0,"strokes":0}` restores
+  the old paths, which stay the reference in every identity run.
+- The sweep (the self-heal): with cells 3 or 4, one cell row a frame in turn is looked at whole, so every cell is looked
+  at about once every 36 frames (1.2 s). A cell there that changed with no producer flag is drawn, counted in
+  `frames.cells_misses`, and logged once (`cells: N changed cells no producer flagged`). Cost: one row's look a frame,
+  about a 36th of the full pass (device: about 0.17 ms of the 6.2). Tried on the host: a frame's producer flags dropped
+  on purpose left the panel off for one frame, then the same as the reference.
+- The identity run now has 4,216 frames: everything before, plus the atlas's where face, the install question, the
+  screen dark and awake, the duck onto the water floor and back to the ground, a change of creature (cat to duck to cat).
+  The same panel on every frame with cells 0 to 4, strokes 1 to 4, and cells 3 with strokes 1 and 4. Found on the way: a
+  cell made by the reference before the frame's boxes (a change of picture's first pass) is no base for strokes 4; it
+  is remade whole next time.
+- Every web-module host test (the waves test, the scenes, the flows) now runs on the new defaults: all pass.
+
+### The cache's parts (`s_*`) and strokes 4
+
+- New sub-timers inside `s_cache` (cycles, rec on): `s_index` (the row lists), `s_near` (near tests, hashes, the kept
+  check), `s_span` (preps and spans), `s_px` (the pixels), and `s_mark` (strokes 4's marking, in the cells stage's
+  `c_diff`); `s_pixels` the pixels made a frame; `lab k` log line. Host, slow chord: pixels 72 percent of `s_cache`,
+  spans 8, near 6, index 3.
+- The pixels now go a shape at a time over the cell's rows (each pixel still takes the shapes in order: the same pixels),
+  which cut the per shape and row setup: host `s_cache` 4.94 to 3.89 (model ms) in `strokes` 1.
+- The layer split asked for cannot be exact: a pixel's colour is its shapes blended in their order, and the hand and the
+  moved stretch sit in the middle of the list (in remade cells the unchanged prefix is 1.1 of 5 shapes). The exact form
+  is `strokes` 4: every shape that came or went marks the pixels its spans reach (`stale_shape`); a remade cell remakes
+  only those pixels, from all its shapes in order, the rest as they were. Host: pixels made 3,329 to 1,422 a frame,
+  `s_cache` 3.89 to 3.73, marking 0.5 in `c_diff`: no win on the host, where a pixel is cheap; the device decides. Cost:
+  28 KB more PSRAM (a bit a glass pixel).
+
+### The sim's waits (`w_now`, `w_water`, knob `fill`)
+
+- `w_trace` was the tone player's state read (`wave_now`) and the trace together. Host: the trace is steady (its p95 1.1
+  times its mean), so the device's spikes are not the trace's sums. `wave_now` takes the tone player's lock, which the
+  speaker holds while it makes each 16 ms block (`rhythm_fill`, 5 voices at 16 kHz, a few ms): a frame that asks during
+  a block waits for its end. Now `w_now` is that read and `w_trace` the trace alone; `w_water` the water's background,
+  steps, colour and view; `w_rest` what is left (ticks, rings, wheels).
+- Knob `fill` (0 as ever; 32 to 128): the speaker's block made in parts of that many samples, the lock let go between
+  them, so a reader waits a part at most. The sound changes only in when a voice gone silent (envelope under 1e-6) stops
+  being worked: per part instead of per block. Not a pixel change on the host (it has no speaker task).
+
+### What the scope reaches
+
+Device now (cells 3, strokes 1): drawer 5.5 + 10.6 = 16.1 ms, sim 16.5 (p95 22.5). With the shape-at-a-time pixels (host
+-21 percent on `s_cache`) the drawer is about 14.7 if the device follows the host. A frame on every pulse (16.76 ms) needs
+each core under about 14 ms at p95 with the handoff: neither core is there. Steady 30 is: 902 of 965 frames on two
+pulses, the rest from the sim's p95. The every-pulse path stays the hand lane (round 2's B): the hand alone on the odd
+pulse.
+
+```sh
+D=http://molty.local
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'                                  # the defaults: cells 3, strokes 1
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1}'                                    # slow major chord, 40 s
+curl -fsS "$D/api/lab" | jq '.frames | {cells: .cells.mean, s_cache: .s_cache.mean, idx: .s_index.mean, near: .s_near.mean, span: .s_span.mean, px: .s_px.mean, pixels: .s_pixels.mean, made: .s_cells.mean, kept: .s_kept.mean, misses: .cells_misses, sim95: .sim.p95, pres: .pres_pulses}'
+curl -fsS "$D/api/lab" | jq '.frames | with_entries(select(.key|startswith("w_"))) | map_values({mean, p95})'
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'; curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"strokes":4}'      # 40 s
+curl -fsS "$D/api/lab" | jq '.frames | {s_cache: .s_cache.mean, px: .s_px.mean, pixels: .s_pixels.mean, diff: .c_diff.mean, mark: .s_mark.mean}'
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'; curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"strokes":2}'      # the check, 2 min across scenes
+curl -fsS "$D/api/lab" | jq '.frames.strokes_misses'                              # 0
+for f in 128 64 32; do
+  curl -fsS -X POST "$D/api/lab" -d '{"reset":1}' >/dev/null; curl -fsS -X POST "$D/api/lab" -d "{\"rec\":1,\"fill\":$f}" >/dev/null; sleep 40
+  curl -fsS "$D/api/lab" | jq -c "{fill: $f, sim95: .frames.sim.p95, now95: .frames.w_now.p95, trace95: .frames.w_trace.p95, pres: .frames.pres_pulses}"
+done
+curl -fsS "$D/api/log" | grep -E ' lab (w|k) |cells: '
+```
+
+Pass: `cells_misses` stays 0 (and no `cells:` log line); `s_cache` below 6.5; with `fill` the `w_now` p95 near its mean
+and `sim` p95 under 16 ms; listen for clicks at each `fill`.
