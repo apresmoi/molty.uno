@@ -1169,6 +1169,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
     const float melt = o->melt;
     const uint32_t frame = (uint32_t)(o->time * SHIMMER_HZ);
     int drawn = 0;
+    CT_BEGIN();
 
     if (d->m.on) {                                      /* a change: the drawer stands but for its new look's one pass */
         fluid_morph_t *m = &d->m;
@@ -1184,8 +1185,9 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
             if (d->m.on || d->m.jhold) { d->anim_on = d->m.on ? 1u << FLUID_ANIM_WAVE : 0; d->anim_late = 0; return 0; }
         } else if (d->m.on) morph_pass(d, hd_in);
     }
+    CT(CHANGE);
     if (d->m.lc) memcpy(d->m.lc, d->m.lcn, (size_t)W * H);
-    memset(d->why, 0, (size_t)W * H);
+    memset(d->why, 0, (size_t)W * H); CT(CLEAR);
     /* a scene in high definition: its letters are among its shapes */
     const bool hd = o->scene && o->dots && o->shapes;
     const bool crisp = o->scene && o->dots && !o->shapes && o->dust <= 0.f;   /* crisp dots alone (crisp_flat) */
@@ -1193,7 +1195,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         memset(d->hch, 0, (size_t)W * H);
         if (o->dust > 0.f && !o->fine) dust_push(d, s, o);
         shape_boxes(d, o);
-        halo_field(d, o->dots, o->fine != NULL);
+        CT(SHAPES); halo_field(d, o->dots, o->fine != NULL); CT(HALO);
         /* EXPERIMENT scene dust: the kind shown; a change of it redraws the glass */
         int sdk = o->fine ? fluid_fine_dust_kind_get() : FINE_DUST_SPECKS;
         if (sdk != FINE_DUST_SPECKS && !sd_field(d, o->dots, o->palette, sdk)) sdk = FINE_DUST_SPECKS;
@@ -1206,7 +1208,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         }
         if (d->sd_kind) sd_alive(d, o);
         else caption_box(d, o);
-        hold_box(d, o);
+        hold_box(d, o); CT(DUST);
         if (d->force && d->hdcv) memset(d->hdcv, 0, (size_t)W * H);   /* the drawing's cache, drawn again */
         /* a change just ended: the cells of the drawing it drew without it (no line of its new picture there: a hairline
          * too faint for one, its cache never made) drawn again, over the next frames. The fine dust's drift would redraw
@@ -1248,6 +1250,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         } else d->force = true;                             /* no memory to compare with: all of it */
         d->nsh0 = n1;
     } else d->nsh0 = 0;
+    CT(DIFF);
 
     /* condensed letters: which have enough ink, and which cells they cover (the box) */
     struct { int li; float ink, hh, acc, m; } shown[FLUID_MAX_LETTERS];
@@ -1300,7 +1303,9 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         d->sd_m = (uint8_t)(m < 2 ? 2 : m > SD_ILACE_MAX ? SD_ILACE_MAX : m);
     } else d->sd_m = 2;
     d->sd_w = d->sd_o = d->sd_c = 0;
+    CT(LETTERS);
     const uint64_t *vis = rows_begin(d, s, o, hd, crisp);   /* (cells settled and unchanged: passed over) */
+    CT(CHECK);
     /* what each cell looks like; which changed */
     for (int j = 0; j < H; j++) {
         const uint64_t vj = vis ? vis[j] : ~0ull;
@@ -1384,7 +1389,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         rows_looked(d, j, pure);
         FLUID_PROF_END(FP_DSAMPLE, c0);
     }
-    rows_end(d, s, o, hd, crisp);
+    CT(LOOP); rows_end(d, s, o, hd, crisp); CT(CHECK);
     d->force = false;
     d->crisp0 = crisp; d->ilace++;
     if (d->sd_c) { const float a = (float)d->sd_w / d->sd_c; d->sd_a = a > 0.9f * d->sd_a ? a : 0.9f * d->sd_a; }   /* (slow to trust fewer) */
@@ -1454,6 +1459,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         d->anim_on |= d->why[k] & ~WHY_LEAD;
         if (!d->dirty[k] && !d->m.on) d->anim_late |= d->why[k] & ~WHY_LEAD;
     }
+    CT(AFTER);
     return drawn;
 }
 

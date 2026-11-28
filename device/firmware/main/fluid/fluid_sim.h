@@ -635,7 +635,15 @@ typedef struct {
     int8_t    sparse;                  /* the sparse cells pass (fluid_rows.c; the lab's knob `cells`): 0 every row      */
     uint16_t  nlook;                   /* .. the cells the last pass looked at                                        */
     struct fluid_rows *rows;
+    /* the frame rate lab's split of the cells pass (ctime on: fluid_rows.c CT), us since the drawer last took them: a
+     * change's pass, the per-frame clears, a scene's shape boxes, its halo field, its dust and caption, its shapes'
+     * diff, the letters, the sparse pass's check, the row loop, what follows it; and the creature's second band on this
+     * core inside them (taken out of each: it preempts the drawer) */
+    bool      ctime;
+    uint32_t  ct[11];
 } fluid_draw_t;
+enum { FLUID_CT_CHANGE, FLUID_CT_CLEAR, FLUID_CT_SHAPES, FLUID_CT_HALO, FLUID_CT_DUST, FLUID_CT_DIFF, FLUID_CT_LETTERS,
+       FLUID_CT_CHECK, FLUID_CT_LOOP, FLUID_CT_AFTER, FLUID_CT_BAND, FLUID_CT_N };
 /** The sparse cells pass's check (sparse 2): the cells it would have passed over that the full look found not settled. */
 uint32_t fluid_draw_misses(const fluid_draw_t *d);
 

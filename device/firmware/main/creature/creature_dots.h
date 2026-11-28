@@ -54,7 +54,8 @@ void  cd_weather(cd_t *d, const weather_t *w, const int16_t *h);
  *  the water line). A change redraws the floor whole. */
 void  cd_floor(cd_t *d, bool water);
 void  cd_weather_dots(const cd_t *d, int out[4]);
-/** The first band's share of the rows' work, percent (20..90; CD_SHARE at first): the caller balances the two cores. */
+/** The first band's share of the rows' work, percent (20..100, 100: all of it on the calling core, the other left alone;
+ *  CD_SHARE at first): the caller balances the two cores. */
 void  cd_set_share(cd_t *d, int pct);
 #define CD_STAGES 8
 /** Cycles spent per stage since the last call, added into out[CD_STAGES]: projection, the body and the solid parts, lines,

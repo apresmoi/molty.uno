@@ -155,6 +155,7 @@ static void band(int y0, int y1, int split, int part, int *a, int *b) {
     *a = part ? split : y0; *b = part ? y1 : split;
 }
 #ifdef ESP_PLATFORM
+volatile uint32_t cd_band_cyc;   /* every band's cycles on its core, summed (the drawer's split of its cells: fluid_rows.c) */
 static void band_task(void *arg) {
     cd_t *d = arg;
     for (;;) {
@@ -162,14 +163,14 @@ static void band_task(void *arg) {
         if (d->quit) break;
         const uint32_t t = cycles();
         d->job(d, 1);
-        d->prof[ST_BAND] += cycles() - t;
+        d->prof[ST_BAND] += cycles() - t; cd_band_cyc += cycles() - t;
         xSemaphoreGive(d->done);
     }
     xSemaphoreGive(d->done);
     vTaskDelete(NULL);
 }
 static void split_run(cd_t *d, band_fn fn) {
-    if (!d->task) { fn(d, 0); fn(d, 1); return; }
+    if (!d->task || d->share >= 100) { fn(d, 0); fn(d, 1); return; }   /* (all of it here: the other core left alone) */
     d->job = fn;
     xSemaphoreGive(d->go);
     fn(d, 0);
@@ -1076,7 +1077,7 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
 
 void cd_cells(const cd_t *d, const uint8_t **dots, const uint32_t **rgb) { *dots = d->cdots; *rgb = d->ccol; }
 const uint8_t *cd_creature(const cd_t *d) { return d->catm; }
-void cd_set_share(cd_t *d, int pct) { d->share = pct < 20 ? 20 : pct > 90 ? 90 : pct; }
+void cd_set_share(cd_t *d, int pct) { d->share = pct < 20 ? 20 : pct > 100 ? 100 : pct; }
 void cd_prof(cd_t *d, uint32_t *out) { for (int i = 0; i < CD_STAGES; i++) { out[i] += d->prof[i]; d->prof[i] = 0; } }
 
 /* ── the lab's reuse (cd_reuse) ─────────────────────────────────────────── */

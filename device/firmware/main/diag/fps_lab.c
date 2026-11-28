@@ -43,7 +43,7 @@ static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter
 static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
-    [FL_CELLS] = { "cells", 0, 0, 2 }, [FL_RUNS] = { "runs", 0, 0, 8 },
+    [FL_CELLS] = { "cells", 0, 0, 2 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, 0, 100 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -79,7 +79,10 @@ typedef struct {
     uint64_t tmp[FL_POSES], lk[64]; uint32_t la[64];   /* the summary's scratch: sorted keys, a simulated cache */
 } fl_poses_t;
 const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle", "cells", "send", "wait", "wins", "px",
-                                            "changed", "owed", "looked", "frame", "lab" };
+                                            "changed", "owed", "looked",
+                                            "c_pre", "c_change", "c_clear", "c_shapes", "c_halo", "c_dust", "c_diff", "c_letters",
+                                            "c_check", "c_loop", "c_after", "c_band", "c_other", "frame", "lab" };
+_Static_assert(FM_C_OTHER - FM_C_CHANGE == FLUID_CT_N, "the cells stage's parts, as fluid_draw_t.ct has them");
 const int FL_LRU[FL_LRU_N] = { 1, 4, 16, 64 };
 
 /* the rings and the lock in internal RAM (12 bytes: the S3's atomic read-modify-write is for internal RAM only), the rest
@@ -173,6 +176,10 @@ void fps_lab_drawn(const fl_drawn_t *d) {
     if (r->seq != L.pend) return;
     r->v[FM_CELLS] = d->cells_us; r->v[FM_SEND] = d->send_us; r->v[FM_WAIT] = d->wait_us;
     r->v[FM_WINS] = d->wins; r->v[FM_PX] = d->px; r->v[FM_CHANGED] = d->changed; r->v[FM_OWED] = d->owed; r->v[FM_LOOKED] = d->looked;
+    uint32_t rest = d->cells_us;
+    r->v[FM_C_PRE] = d->pre_us < rest ? d->pre_us : rest; rest -= r->v[FM_C_PRE];
+    for (int c = 0; c < FLUID_CT_N; c++) { const uint32_t v = d->ct && d->ct[c] < rest ? d->ct[c] : d->ct ? rest : 0; r->v[FM_C_CHANGE + c] = v; rest -= v; }
+    r->v[FM_C_OTHER] = rest;
     r->te_pres = d->te_pres;
     r->flags |= (uint8_t)((d->pres ? FR_PRES : 0) | (d->failed ? FR_FAIL : 0));
     r->lab += (uint32_t)(now_us() - t0);
@@ -249,7 +256,9 @@ bool fps_lab_summary(fl_sum_t *s) {
 }
 
 int fps_lab_csv(char *out, int len, int n) {
-    int o = snprintf(out, (size_t)len, "seq,t_us,te_wake,te_target,te_pres,kind,flags,sig,sim,dust,job,pace,idle,cells,send,wait,wins,px,changed,owed,looked,lab\n");
+    int o = snprintf(out, (size_t)len, "seq,t_us,te_wake,te_target,te_pres,kind,flags,sig");
+    for (int m = 0; m < V_N && o > 0 && o < len; m++) o += snprintf(out + o, (size_t)(len - o), ",%s", FL_METRIC_NAMES[m]);
+    if (o > 0 && o < len) o += snprintf(out + o, (size_t)(len - o), ",lab\n");
     if (o < 0 || o >= len) return 0;
     lock();
     fl_ring_t *R = atomic_load(&A.ring);
@@ -258,14 +267,11 @@ int fps_lab_csv(char *out, int len, int n) {
     for (uint32_t q = first; R && q < end; q++) {
         const fl_rec_t *r = rec_at(R, q);
         if (!r) continue;
-        const uint32_t *v = r->v;
-        const int w = snprintf(out + o, (size_t)(len - o), "%lu,%lu,%lu,%lu,%lu,%u,%u,%08lx,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu\n",
-                               (unsigned long)r->seq, (unsigned long)r->t_us, (unsigned long)r->te_wake, (unsigned long)r->te_target,
-                               (unsigned long)r->te_pres, (unsigned)r->kind, (unsigned)r->flags, (unsigned long)r->sig,
-                               (unsigned long)v[FM_SIM], (unsigned long)v[FM_DUST], (unsigned long)v[FM_JOB], (unsigned long)v[FM_PACE],
-                               (unsigned long)v[FM_IDLE], (unsigned long)v[FM_CELLS], (unsigned long)v[FM_SEND], (unsigned long)v[FM_WAIT],
-                               (unsigned long)v[FM_WINS], (unsigned long)v[FM_PX], (unsigned long)v[FM_CHANGED], (unsigned long)v[FM_OWED], (unsigned long)v[FM_LOOKED],
-                               (unsigned long)r->lab);
+        int w = snprintf(out + o, (size_t)(len - o), "%lu,%lu,%lu,%lu,%lu,%u,%u,%08lx", (unsigned long)r->seq, (unsigned long)r->t_us,
+                         (unsigned long)r->te_wake, (unsigned long)r->te_target, (unsigned long)r->te_pres, (unsigned)r->kind, (unsigned)r->flags,
+                         (unsigned long)r->sig);
+        for (int m = 0; m < V_N && w > 0 && w < len - o; m++) w += snprintf(out + o + w, (size_t)(len - o - w), ",%lu", (unsigned long)r->v[m]);
+        if (w > 0 && w < len - o) w += snprintf(out + o + w, (size_t)(len - o - w), ",%lu\n", (unsigned long)r->lab);
         if (w < 0 || w >= len - o) break;
         o += w;
     }

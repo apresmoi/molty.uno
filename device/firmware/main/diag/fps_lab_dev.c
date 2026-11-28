@@ -119,6 +119,11 @@ static void lab_log(void) {
         mole_diag_event(false, "lab f n=%d sim=%.1f/%.1f dust=%.1f/%.1f cells=%.1f/%.1f send=%.1f/%.1f wait=%.1f/%.1f frame=%.1f/%.1f ms p50/p95",
                         s.n, MS(FM_SIM), MS(FM_DUST), MS(FM_CELLS), MS(FM_SEND), MS(FM_WAIT), MS(FM_FRAME));
         #undef MS
+        #define CM(x) s.m[x].mean / 1000.f
+        mole_diag_event(false, "lab c pre=%.1f chg=%.1f clr=%.1f shp=%.1f halo=%.1f dust=%.1f diff=%.1f let=%.1f chk=%.1f loop=%.1f aft=%.1f band=%.1f oth=%.1f ms",
+                        CM(FM_C_PRE), CM(FM_C_CHANGE), CM(FM_C_CLEAR), CM(FM_C_SHAPES), CM(FM_C_HALO), CM(FM_C_DUST), CM(FM_C_DIFF),
+                        CM(FM_C_LETTERS), CM(FM_C_CHECK), CM(FM_C_LOOP), CM(FM_C_AFTER), CM(FM_C_BAND), CM(FM_C_OTHER));
+        #undef CM
         mole_diag_event(false, "lab t wake=%lu/%lu/%lu/%lu pres=%lu/%lu/%lu/%lu late=%lu/%lu rep=%lu pos=%.1f/s moves=%.1f/s hold=%lu lab=%.3f/%.3fms",
                         (unsigned long)s.wake[0], (unsigned long)s.wake[1], (unsigned long)s.wake[2], (unsigned long)s.wake[3],
                         (unsigned long)s.pres[0], (unsigned long)s.pres[1], (unsigned long)s.pres[2], (unsigned long)s.pres[3],
