@@ -1867,23 +1867,31 @@ line), IDLE (no session).
    slower, smarter one). The box waits for the person's words (the transcript: 1.5 s at most; 0.26
    to 0.91 s after the commit live, with `gpt-4o-mini-transcribe`; logged every turn), then:
    no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?";
-   plain small talk or "who are you?" (a word list, `brief.py` `kinds`, `realtime_prefilter`):
-   SELF at once; anything else is **decided** by one out-of-band text-only request
-   (`conversation: "none"`, 24 output tokens, `brief.CLASSIFY`; its input: the turn, who the agent
+   who the talker is, in any phrasing ("who are you", "do you know who you are", "is this Dude"):
+   a composed line with the paired name ("Yep, it's Dude."); a greeting, thanks or goodbye: a
+   composed line from a table ("Hey, Dude here.", "See you."; generated ones ran long and generic
+   live); a chit-chat question ("how is it going?", "what's up?", a word list, `brief.py` `kinds`,
+   `realtime_prefilter`): SELF at once; anything else is **decided** by one out-of-band text-only
+   request (`conversation: "none"`, `brief.CLASSIFY`, a 200-token cap: the 2.x models reason, and
+   their reasoning counts against it; live, a 24-token cap went on reasoning and the decision said
+   nothing; the session asks for `reasoning.effort` `realtime_reasoning`, default `minimal`, in an
+   update of its own so a model without it refuses only that; its input: the turn, who the agent
    is, its facts, its recent lines and the last turns) that must answer `SELF` or `AGENT: <2 to 6
    of the person's words>`; the box checks it (`brief.decision`: the form, and every topic word
-   one the person said) and anything else is AGENT with a neutral topic. Its line and latency are
-   logged every turn. **SELF:** the talker answers in the conversation, as the agent, one or two
-   short sentences (a token cap with margin, no tools, its first output item only). **AGENT**
-   (WAITING): a holding line composed by the box from the topic ("Okay, your calendar, let me
-   check.", a neutral "Okay, let me check that."), read aloud out of band: never an answer or a
+   one the person said) and anything else is AGENT with no topic. Its raw line, result and
+   latency are logged every turn. **SELF:** the talker answers in the conversation, as the agent,
+   ONE sentence of at most 12 words (no tools, its first output item only: the 2.x models may say
+   a preamble item first). **AGENT** (WAITING): a holding line composed by the box from the topic,
+   else from the person's words by template ("Okay, your calendar, let me check.", a neutral
+   "Okay, let me check that." when nothing can be pulled), read aloud out of band: never an answer or a
    claim, by construction. The box asks for every response itself (`create_response` is off) and
    cancels any it did not ask for. A turn has one end: the model's and Molty's may arrive in
    either order or together; a provider error fails only the request it names (`event_id`). Every
    response's end is logged with its status and reason. **The opener:** "Mm,", rendered once per
    voice and kept on disk next to the config, plays as soon as a turn goes to the decision (else
-   while the line is made), and the line follows without its first word ("Mm, your calendar, let
-   me check."); `realtime_opener` turns it off. A line known before its first sound (a composed
+   while a composed line is made), and the line follows without its first word ("Mm, your
+   calendar, let me check."); a SELF reply after it is told to go on from it, in lower case; a
+   chit-chat question the word list knows has none. `realtime_opener` turns it off. A line known before its first sound (a composed
    line, an agent's answer) is announced whole (`tts.plan`, opener included): the device shows all
    of it in `cmd say`, every word cued.
 2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
@@ -1911,8 +1919,9 @@ line), IDLE (no session).
 5. **Who the talker is, and what the agent knows** is the session's instructions, background never
    recited, refreshed in the open session as it changes (`session.update`) and kept for later
    sessions: who it speaks for (the agent's paired name, from the relay's pairing records: "You
-   are the voice of Dude, the person's agent. Dude thinks slowly in the background; you speak for
-   it right away."), the persona and fresh facts (`front {context, persona | facts}`), and every
+   are Dude. ... Dude thinks slowly in the background and you are its quick voice.") with hard
+   rules (one sentence, at most 12 words, never offer help, never ask a question back), the
+   agent's own last 4 lines as style examples ("Dude talks like this: ..."), the persona and fresh facts (`front {context, persona | facts}`), and every
    line the agent sent, voiced or absorbed, with the question it answered (the last 8, 300
    characters each). A voiced agent answer is also added to the conversation as the talker's own
    speech. With only the name known the talker is friendly and brief and never invents anything
