@@ -66,6 +66,8 @@ interface BoxOpts {
   reply?: (heard: string) => { said: string; wait: boolean };
   /** turn end after this many mic chunks */
   turnEndAfter?: number;
+  /** pieces: the box places each word again once the next one is in (its phrase measured: moved 50 ms later) */
+  recue?: boolean;
   /** the box knows the whole line before its first sound (a composed line, read aloud): tts.plan first */
   plan?: boolean;
   /** the box found its read-aloud missing the agent's facts: tts.end faithful false */
@@ -115,6 +117,7 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
           if (sock.closed) return;
           say({ t: "tts.text", id, text: ws.slice(0, i + 1).join(" ") });
           say({ t: "tts.word", id, i, text: ws[i], start_s: 0.2 * i });
+          if (o.recue && i > 0) say({ t: "tts.word", id, i: i - 1, text: ws[i - 1], start_s: 0.2 * (i - 1) + 0.05 });
           void room.socketMessage(sock, encodeAudioFrame({ s: id, seq: i, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
         }, delay + 40 * i),
       );
@@ -755,6 +758,22 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
       const cued = ctx.sock.bins.map(head).filter((h) => h.s === say.args.job).flatMap((h) => h.w ?? []).map((c: number[]) => c[0]);
       expect(cued).toEqual(LINE2.split(" ").map((_, i) => i));
     }
+  });
+
+  it("a word the box places again reaches the device with its new place, in a later frame", async () => {
+    // the device keeps a word's latest cue (link_audio.c: s_cue[word] = sample per frame header)
+    const LINE3 = "Mm, your calendar, let me check.";
+    const ctx = await setup({ box: { heard: ["what is on my calendar today?", ""], reply: () => ({ said: LINE3, wait: true }), plan: true, pieces: true, recue: true } });
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const job = ctx.dev.named("say")[0].args.job;
+    await until(() => ctx.dev.ends[job] !== undefined, 3000);
+    const head = (b: Uint8Array) => JSON.parse(new TextDecoder().decode(b.indexOf(10) < 0 ? b : b.subarray(0, b.indexOf(10))));
+    const latest = new Map<number, number>();
+    for (const h of ctx.sock.bins.map(head).filter((h) => h.s === job)) for (const [w, at] of h.w ?? []) latest.set(w, at);
+    const n = LINE3.split(" ").length;
+    expect([...latest.keys()].sort((a, b) => a - b)).toEqual([...Array(n).keys()]);
+    for (let w = 0; w < n - 1; w++) expect(latest.get(w)).toBe(Math.round((0.2 * w + 0.05) * 16000));
   });
 
   it("no say_text to a device without the cap", async () => {
