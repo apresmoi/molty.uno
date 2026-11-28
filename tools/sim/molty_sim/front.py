@@ -62,7 +62,7 @@ def load_clip(path: str | None) -> Clip:
 
 
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
-                    model: str | None = None, transcribe: str | None = None, old_device: bool = False) -> int:
+                    model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses") -> int:
     from . import front_script
 
     script = front_script.load(script_path) if script_path else None
@@ -108,7 +108,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             raise RuntimeError(f"the front is not serving: {vs.get('front')}")
 
         if script:
-            return await _scripted(script, dev, rest, device_id, out, fake, model)
+            return await _scripted(script, dev, rest, device_id, out, fake, model, truth)
         clips = [load_clip(w) for w in (wavs or [None])]
         heard_at: dict[str, float] = {}
         order = iter(clips)
@@ -194,7 +194,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         shutil.rmtree(out / "wrangler", ignore_errors=True)
 
 
-async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None) -> int:
+async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None, truth: str = "pauses") -> int:
     """The script's turns on the sim device's mic, the fake agent answering every utterance, then the checks."""
     from . import front_script
 
@@ -261,12 +261,14 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     print(front_script.table(rows))
     from . import sync
 
-    lines, sbad, every = sync.report(dev.says, fake.log if fake is not None else None)
+    lines, sbad, every = sync.report(dev.says, fake.log if fake is not None else None, truth)
     print("\nsync, text against voice (each word's reveal on the glass minus its sound):")
     print("\n".join(lines) or "  no say with cues")
     print(f"  all: {every['words']} words timed, mean {every['mean_ms']} ms, worst {every['worst_ms']} ms, late at most "
           f"{every['late_worst_ms']} ms, {every['within']}% within {sync.TARGET_MS} ms" if every.get("words")
           else f"  all: no word could be timed ({'the fake logged no word starts' if fake is not None else 'no pause onset matched the text'})")
+    dry = [(r.underruns, r.underrun_s) for r in dev.says.values() if r.samples]
+    print(f"  the speaker ran dry {sum(n for n, _ in dry)} times, {sum(x for _, x in dry) * 1000:.0f} ms in all, over {len(dry)} says")
     bad += sbad
     (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,
                                                 "frames": [{k: f[k] for k in ("at", "n", "offset", "play_at", "cues")} for f in r.frames]}

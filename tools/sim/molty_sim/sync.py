@@ -6,13 +6,25 @@ cue that arrives after its sample has played shows the word at once. Truth, neve
 
 - `exact`: the fake provider's own word starts (FakeRealtime(bursts=True) logs them; its audio is the tail
   of the say's stream, after the opener when there is one);
+- `words`: live with `--truth words`, every word's start from the provider's speech-to-text with word timestamps
+  (`whisper-1`, `timestamp_granularities[]=word`, $0.006 a minute: under a cent a run), on the audio the say
+  played, matched to the say's words in order; the key from the environment, never printed;
 - `pauses`: live, the words that follow a pause (an independent detector: quiet below -30 dB of the say's
   loud level for PAUSE_MS or more), whose start is the sound's return: the cue must be within PAUSE_TOL_MS.
 """
 
 from __future__ import annotations
 
+import io
+import json
+import os
+import urllib.request
+import uuid
+import wave
+
 import numpy as np
+
+from .align import match
 
 RATE = 16000
 PAUSE_MS = 120
@@ -64,7 +76,8 @@ def errors(rec, truth: dict[int, int]) -> list[dict]:
     rv = reveals(rec, max(truth) + 1 if truth else 0)
     final = {w: s for w, s, _ in sorted(rec.cues, key=lambda c: c[2])}  # each word's last cue: where the box put it
     return [{"i": k, "word": (rec.text.split() + [""] * (k + 1))[k], "err_ms": None if rv[k] is None else round((rv[k] - t) * 1000 / RATE),
-             "placed_ms": None if k not in final else round((final[k] - t) * 1000 / RATE)} for k, t in sorted(truth.items())]
+             "placed_ms": None if k not in final else round((final[k] - t) * 1000 / RATE), "truth_ms": round(t * 1000 / RATE)}
+            for k, t in sorted(truth.items())]
 
 
 def exact_truth(rec, starts_s: list[float], total_s: float) -> dict[int, int]:
@@ -108,6 +121,30 @@ def pause_truth(rec) -> dict[int, int]:
     return out
 
 
+def word_truth(rec, key: str, url: str = "https://api.openai.com/v1/audio/transcriptions") -> dict[int, int]:
+    """Every word's start (stream sample) from whisper-1's word timestamps on the say's audio, matched in order."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(rec.audio().tobytes())
+    b = uuid.uuid4().hex
+    parts = [("model", "whisper-1"), ("response_format", "verbose_json"), ("timestamp_granularities[]", "word"), ("language", "en")]
+    body = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in parts)
+    body += f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="say.wav"\r\nContent-Type: audio/wav\r\n\r\n'.encode()
+    body += buf.getvalue() + f"\r\n--{b}--\r\n".encode()
+    req = urllib.request.Request(url, data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": f"multipart/form-data; boundary={b}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            got = json.loads(r.read())
+    except Exception as e:  # noqa: BLE001 - never echo the request (it carries the key)
+        raise RuntimeError(f"word timestamps failed: {getattr(e, 'code', type(e).__name__)}") from None
+    hyp = [w for w in got.get("words") or [] if isinstance(w, dict)]
+    pairs = match(rec.text.split(), [str(w.get("word", "")) for w in hyp])
+    return {i: round(float(hyp[j]["start"]) * RATE) for i, j in pairs}
+
+
 def summary(errs: list[dict]) -> dict:
     e = [x["err_ms"] for x in errs if x["err_ms"] is not None]
     missing = sum(1 for x in errs if x["err_ms"] is None)
@@ -118,10 +155,11 @@ def summary(errs: list[dict]) -> dict:
             "late_worst_ms": int(max(0, max(e))), "within": round(float(np.mean(a <= TARGET_MS)) * 100)}
 
 
-def report(says: dict, fake_log: list[dict] | None) -> tuple[list[str], list[str], dict]:
+def report(says: dict, fake_log: list[dict] | None, truth: str = "pauses") -> tuple[list[str], list[str], dict]:
     """Every say that had cues: its words' sync (one line each), the violations, and all words together."""
     lines, bad, every = [], [], []
     used: set[int] = set()
+    truth_kind = truth
     for rec in says.values():
         if not rec.cues_on or not rec.samples or not rec.text.strip():
             continue
@@ -134,6 +172,9 @@ def report(says: dict, fake_log: list[dict] | None) -> tuple[list[str], list[str
                     used.add(k)
                     truth = exact_truth(rec, e["starts"], e["total_s"])
                     break
+        elif truth_kind == "words":
+            how = "words"
+            truth = word_truth(rec, os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY") or "")
         else:
             truth = pause_truth(rec)
         cued = {w for w, _, _ in rec.cues}
@@ -142,12 +183,13 @@ def report(says: dict, fake_log: list[dict] | None) -> tuple[list[str], list[str
         every += errs
         sm = summary(errs)
         lines.append(f"  {rec.text[:44]:44}  {len(words):>2} words  " + (
-            f"{sm['words']} timed ({how}): mean {sm['mean_ms']} ms, worst {sm['worst_ms']} ms, late at most {sm['late_worst_ms']} ms"
+            f"{sm['words']} timed ({how}): mean {sm['mean_ms']} ms, worst {sm['worst_ms']} ms, late at most {sm['late_worst_ms']} ms, {sm['within']}% within {TARGET_MS} ms"
             if sm.get("words") else f"no truth ({how})") + (f", NOT CUED: {uncued}" if uncued else ""))
         if uncued:
             bad.append(f"sync: {rec.text[:40]!r}: words {uncued} have no cue (the device holds every later word back)")
         if sm.get("words") and sm["worst_ms"] > TARGET_MS:
             worst = max((x for x in errs if x["err_ms"] is not None), key=lambda x: abs(x["err_ms"]))
             bad.append(f"sync: {rec.text[:40]!r}: word {worst['i']} {worst['word']!r} shows {worst['err_ms']:+d} ms from its sound (at most {TARGET_MS}; "
-                       f"its last cue is {worst['placed_ms']:+d} ms: {'placed wrong' if abs(worst['placed_ms'] or 0) > TARGET_MS else 'a move that came too late'})")
+                       f"its last cue is {worst['placed_ms']:+d} ms: {'placed wrong' if abs(worst['placed_ms'] or 0) > TARGET_MS else 'a move that came too late'}; "
+                       f"its sound, {'the onset after the pause' if how == 'pauses' else 'its true start'}, at {worst['truth_ms']} ms into the say)")
     return lines, bad, summary(every)
