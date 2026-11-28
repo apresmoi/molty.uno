@@ -387,3 +387,30 @@ curl -fsS "$D/api/lab" | jq '.frames | {k_draw: .k_draw.mean, k_wait: .k_wait.me
 curl -fsS "$D/api/lab" | jq '.frames | with_entries(select(.key|startswith("s_"))) | map_values(.mean)'   # waves: the send split
 curl -fsS "$D/api/log" | grep -E ' lab (c|s) '
 ```
+
+## Round 4 (2026-11-28): the lab's crash, the raster's parts
+
+- The crash: the lab's task (3.5 KB of stack in PSRAM) overflowed with `rec` on as a scene came up. Its summaries sorted
+  every metric's column with newlib's qsort (recursive, deep on columns of many equal values: a scene's window and
+  pixel counts) and held two summaries (they grew with the metrics, about 1 KB) and a log line's buffer on its stack
+  under a float printf. Now: the sorts are heapsorts (no recursion), the summaries and the line live in PSRAM, the task
+  has 6 KB, and the lab guards itself: its task's stack low water under 512 bytes and every knob goes back to its
+  default, its rings are freed, a log line says so, and POST /api/lab answers `lab_off` until a restart.
+  `GET /api/lab` reports `stack_free` (the task's low water, bytes). A host check (lab_build.sh) compiles fps_lab.c
+  with -fstack-usage and fails over 512 bytes a function (192 now).
+- The raster's parts on the device (`frames.k_*`, us a frame on the fluid task's core, waits for the band included):
+  `k_proj`, `k_solid`, `k_lines`, `k_feat`, `k_halo`, `k_cells`, and `k_moved`, the count of shapes whose place moved a
+  quarter dot or more since the raster before. Host model, the idle cat: 3.8 of 109 shapes move that much a frame, 31.6
+  in a gesture. Host shares of the raster (the diagnosis): the solid pass about half, the cells 17 percent, features
+  10, lines 9, halo 7.
+- The cut that this points to (next, not built): the dot records persist from frame to frame, and a dot's field,
+  depth and owner depend only on the shapes over it. With the camera still, recompute the solid pass only inside the
+  moved shapes' boxes (old and new, with their field's reach), the lines a dot round that, the halo two, the cells over
+  those rows; the features' regions when theirs moved. Exact by construction (the same inputs, the same dots), checked
+  frame by frame against the full raster and the goldens. For an idle cat that touches a few shapes' boxes a frame,
+  not the cat's whole box.
+
+```sh
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'; curl -fsS -X POST "$D/api/lab" -d '{"rec":1}'   # idle cat, 40 s; then a gesture
+curl -fsS "$D/api/lab" | jq '.stack_free, (.frames | with_entries(select(.key|startswith("k_"))) | map_values(.mean))'
+```
