@@ -29,6 +29,7 @@ device (both live and fake) and, with the fake provider, its own log:
                  form or an echo of the request; no answer-like claim, no talk of handing it over)
   order          on a handed-off turn the holding line is over before the agent's answer is
   second_item    no reply went on with a second output item (the box's log: it cut one)
+  avoid          a turn's `avoid:` words never in the front's lines for it (the persona: no body unless asked, MIND.md 1)
   agent_voiced   a turn with `agent_voiced:` (the agent lines Molty must say for it, in order): exactly those, nothing else of
                  the agent's (a flood of progress lines, near-duplicate answers and goodbyes: only the first factual one)
 """
@@ -64,6 +65,7 @@ class Turn:
     agent: list[tuple[float, str]] = field(default_factory=list)  # (seconds after the utterance, line), in_reply_to this turn
     ends: bool = False  # a stop phrase: the conversation must end after the front's goodbye
     agent_voiced: list[str] | None = None  # the agent lines Molty must say for this turn, in order (None: not checked)
+    avoid: list[str] = field(default_factory=list)  # words never in the front's lines for this turn
 
 
 @dataclass
@@ -72,6 +74,7 @@ class Script:
     turns: list[Turn]
     first_audio_ms: int = 2500
     agent: str = "front e2e agent"  # the fake agent's paired name: who the talker speaks for
+    creature: dict | None = None  # the creature the sim device reports ({id, name}): the agent's body
 
 
 def load(path: str | Path) -> Script:
@@ -82,9 +85,10 @@ def load(path: str | Path) -> Script:
                           speech_s=t.get("speech_s"), voiced=bool(t.get("voiced", True)), wav=t.get("wav"), auto_create_ms=t.get("auto_create_ms"),
                           agent=agent_lines(t), ends=bool(t.get("ends", False)),
                           topic=t.get("topic", ""), mentions=list(t.get("mentions") or []),
-                          agent_voiced=list(t["agent_voiced"]) if t.get("agent_voiced") is not None else None))
+                          agent_voiced=list(t["agent_voiced"]) if t.get("agent_voiced") is not None else None,
+                          avoid=list(t.get("avoid") or [])))
     return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)),
-                  agent=d.get("agent", "front e2e agent"))
+                  agent=d.get("agent", "front e2e agent"), creature=d.get("creature"))
 
 
 def fake_script(s: Script) -> list[dict]:
@@ -211,6 +215,10 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
             if missing:
                 bad.append(f"self: turn {i + 1}'s reply {said!r} is not in character (missing {' '.join(missing)})")
         st_v = script.turns[i].agent_voiced if i < len(script.turns) else None
+        for w in (script.turns[i].avoid if i < len(script.turns) else []):
+            for r in rs:
+                if re.search(rf"\b{re.escape(w)}\b", r["data"].get("said", ""), re.I):
+                    bad.append(f"avoid: turn {i + 1}'s line {r['data'].get('said', '')!r} says {w!r}")
         if st_v is not None and [asked_of(v) or "" for v in agents] != st_v:
             bad.append(f"agent_voiced: turn {i + 1}'s agent lines said {[asked_of(v) for v in agents]}, not {st_v}")
         for v in agents:

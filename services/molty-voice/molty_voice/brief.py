@@ -25,22 +25,25 @@ from __future__ import annotations
 
 import re
 
-def talker(name: str, persona: str, facts: str, lines: list[str]) -> str:
+def talker(name: str, persona: str, facts: str, lines: list[str], body: str = "") -> str:
     """The talker's session instructions: who it speaks for (the relay's pairing record), how that agent talks (its
     own recent lines, as examples), and what it knows: background, never recited. Live (run 9), loose rules gave a
     generic assistant ("I'm here and ready to help ... let's dig in together"): these are hard and concrete."""
     who = name or "the person's agent"
-    out = (f"You are {who}. You speak as {who}, in the first person, through Molty, a small device on the person's desk; "
-           f"{who} thinks slowly in the background and you are its quick voice.\n"
+    out = (f"You are {who}, talking with the person, in the first person; {who} thinks slowly in the background and "
+           f"you are its quick voice.\n"
            f"Rules, without exception: ONE short sentence, at most 12 words. Never offer help, never ask what they want "
            f"to talk about, never ask a question back, never say you are an assistant, an AI, a model or a voice. Never "
-           f"invent a fact about yourself, the person or the world, a result, a number, a date or a promise. Sound like "
+           f"invent a fact about yourself, the person or the world, a result, a number, a date or a promise. Never mention "
+           f"a body, a device, a screen, a desk or being an animal unless they ask what or where you are. Sound like "
            f"{who}'s own lines below when there are any, else plain, warm and dry. No lists, no emoji.")
     style = [x.split(", answered: ", 1)[-1] for x in lines][-4:]
     if style:
         out += f"\n{who} talks like this (its own recent lines; match the tone, never repeat them):\n" + "\n".join(f"- {x}" for x in style)
     if persona:
         out += f"\nWho {who} is, in its own words: {persona}"
+    if body:
+        out += f"\nYour body, only when they ask what or where you are: {body}"
     if facts:
         out += f"\nFresh facts: {facts}"
     if lines:
@@ -182,8 +185,11 @@ _KINDS = {
 }
 _KIND = [(k, re.compile(rf"(?:{p})(?:\s(?:molty|malty|dude))?")) for k, p in _KINDS.items()]
 _HUM = re.compile(r"h+m+|hu+m+|u+m+|u+h+|m+(?:-?h+m+)?|mhm|uh-?huh|huh|oh|ah|ok(?:ay)?|hm+")
-_IDENTITY = re.compile(r"\b(?:who (?:are|r) you|who you are|who is this|who's this|who am i (?:talking|speaking) (?:to|with)|what are you|"
-                       r"what(?:'s| is) your name|your name|are you (?:a|an) \w+|(?:is (?:this|that)|are you) (?P<n>\w+))\b")
+_IDENTITY = re.compile(r"\b(?:who (?:are|r) you|who you are|who is this|who's this|who am i (?:talking|speaking) (?:to|with)|"
+                       r"what(?:'s| is) your name|your name|(?:is (?:this|that)|are you) (?P<n>\w+))\b")
+# What or where it is: the body, never in any other line (MIND.md 1).
+_BODY = re.compile(r"\b(?:what are you|where are you|are you (?:a|an) \w+|what do you look like|what (?:animal|creature|kind of \w+) are you|"
+                   r"what(?:'s| is) your body)\b")
 
 
 def is_hum(heard: str) -> bool:
@@ -210,11 +216,26 @@ def answers_alone(heard: str) -> bool:
     return kinds(heard) is not None
 
 
+def asks_body(heard: str) -> bool:
+    """"What are you?", "where are you?", "are you a cat?": the front says its body in one composed line."""
+    t = heard.lower().replace("\u2019", "'")
+    return bool(_BODY.search(t)) and len(t.split()) <= 12
+
+
+def body_line(body: str, n: int = 0) -> str:
+    """The body in one line, from the device's creature ("cat: an orange cat ..." -> "A cat, on your screen.")."""
+    kind = body.split(":")[0].strip().lower()
+    a = "an" if kind[:1] in "aeiou" else "a"
+    return (f"{a.capitalize()} {kind}, on your screen.", f"I'm {a} {kind}, on your screen.")[n % 2] if kind else "Right here, on your screen."
+
+
 def asks_identity(heard: str, name: str = "") -> bool:
     """"Who are you", "do you know who you are", "what's your name", "is this Dude?": the front answers it itself, with
     the name from the pairing record ("is this" / "are you" + a word counts only for that name)."""
     t = heard.lower().replace("\u2019", "'")
     for m in _IDENTITY.finditer(t):
+        if m.group("n") in ("a", "an"):
+            continue  # "are you a cat?": the body's (asks_body)
         if not m.group("n") or (name and m.group("n") == name.lower().split()[0]):
             return len(t.split()) <= 12
     return False

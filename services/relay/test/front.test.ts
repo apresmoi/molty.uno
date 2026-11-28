@@ -784,6 +784,19 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     expect(ctx.box.of("front.context").filter((m) => m.name).at(-1).text).toBe("agent");
   });
 
+  it("the box knows the agent's body, the device's creature: at connect, and anew when it changed (MIND.md 1)", async () => {
+    const ctx = await setup();
+    expect(ctx.box.of("front.context").filter((m) => m.body)).toEqual([]); // no creature reported yet: nothing
+    await ctx.kv.put("creature", { id: "cat", name: "cat", about: { look: "an orange tabby", gestures: {}, moods: {} } });
+    await ctx.box.hello(); // a box that (re)connects is told
+    await until(() => ctx.box.of("front.context").some((m) => m.body));
+    expect(ctx.box.of("front.context").filter((m) => m.body).map((m) => m.text)).toEqual(["cat: an orange tabby"]);
+    await ctx.kv.put("creature", { id: "duck", name: "duck" });
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.context").filter((m) => m.body).length >= 2);
+    expect(ctx.box.of("front.context").filter((m) => m.body).at(-1).text).toBe("duck");
+  });
+
   it("a long read-aloud answer streams to its end: every frame, the end flag within one frame of the last audio, text never holding audio", async () => {
     // live 2026-11-28 (run 7, the real device): two 23 to 28 word answers stalled at their end (the device never got the end)
     const LONG = "Got it, give the quick voice a short who is Dude prompt plus a few fresh memories, good idea, I will note it for the setup tonight and tell you when it is done.";

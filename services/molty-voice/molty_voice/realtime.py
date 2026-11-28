@@ -80,6 +80,7 @@ OPEN_S = 20.0  # a turn the front's line did not answer (brief.no_answer) takes 
 VOICED = 6  # the agent's last voiced lines a line speaking up is compared with (brief.same_line)
 # Who the agent is and its fresh facts (the relay keeps both per device): each at most this long.
 PERSONA_MAX = FACTS_MAX = 1500
+BODY_MAX = 300
 # A held listen has no turn detection: a 100 ms chunk this loud (about -46 dBFS) is the person speaking.
 HOLD_VOICE_RMS = 0.005
 # A held line's forced alignment (molty_voice/ctc.py) takes at most this long, plus this much a second of its audio
@@ -203,6 +204,7 @@ class RealtimeFront:
         self._persona = ""  # who the agent is (front {context, persona}), in every session's brief: none, a neutral voice
         self._facts = ""  # the agent's fresh facts (front {context, facts}), replaced as they change
         self._clips: dict[str, np.ndarray] = {}  # fixed lines' rendered audio (ACK, AGAIN, the identity lines), per voice
+        self._body = ""  # the device's creature (front {context, body}): said only when asked what or where it is
         self._agent = ""  # the agent's paired name (the relay tells it): the talker speaks as it, persona or not
         self._lines: list[str] = []  # everything the agent said lately (voiced or not), with what it answered: LINES caps
         self._turns: list[tuple[str, str]] = []  # the conversation's last turns: (what the person said, what Molty said)
@@ -560,16 +562,19 @@ class RealtimeFront:
                 s.cancelled = True
                 await self._send({"type": "response.cancel"})
 
-    async def context(self, text: str, persona: bool = False, facts: bool = False, name: bool = False) -> None:
-        """Who the agent is (persona), its fresh facts, its paired name (the talker speaks as it), or one more thing it
-        said or knows: all background for the talker, kept for later sessions; never a session opened for it."""
-        log.info("front: %s, %d chars", "persona" if persona else "fresh facts" if facts else "name" if name else "context", len(text))
+    async def context(self, text: str, persona: bool = False, facts: bool = False, name: bool = False, body: bool = False) -> None:
+        """Who the agent is (persona), its fresh facts, its paired name (the talker speaks as it), its body (the device's
+        creature: said only when asked), or one more thing it said or knows: all background for the talker, kept for
+        later sessions; never a session opened for it."""
+        log.info("front: %s, %d chars", "persona" if persona else "fresh facts" if facts else "name" if name else "body" if body else "context", len(text))
         if persona:
             self._persona = text[:PERSONA_MAX]
         elif facts:
             self._facts = text[:FACTS_MAX]
         elif name:
             self._agent = text[:40]
+        elif body:
+            self._body = text[:BODY_MAX]
         else:
             self._remember(text)
         await self._refresh()
@@ -580,7 +585,7 @@ class RealtimeFront:
         self._lines = (self._lines + [line])[-LINES:]
 
     def _instructions(self) -> str:
-        return brief.talker(self._agent, self._persona, self._facts, self._lines)
+        return brief.talker(self._agent, self._persona, self._facts, self._lines, self._body)
 
     async def _refresh(self) -> None:
         """The talker's background changed: the open session gets it now (the next ones at their start)."""
@@ -625,7 +630,7 @@ class RealtimeFront:
             self._heard_of.pop(next(iter(self._heard_of)))
         name = self._agent
         chat = self.cfg.realtime_prefilter and brief.answers_alone(heard) and brief.small_talk(heard, self._n, name) is None
-        if s.spec and chat and heard and not brief.asks_identity(heard, name):
+        if s.spec and chat and heard and not brief.asks_identity(heard, name) and not brief.asks_body(heard):
             s.spec, s.how = False, "chit-chat"  # the talker already started: its reply goes on as soon as it is vetted
             log.info("front %s: not asked (%s, started at the turn's end) for %r", s.sid, s.how, heard[:80])
             return await self._vet(s)
@@ -635,6 +640,8 @@ class RealtimeFront:
             s.asked, s.how = brief.AGAIN, "no words"  # never a hand-off without words; Molty listens again
         elif brief.is_hum(heard):
             s.asked, s.how = brief.ACK, "a hum"
+        elif brief.asks_body(heard):
+            s.asked, s.how = brief.body_line(self._body, self._n), "body"  # what or where it is: the one line with the body
         elif brief.asks_identity(heard, name):
             s.asked, s.how = brief.identity_line(name, self._n), "identity"  # the name from the pairing record
         elif (line := brief.small_talk(heard, self._n, name)) is not None:

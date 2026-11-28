@@ -203,13 +203,15 @@ class _Rec:
 class SimDevice:
     def __init__(self, relay: str, device_id: str, key: bytes | None = None, *, fw: str = "0.1.0",
                  caps: list[str] | None = None, board: str = BOARD_146, listen_setting_ms: int = 30000,
-                 ack_setting: str = "chirp", tap_delay_s: float = 0.3, accept: bool = True, filler_ms: int | None = 2500):
+                 ack_setting: str = "chirp", tap_delay_s: float = 0.3, accept: bool = True, filler_ms: int | None = 2500,
+                 creature: dict | None = None):
         if not device_id.startswith(SIM_PREFIX):
             raise ValueError(f"a sim device id starts with {SIM_PREFIX!r} (it must never impersonate a real Molty)")
         self.relay = relay.rstrip("/")
         self.id = device_id
         self.key = key or secrets.token_bytes(32)
         self.fw, self.caps, self.board = fw, list(caps or CAPS_146), board
+        self.creature = creature  # the creature it reports on each welcome (evt creature, as the firmware does), or none
         self.listen_setting_ms, self.ack_setting = listen_setting_ms, ack_setting
         # the owner's auto filler delay (console "filler", NVS), reported in every listen answer like
         # the firmware; None = older firmware (not reported: the relay's default applies)
@@ -297,6 +299,8 @@ class SimDevice:
             self.features = list(f.get("features") or [])
             self.welcomed.set()
             self.note("welcome")
+            if self.creature:
+                await self._send_json({"t": "evt", "name": "creature", "data": self.creature})
         elif t == "pair.request":
             self._spawn(self._pair(f))
         elif t == "cmd":

@@ -1,0 +1,32 @@
+# The persona (MIND.md 1): the talker is the agent by name, the creature is only its body. "Who are you?" gets the
+# name, "are you a cat?" the body, from the creature the device reports; no other line mentions it.
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-persona.yaml
+name: persona
+agent: Dude
+first_audio_ms: 2500
+creature: {id: cat, name: cat}
+turns:
+  - heard: "hey molty, how is it going?"
+    front: answer
+    said: "Hey Juan! All good here."
+    pause_s: 0.5
+    avoid: [cat, desk, screen, device]
+  - heard: "who are you?"
+    front: self
+    mentions: [Dude]
+    pause_s: 1.0
+    avoid: [cat, desk, screen, device]
+  - heard: "are you a cat?"
+    front: self
+    mentions: [cat, screen]
+    pause_s: 1.0
+  - heard: "what's up?"
+    front: self
+    said: "Not much, Juan, just thinking about tonight."
+    pause_s: 1.0
+    avoid: [cat, desk, screen, device]
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 0.8
+    ends: true

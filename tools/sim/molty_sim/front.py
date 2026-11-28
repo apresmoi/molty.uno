@@ -96,7 +96,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         device_id = new_device_id()
         fw = (stack.ROOT / "VERSION").read_text().strip()
         dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500,
-                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None)
+                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None, creature=script.creature if script else None)
         dev_task = asyncio.create_task(dev.run())
         await asyncio.wait_for(dev.welcomed.wait(), 20)
         rest = Rest(relay_http, device_id)

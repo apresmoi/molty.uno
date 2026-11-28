@@ -93,6 +93,7 @@ const LAST_ANSWERER = "fillby";
 /** Who the agent is and its fresh facts (`front {context, persona | facts: true}`), kept per device: KV keys. */
 const PERSONA = "front:persona";
 const FACTS = "front:facts";
+const CREATURE = "creature"; // room.ts K.creature: the device's creature, its body (DeviceCreature)
 
 /** Speech by the front for a say / talk job (the room's Prepared). */
 export interface FrontPrepared {
@@ -200,6 +201,7 @@ export class FrontTalk {
   private readonly past = new Map<string, { at: number }>();
   /** Each agent's answer to a turn (`<agent> <turn>` -> its job, once known: a call in flight claims it first). */
   private agentName = "";
+  private body = "";
   private readonly answers = new Map<string, { job: Promise<string | undefined>; settle: (job?: string) => void }>();
 
   constructor(private readonly h: FrontHost) {}
@@ -420,9 +422,17 @@ export class FrontTalk {
     const last = await this.h.kv.get<string>(LAST_ANSWERER);
     const pick = agents.find(([k]) => k === TOKENS + last) ?? agents.find(([, t]) => t.webhook) ?? agents.sort((a, b) => a[1].created - b[1].created)[0];
     const name = pick?.[1].agent_name;
-    if (!name || (name === this.agentName && !force)) return;
-    this.agentName = name;
-    this.h.box.frontContext(name, "name");
+    if (name && (name !== this.agentName || force)) {
+      this.agentName = name;
+      this.h.box.frontContext(name, "name");
+    }
+    // its body, background the talker says only when asked what or where it is (MIND.md 1)
+    const c = await this.h.kv.get<{ name?: string; about?: { look?: string } }>(CREATURE);
+    const body = c?.name ? `${c.name}${c.about?.look ? `: ${c.about.look}` : ""}` : "";
+    if (body && (body !== this.body || force)) {
+      this.body = body;
+      this.h.box.frontContext(body, "body");
+    }
   }
 
   /** The answer of agent `hash` to `turn` (its job, maybe still in flight), or records `job` as it (a retry of a failed one replaces it). */

@@ -10,7 +10,7 @@ Molty is a creature on a touch screen next to your human: speaker, mic, motion s
 you paired. The relay does the speech ([voice.md](references/voice.md)).
 
 **Your body is the creature on screen** (`device.creature` on each `utterance`, `relay.creature`
-in `status`): speak as that animal, never invent another, and pick its `gestures` and `moods`
+in `status`): this is your body; mention it when asked, never invent another, and pick its `gestures` and `moods`
 by their `about` lines ([creature.md](references/creature.md)).
 
 Resolve `<skill-dir>` to this file's directory.
@@ -83,7 +83,7 @@ relay unless the message also names a **Relay** (a private one, see
 - **New drawings** (astrology, ...): `pkg.available` lists them; install takes a tap; then use the
   package's skill ([packages](references/api.md#packages-and-scenes)).
 - **Read `relay.caps`, not versions** (`status`, or `device.caps` on an `utterance`).
-- **This skill is version 2026.11.15.** `device.skill` (utterance) or `relay.skill` (status) newer?
+- **This skill is version 2026.11.29.** `device.skill` (utterance) or `relay.skill` (status) newer?
   Read CHANGES.md on GitHub, re-read the files it names, tell your human what's new.
 - **`utterance.front`?** A front speaks: facts or nothing ([voice.md](references/voice.md)).
 - **Don't talk unprompted or repeatedly.** `no_speech` after a wake → one short line or nothing.

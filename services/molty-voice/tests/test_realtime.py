@@ -625,7 +625,7 @@ def test_who_the_talker_speaks_for_is_known_from_the_first_turn_and_context_open
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "Sorry, is this Dude?"}))
     assert relay.sessions_then == 0 and relay.of("tts.end", id="t0")[0].get("absorbed") is True
     head = fake.sessions[0]["updates"][0]["instructions"]
-    assert head.startswith("You are Dude. ") and "A cat on Juan's desk." in head and "Juan is testing tonight." in head
+    assert head.startswith("You are Dude, talking with the person") and "A cat on Juan's desk." in head and "Juan is testing tonight." in head
     assert "- Mrrp." in head and "Dude talks like this" in head
     assert _read(fake.sessions[0]["creates"][0]) in ("Yep, it's Dude.", "It's Dude.", "Yep, Dude here.")  # "is this Dude?": at once
 
@@ -636,10 +636,10 @@ def test_who_are_you_in_any_phrasing_with_only_the_name_known_is_answered_at_onc
         await relay.send({"t": "front.context", "text": "Dude", "name": True})
         await _turn(relay, "s1")
 
-    for heard in ("do you know who you are?", "who are you?", "what's your name?", "is this Dude?", "are you a cat?"):
+    for heard in ("do you know who you are?", "who are you?", "what's your name?", "is this Dude?"):  # ("are you a cat?": the body's)
         relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": heard, "classify": lambda h: "AGENT"}))
         s = fake.sessions[0]
-        assert s["updates"][0]["instructions"].startswith("You are Dude. ") and "Fresh facts" not in s["updates"][0]["instructions"]
+        assert s["updates"][0]["instructions"].startswith("You are Dude, talking with the person") and "Fresh facts" not in s["updates"][0]["instructions"]
         assert [_kind(c) for c in s["creates"]] == ["read"] and "Dude" in _read(s["creates"][0]), heard  # never the classifier
         assert "wait" not in relay.of("tts.end", id=relay.of("front.reply", stt="s1")[0]["id"])[0]
     assert not brief.asks_identity("are you sure?", "Dude") and not brief.asks_identity("is this working?", "Dude")

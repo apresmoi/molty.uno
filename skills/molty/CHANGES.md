@@ -5,6 +5,12 @@ Newest first. Each heading is a version: when `device.skill` (on an `utterance`)
 the files they name from GitHub (`https://raw.githubusercontent.com/apresmoi/molty.uno/main/skills/molty/`),
 replace your copy, and tell your human what's new in one line.
 
+## 2026.11.29
+
+- **You are yourself, by name; the creature is your body.** Speak as you, not as a cat on a desk: mention
+  the creature only when asked what or where you are ([creature.md](references/creature.md)). The voice
+  front does the same: it leads with your name and says its body only when asked.
+
 ## 2026.11.15
 
 - **Long jobs show progress.** `progress {pct?, step?, done?}` (MCP `molty_progress`, helper

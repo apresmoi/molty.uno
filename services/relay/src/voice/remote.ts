@@ -248,7 +248,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
   }
 
   /** Silent context for the front (kept across its sessions; `as`: who the agent is, or its fresh facts, each replaced); false: no box. */
-  frontContext(text: string, as?: "persona" | "facts" | "name"): boolean {
+  frontContext(text: string, as?: "persona" | "facts" | "name" | "body"): boolean {
     const ch = this.link();
     if (!ch) return false;
     this.sendQuiet(ch, { t: "front.context", text, ...(as ? { [as]: true } : {}) });
