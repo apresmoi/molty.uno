@@ -295,6 +295,26 @@ def is_holding(said: str, heard: str = "") -> bool:
     return not _CLAIM.search(t) and bool(_CHECK.search(t) or echo)
 
 
+_PROGRESS = re.compile(r"\b(?:check|checking|look|looking|search|searching|find|finding|dig|digging|pull(?:ing)? up|work(?:ing)? on|"
+                       r"moment|sec|second|hang on|hold on|on it|let me)\b")
+
+
+def is_progress(line: str) -> bool:
+    """Is an agent's line only progress ("Checking your calendar.", "Let me check my memory.", a `[working]` line, whose
+    cue the relay strips): short, a let-me-check form, no number and no claim? Never the answer a handed-off turn waits for."""
+    t = line.lower().replace("\u2019", "'")
+    return (len(t.split()) <= 8 and bool(_PROGRESS.search(t)) and not _CLAIM.search(t)
+            and not re.search(r"\d|\byou have\b", t) and not set(re.findall(r"[a-z]+", t)) & set(_NUM) - {"one"})
+
+
+def same_line(a: str, b: str) -> bool:
+    """Two lines saying nearly the same (most content words shared): an agent's near-duplicate answer."""
+    if _tokens(a) == _tokens(b):
+        return True
+    wa, wb = ({w for w in _tokens(x) if len(w) >= 4 and w not in _STOP} for x in (a, b))
+    return bool(wa and wb) and len(wa & wb) >= 0.6 * min(len(wa), len(wb))
+
+
 _NUM = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
                                          "fifteen sixteen seventeen eighteen nineteen twenty".split())}
 _STOP = set("that this with have from your what when they them then than there their about would could should into just "

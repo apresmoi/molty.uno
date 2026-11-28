@@ -191,3 +191,37 @@ def test_a_line_past_its_budget_is_aligned_as_it_comes_each_cue_once_and_before_
             before_end += sent < sum(x[3] for x in relay.order if x[0] == "bin" and x[1] == "t1")
     assert cued == dict(enumerate(truth))
     assert before_end >= len(truth) // 2  # most words went on while the line was still coming
+
+
+def test_the_path_of_a_long_line_has_no_overflow():
+    # live 2026-11-28: every inner answer over ~63 letters (11 s, 165 chars) failed with OverflowError and was cued from
+    # its envelope: the backtrace's state index (a Python int) took the int8 type of the step it subtracted (NumPy 2)
+    target = [1 + i % 26 for i in range(140)]  # 140 letters: 281 states
+    T = 600
+    lp = np.full((T, 28), -9.0)
+    for t in range(T):
+        lp[t, target[min(len(target) - 1, t * len(target) // T)]] = -0.1
+    path = ctc.viterbi(lp, target)
+    assert path is not None and (np.diff(path[0]) >= 0).all() and path[0][-1] > 500
+
+
+def test_an_11_second_30_word_line_is_aligned_word_by_word_not_from_its_envelope():
+    import pytest
+
+    from molty_voice import say
+
+    if not say.available():
+        pytest.skip("macOS speech: a long line with known word starts")
+    al, why = ctc.load(local_only=True)
+    if al is None:
+        pytest.skip(f"the forced aligner: {why}")
+    text = ("Your calendar has the team standup at ten in the big room, then lunch with Sam at noon, the dentist at three "
+            "on Main Street, and a call with your sister at six tonight.")
+    got = say.render(text)
+    assert got is not None
+    x, truth = got
+    assert len(text.split()) >= 30 and x.size / say.RATE > 8
+    starts = al.starts(x, text.split())
+    assert starts is not None and len(starts) == len(truth)
+    err = np.abs(np.array(starts) - np.array(truth)) / say.RATE * 1000
+    assert np.median(err) < 40 and np.mean(err <= 80) >= 0.9, err.round()

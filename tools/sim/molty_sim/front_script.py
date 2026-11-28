@@ -28,6 +28,8 @@ device (both live and fake) and, with the fake provider, its own log:
                  form or an echo of the request; no answer-like claim, no talk of handing it over)
   order          on a handed-off turn the holding line is over before the agent's answer is
   second_item    no reply went on with a second output item (the box's log: it cut one)
+  agent_voiced   a turn with `agent_voiced:` (the agent lines Molty must say for it, in order): exactly those, nothing else of
+                 the agent's (a flood of progress lines, near-duplicate answers and goodbyes: only the first factual one)
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ class Turn:
     auto_create_ms: int | None = None  # the fake provider: its own auto response this late (the run 5 race)
     agent: list[tuple[float, str]] = field(default_factory=list)  # (seconds after the utterance, line), in_reply_to this turn
     ends: bool = False  # a stop phrase: the conversation must end after the front's goodbye
+    agent_voiced: list[str] | None = None  # the agent lines Molty must say for this turn, in order (None: not checked)
 
 
 @dataclass
@@ -77,7 +80,8 @@ def load(path: str | Path) -> Script:
         turns.append(Turn(heard=t["heard"], front=t.get("front", "answer"), said=t.get("said", ""), pause_s=float(t.get("pause_s", 0.6)),
                           speech_s=t.get("speech_s"), voiced=bool(t.get("voiced", True)), wav=t.get("wav"), auto_create_ms=t.get("auto_create_ms"),
                           agent=agent_lines(t), ends=bool(t.get("ends", False)),
-                          topic=t.get("topic", ""), mentions=list(t.get("mentions") or [])))
+                          topic=t.get("topic", ""), mentions=list(t.get("mentions") or []),
+                          agent_voiced=list(t["agent_voiced"]) if t.get("agent_voiced") is not None else None))
     return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)),
                   agent=d.get("agent", "front e2e agent"))
 
@@ -205,6 +209,9 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
             missing = [w for w in st.mentions if w.lower() not in said.lower()]
             if missing:
                 bad.append(f"self: turn {i + 1}'s reply {said!r} is not in character (missing {' '.join(missing)})")
+        st_v = script.turns[i].agent_voiced if i < len(script.turns) else None
+        if st_v is not None and [asked_of(v) or "" for v in agents] != st_v:
+            bad.append(f"agent_voiced: turn {i + 1}'s agent lines said {[asked_of(v) for v in agents]}, not {st_v}")
         for v in agents:
             if any(r["ts"] > v["ts"] for r in rs):
                 bad.append(f"order: turn {i + 1}'s agent answer {v['data'].get('said', '')[:40]!r} ended before its holding line")

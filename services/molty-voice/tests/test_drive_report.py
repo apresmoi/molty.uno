@@ -266,3 +266,25 @@ def test_check_key_says_ok_or_the_provider_s_error_and_never_the_key(tmp_path, m
         assert asyncio.run(serve_it()) == rc
         out = capsys.readouterr()
         assert said in out.out + out.err and "secretsecret" not in out.out + out.err
+
+
+def test_a_hum_heard_as_a_hum_is_no_wrong_transcript_but_other_words_are(tmp_path):
+    from molty_voice.report import hears
+
+    assert hears("hmm.", "Hm?") == 1.0 and hears("hmm.", "Mm-hm.") == 1.0 and hears("hmm.", "uh") == 1.0
+    assert hears("hmm.", "hello there") < 0.5 and hears("what's up?", "Hm?") < 0.5
+    rows = drive_rows()
+    for r in rows:
+        if r[1] == "drive" and r[2].get("heard") == "hi":
+            r[2]["heard"] = "hmm."
+        if r[1] == "agent" and r[2]["got"] == "hi":
+            r[2]["got"] = "Hm?"
+    box_log(tmp_path, rows)
+    text, ok = report(tmp_path, device_log(tmp_path))
+    assert ok and "hmm. (hum: Hm?)" in text, text
+    for r in rows:
+        if r[1] == "agent" and r[2]["got"] == "Hm?":
+            r[2]["got"] = "Hello."  # the live cloud STT's guess: a wrong transcript, still flagged
+    box_log(tmp_path, rows)
+    text, ok = report(tmp_path, device_log(tmp_path))
+    assert not ok and "the agent got 'Hello.' for 'hmm.' (a wrong transcript)" in text

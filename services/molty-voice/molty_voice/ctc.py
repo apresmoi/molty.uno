@@ -118,7 +118,7 @@ def viterbi(lp: np.ndarray, target: list[int], blank: int = 0, partial: bool = F
             first[s // 2] = t
             if last[s // 2] < 0:
                 last[s // 2] = t
-        s -= back[t, s]
+        s -= int(back[t, s])  # (an int8 step would make s int8: an OverflowError past 127 states, a line over ~63 letters)
     if first[0] < 0 or (first < 0).any() and not partial:
         return None
     return np.stack([first, last])

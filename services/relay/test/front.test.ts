@@ -63,6 +63,8 @@ interface BoxOpts {
   front?: boolean;
   /** the person's words for each listen, in order ("" = nobody spoke: no_speech; default: a question, then nobody) */
   heard?: string[];
+  /** an agent line the box keeps as context even for the turn it waits on (its progress rule: "Checking ...") */
+  absorb?: (text: string) => boolean;
   /** the front's own reply to a turn: its words and whether it hands the turn to the agent */
   reply?: (heard: string) => { said: string; wait: boolean };
   /** turn end after this many mic chunks */
@@ -173,7 +175,7 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
       speak(`fr${k}`, r.said, r.wait ? { wait: true } : {}, 20);
     }
     if (f.t === "stt.end") setTimeout(() => !sock.closed && listens[f.id] && say({ t: "stt.final", id: f.id, text: listens[f.id].heard, ms: { final: 2 } }), 3);
-    const voiced = f.turn !== undefined ? f.turn === waitingFor : !talking;
+    const voiced = (f.turn !== undefined ? f.turn === waitingFor : !talking) && !(f.t === "tts" && o.absorb?.(f.text));
     if (f.t === "tts" && f.front === "inner" && voiced && f.turn !== undefined) waitingFor = undefined;
     if (f.t === "tts" && f.front === "inner" && !voiced) setTimeout(() => say({ t: "tts.end", id: f.id, absorbed: true }), 5);
     else if (f.t === "tts") {
@@ -559,6 +561,23 @@ describe("voice front: every way out", () => {
 });
 
 describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)", () => {
+  it("a line the front only kept as context never answers the turn: the same agent's answer after it still reaches the front (live 2026-11-28)", async () => {
+    // live: the agent's progress line ("Checking your calendar.") was absorbed by the box, then its answer for that turn came back a repeat
+    const ctx = await setup({ box: { absorb: (t: string) => t.startsWith("Checking") } });
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const t1 = (await ctx.inbox()).find((e) => e.type === "utterance")!.data.turn_id as string;
+    const w = (await ctx.room.talk(ctx.token, { say: "Checking your calendar. [working]", in_reply_to: t1 })) as any;
+    expect(w.result).toMatchObject({ spoken: false, how: "absorbed" });
+    const r = (await ctx.room.talk(ctx.token, { say: "Standup at 10 and a dentist at 3.", listen: false, in_reply_to: t1 })) as any;
+    expect(r.result.repeated).toBeUndefined();
+    expect(r.result).toMatchObject({ spoken: true, how: "said" });
+    expect(ctx.box.of("tts").map((t) => t.text)).toEqual(["Checking your calendar.", "Standup at 10 and a dentist at 3."]);
+    // a voiced answer still claims the turn: the same agent's next line for it is a repeat
+    const again = (await ctx.room.talk(ctx.token, { say: "Standup at 10 and a dentist at 3.", listen: false, in_reply_to: t1 })) as any;
+    expect(again.result.repeated).toBe(true);
+  });
+
   it("one voice: the front answered the turn itself, the agent's lines are only context, nothing more is said", async () => {
     // live 2026-11-27: the front greeted; 11 s later the agent's own greeting for that turn was said as a second answer
     const ctx = await setup({ box: { heard: ["hi molty", ""], reply: () => ({ said: "Hey there!", wait: false }) } });
@@ -591,7 +610,9 @@ describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)
     expect(sayAt.every((at) => at < ctx.dev.named("listen")[1].at || at > ctx.dev.named("listen_stop")[0].at)).toBe(true);
     expect(sayTexts(ctx.dev).some((t) => /Purring/.test(t))).toBe(false);
     const again = (await ctx.room.talk(ctx.token, { say: "Hey Juan! Purring along nicely on your desk.", in_reply_to: t1 })) as any;
-    expect(again.result).toMatchObject({ job: r.result.job, how: "absorbed", repeated: true });
+    // context only answers nothing (the claim is released): its retry is kept as context again, never said
+    expect(again.result).toMatchObject({ spoken: false, how: "absorbed" });
+    expect(sayTexts(ctx.dev).some((t) => /Purring/.test(t))).toBe(false);
   });
 
   it("the same agent answering the same turn again while the first is queued, playing or done: never said twice, the first one's job", async () => {

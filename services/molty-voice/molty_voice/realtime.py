@@ -76,6 +76,7 @@ HEARD_WAIT_S = 1.5
 VET_WORDS = 3  # a talker reply's first words, read before any of it sounds (brief.doesnt_know)
 DECIDE_MAX_TOKENS = 200  # a cap, not a length: the line is a few tokens, the rest is room for reasoning
 LINES, LINE_MAX, TURNS = 8, 300, 6
+VOICED = 6  # the agent's last voiced lines a line speaking up is compared with (brief.same_line)
 # Who the agent is and its fresh facts (the relay keeps both per device): each at most this long.
 PERSONA_MAX = FACTS_MAX = 1500
 # A held listen has no turn detection: a 100 ms chunk this loud (about -46 dBFS) is the person speaking.
@@ -204,7 +205,8 @@ class RealtimeFront:
         self._turns: list[tuple[str, str]] = []  # the conversation's last turns: (what the person said, what Molty said)
         self._heard_of: dict[str, str] = {}  # listen id -> what the person said in it (an agent line's question)
         self._waiting_for: str | None = None  # WAITING: the listen whose turn the front handed to the agent
-        self._waiting_heard = ""  # ...and what the person said in it (the "still on it" line names it)
+        self._waiting_heard = ""
+        self._voiced: list[str] = []  # the agent's lines voiced lately (VOICED): a repeat of one is context  # ...and what the person said in it (the "still on it" line names it)
         self._talking = False  # a conversation is going on: a front listen ran in this session
         self.opener: np.ndarray | None = None  # brief.OPENER rendered in this voice (16 kHz), once on disk
         self._ahead_ms = 750.0  # a read-aloud's request to its first audio, as measured (the opener is timed on it)
@@ -490,6 +492,18 @@ class RealtimeFront:
         """mode: inner (own / exact from an older relay) | wait | plain. `turn`: the listen an inner line answers."""
         kind = "inner" if mode in ("inner", "own", "exact") else mode if mode in ("wait", "plain") else "plain"
         waiting = kind == "inner" and turn is not None and turn == self._waiting_for
+        if waiting and brief.is_progress(text):
+            # the agent's progress ("Checking your calendar.", a [working] line: the relay strips its cue) is never the
+            # answer the front waits for: its own holding line covered the wait; it keeps waiting (live 2026-11-28)
+            log.info("front %s: inner voice, %d chars, a progress line: context, still waiting for the answer", mid, len(text))
+            self._remember(text, turn)
+            await self._send_json({"t": "tts.end", "id": mid, "absorbed": True})
+            return await self._refresh()
+        if kind == "inner" and turn is None and not self._talking and any(brief.same_line(text, x) for x in self._voiced):
+            # the agent speaking up with what Molty said for it just now (live: the same answer four times, three byes)
+            log.info("front %s: inner voice, %d chars, a repeat of a line just voiced: context", mid, len(text))
+            await self._send_json({"t": "tts.end", "id": mid, "absorbed": True})
+            return
         if kind == "inner" and not waiting and (turn is not None or self._talking):
             # not the answer the front waits for (nor the agent speaking up between conversations): context only
             log.info("front %s: inner voice, %d chars, kept as context (%s)", mid, len(text),
@@ -505,6 +519,7 @@ class RealtimeFront:
         if kind == "inner":
             self._waiting_for = None  # answered: LISTENING again after it
             self._remember(text, turn)
+            self._voiced = (self._voiced + [text])[-VOICED:]
             asked = brief.read_aloud(text, brief.BRIDGES[self._n % len(brief.BRIDGES)] if waiting else "")
             if waiting:
                 await self._drop_filler()

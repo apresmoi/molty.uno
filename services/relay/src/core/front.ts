@@ -402,7 +402,9 @@ export class FrontTalk {
     const sp = prepared.front;
     void sp.ended.then(() => sp.feed.error !== undefined && settle?.()); // cancelled (the job was refused): the claim comes to nothing
     await Promise.race([sp.ended, sleep(this.h.clock, FRONT.verdictMs)]);
-    if (sp.absorbed) return done(innerResult("absorbed"));
+    // context only (a progress line, an answer to a turn the front answered): it answers nothing, the claim goes,
+    // so the agent's answer after it still reaches the front (live 2026-11-28: it came back a repeat, never said)
+    if (sp.absorbed) return settle?.(), { ok: true, result: { job: await this.h.doneJob(kind, by, innerResult("absorbed")) } };
     this.agentAnswering();
     return { ok: true, result: innerResult("queued"), prepared };
   }

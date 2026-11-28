@@ -283,3 +283,40 @@ def test_a_drive_without_an_agent_stops_at_once_and_never_shows_the_token(tmp_pa
     out = capsys.readouterr()
     assert rc == 3 and "--fake-agent-dir" in out.err
     assert "agent-secret-token-1234" not in out.out + out.err + (tmp_path / cli.LOG_NAME).read_text()
+
+
+def test_a_progress_line_never_answers_the_turn_the_front_waits_for_and_a_repeat_is_context():
+    async def flood(relay):
+        await relay.send({"t": "stt.start", "id": "s1", "rate": 16000, "front": True})
+        await relay.mic("s1", speech(600) + silence(800))
+        await relay.until(lambda: relay.of("tts.end", wait=True))
+        await relay.send({"t": "tts", "id": "p1", "text": "Checking your calendar.", "front": "inner", "turn": "s1"})  # a [working] line
+        await relay.until(lambda: relay.of("tts.end", id="p1"))
+        await relay.send({"t": "tts", "id": "a1", "text": "You have the standup at ten.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="a1"), 10)
+        await relay.send({"t": "front.end", "reason": "stop_phrase"})
+        await asyncio.sleep(0.2)
+        await relay.send({"t": "tts", "id": "a2", "text": "You have the standup at ten!", "front": "inner"})  # speaking up, the same
+        await relay.until(lambda: relay.of("tts.end", id="a2"))
+
+    async def go():
+        async with FakeRealtime(transcript="what is on my calendar today?") as fake:
+            return await converse(fake, flood)
+
+    relay = asyncio.run(go())
+    assert relay.of("tts.end", id="p1")[0].get("absorbed") is True  # progress: context, the front still waits
+    assert not relay.of("tts.end", id="a1")[0].get("absorbed")  # the answer it waited for: voiced
+    assert "standup at ten" in " ".join(said(relay))
+    assert relay.of("tts.end", id="a2")[0].get("absorbed") is True  # the same answer again: never said twice
+
+
+def test_progress_lines_are_told_from_answers():
+    from molty_voice.brief import is_progress, same_line
+
+    for t in ("Checking your calendar.", "Let me check my memory.", "Searching for that.", "One moment, looking it up."):
+        assert is_progress(t), t
+    for t in ("You have the team standup at ten and the dentist at three.", "Your calendar is not connected, so I cannot see it.",
+              "Let me see: you have two meetings.", "One sec, it is at 3.", "Bye!"):
+        assert not is_progress(t), t
+    assert same_line("Bye!", "bye") and same_line("You have the standup at ten.", "You have the standup at ten!")
+    assert not same_line("You have the standup at ten.", "The dentist moved to four.")
