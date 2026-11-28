@@ -1910,10 +1910,13 @@ line), IDLE (no session).
    either order or together; a provider error fails only the request it names (`event_id`). Every
    response's end is logged with its status and reason. **The opener:** "Mm,", rendered once per
    voice and kept on disk next to the config, plays while a composed line is made, and the line
-   follows without its first word ("Mm, your calendar, let me check."). It plays only once its
-   line is known whole: the device takes a say's text once, with `cmd say` (firmware has no
-   `say_text`), so an opener during the decision left only "..." on the glass. Talker replies
-   and identity answers have none. `realtime_opener` turns it off. A line known before its first sound (a composed
+   follows without its first word ("Mm, your calendar, let me check."). With a device that takes
+   a say's text as it grows (cap `say_text`: the relay says so in `stt.start text_later`) it plays
+   as soon as a turn goes to the decision: the say starts with "Mm," and the line's whole text goes
+   by `say_text` the moment its plan comes in, before any frame of its audio (a SELF reply after it
+   is told to go on from it, in lower case). Without the cap the device takes a say's text once,
+   so the opener waits until its line is known whole (an opener during the decision left only
+   "..." on the glass). Chit-chat and identity answers have none. `realtime_opener` turns it off. A line known before its first sound (a composed
    line, an agent's answer) is announced whole (`tts.plan`, opener included): the device shows all
    of it in `cmd say`, every word cued.
 2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
@@ -2000,11 +2003,12 @@ and then the box is a plain STT / TTS box):
 | box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"`. A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
 | relay → box | `stt.start` adds `"front": true`: a front listen; answer it yourself at the turn's end, whoever ends it (your model, or Molty: `stt.end` first) |
 | relay → box | `stt.start` adds `"hold": true` on a front listen held to talk (the button): the release ends it, never your turn detection |
+| relay → box | `stt.start` adds `"text_later": true` on a front listen when the device takes a say's text as it grows (cap `say_text`): an opener may sound before its line is known |
 | box → relay | `{"t":"stt.hint","id","k":"speech"}`: the person started speaking |
 | box → relay | `{"t":"front.reply","id","stt","ms"?:{created}}`: the front answers listen `stt`; audio frames `s=id`, `tts.word`, `tts.text`, `tts.end` follow as for a `tts` |
 | relay → box | `{"t":"tts",…,"front":"inner"\|"wait","exact"?,"turn"?}`: an agent line (`turn`: the box's listen id of the turn it answers, `"-"` for one the box never heard), voiced only by rules 2 and 3 above, else `tts.end absorbed` at once (`exact`: keep its wording as close as it can) / "still waiting", naming the task (no text needed). A plain `tts` is word for word; an older relay's `own` / `exact` are `inner` |
 | box → relay | `{"t":"tts.text","id","text","final"?}`: what is being said (the model's output transcript), once per word, `final` at the end |
-| box → relay | `{"t":"tts.plan","id","text"}`: a line's whole text, known before its first sound (a composed line, an agent's answer; the opener included): the device's say shows all of it |
+| box → relay | `{"t":"tts.plan","id","text"}`: a line's whole text, known before its first sound (a composed line, an agent's answer; the opener included): the device's say shows all of it (with `say_text`, sent at once as it comes in, before the frames after it) |
 | box → relay | `tts.end` adds `"wait": true` when the front handed the turn to the agent (a holding line), `"absorbed": true` when an agent line is context only (no audio, no error, sent at once), and `ms: {first_audio, total}` |
 | relay → box | `{"t":"front.context","text","persona"?,"facts"?,"name"?}`: the talker's background, kept across the box's sessions (never a session opened for it): `name` who it speaks for, `persona`, `facts`, else one more line the agent said or knows. `{"t":"front.end","reason"}`: the conversation is over, close the session |
 | box → relay | `{"t":"front.session","state":"open"\|"closed","reason"?,"s"?,"usage"?,"today_s"?}`: for the activity log |
