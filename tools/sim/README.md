@@ -95,7 +95,9 @@ minute, under a cent a run; the key from the environment, never printed).
 Each run keeps every say's audio, cues and truth under `says/` (the aligners' bench on live voice).
 `--align ctc|energy` picks the box's word aligner (`molty-voice --realtime-align`); `--voice say` makes
 the fake provider speak real speech from macOS's synthesizer, each word's start from the synthesizer's
-own marks, so forced alignment is checked through the whole rig with exact truth.
+own marks, so forced alignment is checked through the whole rig with exact truth; `--fake-speed 2`
+makes the fake generate audio at 2x real time (live: about 7x), so every line outlasts its hold
+budget and is aligned as it comes.
 
 ### The word aligners (`molty-sim align-bench`)
 

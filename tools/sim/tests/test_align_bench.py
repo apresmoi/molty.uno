@@ -36,3 +36,43 @@ def test_forced_alignment_places_words_on_their_sound(lines):
     assert r["fell"] <= 4, r["fell"]  # lines it did not hear (robotic voices): on the envelope
     t = r["times"]
     assert np.mean(t[t[:, 0] < 3, 1]) < 0.15 and np.mean(t[t[:, 0] >= 4.5, 1]) < 0.4  # a 2 s line, a 6 s line
+
+
+def test_a_line_aligned_as_it_comes_lands_as_well_and_no_cue_moves(lines):
+    # a line still arriving past its budget: the audio so far against the text, every 250 ms of audio (realtime._stream)
+    from molty_voice import ctc
+    from molty_voice.cues import Aligner
+
+    al, why = ctc.load(local_only=True)
+    if al is None:
+        pytest.skip(why)
+    errs = []
+    for m in [m for m in lines if m["natural"]]:
+        words, x = m["text"].split(), m["x"]
+        a = Aligner()
+        a.text(words, final=True)
+        a.stream()
+        sent, first = 0, {}
+        for k in range(0, x.size, 4000):
+            a.feed(x[k:k + 4000])
+            i, base = a.window()
+            rel = al.prefix(a.from_sample(base), words[i:])
+            if rel is not None:
+                a.release(i, base, rel)
+            for w, at in a.step():
+                assert w not in first and at >= sent, (m["text"], w)  # once, before the audio holding it
+                first[w] = at
+            sent = max(sent, a.safe)
+        i, base = a.window()
+        rest = al.starts(a.from_sample(base), words[i:])
+        a.release(i, base, rest, final=True) if rest is not None else a.release(0, 0, a.envelope(), final=True)
+        a.finish()
+        for w, at in a.step():
+            assert w not in first and at >= sent
+            first[w] = at
+        assert sorted(first) == list(range(len(words)))
+        errs += [(first[i] - t) * 1000 / 16000 for i, t in enumerate(m["starts"])]
+    s = ab.stats(np.array(errs))
+    # measured 2026-11-28: mean 18 ms, p95 50, worst 150 (held whole: 17.1, 48, 138)
+    assert s["mean"] <= 22 and s["p95"] <= 60 and s["worst"] <= 180, s
+    print(s)
