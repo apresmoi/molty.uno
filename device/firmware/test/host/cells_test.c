@@ -7,7 +7,8 @@
  * stands still in a task, so a run's pixels are the same on any machine and any load). One run plays: the idle cat, two
  * gestures, the rhythm clock, the waves scope (one voice slow, a fifth, a slow major chord, one voice at 1 and 16 a
  * second, a still note, a say over it, turned by the rim), the sky atlas's cards turned, a say's words, a question, the
- * cat in the rain, and changes of picture between them. It prints the panel's hash every frame and, at the end, the
+ * cat in the rain, the install question, the screen dark and awake, the duck on the water floor and back, and changes
+ * of picture between them (and the atlas's where face). It prints the panel's hash every frame and, at the end, the
  * cells looked at a frame, (cells 2) the cells it would have passed over that were not settled and (strokes 2) the
  * cache's pixels the fast way made otherwise. cells_build.sh runs it with each value of the knobs and wants the same
  * panel on every frame, and no miss.
@@ -59,6 +60,13 @@ static void say(const char *text, int nw) {
     wm_state("{\"state\":\"text\"}");
     for (int k = 0; k < nw; k++) { mole_fluid_text_cue(k); frames(20); }
     mole_fluid_text_cue_end(); frames(30);
+}
+static void creature(const char *root, const char *id) {
+    char path[1024]; size_t len;
+    snprintf(path, sizeof path, "%s/packages/%s/%s.json", root, id, id);
+    char *j = slurp(path, &len);
+    if (wm_creature(id, j, len)) { fprintf(stderr, "cells_test: no creature %s\n", id); exit(2); }
+    free(j);
 }
 static void touch_at(int down, float x, float y) { wm_touch(down, (int)lrintf((x + 1.f) * 0.5f * S), (int)lrintf((1.f - y) * 0.5f * S)); }
 static void turn(float from, int deg, int per) {   /* a finger round the rim, clockwise, then lifted */
@@ -119,11 +127,20 @@ int main(int argc, char **argv) {
     }
     frames(120);
     turn(90.f, 45, 2); frames(90);
+    wm_atlas("atlas.show", "{\"kind\":\"constellation\",\"index\":0,\"level\":\"objects\",\"face\":\"where\"}"); frames(90);   /* (its where face) */
     wm_scene_clear(); frames(150);                     /* back to the cat: a change of picture */
     say("a cat on the glass says hello", 7); wm_state("{\"state\":\"creature\"}"); frames(90);
     wm_question("{\"kind\":\"ask\",\"job\":\"j1\",\"title\":\"feed the cat?\",\"options\":[\"yes\",\"no\"]}"); frames(90);
     wm_question_end("cancelled"); frames(60);
     wm_state("{\"weather\":\"rain\"}"); frames(150);
+    wm_state("{\"weather\":\"clear\"}"); frames(60);
+    wm_question("{\"kind\":\"install\",\"job\":\"j2\",\"id\":\"waves\",\"version\":\"1.2.0\",\"title\":\"install waves 1.2.0?\",\"options\":[\"install\",\"not now\"]}"); frames(90);   /* the install question */
+    wm_question_end("cancelled"); frames(60);
+    wm_screen(0); frames(60); wm_screen(1); frames(90);   /* the screen dark, and awake */
+    creature(root, "duck"); frames(150);                /* another creature, and the water floor */
+    wm_state("{\"floor\":\"water\"}"); frames(240);
+    wm_state("{\"floor\":\"ground\"}"); frames(150);
+    creature(root, "cat"); frames(120);
     fprintf(stderr, "cells %s: %ld frames, %.1f cells looked at a frame of %d, misses %u\n", argv[5], s_frames,
             (double)s_looked / (double)s_frames, s_sim ? s_sim->N : 0, (unsigned)fluid_draw_misses(s_draw));
     uint32_t made, kept;
