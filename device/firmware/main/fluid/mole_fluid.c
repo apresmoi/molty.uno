@@ -2004,7 +2004,7 @@ static void draw_task(void *arg) {
         }
         if (touch_t) mole_diag_touch_latency((uint32_t)(t2 - touch_t));
         fps_lab_drawn(&(fl_drawn_t){ (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), s_last_wait_us, (uint32_t)s_send_n, (uint32_t)s_send_px, (uint32_t)nc,
-                                     s_draw ? (uint32_t)s_draw->nowed : 0, s_draw ? s_draw->nlook : 0u,
+                                     s_draw ? (uint32_t)s_draw->nowed : 0, s_draw ? s_draw->nlook : 0u, fluid_draw_misses(s_draw),
                                      atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
         dms = dms * 0.9f + (t1 - t0) / 1000.f * 0.1f;
         lms = lms * 0.9f + (t2 - t1) / 1000.f * 0.1f;

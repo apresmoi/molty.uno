@@ -51,7 +51,7 @@ static void frame(uint32_t te, int sim, const fluid_shape_t *sh, int nsh, uint32
     fluid_draw_opts_t o; memset(&o, 0, sizeof(o));
     o.shapes = sh; o.nshapes = nsh;
     fps_lab_handoff(c1, 2000, 300, te, &o, 0, false);
-    const fl_drawn_t d = { 9000, 4000, 500, wins, wins * 100, wins ? 12 : 0, owed, 36, te, wins > 0, false };
+    const fl_drawn_t d = { 9000, 4000, 500, wins, wins * 100, wins ? 12 : 0, owed, 36, 0, te, wins > 0, false };
     fps_lab_drawn(&d);
 }
 
@@ -99,7 +99,7 @@ static void test_frames(void) {
         static fluid_shape_t many[64]; static uint8_t dots[59 * 36];
         fluid_draw_opts_t o; memset(&o, 0, sizeof(o)); o.shapes = many; o.nshapes = 64; o.dots = dots;
         fps_lab_set("track", -1);
-        const int c1[4] = { 1, 2, 3, 4 }; const fl_drawn_t dr = { 1, 2, 3, 4, 5, 6, 0, 36, 7, true, false };
+        const int c1[4] = { 1, 2, 3, 4 }; const fl_drawn_t dr = { 1, 2, 3, 4, 5, 6, 0, 36, 0, 7, true, false };
         const double t0 = now_us();
         for (int f = 0; f < 10000; f++) { many[f % 64].x = (float)f; dots[f % 2124]++; fps_lab_handoff(c1, 1, 1, (uint32_t)f, &o, 59 * 36, false); fps_lab_drawn(&dr); }
         printf("  the lab's own cost: host %.2f us a frame (64 shapes, 2,124 dots)\n", (now_us() - t0) / 10000);

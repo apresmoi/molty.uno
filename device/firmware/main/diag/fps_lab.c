@@ -43,8 +43,7 @@ static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter
 static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
-    [FL_CELLS] = { "cells", 0, 0, 2 }, [FL_LANE] = { "lane", 0, 0, 1 }, [FL_LANE_GATE] = { "lane_gate_us", 14000, 4000, 16000 },
-    [FL_RUNS] = { "runs", 0, 0, 8 },
+    [FL_CELLS] = { "cells", 0, 0, 2 }, [FL_RUNS] = { "runs", 0, 0, 8 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -95,6 +94,7 @@ FL_PSRAM static struct {
     uint32_t pend; bool pend_ok;            /* the record the drawer completes                                       */
     uint32_t cr_sig, cr_cost; bool cr_on;   /* the creature's pose key for the next handoff, its cost                 */
     cd_reuse_t cr; bool cr_have; uint64_t upkeep;   /* its reuse counters, its last frame's; their upkeep seen so far */
+    uint32_t misses;                        /* the sparse cells pass's check (fps_lab_misses)                         */
     char kinds[FL_KINDS + 1];               /* the newest scene frame's shapes by kind (fps_lab_shapes)               */
     /* the poses' */
     uint32_t pn, total, total_same; uint64_t plast;
@@ -136,6 +136,7 @@ void fps_lab_cpk(struct cpk *k) {
 }
 const cd_reuse_t *fps_lab_creature(void) { return L.cr_have ? &L.cr : NULL; }
 const char *fps_lab_shapes(void) { return L.kinds; }
+uint32_t fps_lab_misses(void) { return L.misses; }
 
 void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, const fluid_draw_opts_t *o, int N, bool crisp) {
     fl_ring_t *R = atomic_load(&A.ring);
@@ -163,6 +164,7 @@ void fps_lab_handoff(const int c1[4], int pace_us, int idle_us, uint32_t te, con
 }
 
 void fps_lab_drawn(const fl_drawn_t *d) {
+    L.misses = d->misses;
     fl_ring_t *R = atomic_load(&A.ring);
     if (!R || !L.pend_ok) return;
     const int64_t t0 = now_us();
