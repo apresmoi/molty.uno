@@ -414,3 +414,38 @@ curl -fsS "$D/api/log" | grep -E ' lab (c|s) '
 curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'; curl -fsS -X POST "$D/api/lab" -d '{"rec":1}'   # idle cat, 40 s; then a gesture
 curl -fsS "$D/api/lab" | jq '.stack_free, (.frames | with_entries(select(.key|startswith("k_"))) | map_values(.mean))'
 ```
+
+## Round 5 (2026-11-28): the stepped idle life
+
+Knob `life_hz` (0 continuous, as ever; N: N steps a second; `skip` implied). What is stepped: while nothing but its
+mood plays (cc_free: no gesture, call, moment, way between moods, walk), a rigged creature's life layers (breathing and
+the rest, creature_player's signals) and its mood's own clip play their time N times a second, all of it at once
+(creature_pkg.c `advance`), so between the steps the pose is the same to the bit and the raster is passed over. Not
+stepped: the mood engine (every frame), and anything else: a gesture, a call, a moment, a way between moods; the time
+held back is played first, the moment one starts (cpk_gesture, cpk_moment, cpk_come, a mood's change, an agent's act),
+so it starts on its frame and plays as without the steps. The water floor's bob, where it comes from the idle clip, is
+stepped with it.
+
+Host, 900 frames (idle, a gesture at frame 455), idle frames whose pose repeats, us a frame (cpk_frame) and worst:
+
+| creature | 0 | 15 | 10 | 8 |
+|---|---|---|---|---|
+| cat | 0%, 62 us | 50%, x0.58 | 67%, x0.44 | 75%, x0.36 |
+| duck | 0%, 50 us | 50%, x0.59 | 67%, x0.46 | 75%, x0.40 |
+| duckling | 0%, 45 us | 50%, x0.59 | 67%, x0.45 | 75%, x0.38 |
+
+The worst frame does not move (a frame that rasterises costs what it did). Identity (lab_test): with `life_hz` on, every
+frame equal to a raster of its pose every frame (skip off); a gesture started mid-step plays its clip at the same time as
+without the steps, from the same frame.
+
+Pacing: at 30 fps nothing changes but the CPU (a raster on one frame in 2, 3 or 4). A 60 fps cat that presents a passed
+frame on one pulse and a rastered one on two would judder (16.7 / 33.5 ms frames mixed): the creature's frames would be
+evenly spaced only if every frame fits one pulse. Recommended: keep the creature at 30 fps with `life_hz` 10, and use
+the freed core time for the drawer and the scene items; a 60 fps creature needs the raster itself under a pulse.
+
+```sh
+for n in 0 15 10 8; do
+  curl -fsS -X POST "$D/api/lab" -d "{\"reset\":1}" >/dev/null; curl -fsS -X POST "$D/api/lab" -d "{\"rec\":1,\"life_hz\":$n}" >/dev/null; sleep 40
+  curl -fsS "$D/api/lab" | jq -c "{life_hz: $n, k_draw: .frames.k_draw.mean, k_band: .frames.k_band.mean, sim: .frames.sim.mean, sim95: .frames.sim.p95, same: .creature.same.frames, raster: .creature.raster.frames}"
+done
+```
