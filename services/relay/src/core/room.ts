@@ -1299,7 +1299,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (dnd) return dnd;
     }
     if (cmd.name === "pkg.available") return this.available();
-    if (cmd.name === "front") return this.ft.command(cmd.args, agent.agent_name);
+    if (cmd.name === "front") return this.ft.command(cmd.args);
     const live = this.liveSocket();
     if (!live) return fail("device_offline");
     if (cmd.name === "act") {
@@ -2560,7 +2560,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         try {
           live.sendBinary(bytes);
         } catch (e) {
-          sendFails++; // timings.send_fail
+          sendFails++;
           if (!resumable) throw e; // else it goes again from the device's own count
         }
       };
@@ -3846,6 +3846,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       case "stt.reflex":
       case "opener.result":
       case "tts.text":
+      case "tts.plan":
       case "front.reply":
       case "front.session":
         if (meta.box) this.box.onText(sock, frame);

@@ -23,10 +23,31 @@ _log = logging.getLogger("molty_voice.fake_realtime")
 _log.setLevel(logging.WARNING)  # its handshake log would show the Authorization header it was sent
 
 
+def spoken_words(text: str, seed: int = 0) -> tuple[np.ndarray, list[float]]:
+    """Speech-like audio for `text` at RATE (each word a voiced burst its syllables long at a pace that varies,
+    run together or with a short gap, a pause after punctuation), and each word's true start (seconds): the
+    ground truth the word cues are measured against."""
+    from .cues import syllables
+
+    rng = np.random.default_rng(seed)
+    pace, out, starts, t = rng.uniform(0.17, 0.26), [np.zeros(int(0.06 * RATE), np.float32)], [], int(0.06 * RATE)
+    for w in text.split():
+        n = int(max(0.1, max(syllables(w), 0.5) * pace * rng.uniform(0.75, 1.3)) * RATE)
+        starts.append(t / RATE)
+        x = np.arange(n)
+        voiced = np.sin(x * 2 * np.pi * rng.uniform(140, 260) / RATE) + 0.3 * rng.standard_normal(n)
+        out.append((voiced * np.hanning(n) ** 0.5 * rng.uniform(0.5, 1.0) * 0.3).astype(np.float32))
+        gap = rng.uniform(0.2, 0.36) if re.search(r"[,.;:!?]$", w) else (rng.uniform(0.0, 0.05) if rng.random() < 0.5 else 0.0)
+        out.append((0.002 * rng.standard_normal(int(gap * RATE))).astype(np.float32))
+        t += n + int(gap * RATE)
+    return np.concatenate(out), starts
+
+
 class FakeRealtime:
     def __init__(self, *, first_audio_ms: int = 300, speed: float = 3.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
-                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250):
+                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250, classify=None,
+                 decide_ms: int = 120, bursts: bool = False):
         self.first_audio_ms = first_audio_ms
         self.speed = speed  # audio is generated this many times faster than real time
         self.silence_ms = silence_ms
@@ -50,7 +71,12 @@ class FakeRealtime:
         self.ends_together = ends_together
         # a read-aloud request (out of band, its own input): what the model says for the text (live: it changed facts)
         self.misread = misread or (lambda text: text)
-        self.transcribe_ms = transcribe_ms  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
+        self.transcribe_ms = transcribe_ms
+        # the decision request: (what the person said) -> its line ("SELF" / "AGENT: <words>"); it answers this late
+        self.classify = classify or (lambda heard: f"AGENT: {' '.join(re.findall(r'my [a-z]+', heard.lower())[:1]) or ''}".strip(": ")
+                                     if "?" in heard and not re.search(r"who are you|how are you|what's up|how is it going", heard.lower()) else "SELF")
+        self.decide_ms = decide_ms
+        self.bursts = bursts  # speak words as speech-like bursts (spoken_words), their true starts logged ("words")  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
         self.final = final or (lambda words: words)  # the output transcript's done event (a model may restate it)
         self.threshold = threshold
         self.sessions: list[dict] = []
@@ -137,6 +163,18 @@ class FakeRealtime:
             given = [c.get("text", "") for i in (req or {}).get("input") or [] for c in i.get("content") or [] if c.get("type") == "input_text"]
             kind = ("auto" if req is None else "inner" if given else "reply" if not instr
                     else "wait" if "still working" in instr else "plain")
+            if (req or {}).get("output_modalities") == ["text"]:
+                # the box's decision request: one line of text, no audio (`classify`, or the script's front for the turn)
+                now = " ".join(given).rsplit("THE PERSON NOW: ", 1)[-1].strip()
+                self.log.append({"t": time.monotonic(), "ev": "create", "kind": "decide", "speaking": st["speech"], "input": " ".join(given)})
+                turn = next((t for t in self.script if t["heard"] == now), None)
+                out = self.classify(now) if turn is None else ("AGENT: " + (turn.get("topic") or "")).strip(": ") if turn.get("handoff") else "SELF"
+                await asyncio.sleep(self.decide_ms / 1000)
+                await send({"type": "response.output_text.delta", "response_id": rid, "item_id": nid("out"), "delta": out})
+                await send({"type": "response.output_text.done", "response_id": rid, "text": out})
+                st["active"] = None
+                return await send({"type": "response.done", "response": {"id": rid, "status": "completed", "metadata": meta, "output": [],
+                                                                          "usage": {"output_token_details": {"text_tokens": 3}}}})
             self.log.append({"t": time.monotonic(), "ev": "create", "kind": kind, "speaking": st["speech"]})
             m = re.search(r"word for word, and nothing else: (.*)$", instr, re.S)
             tool = False
@@ -160,17 +198,24 @@ class FakeRealtime:
             n = max(1, len(words.split()))
             sent = 0
             for item, text in [(nid("out"), words)]:
-                total = int(RATE * 0.3 * len(text.split())) if text else 0  # 300 ms a word
                 parts = text.split()
+                if self.bursts and parts:
+                    audio, at = spoken_words(text, len(self.log))
+                    self.log.append({"t": time.monotonic(), "ev": "words", "rid": rid, "words": parts, "starts": at, "total_s": audio.size / RATE})
+                    at = [int(x * RATE) for x in at]
+                else:  # a 220 Hz tone, 300 ms a word
+                    at = [i * int(RATE * 0.3) for i in range(len(parts))]
+                    audio = np.sin(np.arange(int(RATE * 0.3 * len(parts))) * 2 * np.pi * 220 / RATE).astype(np.float32) * 0.18
+                total = audio.size
                 said = 0
                 for k in range(0, total, RATE // 10):
                     if st["active"] != rid:
                         break
                     # the words' text runs a little ahead of their audio (two words), as a model's text does
-                    while said < len(parts) and said * int(RATE * 0.3) <= k + 2 * int(RATE * 0.3):
+                    while said < len(parts) and (said < 2 or at[said - 2] <= k):
                         await send({"type": "response.output_audio_transcript.delta", "response_id": rid, "item_id": item, "delta": parts[said] + " "})
                         said += 1
-                    pcm = (np.sin(np.arange(k, min(total, k + RATE // 10)) * 2 * np.pi * 220 / RATE) * 6000).astype("<i2").tobytes()
+                    pcm = (audio[k:k + RATE // 10] * 32767).astype("<i2").tobytes()
                     await send({"type": "response.output_audio.delta", "response_id": rid, "item_id": item, "delta": base64.b64encode(pcm).decode()})
                     sent += len(pcm) // 2
                     await asyncio.sleep(0.1 / self.speed)

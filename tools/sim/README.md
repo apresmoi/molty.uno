@@ -54,7 +54,9 @@ A whole conversation, end to end, with its checks: a script of the person's turn
 the pause before, how long, voiced or not), what the fake provider's front does with each (answers
 itself, or a holding line and a hand-off), and a fake agent that behaves like a real webhook agent
 (it answers EVERY utterance seconds later with a chatty line in_reply_to that turn, sometimes twice).
-`scenarios/front-run5.yaml` is the fifth live run (2026-11-27) as a script.
+`scenarios/front-run5.yaml` is the fifth live run (2026-11-27) as a script; `scenarios/front-talker.yaml`
+adds turns the talker must answer at once and in character from what the agent said (`front: self`,
+`mentions`), with the agent paired as "Dude" (`agent:`).
 
 ```sh
 cd services/relay && pnpm install --frozen-lockfile && cd ../..
@@ -64,11 +66,14 @@ cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-run5.yaml
 ```
 
 It prints one row per turn (heard, answered / handed off / NO REPLY / MISSING, first audio,
-hand-off) with every line Molty said for it in full (who, seconds, words), then the checks, and
+hand-off), how each turn was decided, from the box's log ("decided: classifier 'AGENT: my calendar'
+-> AGENT (your calendar), 122 ms": its raw line, checked result and latency; or "not asked:
+identity / small talk / chit-chat / a hum / no words"), with every line Molty said for it in full (who, seconds, words), then the checks, and
 exits 1 when one fails: `all_turns` (every scripted turn happened, the conversation ended with a
 reason, and a last turn marked `ends` ended it by its goodbye; a run is given 2 minutes at most),
 `short` (the front's own replies at most 14 words), `handoff` (a turn marked `front: handoff`, a
-question only the agent can answer, was handed off), `faithful` (every voiced agent answer holds
+question only the agent can answer, was handed off), `self` (a turn marked `front: self` was
+answered at once, not handed off nor with a holding line, and its reply holds the turn's `mentions`), `faithful` (every voiced agent answer holds
 all the numbers, names and content words of what the agent said; printed "agent said" / "front
 voiced"), `reply_end` (every reply the box asked for ended "completed" in the box's log: none cut,
 cancelled, failed or without an end), `holding` (on a handed-off turn the front's line is only a holding line: a let-me-check form or
@@ -79,7 +84,15 @@ provider only), `not_cut` (no end while a reply is made or the front waits for a
 `first_audio` (the script's bound), `no_session` (no box session opened for a line that is only
 context). With `--live` the front's behaviour is the real model's: the script's `front` / `said`
 are ignored, the agent's lines and the checks are the same. The run directory keeps
-`activity.json` and the logs (no key in them).
+`activity.json` and the logs (no key in them). After the table, **sync**: for every say with cues, each word's reveal on the glass (the device's
+rule: its latest cue in time, never before the word before it, a late cue at once) minus when
+it is really spoken, mean and worst per say and over the run, failing a word off by more than
+80 ms or with no cue (`molty_sim/sync.py`). The truth never comes from the box's estimator: with
+the fake provider its own word starts (it speaks each word as a speech-like burst, `bursts`);
+live, the sound's return after each pause, matched to the words after punctuation.
+`--model` and `--transcribe` set the box's realtime
+and transcription models for the run (A/B on one script); the end prints the model and the run's
+provider cost (the box's own estimate).
 
 ## Run it (from clean state)
 

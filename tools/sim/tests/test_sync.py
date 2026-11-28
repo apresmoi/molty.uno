@@ -1,0 +1,34 @@
+"""molty_sim/sync.py: the glass's reveal of each word against its sound."""
+
+from molty_sim import sync
+from molty_sim.device import SayRec
+
+
+def rec(cues, text="one two three four"):
+    r = SayRec(job="j", text=text, cmd_at=0.0, cues_on=True)
+    for k in range(4):  # four frames of 0.32 s, played back to back from t=1.0
+        r.frames.append({"at": 0.5 + 0.1 * k, "seq": k, "n": 5120, "offset": 5120 * k, "play_at": 1.0 + 0.32 * k, "cues": 0})
+    r.samples = 4 * 5120
+    r.cues = cues
+    return r
+
+
+def test_a_word_shows_at_its_latest_cue_in_time_and_a_late_cue_at_once():
+    truth = {0: 0, 1: 8000, 2: 12000, 3: 16000}
+    r = rec([(0, 0, 0.5), (1, 7000, 0.5), (1, 8000, 1.2),  # moved before the speaker got there: the new place
+             (2, 12000, 0.5), (2, 11000, 1.9),  # moved after it showed (at 12000, t=1.75): too late to count
+             (3, 15000, 1.0 + 16800 / 16000)])  # cued after its sample played: shown at once, when it came
+    errs = {e["i"]: e["err_ms"] for e in sync.errors(r, truth)}
+    assert errs == {0: 0, 1: 0, 2: 0, 3: 50}
+
+
+def test_an_uncued_word_has_no_reveal_and_the_report_fails_it():
+    r = rec([(0, 0, 0.5), (1, 8000, 0.5), (3, 16000, 0.5)])
+    assert sync.reveals(r, 4)[2] is None
+    _, bad, _ = sync.report({"j": r}, [{"ev": "words", "words": r.text.split(), "starts": [0, 0.5, 0.75, 1.0], "total_s": 1.28}])
+    assert any("no cue" in b for b in bad)
+
+
+def test_two_cues_for_a_word_in_one_header_count_in_the_order_received():
+    r = rec([(0, 0, 0.5), (1, 9000, 0.5), (1, 8000, 0.5), (2, 12000, 0.5), (3, 16000, 0.5)])
+    assert sync.reveals(r, 4)[1] == 8000

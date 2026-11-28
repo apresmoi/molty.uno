@@ -19,6 +19,8 @@ device (both live and fake) and, with the fake provider, its own log:
                  (a reason, not none), and a last turn marked `ends` ended it with the stop phrase
   short          the front's own replies are at most MAX_REPLY_WORDS words (the agent's voiced answers may be longer)
   handoff        a turn marked `front: handoff` (a factual question) was handed to the agent
+  self           a turn marked `front: self` was answered by the talker at once (not handed off, no holding line), in
+                 character: its reply holds every word of the turn's `mentions` (what only its context tells it)
   faithful       every voiced agent answer holds all the numbers, names and content words of the agent's text
                  (molty_voice.brief.faithful, the box's own rule), and the box did not report it unfaithful
   reply_end      every reply the box asked for ended "completed" in its log (none cut, cancelled or left without an end)
@@ -44,8 +46,10 @@ MAX_REPLY_WORDS = 14
 @dataclass
 class Turn:
     heard: str  # what the person says (the fake provider's transcript)
-    front: str = "answer"  # answer | handoff: what the fake provider's front does
-    said: str = ""  # the front's own words for it (a holding line for a handoff)
+    front: str = "answer"  # answer | self (the talker must answer it, from its context) | handoff (the agent's)
+    said: str = ""  # the fake talker's words for it (an answer or self turn)
+    topic: str = ""  # the fake classifier's topic for a handoff ("AGENT: <topic>")
+    mentions: list[str] = field(default_factory=list)  # words its reply must hold (`self`: in character)
     pause_s: float = 0.6  # silence before the person speaks (from the mic's opening)
     speech_s: float | None = None  # how long they speak (default: by the words)
     voiced: bool = True  # False: breath / noise the model may take for speech, with no pitch
@@ -60,6 +64,7 @@ class Script:
     name: str
     turns: list[Turn]
     first_audio_ms: int = 2500
+    agent: str = "front e2e agent"  # the fake agent's paired name: who the talker speaks for
 
 
 def load(path: str | Path) -> Script:
@@ -70,16 +75,18 @@ def load(path: str | Path) -> Script:
         agent = [agent] if isinstance(agent, dict) else agent
         turns.append(Turn(heard=t["heard"], front=t.get("front", "answer"), said=t.get("said", ""), pause_s=float(t.get("pause_s", 0.6)),
                           speech_s=t.get("speech_s"), voiced=bool(t.get("voiced", True)), wav=t.get("wav"), auto_create_ms=t.get("auto_create_ms"),
-                          agent=[(float(a["after_s"]), str(a["say"])) for a in agent], ends=bool(t.get("ends", False))))
-    return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)))
+                          agent=[(float(a["after_s"]), str(a["say"])) for a in agent], ends=bool(t.get("ends", False)),
+                          topic=t.get("topic", ""), mentions=list(t.get("mentions") or [])))
+    return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)),
+                  agent=d.get("agent", "front e2e agent"))
 
 
 def fake_script(s: Script) -> list[dict]:
-    """The fake provider's turns: {heard, said, handoff, auto_create_ms?}."""
+    """The fake provider's turns: {heard, said, handoff, topic, auto_create_ms?} (its classifier says AGENT: topic for a handoff)."""
     out = []
     for t in s.turns:
-        said = t.said or (f"Ok, let me see... {t.heard.rstrip('?')}, one sec." if t.front == "handoff" else "Okay!")
-        out.append({"heard": t.heard, "said": said, "handoff": t.front == "handoff", **({"auto_create_ms": t.auto_create_ms} if t.auto_create_ms is not None else {})})
+        out.append({"heard": t.heard, "said": t.said or "Okay!", "handoff": t.front == "handoff", "topic": t.topic,
+                    **({"auto_create_ms": t.auto_create_ms} if t.auto_create_ms is not None else {})})
     return out
 
 
@@ -124,6 +131,18 @@ def reply_ends(box_log: str) -> list[str]:
     return bad
 
 
+def decisions(box_log: str) -> list[tuple[str, str]]:
+    """From the box's log, in turn order: (what the person said, how its turn was decided): the classifier's raw line,
+    its checked result and latency ("classifier 'AGENT: my calendar' -> AGENT (your calendar), 140 ms"), or why it was
+    not asked ("not asked: identity")."""
+    out = []
+    for m in re.finditer(r"decided '((?:[^'\\]|\\.)*)' -> (\w+)(?: \(([^)]*)\))? in (\d+) ms for (['\"])(.*?)\5", box_log):
+        out.append((m.start(), _norm(m.group(6)), f"classifier {m.group(1)!r} -> {m.group(2)}{f' ({m.group(3)})' if m.group(3) else ''}, {m.group(4)} ms"))
+    for m in re.finditer(r"front \S+: not asked \(([^)]*)\) for (['\"])(.*?)\2", box_log):
+        out.append((m.start(), _norm(m.group(3)), f"not asked: {m.group(1)}"))
+    return [(h, d) for _, h, d in sorted(out)]
+
+
 def check(script: Script, entries: list[dict], fake_log: list[dict] | None = None, ended: dict | None = None,
           box_log: str | None = None) -> tuple[list[dict], list[str]]:
     """The per-turn rows and the violations, from the relay's activity log (any order) and, with the fake provider, its log."""
@@ -136,6 +155,8 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
     calls = [e for e in entries if e.get("kind") == "call" and e.get("op") in ("say", "talk")]
     bad: list[str] = []
     rows: list[dict] = []
+    dec = decisions(box_log or "")
+    dec_of = dict(dec)
 
     def asked_of(job: dict) -> str | None:
         c = next((c for c in calls if c.get("job") == job.get("job")), None)
@@ -164,7 +185,8 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
                      "lines": [{"who": who, "text": e["data"].get("said", ""), "words": len(e["data"].get("said", "").split()),
                                 "s": round(_play(e["data"].get("timings") or {}) / 1000, 1), "asked": asked_of(e) if who == "agent" else None}
                                for who, e in lines],
-                     "first_audio_ms": fa, "handoff": waiting})
+                     "first_audio_ms": fa, "handoff": waiting, "decided": dec_of.get(_norm(utter.get(t.get("job"), "")))
+                     or (dec[i][1] if i < len(dec) else "")})  # by its words, else by its place
         if len(rs) != 1:
             bad.append(f"one_reply: turn {i + 1} got {len(rs)} front responses")
         if fa is None or fa > script.first_audio_ms:
@@ -178,6 +200,14 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
         for r in rs if waiting else []:
             if not is_holding(r["data"].get("said", ""), utter.get(t.get("job"), "")):
                 bad.append(f"holding: turn {i + 1} was handed off but the front said {r['data'].get('said', '')!r}, not a holding line")
+        st = script.turns[i] if i < len(script.turns) else None
+        if st is not None and st.front == "self":
+            said = " ".join(r["data"].get("said", "") for r in rs)
+            if waiting or any(is_holding(r["data"].get("said", ""), st.heard) for r in rs):
+                bad.append(f"self: turn {i + 1} ({st.heard!r}) is the talker's, but it was handed off with {said!r}")
+            missing = [w for w in st.mentions if w.lower() not in said.lower()]
+            if missing:
+                bad.append(f"self: turn {i + 1}'s reply {said!r} is not in character (missing {' '.join(missing)})")
         if i < len(script.turns) and script.turns[i].front == "handoff" and not waiting:
             bad.append(f"handoff: turn {i + 1} ({script.turns[i].heard!r}) asks what only the agent knows and was not handed off")
     for i in range(len(turns), len(script.turns)):
@@ -239,6 +269,8 @@ def table(rows: list[dict]) -> str:
     for r in rows:
         fa = f"{r['first_audio_ms']} ms" if r["first_audio_ms"] is not None else "-"
         out.append(f"{r['turn']:>2}  {r['heard'][:40]:40}  {r['state']:10}  {fa:>11}  {'yes' if r['handoff'] else 'no'}")
+        if r.get("decided"):
+            out.append(f"      decided:      {r['decided']}")
         for ln in r["lines"]:
             if ln.get("asked"):
                 out.append(f"      agent said:   {ln['asked']}")

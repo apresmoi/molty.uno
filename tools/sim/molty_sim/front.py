@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -60,7 +61,8 @@ def load_clip(path: str | None) -> Clip:
     return Clip(pcm=resample(x, rate, 16000) if rate != 16000 else x, text=Path(path).name)
 
 
-async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None) -> int:
+async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
+                    model: str | None = None, transcribe: str | None = None) -> int:
     from . import front_script
 
     script = front_script.load(script_path) if script_path else None
@@ -80,18 +82,19 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         dev_task = asyncio.create_task(dev.run())
         await asyncio.wait_for(dev.welcomed.wait(), 20)
         rest = Rest(relay_http, device_id)
-        rest.token = await rest.pair(dev.link_code, "front e2e agent")
+        rest.token = await rest.pair(dev.link_code, script.agent if script else "front e2e agent")
         await asyncio.to_thread(stack.pair_bridge, voice_cfg, relay_http, device_id, dev.link_code, out / "bridge.log")
 
         env: dict[str, str] = {}
-        args = ["run", "--engine", "realtime", "--name", "front e2e"]
+        args = ["run", "--engine", "realtime", "--name", "front e2e", *(["--realtime-model", model] if model else []),
+                *(["--realtime-transcribe", transcribe] if transcribe else [])]
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
         else:
             from molty_voice.fake_realtime import FakeRealtime
 
-            fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?",
+            fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?", bursts=True,
                                       script=front_script.fake_script(script) if script else None).__aenter__()
             args += ["--realtime-url", fake.url]
             env = {"MOLTY_REALTIME_KEY": "fake-local-key", "OPENAI_API_KEY": ""}
@@ -104,7 +107,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             raise RuntimeError(f"the front is not serving: {vs.get('front')}")
 
         if script:
-            return await _scripted(script, dev, rest, device_id, out, fake)
+            return await _scripted(script, dev, rest, device_id, out, fake, model)
         clips = [load_clip(w) for w in (wavs or [None])]
         heard_at: dict[str, float] = {}
         order = iter(clips)
@@ -190,7 +193,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         shutil.rmtree(out / "wrangler", ignore_errors=True)
 
 
-async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake) -> int:
+async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None) -> int:
     """The script's turns on the sim device's mic, the fake agent answering every utterance, then the checks."""
     from . import front_script
 
@@ -255,9 +258,26 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     rows, bad = front_script.check(script, entries, fake.log if fake is not None else None, ended, logs[0].read_text(errors="replace") if logs else None)
     print(f"\nscript {script.name}: conversation ended {json.dumps((ended or {}).get('data'))} after {time.monotonic() - t0:.1f} s\n")
     print(front_script.table(rows))
+    from . import sync
+
+    lines, sbad, every = sync.report(dev.says, fake.log if fake is not None else None)
+    print("\nsync, text against voice (each word's reveal on the glass minus its sound):")
+    print("\n".join(lines) or "  no say with cues")
+    if every.get("words"):
+        print(f"  all: {every['words']} words, mean {every['mean_ms']} ms, worst {every['worst_ms']} ms, "
+              f"late at most {every['late_worst_ms']} ms, {every['within']}% within {sync.TARGET_MS} ms")
+    bad += sbad
+    (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,
+                                                "frames": [{k: f[k] for k in ("at", "n", "offset", "play_at", "cues")} for f in r.frames]}
+                                               for r in dev.says.values() if r.cues_on], indent=0))
     print("\nchecks: " + ("all passed" if not bad else f"{len(bad)} failed"))
     for b in bad:
         print("  FAIL " + b)
+    blog = logs[0].read_text(errors="replace") if logs else ""
+    used = re.findall(r"realtime: session open \(([^,]+),", blog)
+    cost = sum(float(x) for x in re.findall(r"session closed .*?about \$([0-9.]+)", blog))
+    print(f"model: {', '.join(sorted(set(used))) or model or 'the box default'}; the run's provider cost (the box's estimate): ${cost:.4f}"
+          + (" (fake provider)" if fake is not None else ""))
     (out / "activity.json").write_text(json.dumps(entries, indent=1))
     print(f"\nlogs: {out}")
     return 1 if bad else 0

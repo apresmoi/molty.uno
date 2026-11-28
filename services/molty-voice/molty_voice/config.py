@@ -82,6 +82,11 @@ class Config:
     realtime_transcribe: str = "gpt-4o-mini-transcribe"
     # The front's opener ("Mm,"): rendered once per voice and played while the turn's line is made (sooner first sound).
     realtime_opener: bool = True
+    # Plain chit-chat questions ("how is it going?", "what's up?": a word list) go to the talker without the classifier.
+    realtime_prefilter: bool = True
+    # The 2.x models reason; their reasoning tokens count against a response's cap (live, the decision's 24 went
+    # on reasoning and it said nothing). "": never sent.
+    realtime_reasoning: str = "minimal"
     # End of the person's turn: "semantic" (semantic_vad, by meaning; eagerness low | medium | high | auto)
     # or "server" (server_vad, by silence: realtime_silence_ms).
     realtime_turn: str = "semantic"

@@ -85,8 +85,11 @@ export function innerResult(how: "said" | "absorbed" | "queued", said?: string, 
 export const FRONT_ROLE = "you are the inner voice: a voice front speaks for you and already said `said`; send only facts or decisions it lacks (it waits for them when `waiting`), no greetings, no chat.";
 /** ...and, while the agent has not said who it is, how to (an agent with an old skill reads `front.role` too). */
 export const FRONT_SETUP =
-  ' The voice front does not know who you are, so it speaks as a neutral voice: send once `front {"context": "<who you are and how you talk, 2 or 3 sentences>", "persona": true}` and, whenever they change, `front {"context": "<3 to 5 fresh facts: what you are doing, recent memories>", "facts": true}` (REST: POST /v1/devices/<id>/cmd {"name": "front", "args": {...}}; 1500 characters each).';
+  ' The voice front knows only your name and the lines you send, so it speaks for you plainly: send once `front {"context": "<who you are and how you talk, 2 or 3 sentences>", "persona": true}` and, whenever they change, `front {"context": "<3 to 5 fresh facts: what you are doing, recent memories>", "facts": true}` (REST: POST /v1/devices/<id>/cmd {"name": "front", "args": {...}}; 1500 characters each).';
 
+/** The relay's own records (core/room.ts K): agent tokens, and the agent that last answered a turn. */
+const TOKENS = "tok:";
+const LAST_ANSWERER = "fillby";
 /** Who the agent is and its fresh facts (`front {context, persona | facts: true}`), kept per device: KV keys. */
 const PERSONA = "front:persona";
 const FACTS = "front:facts";
@@ -195,6 +198,7 @@ export class FrontTalk {
   /** The last turns the person spoke in, oldest first: when each ended, whether the front answered it / handed it to the agent. */
   private readonly past = new Map<string, { at: number }>();
   /** Each agent's answer to a turn (`<agent> <turn>` -> its job, once known: a call in flight claims it first). */
+  private agentName = "";
   private readonly answers = new Map<string, { job: Promise<string | undefined>; settle: (job?: string) => void }>();
 
   constructor(private readonly h: FrontHost) {}
@@ -390,6 +394,7 @@ export class FrontTalk {
         return done(innerResult("absorbed", undefined, "old_turn"));
       }
     }
+    void this.identify();
     // the box's listen id of that turn ("-": not one the front heard: the box keeps it as context)
     const sid = turn === undefined ? undefined : ([...this.listens].find(([, j]) => j === turn)?.[0] ?? "-");
     const prepared = await this.h.prepare(text, exact, sid).catch(() => undefined);
@@ -400,6 +405,21 @@ export class FrontTalk {
     if (sp.absorbed) return done(innerResult("absorbed"));
     this.agentAnswering();
     return { ok: true, result: innerResult("queued"), prepared };
+  }
+
+  /**
+   * Who the talker speaks for, from the relay's own pairing records (never from what an agent says): the agent that
+   * last answered a turn, else the one with a webhook, else the one paired first. The box hears it at connect and
+   * whenever it changes; `force`: tell it again (a box that just connected).
+   */
+  async identify(force = false) {
+    const agents = [...(await this.h.kv.list<{ agent_name: string; created: number; role?: string; webhook?: unknown }>(TOKENS))].filter(([, t]) => t.role !== "voice");
+    const last = await this.h.kv.get<string>(LAST_ANSWERER);
+    const pick = agents.find(([k]) => k === TOKENS + last) ?? agents.find(([, t]) => t.webhook) ?? agents.sort((a, b) => a[1].created - b[1].created)[0];
+    const name = pick?.[1].agent_name;
+    if (!name || (name === this.agentName && !force)) return;
+    this.agentName = name;
+    this.h.box.frontContext(name, "name");
   }
 
   /** The answer of agent `hash` to `turn` (its job, maybe still in flight), or records `job` as it (a retry of a failed one replaces it). */
@@ -481,6 +501,7 @@ export class FrontTalk {
 
   /** A front box (re)connected: it gets the agent's persona line again. */
   async boxed() {
+    await this.identify(true);
     for (const [k, as] of [[PERSONA, "persona"], [FACTS, "facts"]] as const) {
       const t = await this.h.kv.get<string>(k);
       if (t) this.h.box.frontContext(t, as);
@@ -494,15 +515,15 @@ export class FrontTalk {
   }
 
   /** The agent's `front {context?, end?}`: silent background for the front, or the conversation's end. */
-  async command(args: JsonObject, name?: string): Promise<Outcome> {
+  async command(args: JsonObject): Promise<Outcome> {
     const why = await this.h.whyNot();
     if (why !== null) return { ok: true, result: { skipped: "front_off", reason: why } };
     const out: JsonObject = { conversation: this.live };
     // kept by the box across its sessions (never one opened for it); who the agent is (with its paired name, so
     // the front can say "yes, this is Dude") and its fresh facts by the relay too, given to every box that connects
+    // the persona is the agent's own words; who it is (its name) comes from the pairing records (identify)
     const as = args.persona === true ? "persona" : args.facts === true ? "facts" : undefined;
-    let text = args.context as string;
-    if (as === "persona" && name) text = `Your agent's name: ${name}. ${text}`;
+    const text = args.context as string;
     if (as) await this.h.kv.put(as === "persona" ? PERSONA : FACTS, text);
     if (typeof args.context === "string") out.context = this.h.box.frontContext(text, as);
     if (args.end === true) {
@@ -527,6 +548,7 @@ export function frontWhyNot(front: string | undefined, mode: string, box: { fron
  * first audio, waiting FRONT.textHoldMs at most from `from` for the sentence (or the transcript) to end.
  */
 export async function frontText(sp: FrontSpeech, clock: Clock, from: number, caps?: string[]): Promise<string> {
+  if (sp.planned) return sp.planned; // the box composed it: all of it, at once (live, with the opener only "Mm," showed)
   // the device takes the rest as it comes (cap say_text): the first word is enough, the voice never waits for more
   const enough = caps?.includes(SAY_TEXT_CAP) ? () => sp.said.trim() !== "" : () => /[.!?…]$/.test(sp.said);
   while (!sp.final && !sp.feed.done && clock.now() - from < FRONT.textHoldMs && !enough()) {

@@ -264,7 +264,7 @@ class Bridge:
         elif t == "tts.cancel" and isinstance(mid, str):
             await f.speak_cancel(mid)
         elif t == "front.context" and text:
-            await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True)
+            await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True, m.get("name") is True)
         elif t == "front.end":
             await f.end(str(m.get("reason") or "ended")[:40])
 

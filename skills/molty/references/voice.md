@@ -39,8 +39,8 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   first answer's `job` (`repeated: true`); an answer to a turn over a minute old, or to a
   conversation that ended after the front answered it, is only kept as context (`reason`).
 - **Tell the front who it speaks for, once:** `molty_front {context: "…", persona: true}`: who you
-  are and how you talk, 2 or 3 sentences (at most 1500 characters). Until you do, it is a neutral
-  voice that never says who it is (`front.role` on every utterance reminds you). **Keep it fresh:**
+  are and how you talk, 2 or 3 sentences (at most 1500 characters). It already knows your name and
+  every line you send; the persona makes it sound like you (`front.role` on every utterance reminds you). **Keep it fresh:**
   `molty_front {context: "…", facts: true}`: 3 to 5 fresh facts (what you are doing, recent
   memories; 1500 characters), sent again whenever they change. Both are kept for every session. **Background:**
   `molty_front {context: "…"}`. **End the conversation:** `molty_front {end: true}`.

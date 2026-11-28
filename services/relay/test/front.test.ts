@@ -66,6 +66,10 @@ interface BoxOpts {
   reply?: (heard: string) => { said: string; wait: boolean };
   /** turn end after this many mic chunks */
   turnEndAfter?: number;
+  /** pieces: the box places each word again once the next one is in (its phrase measured: moved 50 ms later) */
+  recue?: boolean;
+  /** the box knows the whole line before its first sound (a composed line, read aloud): tts.plan first */
+  plan?: boolean;
   /** the box found its read-aloud missing the agent's facts: tts.end faithful false */
   unfaithful?: boolean;
   /** speak as a model does: the transcript one word at a time with each word's audio (and cue), the final text at the end */
@@ -85,6 +89,7 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
   let talking = false;
   const say = (m: unknown) => void room.socketMessage(sock, JSON.stringify(m));
   const speak = (id: string, words: string, end: Record<string, unknown> = {}, delay = 5, inner = false) => {
+    if (o.plan) say({ t: "tts.plan", id, text: words });
     if (o.burst && inner) {
       const total = Math.round(o.burst.seconds * 16000);
       const ws = words.split(" ");
@@ -112,6 +117,7 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
           if (sock.closed) return;
           say({ t: "tts.text", id, text: ws.slice(0, i + 1).join(" ") });
           say({ t: "tts.word", id, i, text: ws[i], start_s: 0.2 * i });
+          if (o.recue && i > 0) say({ t: "tts.word", id, i: i - 1, text: ws[i - 1], start_s: 0.2 * (i - 1) + 0.05 });
           void room.socketMessage(sock, encodeAudioFrame({ s: id, seq: i, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
         }, delay + 40 * i),
       );
@@ -431,7 +437,8 @@ describe("voice front: every way out", () => {
     await until(() => ctx.dev.named("say").length > 0);
     const c = (await ctx.room.command(ctx.token, "front", { context: "The deploy finished at 14:02." })) as any;
     expect(c.result).toMatchObject({ conversation: true, context: true });
-    expect(ctx.box.of("front.context")[0].text).toBe("The deploy finished at 14:02.");
+    expect(ctx.box.of("front.context").find((m) => !m.name).text).toBe("The deploy finished at 14:02.");
+    expect(ctx.box.of("front.context").find((m) => m.name)).toMatchObject({ text: "agent", name: true }); // the talker speaks as the agent
     const e = (await ctx.room.command(ctx.token, "front", { end: true })) as any;
     expect(e.result).toMatchObject({ ended: true });
     expect(ctx.box.of("front.end")[0].reason).toBe("agent");
@@ -442,7 +449,7 @@ describe("voice front: every way out", () => {
     const ctx = await setup();
     const c = (await ctx.room.command(ctx.token, "front", { context: "You are Dude, a cat lounging on Juan's desk; dry, warm humour.", persona: true })) as any;
     expect(c.result).toMatchObject({ context: true });
-    const who = "Your agent's name: agent. You are Dude, a cat lounging on Juan's desk; dry, warm humour.";  // its paired name, for "is this Dude?"
+    const who = "You are Dude, a cat lounging on Juan's desk; dry, warm humour."; // the agent's own words; its name comes from pairing
     expect(ctx.box.of("front.context").at(-1)).toMatchObject({ text: who, persona: true });
     expect(await ctx.kv.get("front:persona")).toBe(who);
     const f = (await ctx.room.command(ctx.token, "front", { context: "Juan is testing the voice front tonight; he asked for oat milk.", facts: true })) as any;
@@ -676,6 +683,22 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     expect(r.data.said).toBe(LINE);
   });
 
+  it("the box knows which agent the talker speaks for, from the pairing records, at connect and when it changes", async () => {
+    // the owner: "tell the voice who the agent being invoked is: the realtime agent should know"
+    const ctx = await setup();
+    expect(ctx.box.of("front.context").filter((m) => m.name).map((m) => m.text)).toEqual(["agent"]); // the only agent, at connect
+    // a second agent (an operator) sets a persona: the name stays the agent that receives the turns
+    const other = (await ctx.room.pair({ device_id: DEVICE, link_code: NEXT[1], agent_name: "operator" })) as any;
+    const op = other.result.agent_token as string;
+    await ctx.room.command(op, "front", { context: "You are a cat on the desk.", persona: true });
+    expect(ctx.box.of("front.context").filter((m) => m.name).at(-1).text).toBe("agent");
+    expect(await ctx.kv.get("front:persona")).toBe("You are a cat on the desk."); // no name prefixed by whoever sent it
+    // the box reconnects: it is told again
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.context").filter((m) => m.name).length >= 2);
+    expect(ctx.box.of("front.context").filter((m) => m.name).at(-1).text).toBe("agent");
+  });
+
   it("a long read-aloud answer streams to its end: every frame, the end flag within one frame of the last audio, text never holding audio", async () => {
     // live 2026-11-28 (run 7, the real device): two 23 to 28 word answers stalled at their end (the device never got the end)
     const LONG = "Got it, give the quick voice a short who is Dude prompt plus a few fresh memories, good idea, I will note it for the setup tonight and tell you when it is done.";
@@ -720,6 +743,38 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
       expect(Date.now() - t0).toBeLessThan(seconds * 1000 + 2500);
     }, 25000);
   }
+
+  it("a line known before its first sound shows whole on the device, every word cued, with or without say_text", async () => {
+    // live 2026-11-28 (run 8, the device): with the opener the say's text was only "Mm," and nothing of the line followed
+    const LINE2 = "Mm, your calendar, let me check.";
+    for (const caps of [CAPS, [...CAPS, "say_text"]]) {
+      const ctx = await setup({ caps, box: { heard: ["what is on my calendar today?", ""], reply: () => ({ said: LINE2, wait: true }), plan: true, pieces: true } });
+      await ctx.shake();
+      await until(() => ctx.dev.named("say").length > 0);
+      const say = ctx.dev.named("say")[0];
+      expect(say.args.text).toBe(LINE2);
+      await until(() => ctx.dev.ends[say.args.job] !== undefined, 3000);
+      const head = (b: Uint8Array) => JSON.parse(new TextDecoder().decode(b.indexOf(10) < 0 ? b : b.subarray(0, b.indexOf(10))));
+      const cued = ctx.sock.bins.map(head).filter((h) => h.s === say.args.job).flatMap((h) => h.w ?? []).map((c: number[]) => c[0]);
+      expect(cued).toEqual(LINE2.split(" ").map((_, i) => i));
+    }
+  });
+
+  it("a word the box places again reaches the device with its new place, in a later frame", async () => {
+    // the device keeps a word's latest cue (link_audio.c: s_cue[word] = sample per frame header)
+    const LINE3 = "Mm, your calendar, let me check.";
+    const ctx = await setup({ box: { heard: ["what is on my calendar today?", ""], reply: () => ({ said: LINE3, wait: true }), plan: true, pieces: true, recue: true } });
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const job = ctx.dev.named("say")[0].args.job;
+    await until(() => ctx.dev.ends[job] !== undefined, 3000);
+    const head = (b: Uint8Array) => JSON.parse(new TextDecoder().decode(b.indexOf(10) < 0 ? b : b.subarray(0, b.indexOf(10))));
+    const latest = new Map<number, number>();
+    for (const h of ctx.sock.bins.map(head).filter((h) => h.s === job)) for (const [w, at] of h.w ?? []) latest.set(w, at);
+    const n = LINE3.split(" ").length;
+    expect([...latest.keys()].sort((a, b) => a - b)).toEqual([...Array(n).keys()]);
+    for (let w = 0; w < n - 1; w++) expect(latest.get(w)).toBe(Math.round((0.2 * w + 0.05) * 16000));
+  });
 
   it("no say_text to a device without the cap", async () => {
     const old = await run({ caps: CAPS });
