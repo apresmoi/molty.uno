@@ -216,6 +216,7 @@ static bool hdc_ref(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int ncac
         if (n > NEAR) fluid_shapes_row(o->shapes, ncache, (const int16_t (*)[4])d->sb, d->ox, d->oy, o->palette, NULL, 0.f, row, 0, y, x0, x1);
         else if (n) shapes_row(sh, n, (const int16_t (*)[4])box, d->ox, d->oy, o->palette, NULL, 0.f, NULL, prep, row, 0, y, x0, x1);
     }
+    FLUID_WORK((x1 - x0) * (y1 - y0) * (n + 1));
     d->hdcv[k] = n > 0 ? 2 : 1;                         /* (1: nothing of the drawing reaches it, black) */
     d->nbuilt++;
     return n > 0;
@@ -450,6 +451,7 @@ static int strokes_make(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int 
         if (dm == cell) memset(row + (x0 - bx), 0, sizeof(uint16_t) * (size_t)(x1 - x0));
         else for (int x = x0; x < x1; x++) if (dm >> (x - x0) & 1) row[x - bx] = 0;
         d->ct[FLUID_CT_SPIX] += (uint32_t)__builtin_popcountll(dm);
+        FLUID_WORK(__builtin_popcountll(dm) * (nd + 1));
     }
     for (int a = 0; n && a < nd; a++) {
         const int e = st->nr[a], q = li[e];

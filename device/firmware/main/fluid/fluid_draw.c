@@ -47,9 +47,13 @@ void *fluid_test_alloc(void *p, size_t n, bool zero);
 #ifdef WEB_SDK_CLOCK                             /* (web/build.sh: the clock its caller sets, web_sdk.c, never the computer's) */
 #include "esp_timer.h"
 static inline int64_t now_us(void) { return esp_timer_get_time(); }
+#define FLUID_WORK(n) web_sdk_work((uint32_t)(n))    /* (the device's cost model, web_sdk_work_cost: a shape over a pixel a unit) */
 #else
 static inline int64_t now_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000; }
 #endif
+#endif
+#ifndef FLUID_WORK
+#define FLUID_WORK(n) ((void)0)
 #endif
 
 /* ---- tunables (render.js R) ---- */

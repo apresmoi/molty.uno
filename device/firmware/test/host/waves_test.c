@@ -35,6 +35,16 @@ static int s_pass, s_fail;
 #define DT 16667u
 #define S 466
 static void frames(int n) { for (int i = 0; i < n; i++) wm_frame(DT); }
+/* device mode (only the windows the device sends reach the panel) on the device's cost model: the drawer's budgets run
+ * on WAVE_WORK_US a shape over a pixel of the cache (web_sdk_work_cost), the clock otherwise still, so every computer
+ * draws and counts the same frames (not this one's CPU time) */
+#define WAVE_WORK_US  0.4              /* us a shape over a pixel of the cache (the M-series Mac's CPU time x100 on the slow
+                                        * chord: 3.3 ms a frame for 32 cells built, as the CPU-timed model gave) */
+static void device(bool on) {
+    wm_device(on);
+    if (on) web_sdk_cpu(0.);
+    web_sdk_work_cost(on ? WAVE_WORK_US : 0.);
+}
 static char *slurp(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "waves_test: cannot read %s\n", path); exit(2); }
@@ -321,11 +331,11 @@ static void test_picture(void) {
     /* a note in whole numbers: the outline still, nothing drawn again */
     play("major", "\"midi\":60");
     frames(90);
-    wm_device(1);
+    device(true);
     frames(30);
     long px = 0;
     for (int f = 0; f < 60; f++) { wm_frame(DT); px += s_draw->ndrawn; }
-    wm_device(0);
+    device(false);
     CHECK(px / 60 < 2000, "C major in whole numbers: a still outline, %ld px drawn a frame", px / 60);
     printf("  picture every kind slow, counted and fast: at most %d shapes (%s); a still major chord draws %ld px a frame\n", worst, worst_at, px / 60);
 }
@@ -420,7 +430,7 @@ static void test_glass(void) {
         { "alone", "\"hz\":1" }, { "alone", "\"hz\":8" }, { "alone", "\"hz\":16" }, { "alone", "\"hz\":24" }, { "fifth", "\"hz\":2" },
         { "major", "\"hz\":4.1" }, { "major", "\"hz\":12" }, { "minor", "\"hz\":20" }, { "7-sharp-9", "\"hz\":2" }, { "major-7", "\"paused\":true" },
     };
-    wm_device(1);
+    device(true);
     frames(60);
     int worst = 0, still_off = 0;
     for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) {
@@ -437,7 +447,7 @@ static void test_glass(void) {
     if (counted_off) { const int *at = wm_glass_off_at(); printf("    a fifth counted: %d px off (at %d,%d)\n", counted_off, at[0], at[1]); }
     play("major", "\"midi\":60"); frames(90);
     still_off = wm_glass_off() + counted_off;
-    wm_device(0);
+    device(false);
     CHECK(worst <= WAVE_GLASS_LAG, "every state, 150 frames each: no pixel of the glass wrong more than %d frames running (at most %d)", WAVE_GLASS_LAG, worst);
     CHECK(still_off == 0, "held still: the glass is the whole picture (%d px off)", still_off);
     CHECK(s_moves > 200 && s_torn * 50 <= s_moves, "the hand whole: at most one move in 50 leaves a piece for the next frame (%d of %d)", s_torn, s_moves);
@@ -450,11 +460,11 @@ static void test_glass(void) {
  * cache of every changed cell (`anim ... cache=9.0`: the cells pass 14 to 27 ms while the hand sweeps): here it is the
  * model's frame or its cells, cache and send in a row, whichever is longer. Also, in percent, the frames over 34 ms
  * (a third refresh: the device's `frames.sim` histogram past its <=34 bucket) and those held for the drawer's backlog
- * (the same picture again: a stutter), over 600 frames. The cache is timed by this thread's own CPU time 100 times over
- * (web_sdk.c: DEV_CPU_X), so a busy computer does not change them; what is left is the cache's own spread */
+ * (the same picture again: a stutter), over 600 frames, on the device's cost model (device()) */
+#define WAVE_ITEM_US  4.5              /* us of the sim's trace and items a scene item (the same: 1.3 ms for 288 items) */
 static double s_held, s_over;
 static double device_ms(bool turn, double *worst) {
-    wm_device(1);
+    device(true);
     double sum = 0.;
     int n = 0, held = 0, was = s_wave_held;
     int over = 0;
@@ -470,7 +480,7 @@ static double device_ms(bool turn, double *worst) {
         if (q >= 30) { sum += ms; n++; over += ms > 34.; if (ms > *worst) *worst = ms; }
     }
     if (turn) touch_at(0, 0.f, 0.f);
-    wm_device(0);
+    device(false);
     s_held = 100. * held / n; s_over = 100. * over / n;
     return sum / n;
 }
@@ -491,16 +501,17 @@ static void test_cost(void) {
     printf("  device  the 1.75C, calibrated, ms a frame (worst; over 34 ms, held): the creature %.1f (%.1f); C major as a note %.1f (%.1f; %.0f%%, %.0f%%), "
            "slow %.1f (%.1f; %.0f%%, %.0f%%), in the zone %.1f (%.1f; %.0f%%, %.0f%%); one beat a second %.1f (%.1f; %.0f%%, %.0f%%); one voice turning %.1f (%.1f; %.0f%%, %.0f%%)\n",
            creature, w[0], note, w[1], o[1], h[1], slow, w[2], o[2], h[2], zone, w[4], o[4], h[4], beat, w[5], o[5], h[5], turn, w[3], o[3], h[3]);
-    /* the sim task's own share (the model counts it flat): the trace and the items, timed here, times the device's
-     * slowness (web_device.c DEV_CPU_X) */
+    /* the sim task's own share (the model counts it flat): the trace and the items, by their count (WAVE_ITEM_US); this
+     * computer's time for them, times the device's slowness (web_device.c DEV_CPU_X), only printed */
     play("7-sharp-9", "\"midi\":36"); frames(60);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int q = 0; q < 200; q++) wave_frame(0.f);
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    const double us = ((t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) * 1e-3) / 200.;
-    printf("  sim     the trace and the items of a five-voice chord: %.0f us a frame here, about %.1f ms on the device (x%.0f)\n", us, us * DEV_CPU_X / 1000., DEV_CPU_X);
-    CHECK(us * DEV_CPU_X / 1000. + DEV_SIM_MS < 30., "with the sim's own work, under the 30 ms frame");
+    const double us = ((t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) * 1e-3) / 200., sim_ms = s_sp.cur->nitems * WAVE_ITEM_US / 1000.;
+    printf("  sim     the trace and the items of a five-voice chord: %d items, %.1f ms on the device's model; %.0f us a frame here (x%.0f: %.1f ms)\n",
+           s_sp.cur->nitems, sim_ms, us, DEV_CPU_X, us * DEV_CPU_X / 1000.);
+    CHECK(sim_ms + DEV_SIM_MS < 30., "with the sim's own work, under the 30 ms frame (%.1f + %.1f ms)", sim_ms, DEV_SIM_MS);
     const double floor_ms = 1000. / 30.;
     CHECK(note <= floor_ms && slow <= floor_ms && turn <= floor_ms && zone <= floor_ms && beat <= floor_ms, "30 frames a second at least: %.1f, %.1f, %.1f, %.1f, %.1f ms", note, slow, zone, beat, turn);
     double late = 0.;
@@ -529,14 +540,14 @@ static void renders(const char *dir) {
         { "7-c-major-c4", "major", "\"midi\":60", 40 }, { "8-the-chooser", "major-7", "\"paused\":true", 20 },
         { "9-between-notes", "major", "\"midi\":60.5", 40 }, { "10-a-fifth-counted", "fifth", "\"midi\":55", 0 },
     };
-    wm_device(1);                                       /* (the panel as the device sends it: its changed windows only) */
+    device(true);                                       /* (the panel as the device sends it: its changed windows only) */
     show(); play("alone", "\"hz\":1"); frames(150);    /* (the scope formed once; each state is a wave.play on it) */
     for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) {
         play(R[i].chord, R[i].more); frames(R[i].settle + 60);
         if (!R[i].settle) { wm_rhythm("wave.set", "{\"count\":true}"); frames(110); }   /* (then slowed to be counted) */
         snap(dir, R[i].name);
     }
-    wm_device(0);
+    device(false);
     wm_rhythm("wave.stop", NULL); frames(60);
     printf("  renders %zu states into %s\n", sizeof R / sizeof R[0], dir);
 }
