@@ -106,6 +106,13 @@ class Bridge:
         self.stt_prompt: np.ndarray | None = None
         self._prompt_task: asyncio.Task | None = None
         self._prompt_tried = -1e9
+        # with realtime_record: everything said to and by the relay, timed (record.BoxLog), for the drive's report
+        self.note = None
+        if cfg.realtime_record and self.front is not None:
+            from .record import BoxLog
+
+            self.note = BoxLog(cfg.realtime_record).note
+        self.drive = None  # drive.Driver: the person's side is synthetic, Molty's own mic is ignored
 
     # ---------------- relay connection ----------------
 
@@ -192,12 +199,17 @@ class Bridge:
             await self._send_json({"t": "ping"})
 
     async def _send_json(self, obj) -> None:
+        if self.note and obj.get("t") not in ("ping", "pong"):
+            self.note("out", obj)
         await self._send(json.dumps(obj, separators=(",", ":")))
 
     async def _send(self, data) -> None:
         ws = self._ws
         if ws is None:
             return
+        if self.note and isinstance(data, bytes):
+            fr = framing.decode(data)
+            self.note("frame", {"s": fr.s, "seq": fr.seq, "n": len(fr.payload) // 2})
         async with self._send_lock:
             try:
                 await ws.send(data)
@@ -212,6 +224,8 @@ class Bridge:
         if not isinstance(m, dict):
             return
         t, mid = m.get("t"), m.get("id")
+        if self.note and t not in ("ping", "pong"):
+            self.note("in", m)
         if t == "voice.welcome":
             log.info("connected to the relay for %s (mode %s)", m.get("device_id"), m.get("mode"))
             self.connected.set()
@@ -255,9 +269,15 @@ class Bridge:
             ns = m.get("no_speech_ms")
             no_speech_s = ns / 1000 if isinstance(ns, int) and not isinstance(ns, bool) and 1000 <= ns <= 10000 else None
             await f.listen_start(mid, m.get("front") is True, no_speech_s, m.get("hold") is True, m.get("text_later") is True)
+            if self.drive and m.get("front") is True:
+                self.drive.listen(mid)
         elif t == "stt.end" and isinstance(mid, str):
+            if self.drive:
+                self.drive.stop(mid)
             await f.listen_end(mid)
         elif t == "stt.cancel" and isinstance(mid, str):
+            if self.drive:
+                self.drive.stop(mid)
             await f.listen_cancel(mid)
         elif t == "tts" and isinstance(mid, str) and text is not None:
             await f.speak(mid, text[:4000], m.get("front") if isinstance(m.get("front"), str) else "plain", m.get("exact") is True,
@@ -268,8 +288,12 @@ class Bridge:
             await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True, m.get("name") is True)
         elif t == "front.end":
             await f.end(str(m.get("reason") or "ended")[:40])
+            if self.drive:
+                self.drive.ended(str(m.get("reason") or ""))
 
     async def _on_front_audio(self, data: bytes) -> None:
+        if self.drive:
+            return  # a drive: the person's side is the driver's, never Molty's microphone
         try:
             fr = framing.decode(data)
         except framing.FrameError:

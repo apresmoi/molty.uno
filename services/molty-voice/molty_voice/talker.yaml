@@ -1,8 +1,8 @@
 # The talker (run 8, 2026-11-28: "this doesn't seem like a talker and thinker"): a turn is decided first, SELF (the
 # talker answers as the agent, from what it knows) or AGENT (a composed holding line, the agent's answer read after).
 # After the fake agent ("Dude") has said a few lines, "what's up?" and "who are you?" must be answered at once and in
-# character, never with a filler. Fake provider:
-#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-talker.yaml
+# character, never with a filler. Also `molty-voice run --fake`'s default script (on the real Molty). Fake provider:
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-talker.yaml  (a link to this file)
 # Live: the same checks, one WAV per turn in order (--live --wav t1.wav ... --wav t8.wav).
 name: talker
 agent: Dude

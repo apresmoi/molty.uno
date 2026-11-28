@@ -26,16 +26,19 @@ device (both live and fake) and, with the fake provider, its own log:
   reply_end      every reply the box asked for ended "completed" in its log (none cut, cancelled or left without an end)
   holding        on a handed-off turn the front's line is only a holding line (molty_voice.brief.is_holding: a let-me-check
                  form or an echo of the request; no answer-like claim, no talk of handing it over)
+  order          on a handed-off turn the holding line is over before the agent's answer is
+  second_item    no reply went on with a second output item (the box's log: it cut one)
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
 import yaml
+from molty_voice.fake_realtime import agent_lines, script_turn
 
 from .voice import Clip, read_wav, resample
 
@@ -71,23 +74,17 @@ def load(path: str | Path) -> Script:
     d = yaml.safe_load(Path(path).read_text())
     turns = []
     for t in d["turns"]:
-        agent = t.get("agent") or []
-        agent = [agent] if isinstance(agent, dict) else agent
         turns.append(Turn(heard=t["heard"], front=t.get("front", "answer"), said=t.get("said", ""), pause_s=float(t.get("pause_s", 0.6)),
                           speech_s=t.get("speech_s"), voiced=bool(t.get("voiced", True)), wav=t.get("wav"), auto_create_ms=t.get("auto_create_ms"),
-                          agent=[(float(a["after_s"]), str(a["say"])) for a in agent], ends=bool(t.get("ends", False)),
+                          agent=agent_lines(t), ends=bool(t.get("ends", False)),
                           topic=t.get("topic", ""), mentions=list(t.get("mentions") or [])))
     return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)),
                   agent=d.get("agent", "front e2e agent"))
 
 
 def fake_script(s: Script) -> list[dict]:
-    """The fake provider's turns: {heard, said, handoff, topic, auto_create_ms?} (its classifier says AGENT: topic for a handoff)."""
-    out = []
-    for t in s.turns:
-        out.append({"heard": t.heard, "said": t.said or "Okay!", "handoff": t.front == "handoff", "topic": t.topic,
-                    **({"auto_create_ms": t.auto_create_ms} if t.auto_create_ms is not None else {})})
-    return out
+    """The fake provider's turns (molty_voice.fake_realtime.script_turn)."""
+    return [script_turn(asdict(t)) for t in s.turns]
 
 
 def clip(t: Turn, seed: int) -> Clip:
@@ -208,6 +205,9 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
             missing = [w for w in st.mentions if w.lower() not in said.lower()]
             if missing:
                 bad.append(f"self: turn {i + 1}'s reply {said!r} is not in character (missing {' '.join(missing)})")
+        for v in agents:
+            if any(r["ts"] > v["ts"] for r in rs):
+                bad.append(f"order: turn {i + 1}'s agent answer {v['data'].get('said', '')[:40]!r} ended before its holding line")
         if i < len(script.turns) and script.turns[i].front == "handoff" and not waiting:
             bad.append(f"handoff: turn {i + 1} ({script.turns[i].heard!r}) asks what only the agent knows and was not handed off")
     for i in range(len(turns), len(script.turns)):
@@ -254,6 +254,7 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
             bad.append("no_session: a box session was opened with no conversation starting (for a line that is only context)")
     if box_log is not None:
         bad += reply_ends(box_log)
+        bad += [f"second_item: {m.group(0)}" for m in re.finditer(r"front \S+: the reply went on with a second output item[^\n]*", box_log)]
     if fake_log is not None:
         for e in fake_log:
             if e.get("ev") == "create" and e.get("speaking"):

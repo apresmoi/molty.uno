@@ -659,6 +659,11 @@ static void test_say_cues(void) {
         assert(cue_at[i]+lead>=due);                       /* never more than the lead ahead of the voice */
         assert(due<=lead || cue_at[i]+lead-due<=240 || (i>0 && cue_at[i-1]+lead<at[cue_w[i]-1]));   /* within one 15 ms write (a cue under the lead: the first one) */
     }
+    /* its per-word log line: each word's cue (ms of the stream), its cue in before the sound (-), and the sound played when
+     * it was shown (the reveal lead ahead of its cue); then how its text came */
+    sdk_event[0]=0; cues_log();
+    assert(strstr(sdk_event,"audio.cues sound=0 w0: 0:-:0 187:-:150 375:-:330 562:-:525\n"));
+    assert(strstr(sdk_event,"audio.text -:4\n"));   /* ...and its text: the say's own four words, before the sound */
     /* a plain say (no cues arg): the reader keeps its own pace, no cue calls */
     cue_n=0; cue_ends=cue_hold=0;
     assert(say_with("")); assert(receive_cued(0,true,"[[0,0]]")==ESP_OK); complete(play());

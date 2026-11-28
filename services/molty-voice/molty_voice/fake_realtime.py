@@ -1,9 +1,10 @@
 """A stand-in realtime provider: the server side of the realtime WebSocket events the front uses.
 
-For the bridge's tests and the local end-to-end run (tools/sim `molty-sim front`): it speaks the
-same event names and shapes as the real API (molty_voice/realtime.py lists them), with a plain energy
-detector as its turn detection, a tone as its voice and canned words. Never used by `molty-voice run`
-unless `--realtime-url` points at it.
+For the bridge's tests, the local end-to-end run (tools/sim `molty-sim front`) and `molty-voice run --fake` (the
+real Molty, no key): it speaks the same event names and shapes as the real API (molty_voice/realtime.py lists them),
+with a plain energy detector as its turn detection, a tone, bursts or macOS speech as its voice, and a script's words
+(load_script: each turn the person ends is the script's next one). Never used by `molty-voice run` unless `--fake`,
+or `--realtime-url` points at it.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import logging
 import re
 import time
+from pathlib import Path
 
 import numpy as np
 from websockets.asyncio.server import serve
@@ -21,6 +23,31 @@ from websockets.asyncio.server import serve
 RATE = 24000
 _log = logging.getLogger("molty_voice.fake_realtime")
 _log.setLevel(logging.WARNING)  # its handshake log would show the Authorization header it was sent
+
+
+TALKER = Path(__file__).with_name("talker.yaml")  # the default script: the talker, a hand-off, the agent's answers
+
+
+def script_turn(t: dict) -> dict:
+    """A script's turn (talker.yaml, tools/sim/scenarios/front-*.yaml) as the fake plays it: {heard, said, handoff,
+    topic, auto_create_ms?} (its classifier says AGENT: topic for a handoff)."""
+    return {"heard": t["heard"], "said": t.get("said") or "Okay!", "handoff": t.get("front") == "handoff", "topic": t.get("topic") or "",
+            **({"auto_create_ms": t["auto_create_ms"]} if t.get("auto_create_ms") is not None else {})}
+
+
+def agent_lines(t: dict) -> list[tuple[float, str]]:
+    """A script turn's agent lines: (seconds after its utterance, what the agent says in reply)."""
+    a = t.get("agent") or []
+    return [(float(x["after_s"]), str(x["say"])) for x in ([a] if isinstance(a, dict) else a)]
+
+
+def load_script(path: str | Path | None = None) -> tuple[str, list[dict]]:
+    """(the agent's name, the turns): each script_turn's, plus `agent` (agent_lines) and `pause_s` (the quiet before the
+    person speaks, from the listen's start). Default: TALKER."""
+    import yaml  # molty-voice[fake]
+
+    d = yaml.safe_load(Path(path or TALKER).read_text())
+    return d.get("agent", "fake agent"), [{**script_turn(t), "agent": agent_lines(t), "pause_s": float(t.get("pause_s", 0.6))} for t in d["turns"]]
 
 
 SHAPES = ("bridge_pause", "no_comma_pause", "extra_pause", "breath")
@@ -69,7 +96,7 @@ class FakeRealtime:
     def __init__(self, *, first_audio_ms: int = 300, speed: float = 7.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
                  commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250, classify=None,
-                 decide_ms: int = 120, bursts: bool = False, shapes: tuple[str, ...] | None = None, voice=None):
+                 decide_ms: int = 120, bursts: bool = False, shapes: tuple[str, ...] | None = None, voice=None, on_words=None):
         self.first_audio_ms = first_audio_ms
         self.speed = speed  # audio is generated this many times faster than real time (live: about 7x)
         self.silence_ms = silence_ms
@@ -102,6 +129,7 @@ class FakeRealtime:
         # (text) -> (audio at RATE, each word's start in seconds) or None: real speech with known word starts (the
         # rig's --voice say: macOS's synthesizer), logged as "words" like the bursts; None: the bursts
         self.voice = voice
+        self.on_words = on_words  # called with each "words" entry (a line's words and their true starts) as it is logged
         self.shapes = shapes  # spoken_words' shapes for every line (None: each by chance)  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
         self.final = final or (lambda words: words)  # the output transcript's done event (a model may restate it)
         self.threshold = threshold
@@ -229,6 +257,8 @@ class FakeRealtime:
                     got = await asyncio.to_thread(self.voice, text) if self.voice else None
                     audio, at = got if got is not None else spoken_words(text, len(self.log), self.shapes)
                     self.log.append({"t": time.monotonic(), "ev": "words", "rid": rid, "words": parts, "starts": at, "total_s": audio.size / RATE})
+                    if self.on_words:
+                        self.on_words(self.log[-1])
                     at = [int(x * RATE) for x in at]
                 else:  # a 220 Hz tone, 300 ms a word
                     at = [i * int(RATE * 0.3) for i in range(len(parts))]

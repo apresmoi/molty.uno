@@ -109,6 +109,22 @@ static unsigned s_shake_n;                            /* local listen ids: shake
 static volatile uint32_t s_cue[LINK_CUE_WORDS];
 static bool s_cued;                                    /* this say follows cues */
 static int  s_cue_next;                                /* first word not shown yet */
+/* the say's per-word log ("audio.cues", at its end): for its first CUE_LOG_WORDS words, the sound played (ms of the
+ * stream) when the word's cue came in (CUE_LOG_NONE: before the first sound) and when the word was shown (CUE_LOG_END
+ * set: only as the say ended, its audio played out; CUE_LOG_NONE: never). Rhythm, stalls and late cues, per word. */
+#define CUE_LOG_WORDS 48
+#define CUE_LOG_NONE  0xFFFFu
+#define CUE_LOG_END   0x8000u
+static uint16_t s_cue_at[CUE_LOG_WORDS], s_cue_shown[CUE_LOG_WORDS];
+static volatile bool s_sounding;                       /* the say's first sound has gone to the speaker */
+static uint32_t s_sound_ms;                            /* ...this long into the job */
+/* ...and its text as it came ("audio.text"): the say's own, then each say_text taken: the sound played then (ms;
+ * CUE_LOG_NONE before the first sound) and how many words the text held. A word is shown no sooner than its text. */
+#define TEXT_LOG_MAX 9
+static uint16_t s_text_at[TEXT_LOG_MAX], s_text_words[TEXT_LOG_MAX];
+static int s_text_log;
+static void text_logged(const char *text, bool sounding);
+static uint16_t played_ms(void) { uint32_t m = molty_speaker_stream_played() / 16; return m < CUE_LOG_END ? (uint16_t)m : CUE_LOG_END - 1; }
 /* say marks (cap say_marks, link_protocol.h): the relay's inline [mood] / [action] cues,
  * each fired when its word is shown (cue_follow, the audio task) — a mood tints the words
  * from there on and becomes the creature's mood when the say ends; an action plays on the
@@ -165,7 +181,11 @@ static void cue_follow(bool all)
     const uint32_t played = all ? UINT32_MAX : molty_speaker_stream_played() + CUE_LEAD_SAMPLES;
     int k = s_cue_next;
     while (k < LINK_CUE_WORDS && s_cue[k] != UINT32_MAX && s_cue[k] <= played) k++;
-    if (k > s_cue_next) { s_cue_next = k; mole_fluid_text_cue(k - 1); }
+    if (k > s_cue_next) {
+        const uint16_t at = (uint16_t)(played_ms() | (all ? CUE_LOG_END : 0));
+        for (int i = s_cue_next; i < k && i < CUE_LOG_WORDS; i++) s_cue_shown[i] = at;
+        s_cue_next = k; mole_fluid_text_cue(k - 1);
+    }
     marks_follow(all);
 }
 
@@ -183,6 +203,41 @@ static void say_gate(void)
            esp_timer_get_time() - t0 + pdTICKS_TO_MS(1) * 1000LL <= SAY_GATE_MS * 1000LL)
         vTaskDelay(1);
     mole_fluid_say_sound(s_say_text_ver, (int)((esp_timer_get_time() - t0) / 1000));
+    s_sound_ms = (uint32_t)(esp_timer_get_time() / 1000) - s_job_t0_ms; s_sounding = true;
+}
+
+/* The say's per-word log: "audio.cues sound=<ms into the job> w<i>: <cue ms>:<played ms when it came, - before the
+ * sound>:<played ms when shown, e: at the end, - never> ..." for its cued words, a few to a line (the ring's slots). */
+static void cues_log(void)
+{
+    int n = 0;
+    while (n < CUE_LOG_WORDS && s_cue[n] != UINT32_MAX) n++;
+    for (int i0 = 0; i0 < n; i0 += 6) {
+        char b[120]; int o = snprintf(b, sizeof(b), "w%d:", i0);
+        for (int i = i0; i < n && i < i0 + 6 && o < (int)sizeof(b) - 20; i++) {
+            char at[8] = "-", sh[8] = "-";
+            if (s_cue_at[i] != CUE_LOG_NONE) snprintf(at, sizeof(at), "%u", (unsigned)s_cue_at[i]);
+            if (s_cue_shown[i] != CUE_LOG_NONE) snprintf(sh, sizeof(sh), "%u%s", (unsigned)(s_cue_shown[i] & ~CUE_LOG_END), s_cue_shown[i] & CUE_LOG_END ? "e" : "");
+            o += snprintf(b + o, sizeof(b) - (size_t)o, " %u:%s:%s", (unsigned)(s_cue[i] / 16), at, sh);
+        }
+        mole_diag_event(false, "audio.cues sound=%u %s", (unsigned)s_sound_ms, b);
+    }
+    char b[120]; int o = snprintf(b, sizeof(b), "audio.text");
+    for (int i = 0; i < s_text_log && o < (int)sizeof(b) - 14; i++) {
+        if (s_text_at[i] == CUE_LOG_NONE) o += snprintf(b + o, sizeof(b) - (size_t)o, " -:%u", (unsigned)s_text_words[i]);
+        else o += snprintf(b + o, sizeof(b) - (size_t)o, " %u:%u", (unsigned)s_text_at[i], (unsigned)s_text_words[i]);
+    }
+    mole_diag_event(false, "%s", b);
+}
+
+/* (the last slot keeps the latest text: the say's whole text is always in the line) */
+static void text_logged(const char *text, bool sounding)
+{
+    unsigned n = 0;
+    for (const char *p = text; *p;) { while (*p == ' ') p++; if (*p) n++; while (*p && *p != ' ') p++; }
+    const int i = s_text_log < TEXT_LOG_MAX ? s_text_log++ : TEXT_LOG_MAX - 1;
+    s_text_at[i] = sounding ? played_ms() : CUE_LOG_NONE;
+    s_text_words[i] = (uint16_t)(n < 0xFFFFu ? n : 0xFFFFu);
 }
 
 /* A say whose audio does not come is given up here, on the audio task (link_say_stalled): never on the link task, which
@@ -814,6 +869,7 @@ static void run_job(const audio_job_t *job)
         mole_diag_event(e != ESP_OK, "audio.say link rx=%u drop=%u q=%u turn=%ums text=%u/%ums end=%d ping=%d pong=%d",
                         rx.msgs, rx.drops, rx.most, rx.turn_ms, (unsigned)s_text_n, (unsigned)(s_text_us / 1000),
                         atomic_load(&s_end), s_probe_at ? (int)s_probe_at : -1, ponged ? (int)pong : -1);
+        if (s_cued) cues_log();
     }
     drain();
     const bool chirp = job->listen && s_ack == LINK_ACK_CHIRP;
@@ -877,7 +933,8 @@ static void begin(const audio_job_t *job, bool cued)
     s_seq = 0; s_stat_frames = 0; s_stat_bytes = 0; s_stat_last = 0; s_stat_gap = 0; s_busy = true; s_listen = job->listen;
     s_probe_at = 0; s_text_n = 0; s_text_us = 0; s_late = false;
     if (!job->listen) { link_rx_stats_t rx; link_rx_stats(&rx); }   /* (a say's own counts from here) */
-    s_cued = cued; s_cue_next = 0;
+    s_cued = cued; s_cue_next = 0; s_sounding = false; s_sound_ms = 0;
+    for (int i = 0; i < CUE_LOG_WORDS; i++) s_cue_at[i] = s_cue_shown[i] = CUE_LOG_NONE;
     s_mark_fired = 0; s_mark_mood = -1;
     atomic_store(&s_end, false); atomic_store(&s_cancel, false); atomic_store(&s_stop, STOP_NONE);
     atomic_store(&s_pend, job->pending ? PEND_WAIT : PEND_NONE);
@@ -946,6 +1003,7 @@ static esp_err_t start(const cJSON *args, bool listen, cJSON **out)
         }
         if (e == ESP_OK) e = link_ui_set_text(text->valuestring, (int)strlen(text->valuestring));
         if (e == ESP_OK) s_say_text_ver = mole_fluid_text_ver();   /* the tint is for these words only */
+        if (e == ESP_OK) { s_text_log = 0; text_logged(text->valuestring, false); }
         /* mood first: it selects the creature view; the text state then wins. */
         if (e == ESP_OK) e = link_cmd_mood("speaking", -1);
         if (e == ESP_OK) e = mole_creature_state_set("{\"state\":\"text\"}");
@@ -1172,7 +1230,7 @@ esp_err_t link_audio_say_text(const cJSON *args, cJSON **out)
     const int64_t t0 = esp_timer_get_time();
     const esp_err_t e = s_busy && !s_listen && !strcmp(j->valuestring, s_job)
                       ? mole_fluid_say_text(s_say_text_ver, text->valuestring, (int)strlen(text->valuestring)) : ESP_ERR_INVALID_STATE;
-    if (e == ESP_OK) { s_text_n++; s_text_us += (uint32_t)(esp_timer_get_time() - t0); }
+    if (e == ESP_OK) { s_text_n++; s_text_us += (uint32_t)(esp_timer_get_time() - t0); text_logged(text->valuestring, s_sounding); }
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return e;
     cJSON *result = cJSON_CreateObject();
     if (!result) return ESP_ERR_NO_MEM;
@@ -1236,7 +1294,10 @@ esp_err_t link_audio_receive(const void *data, size_t len)
     }
     /* Backpressure stays on link tasks. 16 KB takes 512 ms at PCM16/16k;
      * bounded waits let TCP pace a relay sending faster than the speaker. */
-    if (s_cued) for (int i = 0; i < h.ncues; i++) s_cue[h.cue_word[i]] = h.cue_sample[i];   /* before its audio */
+    if (s_cued) for (int i = 0; i < h.ncues; i++) {   /* before its audio */
+        s_cue[h.cue_word[i]] = h.cue_sample[i];
+        if (h.cue_word[i] < CUE_LOG_WORDS) s_cue_at[h.cue_word[i]] = s_sounding ? played_ms() : CUE_LOG_NONE;
+    }
     if (n && xRingbufferSend(s_ring, pcm, n, pdMS_TO_TICKS(750)) != pdTRUE) {
         link_audio_cancel(); return ESP_ERR_NO_MEM;
     }

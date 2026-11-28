@@ -439,6 +439,16 @@ describe("voice front: talk and modes", () => {
     expect(u.data).toMatchObject({ text: "is it raining?", trigger: "front", front: { said: "Let me check on that.", waiting: true } });
   });
 
+  it("an agent's own listen: its result carries what the front said, as an utterance or a talk does", async () => {
+    // a drive (molty-voice run --fake --drive) opens the talk this way: the agent must get the talker's line too
+    const ctx = await setup({ box: { heard: ["what is on my calendar today?"] } });
+    const r = (await ctx.room.command(ctx.token, "listen", {})) as any;
+    expect(r.ok).toBe(true);
+    await until(async () => ((await ctx.room.job(ctx.token, r.result.job, 0)) as any).result.status === "done", 3000);
+    const job = (await ctx.room.job(ctx.token, r.result.job, 0)) as any;
+    expect(job.result.result).toMatchObject({ text: "what is on my calendar today?", front: { said: "Let me check on that.", waiting: true } });
+  });
+
   it("voice mode cloud: no front at all, whatever the switch says", async () => {
     const ctx = await setup();
     await ctx.room.voiceSettings(ctx.owner, { action: "set", mode: "cloud" });

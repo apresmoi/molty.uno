@@ -96,6 +96,10 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--voice", choices=["bursts", "say"], default="bursts", help="the fake provider's speech: word-long bursts, or real speech from macOS's synthesizer (each word's start from its own marks: forced alignment's truth through the whole rig)")
     fr.add_argument("--fake-speed", type=float, default=7.0, help="how many times faster than it plays the fake provider makes audio (default 7, as live; 2: every line outlasts its hold budget)")
     fr.add_argument("--script", help="a scripted conversation (tools/sim/scenarios/front-*.yaml): the person's turns, the front's and the agent's behaviour, then the checks")
+    fr.add_argument("--record", metavar="DIR", help="with --script: keep every provider session (molty-voice --record), the script and the fake's word truth in DIR, to --replay it")
+    fr.add_argument("--drive", action="store_true", help="with --script: the box drives the whole conversation itself (molty-voice run --fake --drive, as on the real Molty), then `molty-voice report`")
+    fr.add_argument("--box-fake", action="store_true", help="with --script: the bridge runs its own fake provider (molty-voice run --fake, no key), as on the real Molty")
+    fr.add_argument("--replay", metavar="DIR", help="a --record DIR played back as the provider, its script with it, and the same checks (plus: nothing asked that was not recorded)")
 
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if getattr(a, "verbose", False) else logging.WARNING, format="%(asctime)s %(name)s %(message)s")
@@ -135,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         from .run import SIM_DIR as _SIM
 
         out = (Path(a.runs_dir) if a.runs_dir else _SIM / "runs") / f"front-{_time.strftime('%Y%m%d-%H%M%S')}"
-        return asyncio.run(front_run(a.wav, a.live, out, a.agent_ms, a.answer or ANSWER, a.fake_first_audio_ms, a.script, a.model, a.transcribe, a.old_device, a.truth, a.align, a.voice, a.fake_speed))
+        return asyncio.run(front_run(a.wav, a.live, out, a.agent_ms, a.answer or ANSWER, a.fake_first_audio_ms, a.script, a.model, a.transcribe, a.old_device, a.truth, a.align, a.voice, a.fake_speed,
+                                     a.record, a.replay, a.box_fake, a.drive))
     if a.cmd == "show":
         d = json.loads((Path(a.run_dir) / "report.json").read_text())
         print(report.shake_table(d["turns"], d["summary"]) if d["turns"] and "arm" in d["turns"][0] else report.table(d["turns"], d["summary"]))

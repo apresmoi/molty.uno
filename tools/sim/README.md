@@ -65,6 +65,13 @@ cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-run5.yaml
 .venv/bin/molty-sim front --script scenarios/front-run5.yaml --live --wav /tmp/t1.wav --wav /tmp/t2.wav --wav /tmp/t3.wav --wav /tmp/t4.wav
 ```
 
+`--record DIR` keeps the provider's sessions, the script and the fake's word truth in DIR; `--replay DIR`
+plays them back as the provider (molty_voice/replay.py) with the same checks, plus `replay` (a request
+with no recording, or a recorded answer never asked for, fails). `--box-fake` runs the bridge's own
+`molty-voice run --fake` (no key at all), the code the real-Molty fake run uses. `--drive` runs `molty-voice run --fake
+--drive` as on the real Molty (the box plays the person, its fake agent opens and answers, the sim device's mic is
+silent), writes the device's log as the firmware does (`device-log.txt`) and prints `molty-voice report` on both.
+
 It prints one row per turn (heard, answered / handed off / NO REPLY / MISSING, first audio,
 hand-off), how each turn was decided, from the box's log ("decided: classifier 'AGENT: my calendar'
 -> AGENT (your calendar), 122 ms": its raw line, checked result and latency; or "not asked:
@@ -82,7 +89,8 @@ turn), `agent_waiting` (an agent line is voiced only for a turn the front handed
 (no agent line spoken twice), `not_over_them` (no response created while the person speaks; fake
 provider only), `not_cut` (no end while a reply is made or the front waits for an answer that comes),
 `first_audio` (the script's bound), `no_session` (no box session opened for a line that is only
-context). With `--live` the front's behaviour is the real model's: the script's `front` / `said`
+context), `order` (a holding line over before the agent's answer), `second_item` (no reply went on with a
+second output item). With `--live` the front's behaviour is the real model's: the script's `front` / `said`
 are ignored, the agent's lines and the checks are the same. The run directory keeps
 `activity.json` and the logs (no key in them). After the table, **sync**: for every say with cues, each word's reveal on the glass (the device's
 rule: its latest cue in time, never before the word before it, a late cue at once) minus when
@@ -107,7 +115,7 @@ cd tools/sim && .venv/bin/molty-sim align-bench      # --rebuild renders the tru
 
 Molty's lines (the ones that failed live among them) rendered by macOS's speech synthesizer in four
 natural and three robotic voices, each word's start from the synthesizer's own marks
-(`molty_sim/say_marks.swift`, calibrated per voice on the sound's return after a pause), cached under
+(`molty_voice/say.py`, calibrated per voice on the sound's return after a pause), cached under
 `.cache/align-bench/`; and the runs' kept says with whisper-1's word starts (a second opinion, noisy to
 about 100 ms). For the envelope (`cues.py`) and forced alignment (`ctc.py`): mean, p95 and worst error
 per word, the share within 30 and 80 ms, and the time a line takes. `tests/test_align_bench.py` holds

@@ -2185,7 +2185,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const timings: JsonObject = { queue: r.start - created, ...r.timings, total: this.clock.now() - created };
     this.logTimings(id, "listen", timings);
     const extra: JsonObject = r.speech_ms !== undefined ? { speech_ms: r.speech_ms } : {};
-    await this.finishJob(id, { status: "done", result: { text: r.text, duration_ms: r.duration_ms, peak: r.peak, rms: r.rms, reason: r.reason, ...extra, timings } });
+    const f = r.front && !trigger ? await this.ft.said(id, r.text) : undefined; // an agent's front listen: what the front said, as a talk's result has it
+    await this.finishJob(id, { status: "done", result: { text: r.text, duration_ms: r.duration_ms, peak: r.peak, rms: r.rms, reason: r.reason, ...extra, ...(f ? { front: f } : {}), timings } });
     // shake to talk: every agent got the utterance; nobody answers in time → Molty fills itself
     // (only when some agent is paired to answer at all; a draft's opener already answered)
     if (trigger === "shake" && !r.front && this.opener?.turn !== id && [...(await this.kv.list<TokenRecord>("tok:")).values()].some((t) => t.role !== "voice")) this.armFiller(id, r, seq);

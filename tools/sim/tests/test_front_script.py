@@ -124,3 +124,12 @@ def test_a_reply_started_early_and_replaced_unheard_is_not_a_cut_reply():
     log = ("front f1 (reply): response created\nfront f1 (reply, replaced unheard): response cancelled, said ''\n"
            "front f1 (reply): response created\nfront f1 (reply): response completed, said 'Okay, your calendar, let me check.'\n")
     assert fs.reply_ends(log) == []
+
+
+def test_an_answer_before_its_holding_line_or_a_second_output_item_fails():
+    e = good()
+    e[9] = agent(15050, "Ok, got it: Standup at ten.")  # over before the holding line (15100) is
+    end = e[-1]
+    log = "front f3ab12cd: the reply went on with a second output item (item_9 after item_7): cut\n"
+    _, bad = fs.check(SCRIPT, e, None, end, log)
+    assert {b.split(":")[0] for b in bad} == {"order", "second_item"}

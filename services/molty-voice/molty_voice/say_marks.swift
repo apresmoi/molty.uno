@@ -1,6 +1,6 @@
 // A sentence rendered by macOS's speech synthesizer, with each word's position from the synthesizer itself:
 // its willSpeakRange callbacks interleave with the rendered buffers (256 samples each), so the samples written
-// when a word's callback comes are where that word starts. Truth for the word aligners (molty_sim/align_bench.py).
+// when a word's callback comes are where that word starts. Truth for the word aligners (tools/sim align-bench) and the fake provider's voice (molty_voice/say.py).
 //   say_marks "<text>" <voice name>@<language> <out.f32>  ->  {"rate": .., "marks": [[sample, char, length], ..]}
 import AVFoundation
 import Foundation

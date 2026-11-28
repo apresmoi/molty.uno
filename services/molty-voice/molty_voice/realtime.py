@@ -172,6 +172,10 @@ class RealtimeFront:
         self.key = cfg.front_key()
         self._send_json = send_json
         self._send_bin = send_bin
+        if cfg.realtime_record:  # every session's events written down (molty_voice/record.py), to replay them
+            from .record import recording
+
+            connect = recording(connect, cfg.realtime_record, {"model": cfg.realtime_model, "voice": cfg.realtime_voice, "turn": cfg.realtime_turn})
         self._connect = connect
         self.book = book or UsageBook(None)
         self._on_available = on_available  # called when the daily cap is reached or a new day frees it
@@ -1091,7 +1095,7 @@ class RealtimeFront:
             await self._audio_out(s, y)
         if (s.said.strip() or s.plan) and not s.text_final:
             await self._said(s, done=True)
-        if not s.cancelled:
+        if not s.cancelled and s.samples:  # a line that never sounded (a failed response) has no words to place
             await self._align(s)
             s.al.finish()  # all its audio is here: the last words cued, the rest of it sent on
             await self._cue(s)

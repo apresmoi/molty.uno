@@ -12,11 +12,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "pyyaml>=6"]
 # Molty's reflex (molty_voice/reflex.py): a small CPU emotion classifier (ONNX), ~150 MB with its model.
 reflex = ["onnxruntime>=1.18", "tokenizers>=0.19", "huggingface_hub>=0.23"]
 # Word cues by forced alignment (molty_voice/ctc.py): wav2vec2-base-960h on the CPU (ONNX), ~100 MB with its model.
 align = ["onnxruntime>=1.18", "huggingface_hub>=0.23"]
+# `molty-voice run --fake`: the fake provider on the real Molty, its script in YAML (molty_voice/talker.yaml).
+fake = ["pyyaml>=6"]
 
 [project.scripts]
 molty-voice = "molty_voice.cli:main"

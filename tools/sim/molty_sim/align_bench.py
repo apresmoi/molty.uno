@@ -1,7 +1,7 @@
 """The word aligners on speech whose word starts are known: `molty-sim align-bench`.
 
 Truth, with no provider and no network: Molty's own lines (the ones that failed live among them) rendered by
-macOS's speech synthesizer, each word's position from the synthesizer itself (say_marks.swift), in natural
+macOS's speech synthesizer, each word's position from the synthesizer itself (molty_voice/say.py), in natural
 voices and robotic ones. Each voice's marks are shifted by their median offset from the sound's return after a
 pause (onsets no aligner is scored on alone), and a line's first word never starts before its first sound.
 The rig's live says, when a run kept them (`says/`, with `--truth words`), come as a second opinion: whisper-1's
@@ -17,21 +17,16 @@ the time a line takes.
 from __future__ import annotations
 
 import json
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
 
 from molty_voice import cues
+from molty_voice.say import RATE, available, render
 
 SIM_DIR = Path(__file__).resolve().parent.parent
 CACHE = SIM_DIR / ".cache" / "align-bench"
-RATE = 16000
 LINES = [
     "Mm, the last thing, one moment.",
     "Mm, speaking twice, let me check.",
@@ -54,53 +49,6 @@ LINES = [
 # en-GB Sandy renders with nothing above 1 kHz (no model hears it): left out
 NATURAL = ("Samantha@en-US", "Daniel@en-GB", "Karen@en-AU", "Moira@en-IE")
 ROBOTIC = ("Flo@en-US", "Reed@en-US", "Fred@en-US")
-
-
-def available() -> bool:
-    return sys.platform == "darwin" and shutil.which("swiftc") is not None
-
-
-def _helper() -> Path:
-    src, exe = Path(__file__).with_name("say_marks.swift"), CACHE / "say_marks"
-    if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
-        CACHE.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["swiftc", "-O", str(src), "-o", str(exe)], check=True, capture_output=True)
-    return exe
-
-
-def _resample(x: np.ndarray, a: float, b: int) -> np.ndarray:
-    if a == b:
-        return x
-    n = int(round(x.size * b / a))
-    return (np.fft.irfft(np.fft.rfft(x)[: n // 2 + 1], n) * n / x.size).astype(np.float32)
-
-
-def render(text: str, voice: str) -> tuple[np.ndarray, list[int]] | None:
-    """The line in this voice (16 kHz, 0.1 s of quiet each side) and each whitespace token's start (samples)."""
-    exe = _helper()
-    with tempfile.TemporaryDirectory(dir=CACHE) as d:  # one file a call: the fake provider may render two at once
-        r = subprocess.run([str(exe), text, voice, str(Path(d) / "line.f32")], capture_output=True, text=True, check=True)
-        meta = json.loads(r.stdout)
-        x = _resample(np.fromfile(Path(d) / "line.f32", np.float32), meta["rate"], RATE)
-    starts = []
-    for m in re.finditer(r"\S+", text):
-        mk = [k for k in meta["marks"] if m.start() <= k[1] < m.end()]
-        starts.append(round(mk[0][0] * RATE / meta["rate"]) + RATE // 10 if mk else None)
-    if None in starts:
-        return None  # a word the synthesizer did not mark: no truth for this line
-    pad = np.zeros(RATE // 10, np.float32)
-    x = np.concatenate([pad, x, pad])
-    return x / max(1e-6, float(np.abs(x).max())) * 0.5, starts
-
-
-def speak(text: str, voice: str = NATURAL[0], rate: int = 24000) -> tuple[np.ndarray, list[float]] | None:
-    """A line as the fake provider's speech (`molty-sim front --voice say`): its audio at `rate` and each word's
-    start (seconds), from the synthesizer's own marks; None when it marked not every word."""
-    got = render(text, voice)
-    if got is None:
-        return None
-    x, starts = got
-    return _resample(x, RATE, rate), [s / RATE for s in starts]
 
 
 def _envelope(x: np.ndarray) -> np.ndarray:

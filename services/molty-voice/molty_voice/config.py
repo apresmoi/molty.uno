@@ -115,6 +115,8 @@ class Config:
     realtime_idle_s: float = 45.0
     realtime_max_session_s: float = 600.0
     realtime_daily_minutes: float = 30.0
+    # A folder: every realtime session's events go there, one JSONL each (molty_voice/record.py; `run --record`).
+    realtime_record: str = ""
 
     def __repr__(self) -> str:  # never show the token or the key
         d = asdict(self)

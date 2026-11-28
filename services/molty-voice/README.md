@@ -165,6 +165,28 @@ The talker's brief, with the reasons for each rule, is `molty_voice/brief.py`. T
 behind a small interface (`molty_voice/front.py`), so a second engine (Kyutai STT, a small fast
 model, Kyutai TTS) can plug in without touching the relay.
 
+### Without a key: fake and replay
+
+- **Fake** (`molty-voice run --fake`, or `molty-fast --fake`): the box runs as usual against your relay and your
+  real Molty, but its provider is a stand-in on this machine. No key is read, nothing is billed. Each turn you speak
+  at Molty is taken as the script's next turn (`--script PATH`, default `molty_voice/talker.yaml`): a quick talker
+  answer, a hand-off with a holding line, the agent's answer read aloud, in macOS speech (`--fake-voice say`) so
+  you can judge the word sync on the real screen. Past the script, a short default line. The script's agent
+  answers only once paired (`--fake-agent-code CODE`, tap Molty; its token in `fake-agent.json`, mode 0600).
+  Its minutes, opener and fixed lines are kept apart (`fake/` next to the config). Needs `molty-voice[fake]`.
+- **Drive** (`molty-fast --fake --drive`): nobody talks to Molty. The box plays the person too: each turn the relay
+  opens gets the script's next line as audio (`--wav DIR` with `t1.wav`..., else macOS speech), Molty's own mic
+  ignored; the script's agent opens the talk and answers: an agent paired before (`--fake-agent-dir DIR`, the molty
+  skill's `DIR/env` and `DIR/token`, no tap), else `--fake-agent-code` (the box's own token is refused on agent calls). It exits when the talk ends and prints its record folder. Then, with the device's log
+  (`curl 'http://<molty>/api/log?max=65536' > device-log.txt`): `molty-voice report DIR device-log.txt`. Its first
+  three lines pass or fail the three symptoms (words keeping up with the voice, the agent told what the front said,
+  no repeats), then each turn and each late word with the side it came from (box, relay, link, device). The per-word
+  times need firmware with the `audio.cues` / `audio.text` log lines. In the sim: `molty-sim front --drive`.
+- **Record** (`run --record DIR`): every realtime session's events go to DIR, one JSONL each, with their times
+  (your microphone audio only as chunk sizes, never the key).
+- **Replay** (`molty-sim front --replay DIR` in `tools/sim`): a recording played back as the provider, with its
+  original timing, and the sim's checks on top. A request it has no recording for fails the run.
+
 ## Pairing
 
 The console names the request after `--name` (default `voice box`). The token is stored with
@@ -266,7 +288,7 @@ default the owner picked in the console).
 ## Tests
 
 ```sh
-cd services/molty-voice && uv run --with pytest --with . pytest -q
+cd services/molty-voice && uv run --extra test pytest -q
 ```
 
 The tests cover:
@@ -277,6 +299,9 @@ The tests cover:
 - the realtime engine against a fake provider (`tests/test_realtime.py`): a front turn end to end,
   formats in and out, the inner voice voiced or absorbed, the queue, idle / end / daily limit,
   and the key kept out of logs, reprs and the saved config;
+- fake and replay (`tests/test_fake_replay.py`): a recorded session replays to the same conversation and
+  holds no key, a request with no recording fails at once, `run --fake` needs no key and keeps its files
+  apart, the fake agent answers in reply to the turn, the launcher skips the Keychain for `--fake`;
 - forced alignment (`tests/test_ctc.py`): the words the model is given, cues in order and once, the
   envelope when it does not hear a line, fails or is too slow, a clip aligned once, and the model never
   imported with the option off. Its accuracy is measured in `tools/sim` (`molty-sim align-bench`).

@@ -13,6 +13,16 @@ listens again hands-free and the conversation ends when nobody speaks. Prints ea
 
 --live: the bridge talks to the real provider with the key from THIS process's environment
 (MOLTY_REALTIME_KEY or OPENAI_API_KEY): it reaches only the bridge child process, never a file.
+
+--record DIR (with --script): the bridge writes every provider session to DIR (molty-voice --record), and the run
+adds the script (script.yaml) and, with the fake provider, its word truth (truth.json). --replay DIR: the same
+script against those sessions played back (molty_voice/replay.py) instead of a provider, with the same checks,
+plus `replay`: every request the box made had a recorded answer and every recorded answer was asked for.
+--box-fake (with --script): the bridge's own `molty-voice run --fake` (no key in its environment at all), the code
+the real-Molty run uses; the sim's agent still answers, and sync is timed on pauses (no fake log to read).
+--drive (with --script): `molty-voice run --fake --drive`, exactly as on the real Molty: the box feeds the person's
+turns, its fake agent (the sim's agent token) opens the conversation and answers, the sim device's mic is silent and
+nobody shakes it. Then the device's log as the firmware writes it (device-log.txt) and `molty-voice report` on both.
 """
 
 from __future__ import annotations
@@ -63,9 +73,13 @@ def load_clip(path: str | None) -> Clip:
 
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
                     model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses",
-                    align: str | None = None, voice: str | None = None, speed: float = 7.0) -> int:
+                    align: str | None = None, voice: str | None = None, speed: float = 7.0, record: str | None = None,
+                    replay: str | None = None, box_fake: bool = False, drive: bool = False) -> int:
     from . import front_script
 
+    script_path = script_path or (str(Path(replay) / "script.yaml") if replay else None)
+    if (record or replay or box_fake or drive) and not script_path:
+        raise SystemExit("--record, --replay, --box-fake and --drive go with --script (a replay finds it in its folder)")
     script = front_script.load(script_path) if script_path else None
     for t, w in zip(script.turns if script else [], wavs):
         t.wav = w  # --live: the recordings, one per turn in order
@@ -90,15 +104,36 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         env: dict[str, str] = {}
         args = ["run", "--engine", "realtime", "--name", "front e2e", *(["--realtime-model", model] if model else []),
                 *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else [])]
+        if record:
+            args += ["--record", str(Path(record).resolve())]
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
+        elif box_fake or drive:
+            args += ["--fake", "--script", str(Path(script_path).resolve()), "--fake-voice", voice if voice == "say" else "bursts"]
+            env = {"MOLTY_REALTIME_KEY": "", "OPENAI_API_KEY": ""}
+            if drive:  # the box's fake agent is the sim's agent; the front is on before the drive opens its listen
+                args += ["--drive", "--record", str((out / "record").resolve())]
+                (out / "fake-agent.json").write_text(json.dumps({"device_id": device_id, "token": rest.token}))
+                dev.mic_for = lambda job: Mic(None)  # Molty's mic: silence (the box ignores it anyway)
+                await rest.voice_set(dev.link_code, front="on")
+        elif replay:
+            from molty_voice.replay import ReplayRealtime
+
+            sessions = sorted(Path(replay).glob("session-*.jsonl"))
+            if not sessions:
+                raise SystemExit(f"--replay: no session-*.jsonl in {replay}")
+            fake = await ReplayRealtime(sessions).__aenter__()
+            known = Path(replay) / "truth.json"
+            fake.log = json.loads(known.read_text()) if known.exists() else []
+            args += ["--realtime-url", fake.url]
+            env = {"MOLTY_REALTIME_KEY": "fake-local-key", "OPENAI_API_KEY": ""}
         else:
             from molty_voice.fake_realtime import FakeRealtime
 
             speak = None
-            if voice == "say":  # real speech with known word starts: macOS's synthesizer (molty_sim/align_bench.py)
-                from .align_bench import available, speak
+            if voice == "say":  # real speech with known word starts: macOS's synthesizer (molty_voice/say.py)
+                from molty_voice.say import available, speak
                 if not available():
                     raise SystemExit("--voice say needs macOS and swiftc")
             fake = await FakeRealtime(first_audio_ms=fake_first_audio_ms, transcript="what is on my calendar today?", bursts=True, voice=speak, speed=speed,
@@ -113,8 +148,17 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         if not (vs.get("front") or {}).get("serving"):
             raise RuntimeError(f"the front is not serving: {vs.get('front')}")
 
+        if drive:
+            return await _driven(dev, rest, out, bridge)
         if script:
-            return await _scripted(script, dev, rest, device_id, out, fake, model, truth)
+            rc = await _scripted(script, dev, rest, device_id, out, fake, model, truth)
+            if record:
+                Path(record).mkdir(parents=True, exist_ok=True)
+                shutil.copy(script_path, Path(record) / "script.yaml")
+                if fake is not None:
+                    (Path(record) / "truth.json").write_text(json.dumps([e for e in fake.log if e.get("ev") == "words"]))
+                print(f"recorded: {len(list(Path(record).glob('session-*.jsonl')))} session(s) in {record}")
+            return rc
         clips = [load_clip(w) for w in (wavs or [None])]
         heard_at: dict[str, float] = {}
         order = iter(clips)
@@ -197,6 +241,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         if fake is not None:
             await fake.__aexit__(None, None, None)
         voice_cfg.unlink(missing_ok=True)  # the voice token
+        (out / "fake-agent.json").unlink(missing_ok=True)  # --drive: the agent token
         shutil.rmtree(out / "wrangler", ignore_errors=True)
 
 
@@ -276,6 +321,8 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     dry = [(r.underruns, r.underrun_s) for r in dev.says.values() if r.samples]
     print(f"  the speaker ran dry {sum(n for n, _ in dry)} times, {sum(x for _, x in dry) * 1000:.0f} ms in all, over {len(dry)} says")
     bad += sbad
+    for m in getattr(fake, "misses", []) + getattr(fake, "unplayed", []):
+        bad.append(f"replay: {m}")
     (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,
                                                 "frames": [{k: f[k] for k in ("at", "n", "offset", "play_at", "cues")} for f in r.frames]}
                                                for r in dev.says.values() if r.cues_on], indent=0))
@@ -292,10 +339,25 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     used = re.findall(r"realtime: session open \(([^,]+),", blog)
     cost = sum(float(x) for x in re.findall(r"session closed .*?about \$([0-9.]+)", blog))
     print(f"model: {', '.join(sorted(set(used))) or model or 'the box default'}; the run's provider cost (the box's estimate): ${cost:.4f}"
-          + (" (fake provider)" if fake is not None else ""))
+          + (" (replayed)" if hasattr(fake, "misses") else " (fake provider)" if fake is not None else ""))
     (out / "activity.json").write_text(json.dumps(entries, indent=1))
     print(f"\nlogs: {out}")
     return 1 if bad else 0
+
+
+async def _driven(dev: SimDevice, rest: Rest, out: Path, bridge: stack.Proc) -> int:
+    """The box drives the conversation (the sim device's mic silent, nobody shakes it) and exits at its end; then the
+    device's log as the firmware writes it, and the report on both."""
+    from molty_voice.report import report
+
+    await stack.wait_until(lambda: not bridge.alive(), 420, "the drive to end")
+    log = out / "device-log.txt"
+    log.write_text(dev.fw_log())
+    (out / "activity.json").write_text(json.dumps(await activity(rest, dev.link_code), indent=1))
+    text, ok = report(out / "record", log)
+    print(text)
+    print(f"\nlogs: {out}\nreport: molty-voice report {out / 'record'} {log}")
+    return 0 if ok else 1
 
 
 async def activity(rest: Rest, link: str) -> list[dict]:

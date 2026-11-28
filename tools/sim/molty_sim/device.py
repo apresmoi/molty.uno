@@ -54,7 +54,7 @@ LISTEN_CEILING_MS = 300000
 CHIRP_S = 0.160
 CHIRP_CUT_S = 0.110  # a say cuts the chirp: fade + DMA flush (AGENT-LINK "Turn acknowledgement")
 DMA_TAIL_S = 0.040  # the I2S DMA ring after the last sample was written (say.done waits for it)
-CUE_LEAD_S = 0.030  # the device reveals a word 30 ms before its cue (CUE_LEAD_SAMPLES)
+CUE_LEAD_S = 0.050  # the device reveals a word 50 ms before its cue (link_audio.c CUE_LEAD_SAMPLES)
 ACK_MIN_SPEECH_MS = 160
 LINK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz23456789"
@@ -227,6 +227,7 @@ class SimDevice:
         self.mic_for: Callable[[str], Mic] = lambda job: Mic(None)
         self.listens: dict[str, ListenRec] = {}
         self.says: dict[str, SayRec] = {}
+        self._t0 = time.monotonic()  # its uptime's zero (fw_log)
         self.events: list[dict] = []  # notable things, for the run log
         self.pairs: list[dict] = []
         self.mood = "idle"
@@ -690,6 +691,44 @@ class SimDevice:
         if h.get("end"):
             rec.end_at = now
             self._spawn(self._say_done(rec))
+
+    def fw_log(self) -> str:
+        """Its says as the firmware logs them (/api/log: "audio.say start/end", the per-word "audio.cues" line of
+        link_audio.c, "say words=N spoken=K" of mole_fluid.c), each word shown as the device shows it: when the speaker
+        reaches its cue less the reveal lead, never before the cue came nor before the word before it."""
+        out, n = [], 0
+
+        def put(at: float, job: str | None, ev: str) -> None:
+            nonlocal n
+            n += 1
+            out.append(f"{n} {at - self._t0:.3f} {f'[{job}] ' if job else ''}EVT {ev}")
+
+        for rec in sorted(self.says.values(), key=lambda r: r.cmd_at):
+            put(rec.cmd_at, rec.job, f"audio.say start ms={rec.ms}")
+            if not rec.samples or rec.play_start is None:
+                continue
+            end = rec.done_at or rec.cursor
+            put(end, rec.job, f"audio.say end ESP_OK took={round((end - rec.cmd_at) * 1000)}ms frames={len(rec.frames)} bytes={rec.samples * 2}")
+            first = {}
+            for w, sample, at in rec.cues:
+                first.setdefault(w, (sample, at))
+            words, prev, k = [], -1e9, 0
+            while k in first:
+                sample, at = first[k]
+                pt = rec.play_time(sample) or rec.cursor
+                shown = max(pt - CUE_LEAD_S, at, prev)
+                prev, c = shown, sample // 16
+                came = "-" if at <= rec.play_start else str(max(0, round(c + (at - pt) * 1000)))
+                words.append(f"{c}:{came}:{max(0, round(c + (shown - pt) * 1000))}{'e' if shown >= rec.cursor else ''}")
+                k += 1
+            sound = round((rec.play_start - rec.cmd_at) * 1000)
+            for i in range(0, len(words), 6):
+                put(end, rec.job, f"audio.cues sound={sound} w{i}: " + " ".join(words[i:i + 6]))
+            texts = [("-" if at <= rec.play_start else str(round((at - rec.play_start) * 1000))) + f":{n}" for at, n in rec.texts]
+            put(end, rec.job, "audio.text " + " ".join(texts[:8] + texts[8:][-1:]))
+            if rec.cues_on:
+                put(end, None, f"say words={len(rec.text.split())} spoken={sum(1 for x in words if not x.endswith('e'))}")
+        return "\n".join(out) + "\n"
 
     async def _tap(self, rec: SayRec, at: float) -> None:
         await asyncio.sleep(max(0.0, at - time.monotonic()))
