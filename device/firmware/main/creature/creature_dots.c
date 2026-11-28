@@ -97,6 +97,7 @@ struct cd {
     layer_t live; const layer_t *L;         /* the raster's layer; the one this frame's world goes round              */
     float at0[CC_SHAPES_MAX][2]; int moved; /* each shape's place last raster, screen units; how many moved past a quarter dot (cd_moved) */
     uint64_t chg[64]; int lb[4];            /* per cell row, a bit a cell: what a draw changed (cd_changed); the last box */
+    bool every;                             /* .. the last draw changed every cell (what it drew goes in this one's)      */
     int lx0, lx1, ly0, ly1;                 /* the live layer's box before this raster (what it clears)               */
     uint8_t *catm;                          /* per cell: the creature is in it (cd_creature), kept for the frame       */
     const float *world; const cc_shape_t *sh; int ns; uint32_t frame;
@@ -1076,11 +1077,13 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
     if (d->nsky[0] || d->nsky[1]) sky_merge(d);
     if (weather_drawn(d->wx)) wx_merge(d);
     {   /* the cells this draw may have changed: the motes that twinkled (ph_cells), the creature's box now and before (a
-         * box round both), the sky's cells; every cell when the floor moved, with water or weather (cd_changed: the
-         * drawer's sparse pass, the lab's cells 3) */
+         * box round both), the sky's cells; every cell when the floor moved, with water or weather, and on the draw after
+         * (cd_changed: the drawer's sparse pass, the lab's cells 3) */
         const int W = d->W;
         const uint64_t all = W >= 64 ? ~0ull : (1ull << W) - 1;
-        if (d->floor_new || d->water || weather_drawn(d->wx)) for (int j = 0; j < d->H && j < 64; j++) d->chg[j] = all;
+        const bool every = d->floor_new || d->water || weather_drawn(d->wx);   /* (or the last draw's: the rain's last drops gone) */
+        if (every || d->every) for (int j = 0; j < d->H && j < 64; j++) d->chg[j] = all;
+        d->every = every;
         for (int l = 0; l < 2; l++) for (int q = 0; q < d->nsky[l]; q++) d->chg[d->sky[l][q].k / W & 63] |= 1ull << (d->sky[l][q].k % W & 63);
         const layer_t *L = d->L;
         const bool was = d->lb[1] > d->lb[0] && d->lb[3] > d->lb[2], is = L->x1 > L->x0 && L->y1 > L->y0;

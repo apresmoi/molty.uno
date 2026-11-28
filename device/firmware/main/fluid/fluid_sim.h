@@ -209,6 +209,7 @@ void  fluid_sim_centroid(const fluid_sim_t *s, float *cx, float *cy);
 typedef struct {
     int W, H;
     int16_t *view, *ink, *h;
+    uint16_t *hmax;                    /* H: each row's largest |h| (the sparse pass: rows the water cannot move)  */
     fluid_rgba16_t *col;
     uint8_t *mask;
     uint8_t *stroke;                   /* ASCII streamline: 0 none, 1+dir (- \ | /)    */
@@ -635,17 +636,27 @@ typedef struct {
     int8_t    sparse;                  /* the sparse cells pass (fluid_rows.c; the lab's knob `cells`): 0 every row      */
     uint16_t  nlook;                   /* .. the cells the last pass looked at                                        */
     struct fluid_rows *rows;
+    uint64_t *flag;                    /* .. cells 3, 4: a mask a cell row, the cells the drawer's own producers changed
+                                        * since its last look (a stale mark, an overlay's, the halo, the caption's box,
+                                        * a letter's cell); NULL: none kept                                       */
     /* the frame rate lab's split of the cells pass (ctime on: fluid_rows.c CT), us since the drawer last took them: a
      * change's pass, the per-frame clears, a scene's shape boxes, its halo field, its dust and caption, its shapes'
      * diff, the letters, the sparse pass's check, the row loop, what follows it; and the creature's second band on this
      * core inside them (taken out of each: it preempts the drawer) */
     bool      ctime;
-    uint32_t  ct[11];
+    uint32_t  ct[14];                  /* .. then counts: the drawing's cache's cells made, kept, and (strokes 2) wrong */
+    int8_t    strokes;                 /* the lab's knob `strokes` (fluid_strokes.c): 0 the cache's cells made as ever */
+    struct fluid_strokes *st;
 } fluid_draw_t;
 enum { FLUID_CT_CHANGE, FLUID_CT_CLEAR, FLUID_CT_SHAPES, FLUID_CT_HALO, FLUID_CT_DUST, FLUID_CT_DIFF, FLUID_CT_LETTERS,
-       FLUID_CT_CHECK, FLUID_CT_LOOP, FLUID_CT_AFTER, FLUID_CT_BAND, FLUID_CT_N };
+       FLUID_CT_CHECK, FLUID_CT_LOOP, FLUID_CT_AFTER, FLUID_CT_BAND, FLUID_CT_N,
+       FLUID_CT_SCELLS = FLUID_CT_N, FLUID_CT_SKEPT, FLUID_CT_SMISS, FLUID_CT_ALL };   /* (counts, not times) */
+_Static_assert(FLUID_CT_ALL == 14, "fluid_draw_t.ct");
 /** The sparse cells pass's check (sparse 2): the cells it would have passed over that the full look found not settled. */
 uint32_t fluid_draw_misses(const fluid_draw_t *d);
+/** A scene's dots into the drawer's copy (dst, W x H), and the cells whose dots changed ORed into chg (a mask a cell row,
+ *  NULL: none gathered): the sparse pass's cells 3 (fluid_draw_opts_t.changed). */
+void fluid_rows_copy(uint8_t *dst, const uint8_t *src, int W, int H, uint64_t *chg);
 /** The creature's second band's cycles on its core so far (creature_dots.c; 0 off the device), and cycles as us. */
 uint32_t fluid_band_cyc(void);
 uint32_t fluid_band_us(uint32_t cyc);
@@ -695,9 +706,10 @@ typedef struct {
     bool  words;                       /* the letters are a say's words: over a change of picture they are drawn as they
                                         * are, live, in their cells (the change never writes there), never read into its
                                         * new picture (fluid_draw_morph_*)                                           */
-    const uint64_t *changed;           /* a mask a cell row: the cells its producer may have changed since the frame
-                                        * before (the sparse pass's cells 3: a rigged creature's, cpk_changed); NULL:
-                                        * not known, any                                                          */
+    uint64_t *changed;                 /* a mask a cell row: the cells its producer may have changed since the drawer
+                                        * last looked (the sparse pass's cells 3: a rigged creature's, cpk_changed; a
+                                        * scene's dots, fluid_rows_copy), gathered for the drawer, which clears them as
+                                        * it takes them; NULL: not known, any                                     */
 } fluid_draw_opts_t;
 
 /* crisp dots' interlace: frame n of the dots' maker, its water's rows taking turns over m frames (2..9) */

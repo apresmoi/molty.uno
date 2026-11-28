@@ -14,7 +14,8 @@
  * crisp_flat allow). A row at a time: a row the same as it was is one compare of each of its inputs; a row that is not
  * finds its changed cells. Anything global (a change of picture, a full repaint, the dust's experiments, haze riding
  * the water) and every cell is looked at. sparse 2 (a check): every cell looked at all the same, those it would have
- * passed over and the look found not settled counted (rows->misses: none may).
+ * passed over and the look found not settled counted (rows->misses: none may). sparse 3: the producers' flags instead of
+ * the compare (rows_begin); 4: their check.
  */
 
 #define WATER_CALM 0.35f          /* a cell's water calm: each slope at most this much of a sub-dot (hd_still: under 0.5) */
@@ -22,9 +23,11 @@
 struct fluid_rows {
     int n;                        /* cells, as made                                                                   */
     uint32_t mode;                /* the last look's (rows_mode): another and every cell is looked at                  */
-    uint32_t misses;              /* sparse 2: cells it would have passed over that the look did not find settled     */
+    uint32_t misses;              /* sparse 2: cells it would have passed over that the look did not find settled;
+                                   * sparse 4: settled cells the compare found changed and no producer flagged          */
     uint64_t settled[64];         /* per row, a bit a cell: the last look left it settled                             */
     uint64_t vis[64], would[64];  /* per row: the cells looked at this frame; (sparse 2) those it would have          */
+    uint64_t flag[64];            /* per row (sparse 3, 4): the drawer's own producers' changes since the last look   */
     uint8_t *mask, *dots; uint16_t *key; uint32_t *sig; fluid_rgba16_t *col;   /* the inputs as last looked at      */
 };
 
@@ -47,10 +50,12 @@ static uint64_t rows_set(const uint8_t *p, int W) {   /* the cells of a row that
     for (int i = 0; i < W; i++) if (p[i]) m |= 1ull << i;
     return m;
 }
-/* row j's cells whose water is not calm (the edges never read it) */
+/* row j's cells whose water is not calm (the edges never read it); none at once where the rows' largest |h| (the sim's
+ * snapshot, fluid_frame_t.hmax) cannot make a slope that passes (|a - b| <= |a| + |b|) */
 static uint64_t rows_water(const fluid_frame_t *s, int j, int tx, int ty) {
     const int W = s->W;
     if (j <= 0 || j >= s->H - 1) return 0;
+    if (s->hmax && 2 * s->hmax[j] <= tx && s->hmax[j - 1] + s->hmax[j + 1] <= ty) return 0;
     const int16_t *h = s->h + j * W;
     uint64_t m = 0;
     for (int i = 1; i < W - 1; i++) {
@@ -60,12 +65,17 @@ static uint64_t rows_water(const fluid_frame_t *s, int j, int tx, int ty) {
     return m;
 }
 
-/* this frame's cells to look at, a mask a row (NULL: every cell) */
+/* this frame's cells to look at, a mask a row (NULL: every cell). sparse 3 (the producers' flags): no compare, what the
+ * producers say changed since the last look: the drawer's own (fluid_draw_t.flag: a stale mark, an overlay's, the halo
+ * and the caption's box, a letter's cell), a rigged creature's draw or a scene's dots (o->changed: a scene's dots read
+ * by their four neighbours too), the fine dust (its sig, fluid_fine_t.schg), the water where it is not calm; the
+ * glass's mask is the sim's own, fixed. Each taken is cleared. sparse 4 (their check): the compare as 1 and the flags as
+ * 3, both looked at, and each settled cell the compare finds changed and no producer flagged counted (misses: none may) */
 static const uint64_t *rows_begin(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_opts_t *o, bool hd, bool crisp) {
     const int W = s->W, H = s->H, N = W * H;
     struct fluid_rows *r = d->rows;
     d->nlook = (uint16_t)N;
-    if (r && (!d->sparse || r->n != N)) { FLUID_FREE(r); d->rows = r = NULL; }
+    if (r && (!d->sparse || r->n != N)) { d->flag = NULL; FLUID_FREE(r); d->rows = r = NULL; }
     if (!d->sparse || H > 64 || W > 64) return NULL;
     if (!r) {
         r = FLUID_CALLOC(sizeof(*r) + (size_t)N * (2 * sizeof(uint8_t) + sizeof(uint16_t) + sizeof(uint32_t) + sizeof(fluid_rgba16_t)));
@@ -77,25 +87,41 @@ static const uint64_t *rows_begin(fluid_draw_t *d, const fluid_frame_t *s, const
     }
     const uint64_t all = W == 64 ? ~0ull : (1ull << W) - 1;
     const uint32_t mode = rows_mode(d, o, hd, crisp);
-    const bool on = mode && mode == r->mode;
+    const bool on = mode && mode == r->mode, prod = d->sparse >= 3 && (crisp || hd), cmp = !prod || d->sparse == 4;
+    uint64_t *pc = prod ? o->changed : NULL, *pf = prod && hd ? o->fine->schg : NULL;
+    d->flag = prod ? r->flag : NULL;                    /* (from here on the producers flag for the next look) */
     r->mode = mode;
-    if (!on) { for (int j = 0; j < H; j++) r->vis[j] = r->would[j] = all; return r->vis; }
+    if (!on) {
+        for (int j = 0; j < H; j++) r->vis[j] = r->would[j] = all;
+        memset(r->flag, 0, sizeof(r->flag));
+        if (pc) memset(pc, 0, sizeof(uint64_t) * (size_t)H);
+        if (pf) memset(pf, 0, sizeof(uint64_t) * (size_t)H);
+        return r->vis;
+    }
     const float rk = DOT_REFR * (1.f / FQ_H);
     const int tx = (int)(WATER_CALM / (2.f * rk)), ty = (int)(WATER_CALM / (rk * 4.f * H / W));
-    const bool prod = d->sparse == 3 && crisp;          /* (cells 3: what the producer says it changed; a scene: as 1) */
-    uint64_t up = 0, at = prod ? 0 : rows_dots(r, o, 0, W);   /* the dots' changes: the row before, this one */
+    uint64_t up = 0, at = cmp ? rows_dots(r, o, 0, W) : 0;   /* the dots' changes (the compare): the row before, this one */
     for (int j = 0; j < H; j++) {
         const int a = j * W;
-        const uint64_t down = j < H - 1 && !prod ? rows_dots(r, o, j + 1, W) : 0;
-        uint64_t ch = rows_diff(r->mask + a, s->mask + a, W, 1) | rows_diff(r->key + a, d->key + a, W, sizeof(uint16_t)) |
-                      rows_set(d->skip + a, W) | rows_water(s, j, tx, ty);
-        if (hd) ch |= rows_set(d->hch + a, W) | rows_diff(r->sig + a, o->fine->sig + a, W, sizeof(uint32_t)) | at | at << 1 | at >> 1 | up | down;
-        else if (prod) ch |= o->changed ? o->changed[j] & all : all;   /* (cells 3: the creature's cells, no compare) */
-        else ch |= at | rows_diff(r->col + a, s->col + a, W, sizeof(fluid_rgba16_t));
-        r->vis[j] = (~r->settled[j] | ch) & all;
+        const uint64_t down = j < H - 1 && cmp ? rows_dots(r, o, j + 1, W) : 0, water = rows_water(s, j, tx, ty);
+        uint64_t ch = 0, pr = 0;
+        if (cmp) {
+            ch = rows_diff(r->mask + a, s->mask + a, W, 1) | rows_diff(r->key + a, d->key + a, W, sizeof(uint16_t)) | rows_set(d->skip + a, W) | water;
+            if (hd) ch |= rows_set(d->hch + a, W) | rows_diff(r->sig + a, o->fine->sig + a, W, sizeof(uint32_t)) | at | at << 1 | at >> 1 | up | down;
+            else ch |= at | rows_diff(r->col + a, s->col + a, W, sizeof(fluid_rgba16_t));
+        }
+        if (prod) {
+            const uint64_t c = pc ? pc[j] : all, cu = !pc ? all : j > 0 ? pc[j - 1] : 0, cd = !pc ? all : j < H - 1 ? pc[j + 1] : 0;
+            pr = r->flag[j] | water | (hd ? c | c << 1 | c >> 1 | cu | cd | (pf ? pf[j] : all) : c);
+        }
+        if (d->sparse == 4) r->misses += (uint32_t)__builtin_popcountll(ch & ~pr & r->settled[j] & all);
+        r->vis[j] = (~r->settled[j] | ch | pr) & all;
         d->nlook -= (uint16_t)(W - __builtin_popcountll(r->vis[j]));
         up = at; at = down;
     }
+    memset(r->flag, 0, sizeof(r->flag));
+    if (pc) memset(pc, 0, sizeof(uint64_t) * (size_t)H);
+    if (pf) memset(pf, 0, sizeof(uint64_t) * (size_t)H);
     if (d->sparse == 2) { memcpy(r->would, r->vis, sizeof(r->vis)); for (int j = 0; j < H; j++) r->vis[j] = all; }
     return r->vis;
 }
@@ -119,14 +145,20 @@ static void rows_end(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
     for (int j = 0; j < s->H; j++) {
         if (r->mode && !r->vis[j]) continue;            /* (passed over: as they were) */
         const int a = j * W;
+        if (d->sparse == 3 && (crisp || hd)) continue;   /* (cells 3: no snapshot, the producers flag) */
         memcpy(r->mask + a, s->mask + a, (size_t)W); memcpy(r->key + a, d->key + a, sizeof(uint16_t) * (size_t)W);
-        if (d->sparse == 3 && crisp) continue;           /* (cells 3: no snapshot of what the producer flags) */
         memcpy(r->dots + a, o->dots ? o->dots + a : r->dots + a, (size_t)W);
         if (hd && o->fine) memcpy(r->sig + a, o->fine->sig + a, sizeof(uint32_t) * (size_t)W);
         if (crisp) memcpy(r->col + a, s->col + a, sizeof(fluid_rgba16_t) * (size_t)W);
     }
 }
 uint32_t fluid_draw_misses(const fluid_draw_t *d) { return d && d->rows ? d->rows->misses : 0; }
+/* a scene's dots handed to the drawer (mole_fluid.c): copied, and (chg) the cells whose dots changed gathered for its
+ * cells 3 (fluid_draw_opts_t.changed) */
+void fluid_rows_copy(uint8_t *dst, const uint8_t *src, int W, int H, uint64_t *chg) {
+    for (int j = 0; chg && j < H && j < 64; j++) chg[j] |= W <= 64 ? rows_diff(dst + j * W, src + j * W, W, 1) : ~0ull;
+    memcpy(dst, src, (size_t)W * H);
+}
 
 /* ── the lab's split of the cells pass (fluid_draw_t.ctime, .ct) ─────────────────────────────────────────────────
  * CT(part): the time since the last mark into that part, less what the creature's second band ran on this core in it

@@ -28,8 +28,12 @@ extern "C" {
  * pass, 1 sparse, 2 the check: every cell looked at, the misses counted), runs (the wave outline's stretches a frame:
  * 0 one, as ever), band (a rigged creature's rows on the fluid task's core, percent, 30..100; 100: none on the drawer's
  * core; 0 the fluid's own balance, as ever; -1 the lab's balance: fps_lab_band), life_hz (a rigged creature's idle
- * life stepped this many times a second, cpk_life_hz; skip implied; 0 continuous, as ever) */
-enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_LIFE_HZ, FL_N };
+ * life stepped this many times a second, cpk_life_hz; skip implied; 0 continuous, as ever), strokes (the drawing's cache's
+ * cells made the fast way, fluid_strokes.c: 0 as ever, 1 fast, 2 the check: both, the pixels that differ counted; 3 as 1
+ * with no spans kept) */
+enum { FL_REC, FL_TRACK, FL_POSE, FL_SKIP, FL_CACHE, FL_CACHE_N, FL_CELLS, FL_RUNS, FL_BAND, FL_LIFE_HZ, FL_STROKES, FL_N };
+/** The drawer's knobs for its frame (its task): the sparse pass (`cells`), its split (`rec`), the cache's cells (`strokes`). */
+void fps_lab_knobs(fluid_draw_t *d);
 /** Knob k's value now (any task: a word read). */
 int  fps_lab(int k);
 const char *fps_lab_name(int k);
@@ -79,14 +83,15 @@ typedef struct { float mean; uint32_t p50, p95, p99, max; } fl_stat_t;
 enum { FM_SIM, FM_DUST, FM_JOB, FM_PACE, FM_IDLE, FM_CELLS, FM_SEND, FM_WAIT, FM_WINS, FM_PX, FM_CHANGED, FM_OWED, FM_LOOKED,
        FM_C_PRE, FM_C_CHANGE, FM_C_CLEAR, FM_C_SHAPES, FM_C_HALO, FM_C_DUST, FM_C_DIFF, FM_C_LETTERS, FM_C_CHECK, FM_C_LOOP,
        FM_C_AFTER, FM_C_BAND, FM_C_OTHER,
-       FM_S_MOVE, FM_S_CACHE, FM_S_DRAW, FM_S_CUT, FM_S_PUSH, FM_S_WAIT, FM_S_OTHER, FM_S_BAND, FM_S_TX,
+       FM_S_MOVE, FM_S_CACHE, FM_S_DRAW, FM_S_CUT, FM_S_PUSH, FM_S_WAIT, FM_S_OTHER, FM_S_BAND, FM_S_TX, FM_S_CELLS, FM_S_KEPT,
        FM_K_DRAW, FM_K_WAIT, FM_K_BAND, FM_K_PROJ, FM_K_SOLID, FM_K_LINES, FM_K_FEAT, FM_K_HALO, FM_K_CELLS, FM_K_MOVED,
+       FM_W_TRACE, FM_W_SIMP, FM_W_ITEMS, FM_W_FILL, FM_W_DUST, FM_W_REST,
        FM_FRAME, FM_LAB, FM_N };
 extern const char *const FL_METRIC_NAMES[FM_N];
 typedef struct {
     int n;                                  /* frames summarised (drawn, newest first, at most FL_FRAMES - 2)         */
     float span_s;                           /* ... their time                                                         */
-    fl_stat_t m[FM_N];                      /* us, but wins px changed owed (counts)                                  */
+    fl_stat_t m[FM_N];                      /* us, but wins px changed owed looked s_cells s_kept k_moved (counts)    */
     uint32_t wake[4], pres[4];              /* intervals in pulses (1 or less, 2, 3, 4 or more): handoffs, first windows */
     uint32_t late, late_pres, repeats;      /* handoffs past their target pulse (2 on); first windows over 2 apart;
                                              * frames that sent nothing (the same picture shown again)                */
@@ -108,6 +113,14 @@ uint32_t fps_lab_band_frame(void);
 const char *fps_lab_shapes(void);
 /** The sparse cells pass's check, as of the newest frame (cells 2: none may). */
 uint32_t fps_lab_misses(void);
+/** The drawing's cache's check (strokes 2): its pixels (and cells' black or drawn) the fast way made otherwise, since boot;
+ *  the cache's cells made and kept since boot into made, kept (either may be NULL). */
+uint32_t fps_lab_stroke_misses(uint32_t *made, uint32_t *kept);
+/** A scene's parts of the sim's frame (us, rec on, for the next handoff): the wave scope's sound state and trace, its
+ *  outline's simplification, its other items (scene_wheel.c); any scene's fill (its shapes, dots and rings) and its fine
+ *  dust's calm set (mole_fluid.c). The rest of the sim's frame is w_rest. */
+enum { FL_W_TRACE, FL_W_SIMP, FL_W_ITEMS, FL_W_FILL, FL_W_DUST, FL_W_N };
+void fps_lab_wave(int part, uint32_t us);
 /** The ring's summary (false: no ring). Allowed on any task but the frame's (it sorts). */
 bool fps_lab_summary(fl_sum_t *s);
 /** The newest n records as CSV into out (at most len bytes, a header first): the bytes written. */

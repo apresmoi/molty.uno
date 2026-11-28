@@ -227,6 +227,9 @@ typedef struct {
 } scene_wave_t;
 /** The wave's items after the layout's own (a no-op without a wave item). Each frame, after scene_beat. */
 void scene_wave(scene_t *sc, const scene_wave_t *w);
+/** The frame rate lab's clock (us; NULL: not timed) and what the last scene_wave spent simplifying its outline. */
+extern int64_t (*scene_clock)(void);
+extern uint32_t scene_wave_outline_us;
 /** How far a voice at hz hits a second has gone from beat to note: 0 to 12, 1 from 32 (its dots hand over to the
  *  outline, the afterglow holds whole). */
 float scene_wave_fuse(float hz);

@@ -1,15 +1,18 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * cells_test.c: the sparse cells pass (main/fluid/fluid_rows.c, the frame rate lab's knob `cells`) against the full
- * one, on the firmware's own screen (the web module's native build in device mode: only the windows the device sends
- * reach the panel; its clock stands still in a task, so a run's pixels are the same on any machine and any load). One
- * run plays: the idle cat, two gestures, the rhythm clock, the waves scope (a slow chord, a still note, turned by the
- * rim), the sky atlas's cards turned, and changes of picture between them. It prints the panel's hash every frame and,
- * at the end, the cells looked at a frame and (cells 2) the cells it would have passed over that were not settled.
- * cells_build.sh runs it with each value of the knob and wants the same panel on every frame, and no miss.
+ * cells_test.c: the sparse cells pass (main/fluid/fluid_rows.c, the frame rate lab's knob `cells`) and the drawing's
+ * cache made the fast way (main/fluid/fluid_strokes.c, the knob `strokes`) against the reference, on the firmware's own
+ * screen (the web module's native build in device mode: only the windows the device sends reach the panel; its clock
+ * stands still in a task, so a run's pixels are the same on any machine and any load). One run plays: the idle cat, two
+ * gestures, the rhythm clock, the waves scope (one voice slow, a fifth, a slow major chord, one voice at 1 and 16 a
+ * second, a still note, a say over it, turned by the rim), the sky atlas's cards turned, a say's words, a question, the
+ * cat in the rain, and changes of picture between them. It prints the panel's hash every frame and, at the end, the
+ * cells looked at a frame, (cells 2) the cells it would have passed over that were not settled and (strokes 2) the
+ * cache's pixels the fast way made otherwise. cells_build.sh runs it with each value of the knobs and wants the same
+ * panel on every frame, and no miss.
  *
- *   cells_test <repo root> <chords.json> <lib.json> <atlas.jsonl> <cells 0..2>
+ *   cells_test <repo root> <chords.json> <lib.json> <atlas.jsonl> <cells 0..3> [strokes 0..3]
  */
 #include "../../web/web_molty.c"
 
@@ -49,6 +52,14 @@ static void package(const char *root, const char *id) {
     if (wm_package(p, len)) { fprintf(stderr, "cells_test: no package %s\n", id); exit(2); }
     free(p);
 }
+/* a say's words, a word at a time (its cues), done */
+static void say(const char *text, int nw) {
+    mole_fluid_text_cue(-1);                           /* (following its voice: over a scene, its subtitle) */
+    mole_fluid_set_text(text, (int)strlen(text));
+    wm_state("{\"state\":\"text\"}");
+    for (int k = 0; k < nw; k++) { mole_fluid_text_cue(k); frames(20); }
+    mole_fluid_text_cue_end(); frames(30);
+}
 static void touch_at(int down, float x, float y) { wm_touch(down, (int)lrintf((x + 1.f) * 0.5f * S), (int)lrintf((1.f - y) * 0.5f * S)); }
 static void turn(float from, int deg, int per) {   /* a finger round the rim, clockwise, then lifted */
     touch_at(1, 0.93f * cosf(from * 0.017453293f), 0.93f * sinf(from * 0.017453293f)); frames(1);
@@ -69,6 +80,7 @@ int main(int argc, char **argv) {
     wm_device(1);
     web_sdk_cpu(0.);                                   /* (its clock stands still in a task: the same pixels every run) */
     fps_lab_set("cells", atoi(argv[5]));
+    fps_lab_set("strokes", argc > 6 ? atoi(argv[6]) : 0);
     frames(240);                                       /* the boot word, then the idle cat */
     wm_state("{\"act\":\"nod\"}"); frames(120);
     wm_state("{\"act\":\"stretch\"}"); frames(150);
@@ -83,7 +95,15 @@ int main(int argc, char **argv) {
     package(root, "waves");                            /* the scope: a slow chord, a still note, turned */
     wm_scene_op("scope", "{}", 600, 0);
     snprintf(args, sizeof args, "{\"chords\":%s,\"pick\":0,\"hz\":2}", chords); wm_rhythm("wave.play", args); frames(200);
+    static const struct { int pick; const char *more; int n; } PLAY[] = {   /* (picks: chords.mjs, 2 a fifth, 7 major) */
+        { 2, "\"hz\":2", 150 }, { 7, "\"hz\":2", 200 }, { 0, "\"hz\":1", 120 }, { 0, "\"hz\":16", 120 },
+    };
+    for (size_t q = 0; q < sizeof PLAY / sizeof PLAY[0]; q++) {
+        snprintf(args, sizeof args, "{\"chords\":%s,\"pick\":%d,%s}", chords, PLAY[q].pick, PLAY[q].more);
+        wm_rhythm("wave.play", args); frames(PLAY[q].n);
+    }
     wm_rhythm("wave.set", "{\"midi\":60}"); frames(120);
+    say("the scope keeps the time", 5); frames(60);   /* (over a scene: its subtitle) */
     turn(80.f, 60, 2); frames(60);
     wm_rhythm("wave.stop", NULL); frames(60);
     package(root, "atlas");                            /* the atlas's cards, turned */
@@ -100,8 +120,16 @@ int main(int argc, char **argv) {
     frames(120);
     turn(90.f, 45, 2); frames(90);
     wm_scene_clear(); frames(150);                     /* back to the cat: a change of picture */
+    say("a cat on the glass says hello", 7); wm_state("{\"state\":\"creature\"}"); frames(90);
+    wm_question("{\"kind\":\"ask\",\"job\":\"j1\",\"title\":\"feed the cat?\",\"options\":[\"yes\",\"no\"]}"); frames(90);
+    wm_question_end("cancelled"); frames(60);
+    wm_state("{\"weather\":\"rain\"}"); frames(150);
     fprintf(stderr, "cells %s: %ld frames, %.1f cells looked at a frame of %d, misses %u\n", argv[5], s_frames,
             (double)s_looked / (double)s_frames, s_sim ? s_sim->N : 0, (unsigned)fluid_draw_misses(s_draw));
+    uint32_t made, kept;
+    const uint32_t smiss = fps_lab_stroke_misses(&made, &kept);
+    fprintf(stderr, "strokes %s: the cache's cells made %u, kept %u; its pixels the fast way made otherwise %u\n", argc > 6 ? argv[6] : "0",
+            (unsigned)made, (unsigned)kept, (unsigned)smiss);
     fprintf(stderr, "cells %s: frames shown: cat %ld, clock %ld, scope %ld, atlas %ld\n", argv[5], s_seen[0], s_seen[1], s_seen[2], s_seen[3]);
     free(chords); free(lib); free(atlas); free(cat);
     return s_seen[0] < 400 || s_seen[1] < 150 || s_seen[2] < 300 || s_seen[3] < 150;   /* (each part shown, past its change in) */

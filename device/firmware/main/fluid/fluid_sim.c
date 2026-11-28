@@ -786,12 +786,12 @@ fluid_frame_t *fluid_frame_create(int W, int H) {
     fluid_frame_t *f = FLUID_CALLOC(sizeof(fluid_frame_t));
     if (!f) return NULL;
     size_t N = (size_t)W * H;
-    f->block = FLUID_CALLOC(N * (3 * sizeof(int16_t) + sizeof(fluid_rgba16_t) + 3));
+    f->block = FLUID_CALLOC(N * (3 * sizeof(int16_t) + sizeof(fluid_rgba16_t) + 3) + sizeof(uint16_t) * (size_t)H);
     if (!f->block) { FLUID_FREE(f); return NULL; }
     f->W = W; f->H = H;
     f->col = (fluid_rgba16_t *)f->block;
-    f->view = (int16_t *)(f->col + N); f->ink = f->view + N; f->h = f->ink + N;
-    f->mask = (uint8_t *)(f->h + N); f->stroke = f->mask + N; f->feat = f->stroke + N;
+    f->view = (int16_t *)(f->col + N); f->ink = f->view + N; f->h = f->ink + N; f->hmax = (uint16_t *)(f->h + N);
+    f->mask = (uint8_t *)(f->hmax + H); f->stroke = f->mask + N; f->feat = f->stroke + N;
     return f;
 }
 
@@ -806,6 +806,11 @@ void fluid_sim_snapshot(const fluid_sim_t *s, fluid_frame_t *f, bool strokes) {
     memcpy(f->view, s->view, N * sizeof(int16_t));
     memcpy(f->ink, s->ink, N * sizeof(int16_t));
     memcpy(f->h, s->h, N * sizeof(int16_t));
+    for (int j = 0; j < s->H; j++) {                   /* (each row's largest |h|: the drawer's rows the water leaves calm) */
+        int m = 0;
+        for (const int16_t *h = f->h + j * s->W, *e = h + s->W; h < e; h++) { const int a = *h < 0 ? -*h : *h; m = a > m ? a : m; }
+        f->hmax[j] = (uint16_t)m;
+    }
     memcpy(f->col, s->col, N * sizeof(fluid_rgba16_t));
     memcpy(f->mask, s->mask, N);
     /* render.js: feat = edges · edgeW · hold > 0.5 && TF — solid once the shape has settled */
