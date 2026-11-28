@@ -67,6 +67,9 @@ static cJSON *lab_json(void) {
         cJSON_AddItemToObject(f, "wake_pulses", cJSON_CreateIntArray(wake, 4));   /* 1 or less, 2, 3, 4 or more */
         cJSON_AddItemToObject(f, "pres_pulses", cJSON_CreateIntArray(pres, 4));
         cJSON_AddNumberToObject(f, "cells_misses", fps_lab_misses());
+        uint32_t made, kept;
+        cJSON_AddNumberToObject(f, "strokes_misses", fps_lab_stroke_misses(&made, &kept));   /* (strokes 2: the cache's check, none may) */
+        cJSON_AddNumberToObject(f, "strokes_made", made); cJSON_AddNumberToObject(f, "strokes_kept", kept);   /* (since boot) */
         if (fps_lab(FL_BAND) < 0) cJSON_AddNumberToObject(f, "band_frame_us", fps_lab_band_frame());   /* (the balance's prediction) */   /* (cells 2: the sparse pass's check, none may) */
         cJSON_AddNumberToObject(f, "late", sp->late); cJSON_AddNumberToObject(f, "late_pres", sp->late_pres); cJSON_AddNumberToObject(f, "repeats", sp->repeats);
         cJSON *t = cJSON_AddObjectToObject(f, "tracked");
@@ -135,6 +138,9 @@ static void lab_log(void) {
         mole_diag_event(false, "lab s move=%.1f cache=%.1f draw=%.1f cut=%.1f push=%.1f wait=%.1f oth=%.1f band=%.1f tx=%.1f k draw=%.1f wait=%.1f band=%.1f ms",
                         CM(FM_S_MOVE), CM(FM_S_CACHE), CM(FM_S_DRAW), CM(FM_S_CUT), CM(FM_S_PUSH), CM(FM_S_WAIT), CM(FM_S_OTHER), CM(FM_S_BAND),
                         CM(FM_S_TX), CM(FM_K_DRAW), CM(FM_K_WAIT), CM(FM_K_BAND));
+        mole_diag_event(false, "lab w trace=%.1f simp=%.1f items=%.1f fill=%.1f dust=%.1f rest=%.1f ms; cache cells=%.1f kept=%.1f miss=%lu",
+                        CM(FM_W_TRACE), CM(FM_W_SIMP), CM(FM_W_ITEMS), CM(FM_W_FILL), CM(FM_W_DUST), CM(FM_W_REST),
+                        sp->m[FM_S_CELLS].mean, sp->m[FM_S_KEPT].mean, (unsigned long)fps_lab_stroke_misses(NULL, NULL));
         #undef CM
         mole_diag_event(false, "lab t wake=%lu/%lu/%lu/%lu pres=%lu/%lu/%lu/%lu late=%lu/%lu rep=%lu pos=%.1f/s moves=%.1f/s hold=%lu lab=%.3f/%.3fms",
                         (unsigned long)sp->wake[0], (unsigned long)sp->wake[1], (unsigned long)sp->wake[2], (unsigned long)sp->wake[3],
