@@ -125,7 +125,7 @@ def test_a_plain_listen_only_transcribes():
         await asyncio.sleep(0.4)
 
     relay, fake, _ = asyncio.run(run(scenario))
-    assert fake.sessions[0]["updates"][1]["audio"]["input"]["turn_detection"]["create_response"] is False
+    assert _td(fake.sessions[0])["create_response"] is False
     assert relay.of("stt.final", id="s2")[0]["text"] == "hello molty"
     assert not relay.of("front.reply") and not fake.sessions[0]["creates"]
 
@@ -290,7 +290,7 @@ def test_a_new_turn_wins_the_answer_to_the_turn_before_is_context():
     assert relay.of("tts.end", id="t1")[0].get("absorbed") is True
     creates = fake.sessions[0]["creates"]
     assert len(relay.of("front.reply")) == 2 and [_kind(c) for c in creates] == ["decide", "read", "decide", "read"]  # one reply per turn
-    assert "You have two new emails." in fake.sessions[0]["updates"][-1]["instructions"]  # the late answer is the talker's context
+    assert "You have two new emails." in _last(fake.sessions[0])  # the late answer is the talker's context
 
 
 
@@ -369,10 +369,18 @@ def test_a_provider_message_quoting_a_key_never_reaches_the_log():
 
 
 
+def _td(sess: dict) -> dict:
+    return [u["audio"]["input"]["turn_detection"] for u in sess["updates"] if ((u.get("audio") or {}).get("input") or {}).get("turn_detection")][0]
+
+
+def _last(sess: dict) -> str:
+    return [u["instructions"] for u in sess["updates"] if "instructions" in u][-1]
+
+
 def _kind(create: dict) -> str:
     """decide (the text-only classifier), talk (the talker, in the conversation) or read (a composed line read aloud)."""
     if create.get("output_modalities") == ["text"]:
-        assert create["conversation"] == "none" and create["instructions"] == brief.CLASSIFY and create["max_output_tokens"] <= 32
+        assert create["conversation"] == "none" and create["instructions"] == brief.CLASSIFY and create["max_output_tokens"] <= 200
         return "decide"
     if "conversation" not in create:
         assert create["tool_choice"] == "none" and create["max_output_tokens"] == brief.SELF_MAX_TOKENS and "input" not in create
@@ -395,23 +403,29 @@ def test_a_turn_is_decided_first_with_judgement_and_checked():
 
     cases = (("What is on my calendar today?", "AGENT: my calendar", ["decide", "read"], "your calendar"),
              ("It seems that you are speaking twice.", "AGENT: speaking twice", ["decide", "read"], "speaking twice"),
-             ("What is on my calendar today?", "AGENT: the weather", ["decide", "read"], ""),  # not their words
-             ("What is on my calendar today?", "Sure! Your calendar is empty.", ["decide", "read"], ""),  # not a decision
-             ("do you know who you are?", "SELF", ["decide", "talk"], None),
-             ("Hey Molty, how is it going?", None, ["talk"], None),  # plain small talk: no need to ask
+             ("What is on my calendar today?", "AGENT: the weather", ["decide", "read"], "your calendar"),  # not their words: by template
+             ("What is on my calendar today?", "Sure! Your calendar is empty.", ["decide", "read"], "your calendar"),  # not a decision: by template
+             ("do you remember what we just talked about?", "SELF", ["decide", "talk"], None),
+             ("Hey Molty, how is it going?", None, ["talk"], None),  # a chit-chat question: no need to ask
+             ("do you know who you are?", None, ["read"], "identity"),  # any phrasing: composed, the paired name
+             ("OK, bye.", None, ["read"], "small talk"),  # greetings and goodbyes: composed (generated ones ran long live)
              ("hum", None, ["read"], brief.ACK))
     for heard, out, kinds, topic in cases:
         relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": heard, "classify": lambda h, o=out: o}))
         s = fake.sessions[0]
-        assert s["updates"][0]["instructions"].startswith("You are the voice of ") and s["updates"][0]["tools"] == []
-        assert s["updates"][1]["audio"]["input"]["turn_detection"]["create_response"] is False
+        assert s["updates"][0]["instructions"].startswith("You are ") and s["updates"][0]["tools"] == []
+        assert _td(s)["create_response"] is False
         assert [_kind(c) for c in s["creates"]] == kinds, heard
         if kinds[0] == "decide":
             assert s["creates"][0]["input"][0]["content"][0]["text"].endswith(f"THE PERSON NOW: {heard}")
         rid = relay.of("front.reply", stt="s1")[0]["id"]
         end = relay.of("tts.end", id=rid)[0]
-        assert end.get("wait", False) is (topic is not None and topic != brief.ACK), heard
-        if topic is not None:
+        assert end.get("wait", False) is (topic is not None and topic not in (brief.ACK, "identity", "small talk")), heard
+        if topic == "identity":
+            assert _read(s["creates"][-1]) == "I'm your agent's voice."  # no name paired in this test
+        elif topic == "small talk":
+            assert _read(s["creates"][-1]) in ("See you.", "Bye!", "Bye for now.")
+        elif topic is not None:
             line = _read(s["creates"][-1])
             assert line == brief.ACK if topic == brief.ACK else line in [brief.holding_line(heard, n, topic) for n in range(3)], (heard, line)
             assert relay.of("tts.plan", id=rid)[0]["text"] == line
@@ -437,7 +451,7 @@ def test_a_late_transcript_is_waited_for_never_guessed():
 
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "Hey Molty!", "transcribe_ms": 900}))
     rid = relay.of("front.reply", stt="s1")[0]["id"]
-    assert "wait" not in relay.of("tts.end", id=rid)[0] and [_kind(c) for c in fake.sessions[0]["creates"]] == ["talk"]
+    assert "wait" not in relay.of("tts.end", id=rid)[0] and _read(fake.sessions[0]["creates"][0]) in ("Hi!", "Hey there.")
 
 
 def test_the_waiting_line_and_the_agents_answer_are_read_aloud_and_a_bridge_comes_first():
@@ -461,7 +475,7 @@ def test_the_waiting_line_and_the_agents_answer_are_read_aloud_and_a_bridge_come
     assert relay.of("tts.end", id="t2")[0].get("absorbed") is True and len(creates) == 4  # no longer waiting: context
     # the answer is the talker's own speech in the conversation, and both lines its background, with their question
     assert any("Standup at ten and the dentist at three." in i for i in s["items"])
-    last = s["updates"][-1]["instructions"]
+    last = _last(s)
     assert 'asked "what is on my calendar today?", answered: Standup at ten and the dentist at three.' in last and "One more thing." in last
 
 
@@ -501,24 +515,36 @@ def test_who_the_talker_speaks_for_is_known_from_the_first_turn_and_context_open
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "Sorry, is this Dude?"}))
     assert relay.sessions_then == 0 and relay.of("tts.end", id="t0")[0].get("absorbed") is True
     head = fake.sessions[0]["updates"][0]["instructions"]
-    assert head.startswith("You are the voice of Dude, ") and "A cat on Juan's desk." in head and "Juan is testing tonight." in head
-    assert "- Mrrp." in head and [_kind(c) for c in fake.sessions[0]["creates"]] == ["talk"]  # "is this Dude?": the talker, at once
+    assert head.startswith("You are Dude. ") and "A cat on Juan's desk." in head and "Juan is testing tonight." in head
+    assert "- Mrrp." in head and "Dude talks like this" in head
+    assert _read(fake.sessions[0]["creates"][0]) in ("Yep, it's Dude.", "It's Dude.", "Dude, yes.")  # "is this Dude?": at once
 
 
-def test_who_are_you_with_only_the_name_known_is_the_talkers():
+def test_who_are_you_in_any_phrasing_with_only_the_name_known_is_answered_at_once():
+    # live 2026-11-28 (run 9): "do you know who you are?" was handed off ("Mm, let me check that.") in both runs
     async def scenario(relay, fake, bridge):
         await relay.send({"t": "front.context", "text": "Dude", "name": True})
         await _turn(relay, "s1")
 
-    for prefilter in (True, False):
-        relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_prefilter": prefilter},
-                                         fake_kw={"transcript": "who are you?", "classify": lambda h: "SELF"}))
+    for heard in ("do you know who you are?", "who are you?", "what's your name?", "is this Dude?", "are you a cat?"):
+        relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": heard, "classify": lambda h: "AGENT"}))
         s = fake.sessions[0]
-        assert s["updates"][0]["instructions"].startswith("You are the voice of Dude, ") and "Fresh facts" not in s["updates"][0]["instructions"]
-        assert [_kind(c) for c in s["creates"]] == (["talk"] if prefilter else ["decide", "talk"])
-        if not prefilter:
-            assert s["creates"][0]["input"][0]["content"][0]["text"].startswith("WHO: Dude.")
+        assert s["updates"][0]["instructions"].startswith("You are Dude. ") and "Fresh facts" not in s["updates"][0]["instructions"]
+        assert [_kind(c) for c in s["creates"]] == ["read"] and "Dude" in _read(s["creates"][0]), heard  # never the classifier
         assert "wait" not in relay.of("tts.end", id=relay.of("front.reply", stt="s1")[0]["id"])[0]
+    assert not brief.asks_identity("are you sure?", "Dude") and not brief.asks_identity("is this working?", "Dude")
+
+
+def test_a_classifier_that_said_nothing_still_names_the_task():
+    # live 2026-11-28 (run 9): the decision ran out of tokens on reasoning (said nothing): every hand-off said "let me check that"
+    async def scenario(relay, fake, bridge):
+        await _turn(relay, "s1")
+
+    relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "What is on my calendar today?", "classify": lambda h: ""}))
+    s = fake.sessions[0]
+    assert _read(s["creates"][-1]) in [brief.holding_line("What is on my calendar today?", n) for n in range(3)] and "calendar" in _read(s["creates"][-1])
+    assert s["creates"][0]["max_output_tokens"] >= 200  # room for the 2.x models' reasoning
+    assert any(u.get("reasoning") == {"effort": "minimal"} for u in s["updates"])
 
 
 def test_a_goodbye_while_the_agent_is_on_an_answer_keeps_waiting_for_it():
@@ -551,6 +577,13 @@ def test_the_opener_is_rendered_once_per_voice_and_plays_while_the_turn_is_decid
     # a second run with the same voice renders nothing: the clip is on disk
     relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_opener": True}, fake_kw={"transcript": "what is on my calendar today?"}, usage_path=book))
     assert [_kind(c) for c in fake.sessions[0]["creates"]] == ["decide", "read"]
+    # live (run 9): "Mm, Hey! ..." / "Mm, Oh, you know": a talker reply after the opener goes on from it
+    relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_opener": True}, fake_kw={"transcript": "do you remember that?", "classify": lambda h: "SELF"}, usage_path=book))
+    talk = fake.sessions[0]["creates"][-1]
+    assert talk["instructions"].endswith(brief.AFTER_OPENER) and "conversation" not in talk
+    # a chit-chat question the word list knows plays no opener: its reply starts on its own
+    relay, fake, _ = asyncio.run(run(scenario, cfg_extra={"realtime_opener": True}, fake_kw={"transcript": "how is it going?"}, usage_path=book))
+    assert "instructions" not in fake.sessions[0]["creates"][-1] and not relay.of("tts.text")[-1]["text"].startswith(brief.OPENER)
 
 
 def test_composed_lines():

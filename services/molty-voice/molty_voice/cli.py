@@ -136,7 +136,8 @@ def log_to_file(path: Path, secrets: list[str], max_bytes: int = 1 << 20) -> log
 def cmd_run(a: argparse.Namespace) -> int:
     path = Path(a.config) if a.config else default_path()
     cfg = load(path)
-    for k in ("stt_url", "tts_url", "api_key", "default_voice", "name", "engine", "realtime_url", "realtime_model", "realtime_voice", "realtime_turn"):
+    for k in ("stt_url", "tts_url", "api_key", "default_voice", "name", "engine", "realtime_url", "realtime_model", "realtime_voice", "realtime_turn",
+              "realtime_transcribe", "realtime_reasoning"):
         v = getattr(a, k, None)
         if v:
             setattr(cfg, k, v)
@@ -267,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--engine", choices=["kyutai", "realtime"], help=f"kyutai (local GPU STT + TTS) or realtime (a realtime voice model with your own key, no GPU; default {d.engine})")
     pr.add_argument("--realtime-model", help=f"realtime model (default {d.realtime_model})")
     pr.add_argument("--realtime-voice", help=f"realtime voice (default {d.realtime_voice})")
+    pr.add_argument("--realtime-transcribe", help=f"the input transcription model (default {d.realtime_transcribe})")
+    pr.add_argument("--realtime-reasoning", help=f"the 2.x models' reasoning effort, \"\" for none sent (default {d.realtime_reasoning})")
     pr.add_argument("--realtime-turn", choices=["semantic", "server"], help=f"how the model ends the person's turn (default {d.realtime_turn})")
     pr.add_argument("--realtime-url", help="realtime websocket (default the provider's; a local fake for tests)")
     pr.add_argument("--daily-minutes", type=float, help=f"realtime minutes a day at most, 0 = no cap (default {d.realtime_daily_minutes})")
