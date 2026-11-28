@@ -318,6 +318,16 @@ static void beat_frame(float rdt) {
  * beat's (the same delay and trim); the trace from the player's own tables. The sound lives as long as its circle, and
  * once the chord the circle showed stops (wave.stop, the reject button) the circle goes too. Its room: the shapes a
  * frame holds less the wheel's, the hold ring's and, while they may show, a listen's ring and a subtitle's letters. */
+/* the scope's items (scene_wave), and for the lab (rec on) the sound's state and its trace since t0, the outline's
+ * simplification and the rest of the items */
+static void wave_items(scene_t *sc, const scene_wave_t *w, bool lab, int64_t t0) {
+    const int64_t t1 = lab ? esp_timer_get_time() : 0;
+    scene_wave(sc, w);
+    if (!lab) return;
+    const uint32_t items = (uint32_t)(esp_timer_get_time() - t1);
+    fps_lab_wave(FL_W_TRACE, (uint32_t)(t1 - t0)); fps_lab_wave(FL_W_SIMP, scene_wave_outline_us);
+    fps_lab_wave(FL_W_ITEMS, items > scene_wave_outline_us ? items - scene_wave_outline_us : 0);
+}
 static void wave_frame(float rdt) {
     scene_t *sc = s_cur == ST_SCENE ? s_sp.cur : NULL;
     const bool shown = sc && sc->wave >= 0, active = wave_active();
@@ -349,10 +359,13 @@ static void wave_frame(float rdt) {
     const bool owed = nowed > 0, heavy = owed || (s_draw && s_draw->cache_us > WAVE_HEAVY_US);
     hand_turn = heavy && !hand_turn && !(owed && nowed >= owed_was);
     owed_was = nowed;
+    const bool lab = fps_lab(FL_REC);                  /* (the lab: the sim's parts) */
+    scene_clock = lab ? esp_timer_get_time : NULL;
+    int64_t t0 = lab ? esp_timer_get_time() : 0;
     if (w->on && (owed || hand_turn)) {
         if (hand_turn && w->level == SCENE_WAVE_PLAYING && scene_wave_fuse(w->f[0]) < 0.99f && wave_now(&f->s)) w->hand = f->s.v.H;
         w->still = true; s_wave_held += !hand_turn;           /* (the same picture again) */
-        scene_wave(sc, w);
+        wave_items(sc, w, lab, t0);
         return;
     }
     const float hand = w->hand;
@@ -376,5 +389,5 @@ static void wave_frame(float rdt) {
     }
     w->runs = fps_lab(FL_RUNS);                         /* (the lab: the outline's stretches a frame) */
     w->budget = FLUID_MAX_SHAPES - 16 - SCENE_HOLD_DOTS - 4 - (s_listen || s_rg.on > 0.f || s_pg.on > 0.f ? SCENE_RING_SEGS : 0) - (s_sub ? 20 : 0);
-    scene_wave(sc, w);
+    wave_items(sc, w, lab, t0);
 }

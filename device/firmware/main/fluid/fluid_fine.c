@@ -159,6 +159,7 @@ fluid_fine_t *fluid_fine_create(int W, int H, int fb_w, int fb_h) {
     f->rowbuf = FINE_CALLOC(sizeof(uint16_t) * (size_t)S);
     f->sx = FINE_CALLOC((size_t)f->N); f->sy = FINE_CALLOC((size_t)f->N);
     f->sig = FINE_CALLOC(sizeof(uint32_t) * (size_t)f->N); f->sig0 = FINE_CALLOC(sizeof(uint32_t) * (size_t)f->N);
+    memset(f->schg, 0xff, sizeof(f->schg));            /* (none known yet: every cell) */
     f->lgrid = FINE_CALLOC((size_t)f->lg * (size_t)f->lg);
     f->px0 = FINE_CALLOC(sizeof(int16_t) * FINE_PARTICLES * 4); f->pc = FINE_CALLOC(sizeof(uint16_t) * FINE_PARTICLES * 2);
     f->pa = FINE_CALLOC(3 * FINE_PARTICLES);
@@ -703,6 +704,7 @@ void fluid_fine_publish(fluid_fine_t *f, bool ahead) {
     if (B->lv) { FINE_SWAP(f->lv, B->lv); FINE_SWAP(f->lvcap, B->lvcap); }
 #undef FINE_SWAP
     f->npd = B->npd;
+    for (int j = 0; j < 64; j++) f->schg[j] |= B->sok ? B->schg[j] : ~0ull;   /* (the sparse pass's: what changed, or all) */
     memcpy(f->pbb, B->pbb, sizeof(f->pbb)); memcpy(f->dim, B->dim, sizeof(f->dim));
     for (int k = 0; k < f->N; k++) f->lvchg[k] = f->lvchg[k] & 1 ? 2 : 0;   /* (b is now the frame before: behind where it changed) */
     f->bready = false;
@@ -953,6 +955,13 @@ void fluid_fine_frame_ahead(fluid_fine_t *f, const fluid_frame_t *s, const fluid
     }
     B->npd = live_p;
     f->prof_parts += (uint32_t)(now_us() - t_pt);
+    B->sok = f->rows_on && W <= 64 && H <= 64;         /* (the drawer's sparse pass, cells 3: the cells whose sig moves) */
+    for (int j = 0; B->sok && j < H; j++) {
+        const uint32_t *a = B->sig + j * W, *b = f->sig + j * W;
+        uint64_t m = 0;
+        if (memcmp(a, b, sizeof(uint32_t) * (size_t)W)) for (int i = 0; i < W; i++) m |= (uint64_t)(a[i] != b[i]) << i;
+        B->schg[j] = m;
+    }
     f->bready = true;
     f->prof_frame += (uint32_t)(now_us() - t_in); f->prof_n++;
 }

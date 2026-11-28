@@ -1598,6 +1598,8 @@ static void wave_shape(scene_t *sc, const float (*c)[2], int n, float (*run)[2],
     #undef FLUSH
 }
 
+int64_t (*scene_clock)(void);
+uint32_t scene_wave_outline_us;
 void scene_wave(scene_t *sc, const scene_wave_t *w) {
     if (!sc || sc->wave < 0) return;
     sc->npts = sc->npts_fixed;
@@ -1695,7 +1697,9 @@ void scene_wave(scene_t *sc, const scene_wave_t *w) {
     #undef TARGET
     scr->last[SCENE_WAVE_PTS] = scr->last[0];
     xy[SCENE_WAVE_PTS][0] = xy[0][0]; xy[SCENE_WAVE_PTS][1] = xy[0][1];
+    const int64_t t_out = scene_clock ? scene_clock() : 0;
     wave_outline(sc, (const float (*)[2])xy, scr->keep, line, WAVE_STROKE, budget - used);
+    scene_wave_outline_us = scene_clock ? (uint32_t)(scene_clock() - t_out) : 0;
     /* the readout's clear box: the shapes' strokes cross it dim (a fifth's line, a triangle's base through the number and
      * the name). Its size by the level's words, never by the number's (it would move the shapes' pieces as it counts) */
     float box[4];

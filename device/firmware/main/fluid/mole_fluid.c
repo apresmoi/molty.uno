@@ -1231,6 +1231,7 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
             }
             if (!s_cap_box_on) box_txt = NULL;
         }
+        const int64_t dust_t0 = esp_timer_get_time(); fps_lab_wave(FL_W_FILL, (uint32_t)(dust_t0 - fill_t0));   /* (the lab) */
         /* its fine dust: for the drawing at full growth (the calm one kept), built a few ms a frame */
         if (s_fine && hd.n >= 0) {
             static uint32_t wanted;                        /* the shapes are painted again only when they change */
@@ -1247,6 +1248,7 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
             s_build_left = (ahead ? FINE_AHEAD_US : FINE_BUILD_US) - (int)(esp_timer_get_time() - fill_t0);
             s_build_ahead = ahead;
             s_sim_fill_us = (uint32_t)(esp_timer_get_time() - fill_t0);
+            fps_lab_wave(FL_W_DUST, (uint32_t)(esp_timer_get_time() - dust_t0));
         }
         /* a new word: a gentle wave under its letters; the reading's end: under the last one's, as it breaks up */
         static const char *cap_was;
@@ -1802,6 +1804,7 @@ static void touch_task(void *arg) {
     for (;;) { touch_poll(&last); ulTaskNotifyTake(pdTRUE, portMAX_DELAY); }
 }
 
+#include "fluid_lab.c"   /* the frame rate lab's glue (this file's statics) */
 static void draw_task(void *arg) {
     (void)arg;
     esp_err_t wdt_err = esp_task_wdt_add(NULL);
@@ -1847,7 +1850,7 @@ static void draw_task(void *arg) {
             fluid_draw_morph_spent(s_draw, (int)(esp_timer_get_time() - t0));   /* (a change's budget: what the frame leaves) */
             const int64_t gate = s_gate_at;            /* (a change's frame sent on the next pulse: its cells till then) */
             fluid_draw_morph_room(s_draw, gate ? (int)(gate - esp_timer_get_time()) : 0);
-            s_draw->sparse = (int8_t)fps_lab(FL_CELLS); s_draw->ctime = fps_lab(FL_REC);   /* (the lab: the sparse pass, its split) */
+            fps_lab_knobs(s_draw);                       /* (the lab's: the sparse pass, its split, the cache's cells) */
             tc = esp_timer_get_time();
             nc = fluid_draw_cells(s_draw, s_frame, &s_dopts);
             t1 = esp_timer_get_time(); b1 = fluid_band_cyc();
@@ -2026,13 +2029,7 @@ static void draw_task(void *arg) {
             }
         }
         if (touch_t) mole_diag_touch_latency((uint32_t)(t2 - touch_t));
-        fps_lab_drawn(&(fl_drawn_t){ (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), s_last_wait_us, (uint32_t)s_send_n, (uint32_t)s_send_px, (uint32_t)nc,
-                                     s_draw ? (uint32_t)s_draw->nowed : 0, s_draw ? s_draw->nlook : 0u, fluid_draw_misses(s_draw),
-                                     (uint32_t)(tc - t0), s_draw ? s_draw->ct : NULL,
-                                     s_draw ? (uint32_t)s_draw->move_us : 0, s_draw ? (uint32_t)s_draw->cache_us : 0, s_draw ? (uint32_t)s_draw->draw_us : 0,
-                                     s_draw ? (uint32_t)s_draw->m.cmp_us : 0, s_draw ? (uint32_t)s_draw->m.push_us : 0, b1 ? fluid_band_us(fluid_band_cyc() - b1) : 0,
-                                     s_tx_frame ? s_tx_last.busy_us : 0, atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });   /* (the lab) */
-        if (s_draw) memset(s_draw->ct, 0, sizeof(s_draw->ct));
+        lab_drawn(t0, tc, t1, t2, nc, b1);              /* (the lab: fluid_lab.c) */
         dms = dms * 0.9f + (t1 - t0) / 1000.f * 0.1f;
         lms = lms * 0.9f + (t2 - t1) / 1000.f * 0.1f;
         pema[0] = pema[0] * 0.9f + (float)fluid_prof[FP_DSAMPLE] / (float)s_cpu_mhz / 1000.f * 0.1f;
@@ -2616,6 +2613,7 @@ static void fluid_task(void *arg) {
                 .words = say_words() && !s_hd.out && !(s_ask.v && s_ask.scr.phase != FLUID_ASK_NONE),
             };
             /* the drawer is idle (s_idle); a scene breaking into dust keeps what it showed */
+            uint64_t *chg = lab_changed();                /* (the lab's cells 3: what changed, gathered) */
             if (s_crisp) {   /* a rigged creature's cells, as a scene's dots */
                 const uint8_t *cd; const uint32_t *cc;
                 cpk_cells(s_cpk, &cd, &cc);
@@ -2624,18 +2622,14 @@ static void fluid_task(void *arg) {
                 for (int q = 0; q < s_sim->N; q++) n += __builtin_popcount(s_sdots_d[q]);
                 s_crisp_dots = n;
             } else if (s_cur == ST_SCENE && !s_hd.out) {
-                memcpy(s_sdots_d, s_sdots, (size_t)s_sim->N);
+                fluid_rows_copy(s_sdots_d, s_sdots, s_sim->W, s_sim->H, chg);
                 memcpy(s_kdots_d, s_kdots, (size_t)s_sim->N);
                 if (s_nshp > 0) memcpy(s_dshp, s_shp, sizeof(fluid_shape_t) * (size_t)s_nshp);
                 s_dnshp = s_nshp;
             }
             if (s_hd.gen && s_dnshp >= 0) { s_dopts.shapes = s_dshp; s_dopts.nshapes = s_dnshp; s_dopts.kdots = s_kdots_d; }
-            {   /* the cells the creature's frame may have changed (the sparse pass's cells 3), as the drawer's own copy */
-                static uint64_t *chg;
-                const uint64_t *c = s_crisp && s_cpk && !asking && !s_dark ? cpk_changed(s_cpk) : NULL;
-                if (c && !chg) chg = heap_caps_calloc(64, sizeof(uint64_t), MALLOC_CAP_SPIRAM);
-                if (c && chg) { memcpy(chg, c, sizeof(uint64_t) * (size_t)(s_sim->H < 64 ? s_sim->H : 64)); s_dopts.changed = chg; }
-            }
+            /* ... and the cells the creature's frame may have changed */
+            s_dopts.changed = lab_gather(chg, s_crisp && s_cpk && !asking && !s_dark ? cpk_changed(s_cpk) : NULL, s_crisp, s_sim->H);
             if (s_fine) {   /* the fine dust: a set built since swaps in (the drawer is idle); none once no scene shows */
                 if (s_hd.gen && s_dnshp >= 0) {
                     if (s_cur == ST_SCENE && !s_hd.out) {      /* (its set swapped in above) */

@@ -108,6 +108,8 @@ static const float HALO_LEVEL[HALO_REACH + 1] = { 0.55f, 0.55f, 0.45f, 0.36f }; 
 static inline bool key_hd(uint16_t key) { return (key & 0xF000u) == KEY_HD; }
 /* a cell of the drawing whose cache is not made yet */
 static inline bool cache_wanted(const fluid_draw_t *d, int k) { return !d->hdcv[k] && key_hd(d->key[k]) && (d->key[k] >> 8 & 15); }
+/* a cell a producer changed, for the sparse pass's cells 3 (fluid_draw_t.flag) */
+#define FLAG_CELL(d, i, j) do { if ((d)->flag) (d)->flag[j] |= 1ull << (i); } while (0)
 
 const char *const FLUID_PAL_NAMES[FLUID_PAL_COUNT]   = { "green", "amber", "pastel" };
 const char *const FLUID_EDGE_NAMES[FLUID_EDGE_COUNT] = { "off", "contours", "all" };
@@ -261,7 +263,7 @@ fluid_draw_t *fluid_draw_create(int W, int H, int fb_w, int fb_h) {
 void fluid_draw_destroy(fluid_draw_t *d) {
     if (!d) return;
     FLUID_FREE(d->block); FLUID_FREE(d->sd_dist); FLUID_FREE(d->cd0); FLUID_FREE(d->csig); FLUID_FREE(d->shp0); FLUID_FREE(d->sh1); FLUID_FREE(d->near); FLUID_FREE(d->hdc); FLUID_FREE(d->hdcv);
-    mm_free(d->m.mm); mm_free(d->m.jfree); FLUID_FREE(d->m.colx); FLUID_FREE(d->m.wg); FLUID_FREE(d->why); FLUID_FREE(d->rows);
+    mm_free(d->m.mm); mm_free(d->m.jfree); FLUID_FREE(d->m.colx); FLUID_FREE(d->m.wg); FLUID_FREE(d->why); FLUID_FREE(d->rows); FLUID_FREE(d->st);
     FLUID_FREE(d);
 }
 
@@ -907,7 +909,7 @@ static void halo_field(fluid_draw_t *d, const uint8_t *dots, bool cells_only) {
         if (y < DH - 1) for (int dx = -1; dx <= 1; dx++) if (x + dx >= 0 && x + dx < DW && p[dx + DW] + 1 < *p) *p = (uint8_t)(p[dx + DW] + 1);
     }
     for (int y = 0; y < DH; y++) for (int x = 0; x < DW; x++)
-        if (all || f[y * DW + x] != d->halo[y * DW + x]) d->hch[(y >> 2) * W + (x >> 1)] = 1;
+        if (all || f[y * DW + x] != d->halo[y * DW + x]) { d->hch[(y >> 2) * W + (x >> 1)] = 1; FLAG_CELL(d, x >> 1, y >> 2); }
     d->halo1 = d->halo; d->halo = f;
     }
     /* and in cells, chessboard, capped at 255 */
@@ -947,7 +949,7 @@ static void caption_box(fluid_draw_t *d, const fluid_draw_opts_t *o) {
     for (int q = 0; q < 2; q++) {
         if (bs[q][0] > bs[q][1]) continue;
         for (int j = (bs[q][2] - reach) / 4; j <= (bs[q][3] + reach) / 4; j++) for (int i = (bs[q][0] - reach) / 2; i <= (bs[q][1] + reach) / 2; i++)
-            if (i >= 0 && j >= 0 && i < d->W && j < d->H) d->hch[j * d->W + i] = 1;
+            if (i >= 0 && j >= 0 && i < d->W && j < d->H) { d->hch[j * d->W + i] = 1; FLAG_CELL(d, i, j); }
     }
     memcpy(d->cap0, d->cap, sizeof(b));
 }
@@ -1008,7 +1010,7 @@ static void stale_box(fluid_draw_t *d, const int16_t *b) {
     const float kx = (float)d->W / d->stage, ky = (float)d->H / d->stage;
     int i0 = (int)floorf((b[0] - d->ox) * kx), i1 = (int)ceilf((b[1] - d->ox) * kx), j0 = (int)floorf((b[2] - d->oy) * ky), j1 = (int)ceilf((b[3] - d->oy) * ky);
     i0 = i0 < 0 ? 0 : i0; j0 = j0 < 0 ? 0 : j0; i1 = i1 > d->W ? d->W : i1; j1 = j1 > d->H ? d->H : j1;
-    for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) { d->key[j * d->W + i] = KEY_STALE; d->why[j * d->W + i] |= (uint8_t)(1u << s_stale | s_lead); if (d->hdcv) d->hdcv[j * d->W + i] = 0; }
+    for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) { d->key[j * d->W + i] = KEY_STALE; d->why[j * d->W + i] |= (uint8_t)(1u << s_stale | s_lead); if (d->hdcv) d->hdcv[j * d->W + i] = 0; FLAG_CELL(d, i, j); }
 }
 /* the cells a shape covers redrawn next: a stroke's own cells only (a long diagonal's box is most of the panel), the
  * others' box */
@@ -1020,7 +1022,7 @@ static void stale_shape(fluid_draw_t *d, const fluid_shape_t *sh, const int16_t 
         i0 = i0 < 0 ? 0 : i0; j0 = j0 < 0 ? 0 : j0; i1 = i1 > d->W ? d->W : i1; j1 = j1 > d->H ? d->H : j1;
         for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) {
             const float ex = (i + 0.5f) * cw - sh->x, ey = (j + 0.5f) * ch - sh->y, dc = sqrtf(ex * ex + ey * ey) - sh->r;
-            if (fabsf(dc) <= reach) { d->key[j * d->W + i] = KEY_STALE; d->why[j * d->W + i] |= (uint8_t)(1u << s_stale | s_lead); if (d->hdcv) d->hdcv[j * d->W + i] = 0; }
+            if (fabsf(dc) <= reach) { d->key[j * d->W + i] = KEY_STALE; d->why[j * d->W + i] |= (uint8_t)(1u << s_stale | s_lead); if (d->hdcv) d->hdcv[j * d->W + i] = 0; FLAG_CELL(d, i, j); }
         }
         return;
     }
@@ -1034,7 +1036,7 @@ static void stale_shape(fluid_draw_t *d, const fluid_shape_t *sh, const int16_t 
         float u = l2 > 1e-6f ? ((px - sh->x) * vx + (py - sh->y) * vy) / l2 : 0.f;
         u = u < 0.f ? 0.f : u > 1.f ? 1.f : u;
         const float ex = px - sh->x - u * vx, ey = py - sh->y - u * vy;
-        if (ex * ex + ey * ey <= reach * reach) { d->key[j * d->W + i] = KEY_STALE; d->why[j * d->W + i] |= (uint8_t)(1u << s_stale | s_lead); if (d->hdcv) d->hdcv[j * d->W + i] = 0; }
+        if (ex * ex + ey * ey <= reach * reach) { d->key[j * d->W + i] = KEY_STALE; d->why[j * d->W + i] |= (uint8_t)(1u << s_stale | s_lead); if (d->hdcv) d->hdcv[j * d->W + i] = 0; FLAG_CELL(d, i, j); }
     }
 }
 static uint32_t shape_hash(const fluid_shape_t *sh) {
@@ -1079,6 +1081,7 @@ void fluid_shape_box(const fluid_shape_t *sh, int ox, int oy, int16_t b[4]) {
 
 /* each shape's box in fb px, [x0, x1) x [y0, y1), its soft edge included */
 static uint32_t shape_hash(const fluid_shape_t *sh);
+static void strokes_frame(fluid_draw_t *d), strokes_boxes(fluid_draw_t *d);
 /* ... and this frame's hashes (d->sh1); a shape that is where it was, as it was, keeps its box */
 static void shape_boxes(fluid_draw_t *d, const fluid_draw_opts_t *o) {
     if (!d->sh1) d->sh1 = FLUID_CALLOC(sizeof(uint32_t) * FLUID_MAX_SHAPES);
@@ -1088,6 +1091,7 @@ static void shape_boxes(fluid_draw_t *d, const fluid_draw_opts_t *o) {
         if (d->sh1) d->sh1[n] = h;
         fluid_shape_box(&o->shapes[n], d->ox, d->oy, d->sb[n]);
     }
+    strokes_boxes(d);
 }
 
 /* A letter as the drawer draws it (fluid_draw_t.lt): its glyph (the real letter once the ink under it is in, a ramp glyph
@@ -1170,6 +1174,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
     const uint32_t frame = (uint32_t)(o->time * SHIMMER_HZ);
     int drawn = 0;
     CT_BEGIN();
+    strokes_frame(d);
 
     if (d->m.on) {                                      /* a change: the drawer stands but for its new look's one pass */
         fluid_morph_t *m = &d->m;
@@ -1202,6 +1207,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         if (sdk != d->sd_kind) { d->sd_kind = (int8_t)sdk; d->force = true; }
         /* (the light holds still while the picture changes, and on the dots while a wave moves more than they send in
          * two frames: the eye is on the wave; it goes on from there after, never all at once) */
+        if (o->fine) o->fine->rows_on = d->sparse >= 3;   /* (the sparse pass's cells 3: the dust's changed cells) */
         if (o->fine && !o->fine->ahead) {               /* its fine dust instead of the haze (or worked out ahead on the sim task) */
             o->fine->pause = d->m.on || (d->sd_kind && d->sd_m > 2) || o->fine->hold;
             fluid_fine_frame(o->fine, s, o);
@@ -1284,7 +1290,7 @@ int fluid_draw_cells(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_o
         if (j0 < 0) j0 = 0;
         if (i1 > W - 1) i1 = W - 1;
         if (j1 > H - 1) j1 = H - 1;
-        for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) d->skip[j * W + i] = 1;
+        for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) { d->skip[j * W + i] = 1; FLAG_CELL(d, i, j); }
     }
 
     if (d->sd_kind == FINE_DUST_DOTS_ILACE && !d->force) {
@@ -1484,220 +1490,7 @@ uint16_t fluid_shape_565(const fluid_shape_t *sh, int palette) {
     return (uint16_t)(((int)c[0] & 0xF8) << 8 | ((int)c[1] & 0xFC) << 3 | (int)c[2] >> 3);
 }
 
-/* one bit of a mask's or a char's image, 0 outside it */
-static inline int shape_bit(const fluid_shape_t *sh, int x, int y) {
-    if (x < 0 || y < 0 || x >= sh->mw || y >= sh->mh) return 0;
-    if (sh->k == FLUID_SHAPE_CHAR) return sh->mask[y] >> (4 - x) & 1;
-    const int p = y * sh->mw + x;
-    return sh->mask[p >> 3] >> (7 - (p & 7)) & 1;
-}
-
-/* how much of a mask or a char covers the pixel at (u, v) in its bits: read bilinear, a smooth
- * edge at HD_EDGE (e: half its width, on that reading) */
-static inline float mask_cover(const fluid_shape_t *sh, float u, float v, float e) {
-    const int iu = ifloor(u), iv = ifloor(v);
-    const float tu = u - (float)iu, tv = v - (float)iv;
-    const int b00 = shape_bit(sh, iu, iv), b10 = shape_bit(sh, iu + 1, iv), b01 = shape_bit(sh, iu, iv + 1), b11 = shape_bit(sh, iu + 1, iv + 1);
-    if (!(b00 | b10 | b01 | b11)) return 0.f;
-    const float top = b00 + (b10 - b00) * tu, bot = b01 + (b11 - b01) * tu;
-    float t = (top + (bot - top) * tv - (HD_EDGE - e)) * (0.5f / e);   /* fluid_smooth(HD_EDGE - e, HD_EDGE + e, ...) */
-    t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
-    return t * t * (3.f - 2.f * t);
-}
-
-/* how much of the pixel at (dx, dy) from the shape's centre (stage px) a stroke, a ring or a
- * disc covers, 0..1: by its distance, one pixel of soft edge */
-static inline float shape_cover(const fluid_shape_t *sh, float dx, float dy, float il2) {
-    float dist;
-    switch (sh->k) {
-    case FLUID_SHAPE_SEG: {
-        const float vx = sh->x1 - sh->x, vy = sh->y1 - sh->y;
-        float u = (dx * vx + dy * vy) * il2;
-        u = u < 0.f ? 0.f : u > 1.f ? 1.f : u;
-        const float ex = dx - u * vx, ey = dy - u * vy;
-        const float d2 = ex * ex + ey * ey, lo = sh->hw - 0.5f, hi = sh->hw + 0.5f;
-        if (d2 >= hi * hi) return 0.f;                          /* the squared distance first: most pixels need no root */
-        if (lo > 0.f && d2 <= lo * lo) return 1.f;
-        dist = fsqrt(d2) - sh->hw;
-        break;
-    }
-    case FLUID_SHAPE_RING: {
-        dist = fabsf(fsqrt(dx * dx + dy * dy) - sh->r) - sh->hw;
-        if (sh->span < 360.f && dist < 0.5f) {
-            float a = fmodf(fluid_atan2(-dy, dx) * (180.f / 3.1415927f) - sh->a0, 360.f);
-            if (a < 0.f) a += 360.f;
-            if (a > sh->span) {                                   /* past an end: round caps */
-                const float a0 = sh->a0 * (3.1415927f / 180.f), a1 = (sh->a0 + sh->span) * (3.1415927f / 180.f);
-                const float x0 = dx - sh->r * cosf(a0), y0 = dy + sh->r * sinf(a0), x1 = dx - sh->r * cosf(a1), y1 = dy + sh->r * sinf(a1);
-                dist = sqrtf(fminf(x0 * x0 + y0 * y0, x1 * x1 + y1 * y1)) - sh->hw;
-            }
-        }
-        break;
-    }
-    default: {
-        const float d2 = dx * dx + dy * dy, lo = sh->r - 0.5f, hi = sh->r + 0.5f;
-        if (d2 >= hi * hi) return 0.f;
-        if (lo > 0.f && d2 <= lo * lo) return 1.f;
-        dist = fsqrt(d2) - sh->r;
-        break;
-    }
-    }
-    return dist >= 0.5f ? 0.f : dist <= -0.5f ? 1.f : 0.5f - dist;
-}
-
-/* colour c (rgb565, little-endian) at a / 256 over a big-endian rgb565 pixel */
-static inline void blend565(uint16_t *px, uint16_t c, int a) {
-    if (a >= 256) { *px = (uint16_t)(c >> 8 | c << 8); return; }
-    const uint16_t le = (uint16_t)(*px >> 8 | *px << 8);
-    const int na = 256 - a;
-    const int r = ((le >> 11) * na + (c >> 11) * a + 128) >> 8, g = ((le >> 5 & 63) * na + (c >> 5 & 63) * a + 128) >> 8,
-              b = ((le & 31) * na + (c & 31) * a + 128) >> 8;
-    const uint16_t o = (uint16_t)(r << 11 | g << 5 | b);
-    *px = (uint16_t)(o >> 8 | o << 8);
-}
-
-/* The shapes over pixel row y of the window (row[0] is fb x = bx), inside [xa, xb): each pixel
- * at its weight (wt, 0..HD_LEVELS: its cell's; NULL whole), each shape over what is under it. A ring, a
- * disc or a stroke visits only the pixels of the row it can reach. A caption letter shows only the pixels
- * that formed (their hash under 1 - unformed: a dithered order). */
-/* what a shape's rows share, made once for the rows of a cell (hdc_cell) instead of on each: its colour, and a stroke's
- * divides and root (the same operations as on a row, so the same floats) */
-typedef struct { uint16_t le; float il2, il, inx; } shape_prep_t;
-static void shape_prep(const fluid_shape_t *sh, int pal, shape_prep_t *p) {
-    float c[3];
-    shape_rgb(sh, pal, c);
-    p->le = (uint16_t)(((int)c[0] & 0xF8) << 8 | ((int)c[1] & 0xFC) << 3 | (int)c[2] >> 3);
-    p->il2 = p->il = p->inx = 0.f;
-    if (sh->k != FLUID_SHAPE_SEG) return;
-    const float vx = sh->x1 - sh->x, vy = sh->y1 - sh->y, l2 = vx * vx + vy * vy;
-    p->il2 = l2 > 1e-6f ? 1.f / l2 : 0.f;
-    if (fabsf(vy) > 1e-3f) { p->il = 1.f / fsqrt(l2); p->inx = 1.f / (-vy * p->il); }
-}
-static void shapes_row(const fluid_shape_t *shapes, int nshapes, const int16_t (*box)[4], int ox, int oy, int palette, const uint8_t *wt,
-                       float unformed, const float *dim, const shape_prep_t *prep, uint16_t *row, int bx, int y, int xa, int xb);
-void fluid_shapes_row(const fluid_shape_t *shapes, int nshapes, const int16_t (*box)[4], int ox, int oy, int palette, const uint8_t *wt,
-                      float unformed, uint16_t *row, int bx, int y, int xa, int xb) {
-    shapes_row(shapes, nshapes, box, ox, oy, palette, wt, unformed, NULL, NULL, row, bx, y, xa, xb);
-}
-void fluid_shapes_row_dim(const fluid_shape_t *shapes, int nshapes, const int16_t (*box)[4], int ox, int oy, int palette, const uint8_t *wt,
-                          float unformed, const float *dim, uint16_t *row, int bx, int y, int xa, int xb) {
-    shapes_row(shapes, nshapes, box, ox, oy, palette, wt, unformed, dim, NULL, row, bx, y, xa, xb);
-}
-static void shapes_row(const fluid_shape_t *shapes, int nshapes, const int16_t (*box)[4], int ox, int oy, int palette, const uint8_t *wt,
-                       float unformed, const float *dim, const shape_prep_t *prep, uint16_t *row, int bx, int y, int xa, int xb) {
-    const int pal = (palette >= 0 && palette < FLUID_PAL_COUNT) ? palette : FLUID_PAL_PASTEL;
-    const float Y = (float)(y - oy) + 0.5f;
-    /* the caption's backdrop over the drawing on this row: how far it reaches (none: dim NULL or off the row) */
-    const float dey = !dim ? 1e9f : Y < dim[2] ? dim[2] - Y : Y > dim[3] ? Y - dim[3] : 0.f;
-    const bool dimrow = dim && dim[4] > 0.f && dey < FLUID_DIM_REACH;
-    for (int n = 0; n < nshapes && n < FLUID_MAX_SHAPES; n++) {
-        const int16_t *b = box[n];
-        if (y < b[2] || y >= b[3] || b[1] <= xa || b[0] >= xb) continue;
-        const fluid_shape_t *sh = &shapes[n];
-        const bool forming = sh->tag == FLUID_TAG_CAPTION && unformed > 0.f;
-        if (forming && unformed >= 1.f) continue;
-        const float cx = ox + sh->x, dy = Y - sh->y;
-        float span[2][2] = { { (float)b[0], (float)b[1] }, { 0.f, 0.f } };   /* fb x, at most two */
-        float il2 = 0.f, e = 0.f, du = 0.f, dv = 0.f;
-        if (sh->k == FLUID_SHAPE_DISC || sh->k == FLUID_SHAPE_RING) {
-            const float ro = (sh->k == FLUID_SHAPE_RING ? sh->r + sh->hw : sh->r) + 1.f, ri = sh->k == FLUID_SHAPE_RING ? sh->r - sh->hw - 1.f : 0.f;
-            if (ro * ro <= dy * dy) continue;
-            const float xo = fsqrt(ro * ro - dy * dy), xi = ri > fabsf(dy) ? fsqrt(ri * ri - dy * dy) : 0.f;
-            span[0][0] = cx - xo; span[0][1] = cx + (xi > 0.f ? -xi : xo) + 1.f;
-            if (xi > 0.f) { span[1][0] = cx + xi; span[1][1] = cx + xo + 1.f; }
-        } else if (sh->k == FLUID_SHAPE_SEG) {
-            const float vx = sh->x1 - sh->x, vy = sh->y1 - sh->y, l2 = vx * vx + vy * vy;
-            il2 = prep ? prep[n].il2 : l2 > 1e-6f ? 1.f / l2 : 0.f;
-            if (fabsf(vy) > 1e-3f) {                    /* not level: where the band crosses the row */
-                const float il = prep ? prep[n].il : 1.f / fsqrt(l2), ny = vx * il, reach = sh->hw + 1.f, c = ny * (Y - sh->y),
-                            inx = prep ? prep[n].inx : 1.f / (-vy * il);
-                const float p = (-reach - c) * inx, q = (reach - c) * inx;
-                const float lo = ox + sh->x + (p < q ? p : q) - 1.f, hi = ox + sh->x + (p < q ? q : p) + 2.f;
-                if (lo > span[0][0]) span[0][0] = lo;
-                if (hi < span[0][1]) span[0][1] = hi;
-            }
-        } else {                                        /* a mask: (u, v) in its bits, a step a pixel */
-            const float kx = sh->mw / sh->w, ky = sh->mh / sh->h;
-            e = 0.5f * (kx > ky ? kx : ky);
-            e = e < 0.02f ? 0.02f : e > 0.45f ? 0.45f : e;
-            du = sh->co / sh->w * sh->mw; dv = sh->si / sh->h * sh->mh;
-        }
-        const bool mask = sh->k == FLUID_SHAPE_MASK || sh->k == FLUID_SHAPE_CHAR;
-        uint16_t le;
-        if (prep) le = prep[n].le;
-        else { float c[3]; shape_rgb(sh, pal, c); le = (uint16_t)(((int)c[0] & 0xF8) << 8 | ((int)c[1] & 0xFC) << 3 | (int)c[2] >> 3); }
-        for (int q = 0; q < 2; q++) {
-            if (span[q][1] <= span[q][0]) continue;
-            int l = span[q][0] < -1000.f ? -1000 : ifloor(span[q][0]), r = span[q][1] > 5000.f ? 5000 : iceil(span[q][1]);
-            if (l < xa) l = xa;
-            if (l < b[0]) l = b[0];
-            if (r > xb) r = xb;
-            if (r > b[1]) r = b[1];
-            const float dx0 = (float)(l - ox) + 0.5f - sh->x;
-            float u = ((sh->co * dx0 - sh->si * dy) / sh->w + 0.5f) * sh->mw - 0.5f, v = ((sh->si * dx0 + sh->co * dy) / sh->h + 0.5f) * sh->mh - 0.5f;
-            const bool dimmed = dimrow && sh->tag != FLUID_TAG_CAPTION;
-            for (int x = l; x < r; x++, u += du, v += dv) {
-                const int w = wt ? wt[x] : HD_LEVELS;
-                if (!w || (forming && hash_u(x - ox, y - oy, 3) >= 1.f - unformed)) continue;
-                float a = mask ? mask_cover(sh, u, v, e) : shape_cover(sh, (float)(x - ox) + 0.5f - sh->x, dy, il2);
-                if (a > 0.f && dimmed) {
-                    const float X = (float)(x - ox) + 0.5f, dex = X < dim[0] ? dim[0] - X : X > dim[1] ? X - dim[1] : 0.f;
-                    const float dd = fsqrt(dex * dex + dey * dey);
-                    if (dd < FLUID_DIM_REACH && dd >= dim[5] && dd < dim[6]) { const float t = dd / FLUID_DIM_REACH; a *= 1.f - dim[4] * (1.f - t * t * (3.f - 2.f * t)); }
-                }
-                if (a > 0.f) blend565(&row[x - bx], le, (int)(a * w * (256.f / HD_LEVELS) + 0.5f));
-            }
-        }
-    }
-}
-
-/* A scene on fine dust redraws only the dust most frames, over a drawing that stays: the drawing (every shape but the
- * caption's, whole) is drawn once into d->hdc, a cell at a time when a window first needs it (or a shape there changed),
- * and copied from there; the caption's letters are drawn over it live. */
-static bool hdc_cell(fluid_draw_t *d, const fluid_draw_opts_t *o, int k, int ncache) {
-    const int i = k % d->W, j = k / d->W, x0 = d->cx[i], x1 = d->cx[i + 1], y0 = d->cy[j], y1 = d->cy[j + 1];
-    /* the few shapes that reach the cell, in their order (each row then looks at those alone); the scratch for them in
-     * PSRAM (the drawer's stack is small) */
-    enum { NEAR = 96 };                                 /* (past it every shape is tried on each row: at the chart's middle, where
-                                                         * its lines meet, that drew a cell in ~10 ms on the device) */
-    if (!d->near) d->near = FLUID_CALLOC((sizeof(fluid_shape_t) + sizeof(int16_t[4]) + sizeof(shape_prep_t)) * NEAR);
-    fluid_shape_t *sh = d->near;
-    int16_t (*box)[4] = (int16_t (*)[4])(sh + NEAR);
-    shape_prep_t *prep = (shape_prep_t *)(box + NEAR);
-    int n = d->near ? 0 : NEAR + 1;
-    const float ccx = (x0 + x1) * 0.5f - d->ox, ccy = (y0 + y1) * 0.5f - d->oy;   /* its centre (stage px) and half diagonal */
-    const float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f, reach = fsqrt(hx * hx + hy * hy) + 1.5f;
-    for (int q = 0; q < ncache && n <= NEAR; q++) {
-        const int16_t *b = d->sb[q];
-        if (b[3] <= y0 || b[2] >= y1 || b[1] <= x0 || b[0] >= x1) continue;
-        /* (a ring's or a long stroke's box holds far more cells than it crosses) */
-        const fluid_shape_t *sq = &o->shapes[q];
-        if (sq->k == FLUID_SHAPE_RING) {
-            const float dc = fsqrt((ccx - sq->x) * (ccx - sq->x) + (ccy - sq->y) * (ccy - sq->y)) - sq->r;
-            if ((dc < 0.f ? -dc : dc) > sq->hw + reach) continue;
-        } else if (sq->k == FLUID_SHAPE_SEG) {
-            const float vx = sq->x1 - sq->x, vy = sq->y1 - sq->y, l2 = vx * vx + vy * vy;
-            float u = l2 > 1e-6f ? ((ccx - sq->x) * vx + (ccy - sq->y) * vy) / l2 : 0.f;
-            u = u < 0.f ? 0.f : u > 1.f ? 1.f : u;
-            const float ex = ccx - sq->x - u * vx, ey = ccy - sq->y - u * vy, lim = sq->hw + reach;
-            if (ex * ex + ey * ey > lim * lim) continue;
-        } else if (sq->k == FLUID_SHAPE_DISC) {
-            const float lim = sq->r + reach;
-            if ((ccx - sq->x) * (ccx - sq->x) + (ccy - sq->y) * (ccy - sq->y) > lim * lim) continue;
-        }
-        if (n < NEAR) { sh[n] = o->shapes[q]; memcpy(box[n], b, sizeof(box[n])); shape_prep(&sh[n], o->palette >= 0 && o->palette < FLUID_PAL_COUNT ? o->palette : FLUID_PAL_PASTEL, &prep[n]); }
-        n++;
-    }
-    for (int y = y0; y < y1; y++) {
-        uint16_t *row = d->hdc + (size_t)y * d->fb_w;
-        memset(row + x0, 0, sizeof(uint16_t) * (size_t)(x1 - x0));
-        if (n > NEAR) fluid_shapes_row(o->shapes, ncache, (const int16_t (*)[4])d->sb, d->ox, d->oy, o->palette, NULL, 0.f, row, 0, y, x0, x1);
-        else if (n) shapes_row(sh, n, (const int16_t (*)[4])box, d->ox, d->oy, o->palette, NULL, 0.f, NULL, prep, row, 0, y, x0, x1);
-    }
-    d->hdcv[k] = n > 0 ? 2 : 1;                         /* (1: nothing of the drawing reaches it, black) */
-    d->nbuilt++;
-    return n > 0;
-}
+#include "fluid_strokes.c"   /* the shapes' pixels, the cache's cells, the lab's strokes (this file's statics) */
 /* the cached drawing's pixels [xa, xb) of fb row y into row (row[0] = fb x bx), darker under the caption's backdrop */
 static void hdc_copy(const fluid_draw_t *d, const fluid_draw_opts_t *o, uint16_t *row, int bx, int y, int xa, int xb) {
     const uint16_t *src = d->hdc + (size_t)y * d->fb_w;
@@ -3737,7 +3530,10 @@ static void glass_cache(fluid_draw_t *d, const fluid_draw_opts_t *o, int64_t t0)
     /* (997: prime to the grid's cells, a scattered order; from where it ran out last frame, so no cell waits for long) */
     const int k0 = d->owe_k >= 0 && d->owe_k < N ? d->owe_k : 0;
     d->owe_k = -1;
-    for (int q = 0, k = k0; q < N; q++, k = (k + 997) % N) {
+    int nq;
+    const uint32_t *ord = strokes_order(d, k0, &nq);   /* (strokes: the changed cells alone, in this order) */
+    for (int q = 0, k = k0; q < nq; q++, k = (k + 997) % N) {
+        if (ord) k = (int)(ord[q] & 0xFFFu);
         if (!d->dirty[k] || (d->why[k] & WHY_LEAD)) continue;
         const int px = cell_px(d, k);
         if (d->ndrawn + px <= GLASS_DRAW_PX && (!cache_wanted(d, k) || now_us() - t0 < (o->fine && o->fine->hold ? GLASS_CACHE_HOLD_US : GLASS_CACHE_US))) {
@@ -4059,8 +3855,9 @@ void fluid_draw_overlay_dirty(fluid_draw_t *d, const fluid_overlay_t *ov) {
                 float x = cx + ux * t, y = cy + uy * t;
                 for (int c = 0; c < 4; c++) {         /* the anti-aliased line covers 2 px */
                     int k;
-                    if (cell_at(d, (int)floorf(x + (c & 1 ? 1.f : -1.f)), (int)floorf(y + (c & 2 ? 1.f : -1.f)), &k))
-                        d->key[k] = KEY_STALE;
+                    if (cell_at(d, (int)floorf(x + (c & 1 ? 1.f : -1.f)), (int)floorf(y + (c & 2 ? 1.f : -1.f)), &k)) {
+                        d->key[k] = KEY_STALE; FLAG_CELL(d, k % d->W, k / d->W);
+                    }
                 }
             }
         }
