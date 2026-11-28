@@ -2,7 +2,8 @@
 
 From the box log (record.BoxLog: every cue, text, frame and end the box sent, the drive's turns, what the agent was
 told) and the device's log (`/api/log`: each say's start, end and its per-word line "audio.cues", link_audio.c; the
-"say words=N spoken=K" line, mole_fluid.c). The first three lines are the owner's three symptoms, pass or fail:
+"say words=N spoken=K" line, mole_fluid.c). A run that died says why first ("run FAIL provider: <code>: <message>",
+the drive's reason or the provider's error in the record). Then the owner's three symptoms, pass or fail:
 
   rhythm   the words keep up with the voice: every word shown within 80 ms of its sound (its cue, on the device's
            audio clock), none only after the audio ended, no stall (words stop while the voice goes on), no burst
@@ -61,6 +62,18 @@ def load_box(folder: str | Path) -> list[dict]:
     if not paths:
         raise SystemExit(f"no box-*.jsonl in {folder} (a drive's record folder)")
     return [json.loads(x) for x in paths[-1].read_text().splitlines()[1:]]
+
+
+def died(folder: str | Path, box: list[dict]) -> str:
+    """Why the run died, when it did: the drive's own reason, else the provider's first error in a session that never
+    finished a reply (record.py's session files), else ""."""
+    why = next((r["v"]["died"] for r in box if r["k"] == "drive" and "died" in r["v"]), "")
+    for p in sorted(Path(folder).glob("session-*.jsonl")):
+        evs = [json.loads(x).get("ev") or {} for x in p.read_text().splitlines()[1:]]
+        err = next((e["error"] for e in evs if e.get("type") == "error" and isinstance(e.get("error"), dict)), None)
+        if err and not any(e.get("type") == "response.done" for e in evs):
+            return f"provider: {err.get('code') or err.get('type')}: {err.get('message', '')}".strip()
+    return why
 
 
 def streams(box: list[dict]) -> list[Stream]:
@@ -178,6 +191,7 @@ def word_rows(s: Stream, d: Say) -> tuple[list[float], list[str]]:
 
 def report(record_dir: str | Path, device_log: str | Path) -> tuple[str, bool]:
     box = load_box(record_dir)
+    dead = died(record_dir, box)
     ss, dev = streams(box), load_device(device_log)
     m = match(ss, dev)
     offs = [d.start + (d.sound_ms or 0) / 1000 - s.frames[0][0] for s in ss if (d := m.get(s.id))]
@@ -245,9 +259,9 @@ def report(record_dir: str | Path, device_log: str | Path) -> tuple[str, bool]:
     a = sorted(abs(x) for x in diffs)
     stats = (f"{len(a)} words: reveal minus sound mean {sum(diffs) / len(a):+.0f} ms, worst {max(diffs, key=abs):+.0f} ms, "
              f"{100 * sum(1 for x in a if x <= WITHIN_MS) / len(a):.0f}% within {WITHIN_MS} ms (the device shows a word {LEAD_MS} ms early by design)"
-             if a else "no word timed (no audio.cues lines: firmware without them, or no cued say)")
-    ok = not (rhythm or thinker or repeats) and bool(a) and bool(turns)
-    head = [f"rhythm   {'PASS' if not rhythm and a else 'FAIL'}  {stats}",
+             if a else f"no word timed: the run died ({dead})" if dead else "no word timed (no audio.cues lines: firmware without them, or no cued say)")
+    ok = not (rhythm or thinker or repeats or dead) and bool(a) and bool(turns)
+    head = ([f"run      FAIL  {dead}"] if dead else []) + [f"rhythm   {'PASS' if not rhythm and a else 'FAIL'}  {stats}",
             f"thinker  {'PASS' if not thinker and turns else 'FAIL'}  {len(turns)} turns, {len(got)} utterances to the agent",
             f"repeats  {'PASS' if not repeats else 'FAIL'}  {len(ss)} lines voiced, {len(m)} matched to the device's says"]
     for name, bad in (("rhythm", rhythm), ("thinker", thinker), ("repeats", repeats)):

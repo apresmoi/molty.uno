@@ -2,6 +2,7 @@
 # Starts the Molty voice box with the fast voice, reading the provider key from the macOS Keychain.
 # Save or replace the key: molty-fast --save-key   (paste it once, Enter; nothing is shown)
 # No key, no cost, a script's answers: molty-fast --fake [--script PATH] [--fake-agent-code CODE]
+# Is the saved key good? molty-fast --check-key   (ok, or the provider's error; the key is never shown)
 # Install: cp services/molty-voice/examples/molty-fast ~/.local/bin/ && chmod +x ~/.local/bin/molty-fast
 S=molty-realtime-key
 if [[ "$1" == "--save-key" ]]; then
@@ -19,4 +20,6 @@ fi
 if (( ${@[(Ie)--fake]} )); then exec molty-voice run --engine realtime "$@"; fi
 key=$(security find-generic-password -a "$USER" -s $S -w 2>/dev/null) || { echo 'no key saved yet. Run once: molty-fast --save-key'; exit 1; }
 export MOLTY_REALTIME_KEY="$key"; unset key
+# --check-key: does the provider take the saved key? (a session opened and closed at once: no tokens)
+[[ "$1" == "--check-key" ]] && exec molty-voice check-key
 exec molty-voice run --engine realtime "$@"

@@ -53,6 +53,7 @@ class Driver:
         self.note = note or (lambda k, v: None)
         self.start = start  # async () -> None: opens the conversation (an agent listen)
         self.next = 0  # the script's next turn
+        self.failed = ""  # why the drive stopped early (the provider refused it), "" when it ran
         self.done = asyncio.Event()
         self._feeds: dict[str, asyncio.Task] = {}
 
@@ -64,6 +65,11 @@ class Driver:
         end, last = loop.time() + timeout_s, None
         await self.start()
         while not self.done.is_set() and loop.time() < min(end, last or end):
+            if getattr(self.front, "fatal", ""):
+                self.failed = f"provider: {self.front.fatal}"
+                self.note("drive", {"died": self.failed})
+                log.warning("drive: stopped at turn %d of %d: %s", self.next, len(self.turns), self.failed)
+                return
             if last is None and self.next >= len(self.turns):
                 last = loop.time() + AFTER_LAST_S
             with contextlib.suppress(TimeoutError):

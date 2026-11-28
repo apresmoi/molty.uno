@@ -198,3 +198,71 @@ def test_a_live_transcript_is_matched_to_its_turn_and_a_wrong_one_is_flagged(tmp
     text, ok = report(tmp_path, device_log(tmp_path))
     assert not ok and "turn 2: the agent got 'the weather tomorrow' for 'my calendar?' (a wrong transcript)" in text
     assert not [x for x in text.splitlines() if x.startswith("  thinker: turn 1")]  # "Hi!" is turn 1's words
+
+
+def test_a_refused_key_is_the_reason_everywhere_and_never_the_key(tmp_path, caplog):
+    from test_realtime import KEY, Relay, speech
+    from websockets.asyncio.server import serve
+
+    from molty_voice.bridge import Bridge
+    from molty_voice.config import Config
+    from molty_voice.fake_realtime import FakeRealtime
+
+    async def go():
+        async with FakeRealtime(error="token_invalidated") as fake:
+            relay = Relay()
+            async with serve(relay.handler, "127.0.0.1", 0) as rs:
+                cfg = Config(relay=f"http://127.0.0.1:{rs.sockets[0].getsockname()[1]}", device_id="molty-k7m2q9xa4c", token="molty-k7m2q9xa4c." + "A" * 43,
+                             engine="realtime", realtime_key=KEY, realtime_url=fake.url, realtime_opener=False, realtime_clips=False, realtime_align="energy",
+                             realtime_record=str(tmp_path))
+                b = Bridge(cfg)
+                task = asyncio.create_task(b.serve_once())
+                await asyncio.wait_for(b.connected.wait(), 5)
+                await relay.send({"t": "stt.start", "id": "s1", "rate": 16000, "front": True})
+                await relay.mic("s1", speech(300))
+                await relay.until(lambda: relay.of("stt.final", id="s1"))
+                await relay.ws.close()
+                await asyncio.wait_for(task, 5)
+            return relay, b
+
+    relay, b = asyncio.run(go())
+    assert "token_invalidated: Your API key has been invalidated." in relay.of("stt.final", id="s1")[0]["error"]
+    assert any(r.levelname == "WARNING" and "token_invalidated" in r.getMessage() for r in caplog.records)
+    assert b.front.fatal == "token_invalidated: Your API key has been invalidated."
+    assert KEY not in caplog.text and KEY not in "".join(p.read_text() for p in tmp_path.iterdir())
+    # ...and the report says so first, never a guess about the firmware
+    (tmp_path / "device.txt").write_text("")
+    text, ok = report(tmp_path, tmp_path / "device.txt")
+    assert not ok and text.splitlines()[0] == "run      FAIL  provider: token_invalidated: Your API key has been invalidated."
+    assert "the run died" in text.splitlines()[1] and "firmware" not in text
+
+
+def test_a_drive_stops_at_once_when_the_provider_refuses_it():
+    class Dead(Front):
+        fatal = ""
+
+    front = Dead()
+    d = drive.Driver(front, [{"heard": "hi"}, {"heard": "bye"}], start=lambda: asyncio.sleep(0))
+
+    async def go():
+        asyncio.get_running_loop().call_later(0.3, setattr, front, "fatal", "token_invalidated: Your API key has been invalidated.")
+        t0 = asyncio.get_running_loop().time()
+        await d.run(timeout_s=300)
+        return asyncio.get_running_loop().time() - t0
+
+    assert asyncio.run(go()) < 2 and d.failed == "provider: token_invalidated: Your API key has been invalidated."
+
+
+def test_check_key_says_ok_or_the_provider_s_error_and_never_the_key(tmp_path, monkeypatch, capsys):
+    from molty_voice import cli
+    from molty_voice.fake_realtime import FakeRealtime
+
+    monkeypatch.setenv("MOLTY_REALTIME_KEY", "sk-proj-secretsecret1234")
+    for error, rc, said in ((None, 0, "ok: the provider accepted the key"), ("token_invalidated", 1, "failed: token_invalidated: Your API key")):
+        async def serve_it():
+            async with FakeRealtime(error=error) as fake:
+                return await asyncio.to_thread(cli.main, ["--config", str(tmp_path / "none.json"), "check-key", "--realtime-url", fake.url])
+
+        assert asyncio.run(serve_it()) == rc
+        out = capsys.readouterr()
+        assert said in out.out + out.err and "secretsecret" not in out.out + out.err

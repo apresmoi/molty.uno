@@ -190,6 +190,9 @@ def test_the_launcher_skips_the_keychain_for_fake(tmp_path):
     assert not (tmp_path / "keychain").exists()
     r = subprocess.run(["zsh", str(LAUNCHER)], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode == 1 and (tmp_path / "keychain").exists()  # without --fake: the key, or no start
+    (shim / "security").write_text("#!/bin/sh\necho sk-test-key\n")  # a saved key: --check-key checks it, nothing runs
+    r = subprocess.run(["zsh", str(LAUNCHER), "--check-key"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0 and (tmp_path / "args").read_text().split() == ["check-key"] and "sk-test-key" not in r.stdout + r.stderr
 
 
 def pair_relay(answers):

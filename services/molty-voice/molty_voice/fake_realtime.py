@@ -96,7 +96,8 @@ class FakeRealtime:
     def __init__(self, *, first_audio_ms: int = 300, speed: float = 7.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
                  commit_event_ms: int = 0, ends_together: bool = False, misread=None, transcribe_ms: int = 250, classify=None,
-                 decide_ms: int = 120, bursts: bool = False, shapes: tuple[str, ...] | None = None, voice=None, on_words=None):
+                 decide_ms: int = 120, bursts: bool = False, shapes: tuple[str, ...] | None = None, voice=None, on_words=None,
+                 error: str | None = None):
         self.first_audio_ms = first_audio_ms
         self.speed = speed  # audio is generated this many times faster than real time (live: about 7x)
         self.silence_ms = silence_ms
@@ -129,6 +130,8 @@ class FakeRealtime:
         # (text) -> (audio at RATE, each word's start in seconds) or None: real speech with known word starts (the
         # rig's --voice say: macOS's synthesizer), logged as "words" like the bursts; None: the bursts
         self.voice = voice
+        # a provider refusing the key, as live (2026-11-28): this error code on the first frames, then close 3000
+        self.error = error
         self.on_words = on_words  # called with each "words" entry (a line's words and their true starts) as it is logged
         self.shapes = shapes  # spoken_words' shapes for every line (None: each by chance)  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
         self.final = final or (lambda words: words)  # the output transcript's done event (a model may restate it)
@@ -165,6 +168,12 @@ class FakeRealtime:
         async def send(ev):
             async with lock:
                 await ws.send(json.dumps(ev))
+
+        if self.error:
+            await send({"type": "error", "error": {"type": "invalid_request_error", "code": self.error, "message": "Your API key has been invalidated."}})
+            sess["closed"] = True
+            return await ws.close(3000, "invalid key")
+        await send({"type": "session.created", "session": {"type": "realtime"}})
 
         def nid(p):
             st["n"] += 1

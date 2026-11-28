@@ -278,6 +278,8 @@ async def run_rig(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
             for j in jobs:
                 j.cancel()
         print(f"drive record: {cfg.realtime_record}", flush=True)
+        if bridge.drive.failed:
+            raise Fatal(f"drive stopped: {bridge.drive.failed}")
 
 
 def cmd_check(a: argparse.Namespace) -> int:
@@ -330,6 +332,39 @@ def check_realtime(cfg: Config) -> int:
         return 0
     print(f"failed: {end.get('error') or 'no audio'}; see the log lines above", file=sys.stderr)
     return 1
+
+
+def cmd_check_key(a: argparse.Namespace) -> int:
+    """Opens a realtime session and closes it at its first event: the provider's word on the key, nothing asked of the
+    model (no tokens). Prints ok or the provider's error code and message; never the key."""
+    from websockets.asyncio.client import connect
+
+    from .realtime import _why, _ws_log, realtime_url, scrub
+
+    cfg = load(Path(a.config) if a.config else None)
+    if a.realtime_url:
+        cfg.realtime_url = a.realtime_url
+    key = cfg.front_key()
+    if not key:
+        print("no key: set MOLTY_REALTIME_KEY (or OPENAI_API_KEY), or realtime_key in the config", file=sys.stderr)
+        return 2
+
+    async def go() -> str | None:
+        async with connect(realtime_url(cfg.realtime_url, cfg.realtime_model), additional_headers={"Authorization": f"Bearer {key}"},
+                           open_timeout=10, logger=_ws_log) as ws:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 10))
+        err = ev.get("error") if ev.get("type") == "error" else None
+        return f"{err.get('code') or err.get('type')}: {scrub(str(err.get('message') or ''))}" if isinstance(err, dict) else None
+
+    try:
+        err = asyncio.run(go())
+    except Exception as e:  # noqa: BLE001 - never echo the request (it carries the key)
+        err = f"could not open a session: {_why(e)}"
+    if err:
+        print(f"failed: {err}", file=sys.stderr)
+        return 1
+    print(f"ok: the provider accepted the key ({cfg.realtime_model})")
+    return 0
 
 
 def cmd_report(a: argparse.Namespace) -> int:
@@ -389,6 +424,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--no-stt", action="store_true", help="serve TTS only")
     pr.add_argument("--no-tts", action="store_true", help="serve STT only")
 
+    ck = sub.add_parser("check-key", help="the realtime key: open a session, close it at once (no tokens); ok or the provider's error")
+    ck.add_argument("--realtime-url", help="realtime websocket (default the provider's)")
     rp = sub.add_parser("report", help="a drive as Molty played it: the three symptoms pass/fail, each turn, each late word and its side")
     rp.add_argument("record_dir", help="the drive's record folder (it prints it at the end)")
     rp.add_argument("device_log", help="the device's log over the drive (curl http://<molty>/api/log > file)")
@@ -398,4 +435,4 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.WARNING)
-    return {"pair": cmd_pair, "run": cmd_run, "unpair": cmd_unpair, "check": cmd_check, "report": cmd_report}[a.cmd](a)
+    return {"pair": cmd_pair, "run": cmd_run, "unpair": cmd_unpair, "check": cmd_check, "check-key": cmd_check_key, "report": cmd_report}[a.cmd](a)

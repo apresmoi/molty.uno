@@ -182,6 +182,9 @@ model, Kyutai TTS) can plug in without touching the relay.
   three lines pass or fail the three symptoms (words keeping up with the voice, the agent told what the front said,
   no repeats), then each turn and each late word with the side it came from (box, relay, link, device). The per-word
   times need firmware with the `audio.cues` / `audio.text` log lines. In the sim: `molty-sim front --drive`.
+- **Key check** (`molty-voice check-key`, or `molty-fast --check-key` for the Keychain's): opens a session and closes it at
+  its first event, no tokens; prints ok or the provider's error (`token_invalidated: ...`), never the key. A refused key
+  stops a drive at once (exit 3, the reason printed and first in the report). `molty-fast --save-key` saves a new one.
 - **Record** (`run --record DIR`): every realtime session's events go to DIR, one JSONL each, with their times
   (your microphone audio only as chunk sizes, never the key).
 - **Replay** (`molty-sim front --replay DIR` in `tools/sim`): a recording played back as the provider, with its

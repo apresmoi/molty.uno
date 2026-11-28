@@ -83,6 +83,8 @@ HOLD_VOICE_RMS = 0.005
 # A held line's forced alignment (molty_voice/ctc.py) takes at most this long, plus this much a second of its audio
 # (measured: 40 ms for a 2 s line, 100 ms for 6 s); past it, or failing, the line is cued from its envelope.
 ALIGN_S, ALIGN_PER_S = 0.3, 0.03
+# A provider error naming the key or the account: no session will work until the owner fixes it (a drive stops on it).
+AUTH_ERROR = re.compile(r"key|token|auth|permission|quota|billing", re.I)
 # A line still coming past its hold budget is aligned again as it comes, every this many new samples (250 ms).
 STREAM_STEP = 4000
 
@@ -211,6 +213,9 @@ class RealtimeFront:
         self._aligned: dict[tuple[str, int], list[int] | None] = {}  # the fixed lines' word starts, aligned once per clip
         self.capped = False
         self.close_reason = ""
+        self.last_error = ""  # the provider's last error this session ("<code>: <message>", scrubbed)
+        # why the provider will not serve this box: an auth error, or a session that died before its first reply
+        self.fatal = ""
 
     async def warm(self) -> None:
         """The word aligner, chosen once at the box's start (never on a line): forced alignment (ctc.py) when
@@ -299,11 +304,12 @@ class RealtimeFront:
                                                    max_size=1 << 24, open_timeout=10, logger=_ws_log)
                 except Exception as e:  # noqa: BLE001 - never echo the request (it carries the key)
                     log.warning("realtime: could not open a session: %s", _why(e))
+                    self.fatal = self.fatal or f"could not open a session: {_why(e)}"
                     self._ws = None
                     return False
                 self.opened_at = self.last_activity = time.monotonic()
                 self.usage = Usage()
-                self.close_reason = ""
+                self.close_reason = self.last_error = ""
                 self._vad_on = False
                 await self._send({"type": "session.update", "session": self._session()})
                 if self.cfg.realtime_reasoning:  # on its own: a model without it refuses only this (su_reasoning)
@@ -361,13 +367,18 @@ class RealtimeFront:
                 t.cancel()
         secs = time.monotonic() - self.opened_at
         cost = self.usage.cost(self.cfg.realtime_model)
+        if reason.startswith("provider_closed") and (self.last_error or not self.usage.responses):
+            self.fatal = self.fatal or self.last_error or f"the session closed before its first reply ({reason})"
+        why = f"{reason}: {self.last_error}" if self.last_error else reason  # what failed the lines in flight
         self.book.add(secs, {"at": int(time.time()), "s": round(secs, 1), "reason": reason, **self.usage.to_json()})
         u = self.usage
         log.info("realtime: session closed (%s) after %.1f min: %d responses, audio in %d tokens (%d cached), audio out %d, "
                  "text in %d, text out %d%s; today %.1f of %s min", reason, secs / 60, u.responses, u.audio_in, u.audio_in_cached,
                  u.audio_out, u.text_in, u.text_out, f", about ${cost:.4f}" if cost is not None else "", self.book.used_s() / 60,
                  self.cfg.realtime_daily_minutes or "unlimited")
-        await self._fail_all(reason)
+        if self.last_error:
+            log.warning("realtime: the session ended on the provider's error %s", self.last_error)
+        await self._fail_all(why)
         with contextlib.suppress(Exception):
             await self._send_json({"t": "front.session", "state": "closed", "reason": reason, "s": round(secs, 1), "usage": u.to_json(),
                                    "today_s": round(self.book.used_s(), 1)})
@@ -1223,6 +1234,9 @@ class RealtimeFront:
             self._queue.insert(0, s)
             return
         log.warning("realtime error %s: %s", code, msg)  # the provider's message: never our key
+        self.last_error = f"{code}: {msg}"
+        if AUTH_ERROR.search(code):
+            self.fatal = self.fatal or self.last_error
         # only an error that names our response request fails it (a turn's empty second commit never does)
         eid = err.get("event_id")
         if isinstance(eid, str) and eid.startswith("su_"):
