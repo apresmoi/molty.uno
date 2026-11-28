@@ -182,6 +182,7 @@
         "about": { "type": "string", "minLength": 1, "description": "One sentence: what the screen shows. Goes into build/display.md for the agent." },
         "duration": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 600 }, { "const": "hold" }], "description": "Seconds, or hold (until replaced or the command's ttl_s runs out). Default hold.", "errorMessage": "must be seconds (0 to 600) or hold" },
         "subtitles": { "anyOf": [{ "enum": ["bottom", "middle"] }, { "type": "number", "minimum": -1, "maximum": 1 }], "description": "Where a tap's reading and the agent's words show: bottom (the default), middle, or a y from -1 to 1.", "errorMessage": "must be bottom, middle or a y from -1 to 1" },
+        "dust": { "type": "boolean", "description": "false: the drawing alone on black, no fine dust round it (cheaper to draw again; for screens that change often, like cards browsed on the rim). Default true." },
         "inputs": { "type": "object", "maxProperties": 8, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/input" }, "description": "What the agent sends with scene.play, at most 8. Every input must be sent and must be used." },
         "draw": { "$ref": "#/$defs/draw" }
       },

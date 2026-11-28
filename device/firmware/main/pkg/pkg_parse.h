@@ -87,6 +87,7 @@ typedef struct {
     const char *name;
     float dur;                   /* s; 0 = until replaced or its ttl ends                  */
     float caption_y;             /* where the reading's words go, glass units (y up)       */
+    bool bare;                   /* "dust": false: the drawing alone, no fine dust round it */
     int nparams, nitems;
     pkg_param_t params[PKG_PARAMS_MAX];
     pkg_item_t *items;

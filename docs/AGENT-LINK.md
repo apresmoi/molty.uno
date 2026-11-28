@@ -1162,7 +1162,7 @@ relay refuses `atlas.*` with `unsupported` to a Molty without it.
   2 s (`ATLAS_ORPHAN_S`) the store is freed (a load no screen has shown waits a minute).
 - **On Molty itself:** the kinds on the rim (a bead each in its tint, 30 degrees), the middle opens one; its objects
   (15 degrees a click, five turned fast, a firmer tick passing the first), each its card, drawn at once in place as the
-  rim turns (no dissolve between cards; its fine dust follows once the finger lifts): its drawing, its name, its
+  rim turns (no dissolve between cards, and no dust round them: its layout's `dust: false`): its drawing, its name, its
   numbers, what shows it and whether it is up now (each object's path read at the time since the load). With a place
   the middle turns the card to where it is now (the horizon seen from above, north up and east right, its path, the
   direction and height, when it rises, is highest or sets, on the place's clock) and back. The kind's name above a card
@@ -2082,20 +2082,20 @@ sequenceDiagram
   accTitle: The voice front
   participant M as Molty
   participant R as Relay
-  participant B as Voice box
-  participant V as Voice model
+  participant B as Box
+  participant V as Model
   participant A as Agent
   M->>R: mic chunks
-  R->>B: as they arrive
-  B->>V: as they arrive
-  V-->>B: end of turn, then its answer
-  B-->>R: listen_stop, front.reply audio
-  R-->>M: Molty speaks at once
-  R->>A: utterance, with what the front said
-  A->>R: say or talk, the facts
+  R->>B: as they come
+  B->>V: as they come
+  V-->>B: end of turn, answer
+  B-->>R: stop, audio
+  R-->>M: speaks at once
+  R->>A: utterance + front's words
+  A->>R: say or talk, facts
   R->>B: inner voice
   B->>V: say it now
-  V-->>M: Molty says it, then listens again
+  V-->>M: says it, listens again
 ```
 
 **Where it runs.** In the owner's voice box (`services/molty-voice`, engine `realtime`), with the

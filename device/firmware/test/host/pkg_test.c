@@ -150,6 +150,7 @@ static void test_parse(void) {
     CHECK(IS(parse_with("{\"k\": \"ring\"", "{\"k\": \"ring\", \"when\": \"later\""), "item: when is \"lit\""), "when is lit or nothing");
     CHECK(IS(parse_with("{\"k\": \"line\"", "{\"k\": \"line\", \"lights\": \"a\""), "item: unknown key"), "only a spot lights");
     CHECK(parse_with("\"dur\": 6", "\"dur\": 6, \"script\": \"x\""), "an unknown layout key");
+    CHECK(!parse_with("\"dur\": 6", "\"dur\": 6, \"dust\": false") && IS(parse_with("\"dur\": 6", "\"dur\": 6, \"dust\": 0"), "layout: dust"), "a layout's dust: true or false");
     /* assets */
     CHECK(IS(parse_with("\"img\": \"halves\"", "\"img\": \"nothing\""), "item: unresolved asset"), "an unresolved asset");
     CHECK(IS(parse_with("\"asset\": \"plus\"", "\"asset\": \"pluss\""), "item: unresolved asset"), "an unresolved glyph asset");

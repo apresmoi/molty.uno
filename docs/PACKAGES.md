@@ -112,6 +112,7 @@ A layout is a timeline of items:
 ```jsonc
 { "dur": 6,                                   // seconds; 0 = until replaced or its ttl ends
   "caption_y": 0,                              // optional: where the reading's words show (glass y, -1..1; default -0.56, the bottom)
+  "dust": false,                               // optional: the drawing alone on black, no fine dust round it (default true)
   "params": { "bodies": "list", "title": "text", "lit": "number" },   // what the agent may send, with types
   "items": [ Item, ... ] }
 ```

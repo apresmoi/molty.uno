@@ -334,7 +334,7 @@ static void test_glass(void) {
 
 /* ── browsing: a click of the rim to the next card whole on the panel, drawn again in place (never a change of picture) ── */
 #define ATLAS_BROWSE_FRAMES 3           /* frames from a click to the next card whole on the panel */
-static int browse_click(int *morph, double *ms) {
+static int browse_click(int *morph, double *ms, double *wms, double *px) {
     char spot[16], id[ATLAS_ID + 1], name[ATLAS_NAME + 1];
     int i;
     const int stale = wm_glass_off();                 /* (a dust swap in place may leave a pixel or two: not the card's) */
@@ -342,7 +342,9 @@ static int browse_click(int *morph, double *ms) {
     atlas_settled(spot, sizeof spot, id, sizeof id, name, sizeof name, &i);
     for (int n = 1; n <= 120; n++) {
         frames(1);
-        *ms += wm_frame_info()[FI_FRAME_MS];
+        const float fms = wm_frame_info()[FI_FRAME_MS];
+        *ms += fms; *px += wm_frame_info()[FI_PX];
+        if (fms > *wms) *wms = fms;
         if (fluid_draw_morphing(s_draw)) { (*morph)++; continue; }
         if (has_text(s_sp.cur, name) && wm_glass_off() <= stale) { frames(30); return n; }   /* (then its dust comes in) */
     }
@@ -351,7 +353,7 @@ static int browse_click(int *morph, double *ms) {
 static void test_browse(void) {
     static const char *const K[] = { "constellation", "galaxy", "open", "planet" };
     int worst = 0, morphs = 0, sum = 0, n = 0;
-    double ms = 0.;
+    double ms = 0., wms = 0., px = 0.;
     char at[64] = "";
     wm_device(1);
     for (size_t q = 0; q < sizeof K / sizeof K[0]; q++) {
@@ -359,16 +361,18 @@ static void test_browse(void) {
         snprintf(a, sizeof a, "{\"kind\":\"%s\",\"index\":0,\"level\":\"objects\"}", K[q]);
         wm_atlas("atlas.show", a); frames(120);
         for (int c = 0; c < 8; c++, n++) {
-            const int f = browse_click(&morphs, &ms);
+            const int f = browse_click(&morphs, &ms, &wms, &px);
             sum += f;
             if (f > worst) { worst = f; snprintf(at, sizeof at, "%s %d", K[q], where_index()); }
         }
     }
+    const int specks = fluid_fine_specks(s_fine);
     wm_device(0);
+    CHECK(s_fine && fluid_fine_shown(s_fine, s_sp.cur->look) && !specks, "the layout's dust: false: the cards alone, no dust round them (%d specks)", specks);
     CHECK(!morphs, "a click of the rim never dissolves the card (%d frames of a change of picture)", morphs);
     CHECK(worst <= ATLAS_BROWSE_FRAMES, "a click to the next card whole on the panel: at most %d frames (%d, %s)", ATLAS_BROWSE_FRAMES, worst, at);
-    printf("  browse  %d clicks: the next card whole on the panel in %.1f frames (%.0f ms on the 1.75C's model) on average, %d at most (%s); %d frames dissolving\n",
-           n, (double)sum / n, ms / n, worst, at, morphs);
+    printf("  browse  %d clicks: the next card whole on the panel in %.1f frames (%.0f ms on the 1.75C's model, %.1f kpx sent) on average, %d at most (%s),"
+           " its worst frame %.1f ms; %d frames dissolving\n", n, (double)sum / n, ms / n, px / n / 1000., worst, at, wms, morphs);
 }
 
 /* ── cost ───────────────────────────────────────────────────────────────────────────────────────────────────────── */

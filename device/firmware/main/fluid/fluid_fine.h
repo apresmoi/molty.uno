@@ -132,6 +132,8 @@ typedef struct fluid_fine {
     int nshp, nsym, pal, phase, row;   /* nsym: its symbols, copied after it (a symbol's surround is fainter) */
     int lq; float lq_t;                 /* the levels' light: quarters of its rows made (FINE_PHASES), at this time */
     uint32_t bkey;                      /* the drawing being built                               */
+    bool bare, bbare;                   /* the dust wanted is none (a layout's dust: false): its sets hold no specks, made
+                                         * at once (set before fluid_fine_want); the build's own   */
     uint16_t *dist, *src;               /* S2 x S2 (2 x 2 px blocks): distance to the drawing (1/100 px), the nearest
                                          * drawn block's colour (rgb444) | 0x8000 a symbol's     */
     uint16_t *rowbuf;                   /* S: a raster row                                       */

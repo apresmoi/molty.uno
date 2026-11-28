@@ -105,6 +105,7 @@ function screenOf(l, pkg, opening = []) {
   return {
     about: 'TODO', duration: l.dur > 0 ? l.dur : 'hold',
     ...(l.caption_y === undefined ? {} : { subtitles: l.caption_y === 0 ? 'middle' : l.caption_y }),
+    ...(l.dust === false ? { dust: false } : {}),
     ...(l.params ? { inputs: made } : {}), draw, guessed: most < LIMITS.list,
   };
 }
@@ -113,6 +114,7 @@ function screenOf(l, pkg, opening = []) {
 function screenYaml(s, pad = '') {
   const out = [`about: ${s.about}`, `duration: ${s.duration}`];
   if ('subtitles' in s) out.push(`subtitles: ${s.subtitles}`);
+  if ('dust' in s) out.push(`dust: ${s.dust}`);
   if (s.inputs && !Object.keys(s.inputs).length) out.push('inputs: {}');
   else if (s.inputs) {
     out.push('inputs:');

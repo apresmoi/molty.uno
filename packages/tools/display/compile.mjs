@@ -264,6 +264,7 @@ export function compile(skill, files, bad, warn) {
     layouts[screen] = {
       dur: def.duration === 'hold' || def.duration === undefined ? 0 : def.duration,
       ...(def.subtitles === undefined || def.subtitles === 'bottom' ? {} : { caption_y: def.subtitles === 'middle' ? 0 : def.subtitles }),
+      ...(def.dust === false ? { dust: false } : {}),
       ...('inputs' in def ? { params: Object.fromEntries(Object.entries(inputs).map(([n, d]) => [sentAs(n, d), TYPES[d.type]?.v1 ?? 'list'])) } : {}),
       items,
     };

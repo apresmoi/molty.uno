@@ -246,6 +246,7 @@ void fluid_fine_clear(fluid_fine_t *f) {
 
 bool fluid_fine_want(fluid_fine_t *f, uint32_t scene, uint32_t key, bool keep, const fluid_shape_t *sh, int n, int palette) {
     if (!f) return true;
+    if (f->bare) key = (key ^ 0x5bd1e995u) | 1u;                /* (a bare set is its own: not the drawing's dusty one) */
     if (!key) key = 1;
     if (keep) f->keep = key;
     f->scene = scene;
@@ -294,7 +295,7 @@ bool fluid_fine_want(fluid_fine_t *f, uint32_t scene, uint32_t key, bool keep, c
     f->nshp = m; f->nsym = ns; f->pal = palette;
     nset->key = 0; nset->n = 0; nset->base = scene; nset->used = f->clock;
     if (f->ready == slot) f->ready = -1;
-    f->build = slot; f->bkey = key; f->phase = PH_RASTER; f->row = 0;
+    f->build = slot; f->bkey = key; f->bbare = f->bare; f->phase = f->bare ? PH_EXTRACT : PH_RASTER; f->row = 0;
     f->build_t0 = now_us(); f->build_us = 0; f->build_calls = 0;
     memset(f->lit, 0, ((size_t)f->S * f->S + 7) / 8);
     return true;
@@ -362,7 +363,7 @@ static bool extract(fluid_fine_t *f, fine_set_t *st, int j) {
     const int S = f->S, W = f->W, S2 = f->S2;
     const float c = S * 0.5f, R = S * 0.5f - 2.f;
     int nb = 0;
-    for (int y = f->cy[j]; y < f->cy[j + 1] && y < S; y++) {
+    for (int y = f->cy[j]; !f->bbare && y < f->cy[j + 1] && y < S; y++) {
         if (y < 1 || y > S - 2) continue;
         const float dy = y + 0.5f - c, h2 = R * R - dy * dy;
         if (h2 <= 0.f) continue;

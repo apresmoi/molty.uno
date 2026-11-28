@@ -365,11 +365,14 @@ static const char *parse_item(ictx_t *c, const cJSON *j, pkg_item_t *it) {
 /* ── layouts ───────────────────────────────────────────────────────────────── */
 
 static const char *parse_layout(arena_t *a, const pkg_t *p, const cJSON *j, pkg_layout_t *l) {
-    static const char *const KEYS[] = { "dur", "params", "items", "caption_y", NULL };
+    static const char *const KEYS[] = { "dur", "params", "items", "caption_y", "dust", NULL };
     if (!cJSON_IsObject(j) || !only(j, KEYS)) return "layout: unknown key";
     const cJSON *dur = cJSON_GetObjectItemCaseSensitive(j, "dur"), *cy = cJSON_GetObjectItemCaseSensitive(j, "caption_y");
     if (dur && (!cJSON_IsNumber(dur) || !(dur->valuedouble >= 0 && dur->valuedouble <= PKG_DUR_MAX))) return "layout: dur";
     if (cy && (!cJSON_IsNumber(cy) || !(cy->valuedouble >= -1 && cy->valuedouble <= 1))) return "layout: caption_y";
+    const cJSON *dust = cJSON_GetObjectItemCaseSensitive(j, "dust");
+    if (dust && !cJSON_IsBool(dust)) return "layout: dust";
+    l->bare = cJSON_IsFalse(dust);
     l->dur = dur ? (float)dur->valuedouble : 0.f;
     l->caption_y = cy ? (float)cy->valuedouble : PKG_CAPTION_Y;
     const cJSON *params = cJSON_GetObjectItemCaseSensitive(j, "params");

@@ -241,6 +241,7 @@ scene_t *scene_build(pkg_t *p, const char *layout, const cJSON *params, float tt
     snprintf(sc->layout, sizeof(sc->layout), "%s", l->name);
     sc->dur = l->dur;
     sc->caption_y = l->caption_y;
+    sc->bare = l->bare;
     sc->idle = sc->ttl = ttl_s > 0.f ? fminf(ttl_s, SCENE_TTL_MAX) : SCENE_TTL_DEFAULT;
     *err = NULL;
     return sc;

@@ -244,6 +244,7 @@ An SVG needs `pixels` (its width on Molty, 128 at most). A PNG is used at its ow
 ```yaml
 duration: 6                           # seconds; or hold (stays until replaced)
 subtitles: middle                     # where readings show: bottom, middle, or a y
+dust: false                           # the drawing alone, no dust round it (default true): cheaper to redraw
 draw:
   - dot: { radius: 0.1, show: { from: 0.4, until: 2 } }
 ```

@@ -146,9 +146,10 @@ export function checkPackage(pkg, id) {
   for (const [name, l] of Object.entries(pkg.layouts ?? {})) {
     const at = `layout ${name}`;
     if (!NAME_RE.test(name)) bad.push(`${at}: name must be [A-Za-z0-9_-]{1,24}`);
-    for (const k of Object.keys(l)) if (!['dur', 'params', 'items', 'caption_y'].includes(k)) bad.push(`${at}: unknown field ${k}`);
+    for (const k of Object.keys(l)) if (!['dur', 'params', 'items', 'caption_y', 'dust'].includes(k)) bad.push(`${at}: unknown field ${k}`);
     if (!isNum(l.dur) || l.dur < 0) bad.push(`${at}: dur must be a number >= 0`);
     if (l.caption_y !== undefined && !(isNum(l.caption_y) && l.caption_y >= -1 && l.caption_y <= 1)) bad.push(`${at}: caption_y must be a number in -1..1`);
+    if (l.dust !== undefined && typeof l.dust !== 'boolean') bad.push(`${at}: dust must be true or false`);
     const params = l.params ?? {}, used = new Set();
     if (Object.keys(params).length > LIMITS.params) bad.push(`${at}: at most ${LIMITS.params} params`);
     for (const [p, t] of Object.entries(params)) {

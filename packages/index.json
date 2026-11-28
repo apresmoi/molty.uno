@@ -27,7 +27,7 @@
   },
   "atlas": {
     "name": "Sky atlas",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "kind": "scenes",
     "description": "The night sky's best known objects as cards drawn in dots, and where each is now. Turn the rim to browse, tap the middle to open or turn.",
     "layouts": [
@@ -37,8 +37,8 @@
       "molty-atlas"
     ],
     "path": "packages/atlas/atlas.json",
-    "size": 206,
-    "sha256": "1cfefedf880a64e272b837a310d15e4e2dff206dd739ed0d41c190d903677cb8"
+    "size": 219,
+    "sha256": "8151376a8751cc933c74d1c31509cb5ddb5a96890b1a45520a143a86ccbcf76e"
   },
   "cat": {
     "name": "Cat",

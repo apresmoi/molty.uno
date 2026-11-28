@@ -2,7 +2,7 @@
 
 Generated from display.yaml by `molty-display build`. Do not edit: change display.yaml and build again.
 
-The night sky's best known objects as cards drawn in dots, and where each is now. Turn the rim to browse, tap the middle to open or turn. Package `atlas`, version 1.0.0. On a Molty without screens: say it in words instead.
+The night sky's best known objects as cards drawn in dots, and where each is now. Turn the rim to browse, tap the middle to open or turn. Package `atlas`, version 1.1.0. On a Molty without screens: say it in words instead.
 
 Show a screen with `scene.play { pkg, layout, params, ttl_s }` (`scene.queue` plays it after the one showing). `layout` is the screen's name.
 Send every input and nothing else. `inputs/<screen>.schema.json` (next to this file) checks params before you send them.

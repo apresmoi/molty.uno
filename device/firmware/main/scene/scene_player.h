@@ -94,6 +94,7 @@ typedef struct scene {
     float dur, ttl;
     float idle;                         /* the ttl asked: scene_wake runs it again from now      */
     float caption_y;                    /* where the reading's words go (the layout's caption_y) */
+    bool bare;                          /* the layout's dust: false: no fine dust round the drawing */
     int nitems, npts, nchars, nsay;
     int nfixed, nchars_fixed;           /* what the layout built; a beat's items follow (scene_beat)          */
     int beat;                           /* the layout's beat item, -1 none                                      */

@@ -1237,11 +1237,9 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
         if (s_fine && hd.n >= 0) {
             static uint32_t wanted;                        /* the shapes are painted again only when they change */
             const uint32_t k0 = scene_full_key(s, s_sp.cur, s_sp.t);
-            /* (an atlas's rim under the finger: the cards it turns through keep the dust there was, and the card it stops
-             * on gets its own once the finger lifts, so a scan redraws only the cards) */
-            const bool scan = s_wh.drag.down && atlas_item(s_sp.cur) >= 0;
-            if (!scan && (k0 != wanted || (s_fine->live < 0 && s_fine->ready < 0 && s_fine->build < 0))) {
+            if (k0 != wanted || (s_fine->live < 0 && s_fine->ready < 0 && s_fine->build < 0)) {
                 uint32_t key;
+                s_fine->bare = s_sp.cur && s_sp.cur->bare;            /* (a layout's dust: false: the drawing alone, its set empty) */
                 const int nf = scene_full_shapes(s, s_sp.cur, s_sp.t, s_fshp, &key);
                 /* (not now: the scene's calm set is still being made; asked again next frame) */
                 if (nf >= 0 && fluid_fine_want(s_fine, s_sp.cur->look, key, !(s_sp.cur->focus >= 0 && s_sp.cur->glow > 0.f), s_fshp, nf, cfg->palette)) wanted = k0;
