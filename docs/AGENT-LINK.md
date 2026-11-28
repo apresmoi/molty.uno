@@ -2225,7 +2225,7 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   The claim rule keeps its meaning: only an answer the relay admits to the speaker queue claims
   the turn (`turn_claimed` for the other agents as before). A say / talk while Molty is offline is
   `device_offline` and opens no box session.
-- `front {context?, persona? | facts?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
+- `front {context?, persona? | facts?, manners?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
   `context` = facts the front may use (nothing is said now; the box keeps it across sessions).
   **Who the front speaks for**, the handshake: with `persona: true` the context is who the agent is
   and how it talks (2 or 3 sentences, at most 1500 characters), with `facts: true` its 3 to 5 fresh
@@ -2237,6 +2237,13 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   else the one with a webhook, else the one paired first; the box hears its name at connect and
   whenever it changes (`front.context {name: true}`). Until the agent sets its persona, every
   utterance's `front.role` says how to set it (an agent with an old skill reads it too).
+  **Manners** (MIND.md 2): the person's standing rules, given by voice ("call me Juan", "stop saying you
+  are a cat unless I ask"); the box keeps them (`front.manners {rules, added?, removed?}` box -> relay,
+  `{rules}` relay -> box at connect), the relay per device (KV `front:manners`, at most 12 of 100
+  characters, the owner's `GET …/voice` `front.manners`); a change rides the next utterance as
+  `front.rule {added | removed}`; `manners: [...]` replaces the list. The box says each rule back in one
+  composed line, has them in the talker's instructions, and cuts any line (the talker's, held whole while a
+  rule bans words, or a sentence of the agent's) that says a banned word outside the rule's exception.
   `end: true` ends the conversation.
   `{skipped:"front_off", reason}` when the front is not serving.
 - The agent never answers a `waiting` turn: after 8 s Molty says it is still on it, once, naming

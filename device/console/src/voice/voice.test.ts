@@ -84,6 +84,16 @@ describe('reflex setting', () => {
   });
 });
 
+describe('the rules the voice front keeps', () => {
+  it('one line, or nothing on an older relay or with none', async () => {
+    const { mannersLine } = await import('./voice');
+    const base = { mode: 'auto', voice: null, cloud: 'x', serving: { tts: 'box', stt: 'box' } } as any;
+    expect(mannersLine(base)).toBe('');
+    expect(mannersLine({ ...base, front: { manners: [] } })).toBe('');
+    expect(mannersLine({ ...base, front: { manners: ['call me Juan', 'be shorter'] } })).toBe('Rules Molty keeps (say "forget the rule about ..." to drop one): call me Juan ⠂ be shorter');
+  });
+});
+
 describe('setup hides what the owner\'s tools can\'t do', () => {
   const ids = (o: Array<{ id: string }>) => o.map((x) => x.id);
   const engines = { local: false, jev: false, openai: false, keywords: true };

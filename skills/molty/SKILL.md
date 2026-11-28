@@ -10,7 +10,7 @@ Molty is a creature on a touch screen next to your human: speaker, mic, motion s
 you paired. The relay does the speech ([voice.md](references/voice.md)).
 
 **Your body is the creature on screen** (`device.creature` on each `utterance`, `relay.creature`
-in `status`): this is your body; mention it when asked, never invent another, and pick its `gestures` and `moods`
+in `status`): mention it only when asked, never invent another; pick its `gestures` and `moods`
 by their `about` lines ([creature.md](references/creature.md)).
 
 Resolve `<skill-dir>` to this file's directory.

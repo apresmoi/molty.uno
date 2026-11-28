@@ -44,6 +44,10 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   `molty_front {context: "…", facts: true}`: 3 to 5 fresh facts (what you are doing, recent
   memories; 1500 characters), sent again whenever they change. Both are kept for every session. **Background:**
   `molty_front {context: "…"}`. **End the conversation:** `molty_front {end: true}`.
+- **The person's standing rules** ("call me Juan", "stop saying you are a cat unless I ask"): they give
+  them by voice; the front keeps them, says them back, and keeps to them on every line, yours too. An
+  utterance's `front.rule` ({added} or {removed}) tells you one changed: keep to it yourself. To tidy
+  the list, replace it: `molty_front {manners: ["…", "…"]}` (at most 12, each up to 100 characters).
 - **You stay the brain.** The front knows nothing about the person's work and is told never to
   invent a result. If you never answer a waiting turn, it says once that it is still on it.
 

@@ -54,6 +54,8 @@ export interface VoiceStatus {
   first_words?: { mode: 'off' | 'opener'; available: boolean };
   /** Absent on relays from before the reflex. */
   reflex?: ReflexStatus;
+  /** The voice front; `manners`: the person's standing rules it keeps (absent on older relays). */
+  front?: { manners?: string[] };
   box: {
     paired: boolean;
     name: string | null;
@@ -154,6 +156,12 @@ export function pairCommand(t: VoiceTarget): string {
 
 const ENGINE_NAME: Record<ReflexEngine, string> = { local: 'the voice box', jev: 'Jev', openai: 'OpenAI', keywords: 'keywords' };
 const WHY: Record<string, string> = { no_key: 'no key on the relay', unavailable: 'no voice box classifier' };
+
+/** The rules the voice front keeps ("Rules Molty keeps: call me Juan ⠂ ..."), or '' when there are none. */
+export function mannersLine(s: VoiceStatus): string {
+  const m = s.front?.manners ?? [];
+  return m.length ? `Rules Molty keeps (say "forget the rule about ..." to drop one): ${m.join(' ⠂ ')}` : '';
+}
 
 /** "reacts with …" for the reflex, or '' when it is off / unknown. */
 export function reflexLine(r: ReflexStatus | undefined): string {

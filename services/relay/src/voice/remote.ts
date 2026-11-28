@@ -29,6 +29,7 @@
 //                {"t":"tts.end","id","wait"?,"absorbed"?,"faithful"?,"ms"?} (as a tts; wait: the front handed the turn
 //                to the agent; absorbed: the agent's line is context only; faithful:false: what it read aloud lost facts)
 //                {"t":"front.session","state","reason"?,"s"?,"usage"?,"today_s"?} (the box's session, for the log)
+//                {"t":"front.manners","rules","added"?,"removed"?,"dropped"?} (the person's standing rules; relay -> box: {rules})
 //
 // Every request is bound to the socket it went out on: when that socket closes
 // or is replaced, drop() fails its requests at once (`voice_box_offline`), so
@@ -128,6 +129,8 @@ export class RemoteVoiceProvider implements VoiceProvider {
   onFrontReply: ((sttId: string, sp: FrontSpeech) => void) | undefined;
   /** The box's front session opened / closed (front.session): the room logs it. */
   onFrontSession: ((frame: Record<string, unknown>) => void) | undefined;
+  /** The box's standing rules changed (front.manners): the room keeps them. */
+  onFrontManners: ((frame: Record<string, unknown>) => void) | undefined;
 
   constructor(
     /** The box's socket now, or undefined when no box is connected (and greeted). */
@@ -252,6 +255,14 @@ export class RemoteVoiceProvider implements VoiceProvider {
     const ch = this.link();
     if (!ch) return false;
     this.sendQuiet(ch, { t: "front.context", text, ...(as ? { [as]: true } : {}) });
+    return true;
+  }
+
+  /** The person's standing rules (front.manners {rules}), kept by the box across its sessions; false: no box. */
+  frontManners(rules: string[]): boolean {
+    const ch = this.link();
+    if (!ch) return false;
+    this.sendQuiet(ch, { t: "front.manners", rules });
     return true;
   }
 
@@ -409,6 +420,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
   /** A text frame from the box socket `from` (already parsed). */
   onText(from: BoxChannel, frame: Record<string, unknown>): void {
     if (frame.t === "front.session") return this.onFrontSession?.(frame);
+    if (frame.t === "front.manners") return this.onFrontManners?.(frame);
     const id = typeof frame.id === "string" ? frame.id : undefined;
     if (!id) return;
     if (frame.t === "opener.result") {

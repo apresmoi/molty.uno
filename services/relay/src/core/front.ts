@@ -23,6 +23,7 @@ import type { ActivityDraft, Who } from "./activity.js";
 import { isRecord, type JsonObject } from "./protocol.js";
 import { type Clock, sleep } from "./store.js";
 import { TURN_HOLD_MS } from "./turns.js";
+import { mannersOf } from "./commands.js";
 import type { FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
 
 /** Limits on one conversation (the box has its own cost limits: session length, idle, daily minutes). */
@@ -93,6 +94,7 @@ const LAST_ANSWERER = "fillby";
 /** Who the agent is and its fresh facts (`front {context, persona | facts: true}`), kept per device: KV keys. */
 const PERSONA = "front:persona";
 const FACTS = "front:facts";
+const MANNERS = "front:manners"; // the person's standing rules (MIND.md 2): the box's, kept per device
 const CREATURE = "creature"; // room.ts K.creature: the device's creature, its body (DeviceCreature)
 
 /** Speech by the front for a say / talk job (the room's Prepared). */
@@ -201,6 +203,8 @@ export class FrontTalk {
   private readonly past = new Map<string, { at: number }>();
   /** Each agent's answer to a turn (`<agent> <turn>` -> its job, once known: a call in flight claims it first). */
   private agentName = "";
+  /** A rule the box just added or removed: it rides the next utterance to the agent (`front.rule`). */
+  private rule: JsonObject | undefined;
   private body = "";
   private readonly answers = new Map<string, { job: Promise<string | undefined>; settle: (job?: string) => void }>();
 
@@ -296,7 +300,9 @@ export class FrontTalk {
     const left = deadline - this.h.clock.now();
     if (!sp.final && left > 0) await Promise.race([sp.ended, sleep(this.h.clock, left)]);
     const role = FRONT_ROLE + ((await this.h.kv.get<string>(PERSONA)) ? "" : FRONT_SETUP);
-    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }) };
+    const rule = this.rule;
+    this.rule = undefined;
+    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(rule ? { rule } : {}) };
   }
 
   /** A job the front spoke has ended (`replyOf`: it was the reply to that turn): Molty listens again, or waits for the agent. */
@@ -512,19 +518,33 @@ export class FrontTalk {
     if (f.state === "closed" && typeof f.reason === "string" && ["daily_cap", "max_session"].includes(f.reason)) await this.end(`box_${f.reason}`);
   }
 
-  /** A front box (re)connected: it gets the agent's persona line again. */
+  /** The box's manners changed (front.manners {rules, added?, removed?}): kept, logged, the change told to the agent. */
+  async manners(f: Record<string, unknown>) {
+    const rules = mannersOf(f.rules);
+    if (!rules) return;
+    await this.h.kv.put(MANNERS, rules);
+    const change: JsonObject = {};
+    for (const k of ["added", "removed", "dropped"] as const) if (typeof f[k] === "string") change[k] = (f[k] as string).slice(0, 100);
+    if (change.added || change.removed) this.rule = change;
+    await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.manners", data: { ...change, n: rules.length } });
+  }
+
+  /** A front box (re)connected: it gets the agent's persona line again, and the person's manners. */
   async boxed() {
     await this.identify(true);
+    const rules = await this.h.kv.get<string[]>(MANNERS);
+    if (rules?.length) this.h.box.frontManners(rules);
     for (const [k, as] of [[PERSONA, "persona"], [FACTS, "facts"]] as const) {
       const t = await this.h.kv.get<string>(k);
       if (t) this.h.box.frontContext(t, as);
     }
   }
 
-  /** The owner's view (GET …/voice `front`): the switch, whether it serves and why not, the conversation. */
-  view(front: string | undefined, mode: string, box: { front?: boolean } | undefined, engine: string | null): JsonObject {
+  /** The owner's view (GET …/voice `front`): the switch, whether it serves and why not, the conversation, the person's rules. */
+  async view(front: string | undefined, mode: string, box: { front?: boolean } | undefined, engine: string | null): Promise<JsonObject> {
     const why = frontWhyNot(front, mode, box);
-    return { mode: front ?? "off", available: !!box?.front, serving: !why, ...(why && front === "on" ? { reason: why } : {}), conversation: this.live, engine };
+    const manners = (await this.h.kv.get<string[]>(MANNERS)) ?? [];
+    return { mode: front ?? "off", available: !!box?.front, serving: !why, ...(why && front === "on" ? { reason: why } : {}), conversation: this.live, engine, manners };
   }
 
   /** The agent's `front {context?, end?}`: silent background for the front, or the conversation's end. */
@@ -539,6 +559,10 @@ export class FrontTalk {
     const text = args.context as string;
     if (as) await this.h.kv.put(as === "persona" ? PERSONA : FACTS, text);
     if (typeof args.context === "string") out.context = this.h.box.frontContext(text, as);
+    if (Array.isArray(args.manners)) {  // the agent replaces the person's standing rules
+      await this.h.kv.put(MANNERS, args.manners);
+      out.manners = this.h.box.frontManners(args.manners as string[]);
+    }
     if (args.end === true) {
       out.ended = this.live;
       await this.end("agent");

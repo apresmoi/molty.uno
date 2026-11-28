@@ -59,10 +59,12 @@ INTERJECTION = re.compile(r"^(?:m+|h?m+|hm+|mm-?hm+|uh+|um+|ah+|oh)[,.!?]*$", re
 
 
 CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
-            "SELF, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
+            "SELF, RULE, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
             "words (never the question itself, never a verb or a question word first).\n"
             "SELF only for: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), "
             "or what WHO, FACTS, SAID or CONVERSATION below answer outright.\n"
+            "RULE when they set a standing rule for how to talk to or treat them from now on (stop saying something, call them "
+            "something, be shorter, you can swear).\n"
             "AGENT for everything else, and always for: memory or the past (what they asked, said, told or wanted to remember "
             "before), the person's own data (calendar, mail, messages, files, schedule, accounts), a reminder, a tool, an action, "
             "a judgement that should be the agent's, and anything whose honest SELF answer would be \"I don't know\", \"I don't "
@@ -70,12 +72,13 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
             "Examples:\n"
             "how is it going? -> SELF\n"
             "who are you? -> SELF\n"
+            "stop saying you are a cat unless I ask -> RULE\n"
             "what is on my calendar today? -> AGENT: my calendar\n"
             "thanks, and what was the last thing I asked you to remember? -> AGENT: the last thing\n"
             "it seems that you are speaking twice -> AGENT: speaking twice\n"
             "did I get any email from Ana? -> AGENT: email from Ana\n"
             "do you remember what I told you yesterday? -> AGENT: yesterday")
-_DECISION = re.compile(r"^\s*(SELF|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
+_DECISION = re.compile(r"^\s*(SELF|RULE|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
 
 
 def classify_input(name: str, persona: str, facts: str, lines: list[str], turns: list[tuple[str, str]], heard: str) -> str:
@@ -91,8 +94,8 @@ def decision(out: str, heard: str) -> tuple[str, str]:
     m = _DECISION.match(out.strip().splitlines()[0] if out.strip() else "")
     if not m:
         return "agent", ""
-    if m.group(1) == "SELF":
-        return "self", ""
+    if m.group(1) in ("SELF", "RULE"):
+        return m.group(1).lower(), ""  # (a rule is saved in the person's own words: the turn's, never the model's)
     said = set(re.findall(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
     # its head before any parenthesis or list ("job positions (BlackForest, PrimeIntelX, ...)" -> "job positions")
     head = re.split(r"[(\[:;,]", m.group(2) or "")[0]
@@ -307,7 +310,7 @@ def holding_line(heard: str, n: int = 0, topic: str | None = None, lead: bool = 
     return line if lead else line[:1].upper() + line[1:]  # lead: it follows the opener, as said ("Mm, speaking twice, ...")
 
 
-_PLAIN = {"your", "the", "see", "bye", "sure", "yep", "yes", "it's", "hi", "anytime", "you're", "let", "still", "checking", "mm-hm", "good"}
+_PLAIN = {"a", "an", "your", "the", "see", "bye", "sure", "yep", "yes", "it's", "hi", "anytime", "you're", "let", "still", "checking", "mm-hm", "good"}
 
 
 def after_opener(line: str) -> str:

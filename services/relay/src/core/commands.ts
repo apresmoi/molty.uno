@@ -18,6 +18,11 @@ export const PROGRESS_CAP = "progress";
 export const MAX_PROGRESS_STEP = 80;
 /** A say's `[working]` cue: never a device mark. The relay plays the say to its end, then sets the mood. */
 export const WORKING_MOOD = "working";
+/** The person's standing rules (the voice front's manners, MIND.md 2): at most 12, each 1..100 characters; undefined: not that. */
+export function mannersOf(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || v.length > 12 || !v.every((r) => typeof r === "string" && r.trim() && r.length <= 100)) return undefined;
+  return v.map((r) => (r as string).trim());
+}
 /** A say's marks hold its `[working]` cue: progress, never the turn's answer (the voice front is told so). */
 export const isWorking = (marks: ReadonlyArray<readonly [number, string]> | undefined): boolean => !!marks?.some((m) => m[1] === WORKING_MOOD);
 export const COMMANDS = ["status", "state", "mood", "show", "say", "quick", "keep", "listen", "volume", "imu", "diag", "log", "act", "buzz", "progress", "gestures", "pkg.install", "pkg.remove", "pkg.list", "pkg.available", "scene.play", "scene.queue", "scene.clear", "creature.select", "creature.list", "rhythm.play", "rhythm.set", "rhythm.stop", "wave.play", "wave.set", "wave.stop", "atlas.load", "atlas.show", "front"] as const;
@@ -596,9 +601,14 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       return { name: n, args: out, job: false, ...(reply !== undefined ? { in_reply_to: reply } : {}) };
     }
     case "front": {
-      // the voice front (core/front.ts): {context?, persona? | facts?, end?}; relay-only, never forwarded to the device
-      only(args, ["context", "persona", "facts", "end"]);
+      // the voice front (core/front.ts): {context?, persona? | facts?, manners?, end?}; relay-only, never forwarded to the device
+      only(args, ["context", "persona", "facts", "manners", "end"]);
       const out: JsonObject = {};
+      if (args.manners !== undefined) {
+        const m = mannersOf(args.manners);
+        if (!m) throw invalid("manners: the person's standing rules, at most 12, each 1..100 characters (it replaces the list)");
+        out.manners = m;
+      }
       if (args.context !== undefined) {
         if (typeof args.context !== "string" || !args.context.trim() || args.context.length > MAX_FRONT_CONTEXT) throw invalid(`context must be text of 1..${MAX_FRONT_CONTEXT} characters`);
         out.context = args.context.trim();
@@ -612,7 +622,7 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       if (out.persona && out.facts) throw invalid("give persona or facts, not both");
       if (args.end !== undefined && typeof args.end !== "boolean") throw invalid("end must be a boolean");
       if (args.end === true) out.end = true;
-      if (!Object.keys(out).length) throw invalid("give context, or end: true");
+      if (!Object.keys(out).length) throw invalid("give context, manners, or end: true");
       return { name: n, args: out, job: false };
     }
     case "act":

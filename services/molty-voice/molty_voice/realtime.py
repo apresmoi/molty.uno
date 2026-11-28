@@ -55,7 +55,7 @@ import numpy as np
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
-from . import brief, cues, framing
+from . import brief, cues, framing, manners
 from .audio import DEVICE_RATE, Resampler, float_to_pcm16, pcm16_to_float
 from .front import SendBin, SendJson, Usage, UsageBook
 
@@ -204,6 +204,7 @@ class RealtimeFront:
         self._persona = ""  # who the agent is (front {context, persona}), in every session's brief: none, a neutral voice
         self._facts = ""  # the agent's fresh facts (front {context, facts}), replaced as they change
         self._clips: dict[str, np.ndarray] = {}  # fixed lines' rendered audio (ACK, AGAIN, the identity lines), per voice
+        self._manners: list[str] = []  # the person's standing rules (manners.py; the relay keeps them per device)
         self._body = ""  # the device's creature (front {context, body}): said only when asked what or where it is
         self._agent = ""  # the agent's paired name (the relay tells it): the talker speaks as it, persona or not
         self._lines: list[str] = []  # everything the agent said lately (voiced or not), with what it answered: LINES caps
@@ -527,6 +528,15 @@ class RealtimeFront:
             await self._send_json({"t": "tts.end", "id": mid, "absorbed": True})
             return await self._refresh()
         log.info("front %s: %s, %d chars", mid, ("inner voice, the answer it waits for" if waiting else "inner voice") if kind == "inner" else kind, len(text))
+        if kind == "inner" and self._manners:  # a sentence that breaks a standing rule is never read (manners.py)
+            heard = self._heard_of.get(turn or "", "")
+            kept = " ".join(x for x in re.split(r"(?<=[.!?])\s+", text.strip()) if not manners.cut(self._manners, x, heard, brief.asks_body(heard)))
+            if kept != text.strip():
+                log.warning("front %s: manners: cut from the agent's line %r", mid, text[:80])
+                if not kept:
+                    self._remember(text, turn)
+                    return await self._send_json({"t": "tts.end", "id": mid, "absorbed": True})
+                text = kept
         if not await self._ensure():
             await self._send_json({"t": "tts.end", "id": mid, "error": "realtime unavailable"})
             return
@@ -585,7 +595,7 @@ class RealtimeFront:
         self._lines = (self._lines + [line])[-LINES:]
 
     def _instructions(self) -> str:
-        return brief.talker(self._agent, self._persona, self._facts, self._lines, self._body)
+        return brief.talker(self._agent, self._persona, self._facts, self._lines, self._body) + manners.instructions(self._manners)
 
     async def _refresh(self) -> None:
         """The talker's background changed: the open session gets it now (the next ones at their start)."""
@@ -640,8 +650,15 @@ class RealtimeFront:
             s.asked, s.how = brief.AGAIN, "no words"  # never a hand-off without words; Molty listens again
         elif brief.is_hum(heard):
             s.asked, s.how = brief.ACK, "a hum"
+        elif manners.is_forget(heard) and self._manners:
+            self._manners, gone = manners.remove(self._manners, heard)
+            s.asked, s.how = manners.forgot(gone), "manners"
+            await self._manners_changed(removed=gone)
+        elif manners.is_rule(heard):
+            s.asked, s.how = await self._rule(heard), "manners"
         elif brief.asks_body(heard):
-            s.asked, s.how = brief.body_line(self._body, self._n), "body"  # what or where it is: the one line with the body
+            line = brief.body_line(self._body, self._n)  # what or where it is: the one line with the body
+            s.asked, s.how = (line if not manners.cut(self._manners, line, heard, True) else brief.body_line("")), "body"
         elif brief.asks_identity(heard, name):
             s.asked, s.how = brief.identity_line(name, self._n), "identity"  # the name from the pairing record
         elif (line := brief.small_talk(heard, self._n, name)) is not None:
@@ -692,8 +709,15 @@ class RealtimeFront:
     async def _vet(self, s: _Speech, done: bool = False) -> None:
         """A talker reply's first words, before any of it sounds: a "don't know" is the agent's turn after all (the
         reply is cancelled unheard and handed off with a holding line); anything else goes on."""
-        if s.vetted or s.spec or s.replaced or (len(s.said.split()) < VET_WORDS and not done):
-            return
+        banned = any(manners.parse(r).banned for r in self._manners)
+        if s.vetted or s.spec or s.replaced or ((banned or len(s.said.split()) < VET_WORDS) and not done):
+            return  # (a rule bans words: the reply is held whole, never cut once it sounds)
+        heard = s.lst.heard_text if s.lst else ""
+        if banned and (w := manners.cut(self._manners, s.said, heard, brief.asks_body(heard))):
+            log.warning("front %s: manners: cut %r (says %r), handed to the agent", s.sid, s.said.strip()[:60], w)
+            new = await self._replace(s, wait=True, how="manners: cut")
+            new.asked = brief.holding_line(heard, self._n, None)
+            return await self._go(new)
         if brief.doesnt_know(s.said):
             log.warning("front %s: the talker began %r: not its to answer, handed to the agent", s.sid, s.said.strip()[:60])
             heard = s.lst.heard_text if s.lst else ""
@@ -706,6 +730,23 @@ class RealtimeFront:
         while s.prevet:
             await self._audio_out(s, s.prevet.pop(0))
         await self._said(s, done)
+
+    async def set_manners(self, rules: list[str]) -> None:
+        """The person's standing rules, as the relay keeps them (at connect, or the agent's replacement)."""
+        self._manners = [r.strip()[:manners.RULE_MAX] for r in rules if isinstance(r, str) and r.strip()][-manners.RULES:]
+        log.info("front: %d standing rules", len(self._manners))
+        await self._refresh()
+
+    async def _rule(self, heard: str) -> str:
+        """A standing rule the person just gave: kept (in their words), told to the relay, confirmed in one composed line."""
+        self._manners, dropped = manners.add(self._manners, heard)
+        await self._manners_changed(added=self._manners[-1], dropped=dropped)
+        return manners.confirm(self._manners[-1], dropped)
+
+    async def _manners_changed(self, **change) -> None:
+        log.info("front: manners %s", ", ".join(f"{k} {v!r}" for k, v in change.items() if v))
+        await self._send_json({"t": "front.manners", "rules": self._manners, **{k: v for k, v in change.items() if v}})
+        await self._refresh()
 
     async def _drop_interjection(self, s: _Speech, done: bool) -> bool:
         """After the opener, a talker reply that begins with an interjection of its own ("Mm, Mm, okay") loses it: its
@@ -731,7 +772,9 @@ class RealtimeFront:
         how, topic = brief.decision(d.said, heard)
         log.info("front %s: decided %r -> %s%s in %.0f ms for %r", s.sid, d.said.strip()[:60], how.upper(), f" ({topic})" if topic else "",
                  (time.monotonic() - d.sent) * 1000 if d.sent else 0, heard[:80])
-        if how == "self":
+        if how == "rule":
+            s.asked = await self._rule(heard)
+        elif how == "self":
             s.talk = True
         else:  # the classifier's topic, else the person's own words by template
             s.wait, s.asked = True, brief.holding_line(heard, self._n, topic or None, lead=self.opener is not None)

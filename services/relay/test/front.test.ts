@@ -272,7 +272,7 @@ describe("voice front: the owner's switch", () => {
   it("is off by default: the box serves STT / TTS as today, the view says why the front is not serving", async () => {
     const ctx = await setup({ front: "off" });
     let v = ((await ctx.room.voiceSettings(ctx.owner, { action: "get" })) as any).result;
-    expect(v.front).toEqual({ mode: "off", available: true, serving: false, conversation: false, engine: "realtime" });
+    expect(v.front).toEqual({ mode: "off", available: true, serving: false, conversation: false, engine: "realtime", manners: [] });
     await ctx.shake();
     await until(() => ctx.box.of("stt.final").length > 0 || ctx.box.of("stt.start").length > 0);
     await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
@@ -795,6 +795,29 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     await ctx.box.hello();
     await until(() => ctx.box.of("front.context").filter((m) => m.body).length >= 2);
     expect(ctx.box.of("front.context").filter((m) => m.body).at(-1).text).toBe("duck");
+  });
+
+  it("manners: the box's rules are kept per device, given to every box, the new one rides the next utterance; the agent may replace them (MIND.md 2)", async () => {
+    const ctx = await setup();
+    const rules = ["call me Juan", "stop saying you are a cat unless I ask"];
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.manners", rules, added: rules[1] }));
+    await until(async () => JSON.stringify(await ctx.kv.get("front:manners")) === JSON.stringify(rules));
+    const act = ((await ctx.room.ownerActivity(ctx.owner, { action: "get", query: {} })) as any).result.entries;
+    expect(act.find((e: any) => e.ev === "front.manners")?.data).toMatchObject({ added: rules[1], n: 2 });
+    // a box that (re)connects gets them
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.manners").length > 0);
+    expect(ctx.box.of("front.manners").at(-1).rules).toEqual(rules);
+    // the new rule rides the next utterance to the agent
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    expect((await ctx.inbox()).find((e) => e.type === "utterance")!.data.front).toMatchObject({ rule: { added: rules[1] } });
+    // the agent replaces the list; too many or too long is refused
+    expect(((await ctx.room.command(ctx.token, "front", { manners: ["be shorter"] })) as any).ok).toBe(true);
+    expect(await ctx.kv.get("front:manners")).toEqual(["be shorter"]);
+    expect(ctx.box.of("front.manners").at(-1).rules).toEqual(["be shorter"]);
+    expect(((await ctx.room.command(ctx.token, "front", { manners: Array(13).fill("x") })) as any).ok).toBe(false);
+    expect(((await ctx.room.command(ctx.token, "front", { manners: ["x".repeat(101)] })) as any).ok).toBe(false);
   });
 
   it("a long read-aloud answer streams to its end: every frame, the end flag within one frame of the last audio, text never holding audio", async () => {
