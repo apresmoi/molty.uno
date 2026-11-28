@@ -70,6 +70,8 @@ interface BoxOpts {
   turnEndAfter?: number;
   /** the opener sounds before its line is known (a device with say_text): "Mm," and its audio, the line 150 ms later */
   openerFirst?: boolean;
+  /** ...and its line is generated (the talker's: no plan, its text grows word by word), this long after the opener */
+  generatedAfterMs?: number;
   /** pieces: the box places each word again once the next one is in (its phrase measured: moved 50 ms later) */
   recue?: boolean;
   /** the box knows the whole line before its first sound (a composed line, read aloud): tts.plan first */
@@ -101,6 +103,21 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
         say({ t: "tts.word", id, i: 0, text: "Mm,", start_s: 0 });
         frame(0);
       }, delay);
+      if (o.generatedAfterMs !== undefined) {
+        ws.slice(1).forEach((_, i) =>
+          setTimeout(() => {
+            if (sock.closed) return;
+            say({ t: "tts.text", id, text: ws.slice(0, i + 2).join(" ") });
+            say({ t: "tts.word", id, i: i + 1, text: ws[i + 1], start_s: 0.2 * (i + 1) });
+            frame(i + 1);
+          }, delay + o.generatedAfterMs! + 40 * i));
+        setTimeout(() => {
+          if (sock.closed) return;
+          say({ t: "tts.text", id, text: words, final: true });
+          say({ t: "tts.end", id, ms: { first_audio: 300 }, ...end });
+        }, delay + o.generatedAfterMs + 40 * ws.length);
+        return;
+      }
       setTimeout(() => {
         if (sock.closed) return;
         say({ t: "tts.plan", id, text: words });
@@ -560,6 +577,22 @@ describe("voice front: every way out", () => {
 });
 
 describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)", () => {
+  it("a [working] line reaches the box flagged (working: true), from a talk and from a say; a plain line carries no flag", async () => {
+    // live 2026-11-28: "Got it: Checking open roles at Black Forest Labs, ... [working]" was read aloud as THE answer
+    const ctx = await setup({ box: { absorb: (t: string) => t.startsWith("Checking") || t.startsWith("Still") } });
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const t1 = (await ctx.inbox()).find((e) => e.type === "utterance")!.data.turn_id as string;
+    await ctx.room.talk(ctx.token, { say: "Checking open roles at Black Forest Labs, Prime Intellect and Fleet. [working]", in_reply_to: t1 });
+    await ctx.room.command(ctx.token, "say", { text: "Still looking at Fleet. [working]", in_reply_to: t1 });
+    await ctx.room.talk(ctx.token, { say: "Two roles are open at Fleet.", listen: false, in_reply_to: t1 });
+    expect(ctx.box.of("tts").map((t) => [t.text, t.working])).toEqual([
+      ["Checking open roles at Black Forest Labs, Prime Intellect and Fleet.", true],
+      ["Still looking at Fleet.", true],
+      ["Two roles are open at Fleet.", undefined],
+    ]);
+  });
+
   it("a line the front only kept as context never answers the turn: the same agent's answer after it still reaches the front (live 2026-11-28)", async () => {
     // live: the agent's progress line ("Checking your calendar.") was absorbed by the box, then its answer for that turn came back a repeat
     const ctx = await setup({ box: { absorb: (t: string) => t.startsWith("Checking") } });
@@ -810,6 +843,21 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
       const cued = ctx.sock.bins.map(head).filter((h) => h.s === say.args.job).flatMap((h) => h.w ?? []).map((c: number[]) => c[0]);
       expect(cued).toEqual(LINE2.split(" ").map((_, i) => i));
     }
+  });
+
+  it("with say_text, a talker's line that comes well after the opener still grows on the device from Mm, to its end (live 2026-11-28)", async () => {
+    // live and in the rig: the line's words came 0.5 s after "Mm,", the text pump took "" (Mm, less its last word) for a
+    // diverging text and stopped: the device showed "Mm," through a 6.6 s reply
+    const LINE = "Mm, okay, I hear you. I can't see other chats, just mine.";
+    const ctx = await setup({ caps: [...CAPS, "say_text"], box: { heard: ["what is on my calendar today?", ""], reply: () => ({ said: LINE, wait: false }), openerFirst: true, generatedAfterMs: 500 } });
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const say = ctx.dev.named("say")[0];
+    await until(() => ctx.dev.ends[say.args.job] !== undefined, 4000);
+    expect(say.args.text).toBe("Mm,");
+    const st = ctx.dev.named("say_text").filter((c) => c.args.job === say.args.job).map((c) => c.args.text);
+    expect(st.at(-1)).toBe(LINE);
+    for (let i = 1; i < st.length; i++) expect(st[i].startsWith(st[i - 1])).toBe(true); // each continues the one before
   });
 
   it("with say_text, an opener's say shows Mm, and the line's text goes before the line's audio", async () => {

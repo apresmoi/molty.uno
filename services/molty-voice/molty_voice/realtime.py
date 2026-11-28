@@ -76,6 +76,7 @@ HEARD_WAIT_S = 1.5
 VET_WORDS = 3  # a talker reply's first words, read before any of it sounds (brief.doesnt_know)
 DECIDE_MAX_TOKENS = 200  # a cap, not a length: the line is a few tokens, the rest is room for reasoning
 LINES, LINE_MAX, TURNS = 8, 300, 6
+OPEN_S = 20.0  # a turn the front's line did not answer (brief.no_answer) takes the agent's answer this long after
 VOICED = 6  # the agent's last voiced lines a line speaking up is compared with (brief.same_line)
 # Who the agent is and its fresh facts (the relay keeps both per device): each at most this long.
 PERSONA_MAX = FACTS_MAX = 1500
@@ -154,6 +155,8 @@ class _Speech:
     how: str = ""  # reply: why it was not asked of the classifier (identity, small talk, chit-chat), for the log
     item: str | None = None  # a generated reply's one output item (a second one is cut, never joined)
     reply: "_Speech | None" = None  # decide: the reply it decides
+    prevet: list = field(default_factory=list)
+    dropped_word: str = ""  # ...the interjection it began with, dropped (the final transcript comes with it)  # a talker reply's audio after the opener, held until its first words are vetted
 
 
 def _user(text: str) -> dict:
@@ -206,7 +209,8 @@ class RealtimeFront:
         self._heard_of: dict[str, str] = {}  # listen id -> what the person said in it (an agent line's question)
         self._waiting_for: str | None = None  # WAITING: the listen whose turn the front handed to the agent
         self._waiting_heard = ""
-        self._voiced: list[str] = []  # the agent's lines voiced lately (VOICED): a repeat of one is context  # ...and what the person said in it (the "still on it" line names it)
+        self._voiced: list[str] = []
+        self._open: dict[str, float] = {}  # listen id -> when the front's non-answer to it ended: the agent's answer is wanted  # the agent's lines voiced lately (VOICED): a repeat of one is context  # ...and what the person said in it (the "still on it" line names it)
         self._talking = False  # a conversation is going on: a front listen ran in this session
         self.opener: np.ndarray | None = None  # brief.OPENER rendered in this voice (16 kHz), once on disk
         self._ahead_ms = 750.0  # a read-aloud's request to its first audio, as measured (the opener is timed on it)
@@ -488,11 +492,12 @@ class RealtimeFront:
         await self._send({"type": "input_audio_buffer.clear"})
         await self._vad(None)
 
-    async def speak(self, mid: str, text: str, mode: str, exact: bool = False, turn: str | None = None) -> None:
-        """mode: inner (own / exact from an older relay) | wait | plain. `turn`: the listen an inner line answers."""
+    async def speak(self, mid: str, text: str, mode: str, exact: bool = False, turn: str | None = None, working: bool = False) -> None:
+        """mode: inner (own / exact from an older relay) | wait | plain. `turn`: the listen an inner line answers.
+        `working`: the agent marked it [working] (progress, never an answer)."""
         kind = "inner" if mode in ("inner", "own", "exact") else mode if mode in ("wait", "plain") else "plain"
         waiting = kind == "inner" and turn is not None and turn == self._waiting_for
-        if waiting and brief.is_progress(text):
+        if waiting and (working or brief.is_progress(text)):
             # the agent's progress ("Checking your calendar.", a [working] line: the relay strips its cue) is never the
             # answer the front waits for: its own holding line covered the wait; it keeps waiting (live 2026-11-28)
             log.info("front %s: inner voice, %d chars, a progress line: context, still waiting for the answer", mid, len(text))
@@ -504,6 +509,14 @@ class RealtimeFront:
             log.info("front %s: inner voice, %d chars, a repeat of a line just voiced: context", mid, len(text))
             await self._send_json({"t": "tts.end", "id": mid, "absorbed": True})
             return
+        lst = self._listen
+        if (kind == "inner" and not waiting and not working and brief.substantive(text) and not brief.is_progress(text)
+                and not (lst and lst.speech and not lst.turned)
+                and turn in self._open and time.monotonic() - self._open.pop(turn) < OPEN_S):
+            # the front's own line answered nothing ("Sorry, say that again?", "I can't see that"): the agent's answer is
+            # the answer after all, voiced as an awaited one (live 2026-11-28: five of them were only context)
+            log.info("front %s: inner voice, the answer to a turn the front did not answer, %d chars", mid, len(text))
+            waiting = True
         if kind == "inner" and not waiting and (turn is not None or self._talking):
             # not the answer the front waits for (nor the agent speaking up between conversations): context only
             log.info("front %s: inner voice, %d chars, kept as context (%s)", mid, len(text),
@@ -680,8 +693,31 @@ class RealtimeFront:
             new = await self._replace(s, wait=True, how="the talker did not know")
             new.asked = brief.holding_line(heard, self._n, None)
             return await self._go(new)
+        if s.opener_end and not await self._drop_interjection(s, done):
+            return  # the model's own "Mm," after the opener: dropped once the word after it is placed (more audio first)
         s.vetted = True
+        while s.prevet:
+            await self._audio_out(s, s.prevet.pop(0))
         await self._said(s, done)
+
+    async def _drop_interjection(self, s: _Speech, done: bool) -> bool:
+        """After the opener, a talker reply that begins with an interjection of its own ("Mm, Mm, okay") loses it: its
+        audio up to the next word's start (forced alignment on the reply's audio) and its word. False: that next word
+        is not placed yet (wait for more audio)."""
+        words = s.said.split()[1:]  # the reply's own words, after the opener's
+        if len(words) < 2 or not brief.INTERJECTION.match(words[0]) or self.ctc is None:
+            return True
+        if not s.prevet:
+            return done  # its audio not here yet (the text runs ahead): decided as it comes
+        x = np.concatenate(s.prevet)
+        got = await asyncio.to_thread(self.ctc.prefix, x, words)
+        if not got or got[1] is None:
+            return done  # (the reply is all here and the word not placed: it goes as it is)
+        log.info("front %s: the reply began with %r after the opener: dropped (%.0f ms of it)", s.sid, words[0], got[1] / DEVICE_RATE * 1000)
+        s.said = " ".join([brief.OPENER] + words[1:]) + (" " if s.said[-1:].isspace() else "")
+        s.dropped_word = words[0]
+        s.prevet = [x[got[1]:]]
+        return True
 
     async def _decided(self, d: _Speech) -> None:
         s, heard = d.reply, d.lst.heard_text
@@ -980,6 +1016,9 @@ class RealtimeFront:
             s.held.append(y)
             return
         await self._announce(s)
+        if s.talk and s.opener_end and not s.vetted:
+            s.prevet.append(y)  # its first words may be the model's own interjection: decided at _vet
+            return await self._vet(s)
         await self._audio_out(s, y)
 
     async def _hold_budget(self, s: _Speech) -> None:
@@ -1042,6 +1081,8 @@ class RealtimeFront:
             return
         if not done:
             s.said += delta
+        elif delta and s.dropped_word and delta.split()[:1] == [s.dropped_word]:
+            s.said = " ".join([brief.OPENER] + delta.split()[1:])  # the final transcript, without the word dropped
         elif delta and (brief.OPENER + " " + delta if s.opener_end else delta).split()[:len(s.al.starts)] == s.said.split()[:len(s.al.starts)]:
             s.said = (brief.OPENER + " " + delta) if s.opener_end else delta  # the final transcript, unless it changed words already cued
         if not s.vetted:
@@ -1112,6 +1153,8 @@ class RealtimeFront:
     async def _end_speech(self, s: _Speech, error: str | None) -> None:
         if s.replaced:
             return  # another speech carries its reply
+        if s.kind == "reply" and s.listen and not s.wait and brief.no_answer(s.plan or s.said or s.asked):
+            self._open[s.listen] = time.monotonic()
         if s.talk and not s.vetted and not s.cancelled:
             await self._vet(s, done=True)  # a short reply (under VET_WORDS words): read whole now
             if s.replaced:

@@ -1,0 +1,33 @@
+# A turn the front did not answer (live 2026-11-28 23:41): the talker said it hears them but cannot see what they mean,
+# then the agent, who could, sent its answer for that turn a few seconds later, and again in other words. Its first
+# answer is voiced (the front's line answered nothing), the second is only context; a turn the front did answer
+# keeps the one-voice rule (the agent's line for it is context).
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-open-turn.yaml --voice say   (real speech: its long line is timed by forced alignment)
+name: open-turn
+agent: Dude
+first_audio_ms: 2500
+turns:
+  - heard: "hey molty, how is it going?"
+    front: answer
+    said: "Hey Juan! All good on the desk."
+    pause_s: 0.5
+    agent_voiced: []
+    agent:
+      - after_s: 3
+        say: "Just lounging on your desk like a proper cat, Juan."
+  - heard: "chat with dude about the positions"
+    front: answer
+    said: "Okay, I hear you. I can't see other chats, just mine."
+    pause_s: 1.0
+    agent_voiced: ["Two roles are open at Fleet and one at Prime Intellect."]
+    agent:
+      - after_s: 3
+        say: "Two roles are open at Fleet and one at Prime Intellect."
+      - after_s: 5
+        say: "Fleet has two open roles, Prime Intellect has one."
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 6.0
+    ends: true
+    agent_voiced: []

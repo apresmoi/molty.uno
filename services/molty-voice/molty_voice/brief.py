@@ -49,7 +49,10 @@ def talker(name: str, persona: str, facts: str, lines: list[str]) -> str:
 
 
 # A SELF reply after the opener ("Mm," already sounded, while the turn was decided): it continues that sentence.
-AFTER_OPENER = "\nYou already said \"Mm,\" aloud: go straight on with the rest of the sentence, lower case, no interjection of your own."
+AFTER_OPENER = ("\nYou already said \"Mm,\" aloud: go straight on with the rest of the sentence, lower case. Never begin with "
+                "Mm, Hmm, Mm-hm, Uh or any other interjection: your first word is a real word.")
+# ...and when it begins with one all the same (live 2026-11-28: "Mm, Mm, okay, I hear you"), the box drops it, sound and word.
+INTERJECTION = re.compile(r"^(?:m+|h?m+|hm+|mm-?hm+|uh+|um+|ah+|oh)[,.!?]*$", re.I)
 
 
 CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
@@ -88,13 +91,22 @@ def decision(out: str, heard: str) -> tuple[str, str]:
     if m.group(1) == "SELF":
         return "self", ""
     said = set(re.findall(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
-    words = re.findall(r"[a-z0-9']+", (m.group(2) or "").lower().replace("\u2019", "'"))
-    # a short noun phrase of their own words: never the question ("what is on my calendar today"), a verb or "it seems"
-    ok = words and len(words) <= 4 and all(w in said for w in words) and words[0] not in _NOT_FIRST
+    # its head before any parenthesis or list ("job positions (BlackForest, PrimeIntelX, ...)" -> "job positions")
+    head = re.split(r"[(\[:;,]", m.group(2) or "")[0]
+    words = re.findall(r"[a-z0-9']+", head.lower().replace("\u2019", "'"))
+    # a short noun phrase whose head noun they said: never the question ("what is on my calendar today"), a verb or
+    # "it seems"; every other word theirs too, or a plain lower-case word of the classifier's ("job positions")
+    plain = all(w.lower() in said or (w.isalpha() and w.islower() and w not in _NOT_FIRST) for w in re.findall(r"[A-Za-z0-9']+", head))
+    ok = words and len(words) <= 4 and words[-1] in said and plain and words[0] not in _NOT_FIRST
     case = {w.lower(): w for w in re.findall(r"[A-Za-z0-9']+", heard.replace("\u2019", "'"))}  # "FPS" as they said it
-    return "agent", " ".join(_SWAP.get(w, case.get(w, w)) for w in words) if ok else ""
+    if not ok:
+        return "agent", ""
+    topic = " ".join(_SWAP.get(w, case.get(w, w)) for w in words)
+    bare = words[0] not in _DETERMINERS and words[-1].endswith("s") and not words[0].endswith("ing")
+    return "agent", f"the {topic}" if bare and len(words) > 1 else topic  # "the job positions", never "job positions" bare
 
 
+_DETERMINERS = {"the", "a", "an", "my", "your", "our", "his", "her", "their", "some", "any", "this", "that", "these", "those"}
 _NOT_FIRST = set("what when where who whom whose which why how is are was were do does did can could will would should shall "
                  "it there please tell show check find remind give get make let seems seem i you".split())
 # Plainly the agent's, from the words alone (no need to ask): memory, the past, the person's data, a reminder.
@@ -117,6 +129,27 @@ _NO_IDEA = re.compile(r"^(?:mm,?\s*|hm+,?\s*|oh,?\s*|hmm,?\s*)?(?:i\s+(?:don'?t|
 
 def doesnt_know(said: str) -> bool:
     return bool(_NO_IDEA.search(said.strip().replace("\u2019", "'")))
+
+
+_CANT = re.compile(r"\b(?:i\s+(?:don'?t|do not|can'?t|cannot|have no|haven'?t)\s+(?:know|remember|recall|have|see|access|tell|find|got)|"
+                   r"no idea|not sure|say that again)\b", re.I)
+
+
+def substantive(line: str) -> bool:
+    """An agent line that answers something: a number, a name (a capitalized word inside a sentence) in a line of 5+
+    words, or 7+ content words; never chit-chat ("Mrrp, I am listening.", "Bye Juan, purr.", "just lounging on your desk")."""
+    t = line.replace("\u2019", "'")
+    toks = _tokens(t)  # (number words come as digits)
+    names = [w for s in re.split(r"[.!?]\s+", t) for w in re.findall(r"[A-Za-z']+", s)[1:] if w[:1].isupper() and w != "I"]
+    content = [w for w in toks if len(w) >= 4 and w not in _STOP]
+    return any(w.isdigit() and w != "1" for w in toks) or bool(names) and len(toks) >= 5 or len(content) >= 7
+
+
+def no_answer(said: str) -> bool:
+    """The front's line answered nothing: it could not hear, or says anywhere that it cannot know or see ("Mm, okay, I hear
+    you. I can't see other chats, just mine.", "Sorry, say that again?"): the agent's answer to that turn is still wanted."""
+    t = said.strip().replace("\u2019", "'")
+    return t in (ACK, AGAIN) or bool(_CANT.search(t))
 
 
 # The talker's own reply (SELF): one short sentence with margin (the 2.x models' reasoning tokens count against it too).
@@ -224,7 +257,8 @@ def identity_line(name: str, n: int = 0) -> str:
 _HOLD = ("Okay, {o}, let me check.", "{o}, one moment.", "Checking {o}.")  # each still says it after the opener
 _HOLD_NEUTRAL = ("Okay, let me check that.", "One moment, let me look.", "Let me check on that.")
 _SWAP = {"my": "your", "me": "you", "i": "you", "i'm": "you're", "mine": "yours", "our": "your", "us": "you", "myself": "yourself"}
-_TRIM = {"today", "now", "please", "again", "right", "the", "a", "an", "to", "for", "of", "is", "are", "and", "it", "that", "this"}
+_TRIM = {"today", "now", "please", "again", "right", "the", "a", "an", "to", "for", "of", "is", "are", "and", "it", "that", "this",
+         "about", "on", "with", "from", "in", "at", "by", "into", "regarding"}  # never a phrase ending "the positions about"
 def _object(heard: str) -> str:
     """What the person asks about, in their words with the pronouns turned ("my calendar" -> "your calendar"), or ""."""
     t = heard.replace("\u2019", "'")

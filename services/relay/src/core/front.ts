@@ -164,8 +164,9 @@ export interface FrontHost {
   readonly kv: KV;
   /** A relay-owned hands-free listen. */
   listen(): Promise<Outcome>;
-  /** An agent line to the box's front (tts front:"inner", `turn`: the box's listen id it answers): speech, or undefined (no box). */
-  prepare(text: string, exact: boolean, turn?: string): Promise<FrontPrepared | undefined>;
+  /** An agent line to the box's front (tts front:"inner", `turn`: the box's listen id it answers, `working`: the agent's
+   * [working] progress, never an answer): speech, or undefined (no box). */
+  prepare(text: string, exact: boolean, turn?: string, working?: boolean): Promise<FrontPrepared | undefined>;
   /** The relay's latest human turn (KV `turn`). */
   latestTurn(): Promise<{ id: string; at: number } | undefined>;
   jobStatus(job: string): Promise<JobStatus | undefined>;
@@ -371,7 +372,7 @@ export class FrontTalk {
    * queued for the speaker; voiced comes back as `prepared` speech for the say / talk job. Undefined:
    * not the front's (off, no box: the room's own path).
    */
-  async lateAnswer(kind: "say" | "talk", hash: string, by: Who | undefined, turn: string | undefined, text: string | undefined, exact = false): Promise<{ ok: true; result: JsonObject; prepared?: FrontPrepared } | undefined> {
+  async lateAnswer(kind: "say" | "talk", hash: string, by: Who | undefined, turn: string | undefined, text: string | undefined, exact = false, working = false): Promise<{ ok: true; result: JsonObject; prepared?: FrontPrepared } | undefined> {
     if (text === undefined || !(await this.serving())) return undefined;
     const done = async (result: JsonObject) => {
       const job = await this.h.doneJob(kind, by, result);
@@ -397,7 +398,7 @@ export class FrontTalk {
     void this.identify();
     // the box's listen id of that turn ("-": not one the front heard: the box keeps it as context)
     const sid = turn === undefined ? undefined : ([...this.listens].find(([, j]) => j === turn)?.[0] ?? "-");
-    const prepared = await this.h.prepare(text, exact, sid).catch(() => undefined);
+    const prepared = await this.h.prepare(text, exact, sid, working).catch(() => undefined);
     if (!prepared?.front) return settle?.(), undefined;
     const sp = prepared.front;
     void sp.ended.then(() => sp.feed.error !== undefined && settle?.()); // cancelled (the job was refused): the claim comes to nothing
@@ -577,7 +578,7 @@ export function frontFollow(sp: FrontSpeech, caps: string[] | undefined, first: 
   const dev = { taken: true }; // the device's last answer: taken:false stops the text
   /** The say's text, grown by whole words (false: it did not continue the last one: the text stops here). */
   const give = (text: string): boolean => {
-    if (text === sent) return true;
+    if (sent.startsWith(text)) return true; // nothing new yet ("Mm," less its unfinished last word is "": no divergence)
     if (!text.startsWith(sent) || !/\s/.test(text[sent.length] ?? "") || new TextEncoder().encode(text).length > TEXT_MAX_BYTES) return false;
     // never awaited: the next text never waits for the device's answer to this one (only taken:false stops it)
     void cmd("say_text", { job, text }).then((r) => (dev.taken = r.ok && r.result.taken !== false));

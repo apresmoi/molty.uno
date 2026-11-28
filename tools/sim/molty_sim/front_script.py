@@ -8,7 +8,8 @@ line in_reply_to that turn, sometimes twice). The checks read the relay's activi
 device (both live and fake) and, with the fake provider, its own log:
 
   one_reply      every turn of the person gets exactly one front response (its answer, or a holding line)
-  agent_waiting  an agent line is voiced only for the turn the front handed it (front.waiting)
+  agent_waiting  an agent line is voiced only for the turn the front handed it (front.waiting), or one its own line did
+                 not answer (molty_voice.brief.no_answer), and once
   never_twice    no agent line is ever spoken twice
   not_over_them  no response is created while the person speaks (fake provider only)
   not_cut        the conversation never ends while a reply is being made, nor while the front waits for an
@@ -224,7 +225,7 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
         bad.append("all_turns: the conversation never ended (no front.end with a reason)")
     elif script.turns and script.turns[-1].ends and ended["data"].get("reason") != "stop_phrase":
         bad.append(f"all_turns: the conversation ended by {ended['data'].get('reason')!r}, not by the last turn's goodbye")
-    from molty_voice.brief import faithful
+    from molty_voice.brief import faithful, no_answer
 
     seen_waiting: set[int] = set()
     for v in voiced:
@@ -236,7 +237,9 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
         if v["data"].get("faithful") is False:
             bad.append(f"faithful: the box reports it did not voice {said[:50]!r} as asked")
         k = turn_of(v["ts"])
-        if k is None or not turns[k]["data"].get("waiting") or k in seen_waiting:
+        # (a turn the front's line did not answer, "Sorry, say that again?" or "I can't see that", takes the agent's answer too)
+        open_turn = k is not None and any(no_answer(r["data"].get("said", "")) for r in by_turn.get(k, []))
+        if k is None or not (turns[k]["data"].get("waiting") or open_turn) or k in seen_waiting:
             bad.append(f"agent_waiting: the agent's line {v['data'].get('said', '')[:50]!r} was voiced for turn {None if k is None else k + 1}, which the front did not hand off (or had answered already)")
         if k is not None:
             seen_waiting.add(k)

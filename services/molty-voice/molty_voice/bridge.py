@@ -26,7 +26,7 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
   relay -> box   stt.start adds "front": true: answer this listen yourself when the person's turn ends
                  ("hold": true: held to talk, the release ends it, never the model's turn detection;
                   "text_later": true: the device takes a say's text as it grows, cap say_text)
-                 {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?}: an agent line (voiced only when the front
+                 {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?,"working"?}: an agent line ([working]: progress) (voiced only when the front
                  waits for listen `turn`, or with no turn between conversations; else context: tts.end absorbed;
                  exact: keep its wording) / "still waiting" (a plain tts is verbatim);
                  {"t":"front.context","text","persona"?,"facts"?}; {"t":"front.end","reason"}
@@ -281,7 +281,7 @@ class Bridge:
             await f.listen_cancel(mid)
         elif t == "tts" and isinstance(mid, str) and text is not None:
             await f.speak(mid, text[:4000], m.get("front") if isinstance(m.get("front"), str) else "plain", m.get("exact") is True,
-                          m.get("turn")[:64] if isinstance(m.get("turn"), str) else None)
+                          m.get("turn")[:64] if isinstance(m.get("turn"), str) else None, m.get("working") is True)
         elif t == "tts.cancel" and isinstance(mid, str):
             await f.speak_cancel(mid)
         elif t == "front.context" and text:

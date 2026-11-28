@@ -18,6 +18,8 @@ export const PROGRESS_CAP = "progress";
 export const MAX_PROGRESS_STEP = 80;
 /** A say's `[working]` cue: never a device mark. The relay plays the say to its end, then sets the mood. */
 export const WORKING_MOOD = "working";
+/** A say's marks hold its `[working]` cue: progress, never the turn's answer (the voice front is told so). */
+export const isWorking = (marks: ReadonlyArray<readonly [number, string]> | undefined): boolean => !!marks?.some((m) => m[1] === WORKING_MOOD);
 export const COMMANDS = ["status", "state", "mood", "show", "say", "quick", "keep", "listen", "volume", "imu", "diag", "log", "act", "buzz", "progress", "gestures", "pkg.install", "pkg.remove", "pkg.list", "pkg.available", "scene.play", "scene.queue", "scene.clear", "creature.select", "creature.list", "rhythm.play", "rhythm.set", "rhythm.stop", "wave.play", "wave.set", "wave.stop", "atlas.load", "atlas.show", "front"] as const;
 /** `buzz {pattern | ms, strength?}`: the vibration motor (firmware cap `haptic`, only on boards that have one). A pattern is
  *  a name the device knows (tick, tap, double, nudge: unknown_pattern otherwise) or [on, off, on, ...] ms. */
@@ -653,7 +655,7 @@ export function validateTalk(raw: unknown): TalkArgs {
   if (args.listen !== undefined && typeof args.listen !== "boolean") throw invalid("listen must be a boolean");
   const out: TalkArgs = { listen: args.listen !== false, vad: vadArgs(args) };
   // `[working]`: off to work after this line, nobody to listen for (unless listen is asked for)
-  if (args.listen === undefined && typeof args.say === "string" && parseCues(args.say).marks.some((m) => m[1] === WORKING_MOOD)) out.listen = false;
+  if (args.listen === undefined && typeof args.say === "string" && isWorking(parseCues(args.say).marks)) out.listen = false;
   const lm = listenMs(args.listen_ms, "listen_ms");
   if (lm !== undefined) out.listen_ms = lm;
   if (args.say !== undefined) {

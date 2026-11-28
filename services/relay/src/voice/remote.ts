@@ -20,7 +20,7 @@
 // The voice front (docs/AGENT-LINK.md "Voice front"; a box whose hello says "front": 1, core/front.ts):
 //   relay → box  stt.start adds "front": true (answer this listen yourself at the turn's end; "hold": true,
 //                held to talk: the release ends it, never your turn detection)
-//   relay → box  {"t":"tts",…,"front":"inner"|"wait","exact"?,"turn"?} (an agent line, voiced only when the front waits
+//   relay → box  {"t":"tts",…,"front":"inner"|"wait","exact"?,"turn"?,"working"?} (an agent line, voiced only when the front waits
 //                for listen `turn` (or with no turn between conversations), else context: tts.end absorbed /
 //                "still waiting"), {"t":"front.context","text","persona"?,"facts"?}, {"t":"front.end","reason"}
 //   box → relay  {"t":"stt.hint","id","k":"speech"} (the person started speaking)
@@ -235,12 +235,12 @@ export class RemoteVoiceProvider implements VoiceProvider {
   // ---------------- the voice front ----------------
 
   /** The agent's thought (or "still waiting") for the box's front: tts {front: mode, exact?}. Throws when no box. */
-  frontSpeak(text: string, mode: "inner" | "wait", exact = false, turn?: string): FrontSpeech {
+  frontSpeak(text: string, mode: "inner" | "wait", exact = false, turn?: string, working = false): FrontSpeech {
     const ch = this.channel();
     const id = this.newId("t");
     const sp = this.frontOp(ch, id, mode);
     try {
-      ch.sendText(JSON.stringify({ t: "tts", id, text, front: mode, ...(exact ? { exact } : {}), ...(turn !== undefined ? { turn } : {}) }));
+      ch.sendText(JSON.stringify({ t: "tts", id, text, front: mode, ...(exact ? { exact } : {}), ...(turn !== undefined ? { turn } : {}), ...(working ? { working } : {}) }));
     } catch {
       this.frontOps.get(id)?.end(new Error(BOX_OFFLINE));
     }
