@@ -12,6 +12,7 @@ box log (record.BoxLog): when each turn's speech began and ended.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import wave
 from pathlib import Path
@@ -24,6 +25,7 @@ from .audio import DEVICE_RATE
 log = logging.getLogger("molty_voice")
 CHUNK = DEVICE_RATE // 10  # 100 ms, as the device streams
 TAIL_S = 8.0  # quiet after the speech, at most, while the front ends the turn
+AFTER_LAST_S = 30.0  # the script's last turn said: the conversation's end is waited for this long at most
 
 
 def _wav(path: Path) -> np.ndarray:
@@ -55,13 +57,19 @@ class Driver:
         self._feeds: dict[str, asyncio.Task] = {}
 
     async def run(self, timeout_s: float = 600) -> None:
-        """Opens the conversation and waits for its end (or the timeout)."""
+        """Opens the conversation and waits for its end: the conversation's, AFTER_LAST_S after the script's last turn,
+        or the timeout, whichever comes first."""
         log.info("drive: %d scripted turns; Molty's microphone is ignored", len(self.turns))
+        loop = asyncio.get_running_loop()
+        end, last = loop.time() + timeout_s, None
         await self.start()
-        try:
-            await asyncio.wait_for(self.done.wait(), timeout_s)
-        except TimeoutError:
-            log.warning("drive: no end after %.0f s, stopped at turn %d of %d", timeout_s, self.next, len(self.turns))
+        while not self.done.is_set() and loop.time() < min(end, last or end):
+            if last is None and self.next >= len(self.turns):
+                last = loop.time() + AFTER_LAST_S
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.done.wait(), 0.5)
+        if not self.done.is_set():
+            log.warning("drive: stopped without the conversation's end, at turn %d of %d", self.next, len(self.turns))
         log.info("drive: done, %d of %d turns spoken", self.next, len(self.turns))
 
     def listen(self, mid: str) -> None:

@@ -23,6 +23,8 @@ the real-Molty run uses; the sim's agent still answers, and sync is timed on pau
 --drive (with --script): `molty-voice run --fake --drive`, exactly as on the real Molty: the box feeds the person's
 turns, its fake agent (the sim's agent token) opens the conversation and answers, the sim device's mic is silent and
 nobody shakes it. Then the device's log as the firmware writes it (device-log.txt) and `molty-voice report` on both.
+--drive --as-live: the same drive in the box's live mode (`run --drive --live-ok`, no --fake, a key in its
+environment), its "real provider" the sim's fake at --realtime-url: the live path's plumbing, at no cost.
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ def load_clip(path: str | None) -> Clip:
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
                     model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses",
                     align: str | None = None, voice: str | None = None, speed: float = 7.0, record: str | None = None,
-                    replay: str | None = None, box_fake: bool = False, drive: bool = False) -> int:
+                    replay: str | None = None, box_fake: bool = False, drive: bool = False, as_live: bool = False) -> int:
     from . import front_script
 
     script_path = script_path or (str(Path(replay) / "script.yaml") if replay else None)
@@ -106,18 +108,19 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
                 *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else [])]
         if record:
             args += ["--record", str(Path(record).resolve())]
+        if drive:  # the box's fake agent is the sim's agent; the front is on before the drive opens its listen
+            args += ["--drive", "--record", str((out / "record").resolve()), "--script", str(Path(script_path).resolve()),
+                     "--fake-voice", voice if voice == "say" else "bursts", *(["--live-ok"] if as_live else [])]
+            (out / "fake-agent.json").write_text(json.dumps({"device_id": device_id, "token": rest.token}))
+            dev.mic_for = lambda job: Mic(None)  # Molty's mic: silence (the box ignores it anyway)
+            await rest.voice_set(dev.link_code, front="on")
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
-        elif box_fake or drive:
-            args += ["--fake", "--script", str(Path(script_path).resolve()), "--fake-voice", voice if voice == "say" else "bursts"]
+        elif (box_fake or drive) and not as_live:
+            args += ["--fake"] + ([] if drive else ["--script", str(Path(script_path).resolve()), "--fake-voice", voice if voice == "say" else "bursts"])
             env = {"MOLTY_REALTIME_KEY": "", "OPENAI_API_KEY": ""}
-            if drive:  # the box's fake agent is the sim's agent; the front is on before the drive opens its listen
-                args += ["--drive", "--record", str((out / "record").resolve())]
-                (out / "fake-agent.json").write_text(json.dumps({"device_id": device_id, "token": rest.token}))
-                dev.mic_for = lambda job: Mic(None)  # Molty's mic: silence (the box ignores it anyway)
-                await rest.voice_set(dev.link_code, front="on")
-        elif replay:
+        elif replay:  # (a drive is never live here: --live and --drive is the real-Molty run's job)
             from molty_voice.replay import ReplayRealtime
 
             sessions = sorted(Path(replay).glob("session-*.jsonl"))

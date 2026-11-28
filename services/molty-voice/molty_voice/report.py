@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .brief import is_holding
+from .fake_agent import same
 
 WITHIN_MS = 80
 LEAD_MS = 50  # link_audio.c CUE_LEAD_SAMPLES: a word is shown this much before its cue, by design
@@ -203,7 +204,12 @@ def report(record_dir: str | Path, device_log: str | Path) -> tuple[str, bool]:
         seen[k] = s.kind
 
     lines.append("")
-    lines.append(f"{'#':>2}  {'heard':34}  {'first audio':>11}  {'hand-off':8}  lines")
+    sent = {}  # (message, listen) -> when the box sent it first: its turn end and the person's words
+    for r in box:
+        if r["k"] == "out" and r["v"].get("t") in ("stt.turn_end", "stt.final"):
+            sent.setdefault((r["v"]["t"], r["v"].get("id")), r["t"])
+    lines.append("ms after the person's speech ended: the model's end of turn, their words, the box's first frame of the reply, Molty's first sound")
+    lines.append(f"{'#':>2}  {'heard':34}  {'end':>5} {'words':>5} {'frame':>5} {'sound':>5}  {'hand-off':8}  lines")
     for n, t in enumerate(turns, 1):
         mid, h = t["listen"], heard.get(t["listen"], "")
         replies = [s for s in ss if s.kind == "reply" and s.listen == mid]
@@ -211,7 +217,9 @@ def report(record_dir: str | Path, device_log: str | Path) -> tuple[str, bool]:
         r = replies[0] if replies else None
         dr = m.get(r.id) if r else None
         fa = round(1000 * (dr.start + (dr.sound_ms or 0) / 1000 - off - t["speech_end"])) if dr and off is not None else None
-        lines.append(f"{n:>2}  {h[:34]:34}  {f'{fa} ms' if fa is not None else '-':>11}  {'yes' if r and r.wait else 'no':8}  "
+        ms = lambda at: f"{round(1000 * (at - t['speech_end']))}" if at is not None else "-"  # noqa: E731
+        stages = (ms(sent.get(("stt.turn_end", mid))), ms(sent.get(("stt.final", mid))), ms(r.frames[0][0] if r else None), fa if fa is not None else "-")
+        lines.append(f"{n:>2}  {h[:34]:34}  {stages[0]:>5} {stages[1]:>5} {stages[2]:>5} {stages[3]:>5}  {'yes' if r and r.wait else 'no':8}  "
                      + " | ".join(f"{s.kind}: {s.text}" for s in replies + answers))
         if len(replies) != 1:
             repeats.append(f"turn {n}: {len(replies)} front replies")
@@ -221,10 +229,14 @@ def report(record_dir: str | Path, device_log: str | Path) -> tuple[str, bool]:
             da = m.get(a.id)
             if dr and da and dr.end is not None and da.start < dr.end:
                 repeats.append(f"turn {n}: the agent's answer began before its holding line ended (overlap)")
-        g = next((x for x in got if _norm(x.get("got") or "") == _norm(h)), None)
+        # the utterance with these words (a live transcript may differ a little), else the n-th one
+        g = max(got, key=lambda x: same(h, x.get("got") or ""), default=None)
+        g = g if g is not None and same(h, g.get("got") or "") >= 0.5 else (got[n - 1] if n <= len(got) else None)
         f = (g or {}).get("front") or {}
         if g is None:
-            thinker.append(f"turn {n} ({h!r}): the agent got no utterance with these words")
+            thinker.append(f"turn {n} ({h!r}): the agent got no utterance for it")
+        elif same(h, g.get("got") or "") < 0.5:
+            thinker.append(f"turn {n}: the agent got {g.get('got')!r} for {h!r} (a wrong transcript)")
         elif not (f.get("said") or "").strip():
             thinker.append(f"turn {n} ({h!r}): the agent got the words but not what the front said"
                            + (" (relay: an agent's own listen result carries no `front`)" if g.get("via") == "listen job" else ""))

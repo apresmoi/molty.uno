@@ -91,7 +91,7 @@ def test_a_clean_drive_passes_all_three_and_times_each_turn(tmp_path):
     assert ok and all(" PASS " in h for h in head), text
     assert "7 words" in head[0] and "100% within 80 ms" in head[0]
     # Molty's first sound on the box's clock by the fastest say: turn 1 the base (its first frame), turn 2 alike
-    assert " 1  hi " in text and text.count(" 320 ms") == 2 and "yes" in text
+    assert " 1  hi " in text and "  320  " in text and "yes" in text
 
 
 def test_each_symptom_fails_and_says_which_side(tmp_path):
@@ -157,3 +157,44 @@ def test_a_drive_ignores_molty_s_mic_and_the_box_log_has_every_message_and_frame
     assert any(r["k"] == "in" and r["v"]["t"] == "stt.start" for r in rows)
     assert any(r["k"] == "out" and r["v"]["t"] == "tts.end" and r["v"]["id"] == "t1" for r in rows)
     assert sum(r["v"]["n"] for r in rows if r["k"] == "frame" and r["v"]["s"] == "t1") > 0
+
+
+def test_a_live_drive_needs_live_ok_and_ends_after_the_script(tmp_path, monkeypatch, capsys):
+    from molty_voice import cli
+    from molty_voice.config import Config, save
+
+    path = tmp_path / "config.json"
+    save(Config(relay="http://r", device_id="molty-k7m2q9xa4c", token="molty-k7m2q9xa4c." + "A" * 43), path)
+    built = []
+    monkeypatch.setattr(cli, "Bridge", lambda *a, **kw: built.append(1))
+    monkeypatch.setenv("MOLTY_REALTIME_KEY", "a-real-key-would-cost")
+    assert cli.main(["--config", str(path), "run", "--drive", "--fake-voice", "bursts"]) == 2
+    assert "--live-ok" in capsys.readouterr().err and not built  # nothing opened, nothing spent
+
+    # the script said and no end from the conversation: the drive stops by itself AFTER_LAST_S later
+    monkeypatch.setattr(drive, "AFTER_LAST_S", 0.3)
+
+    async def go():
+        d = drive.Driver(Front(), [{"heard": "hi"}], start=lambda: asyncio.sleep(0))
+        d.next = 1
+        t0 = asyncio.get_running_loop().time()
+        await d.run(timeout_s=30)
+        return asyncio.get_running_loop().time() - t0
+
+    assert asyncio.run(go()) < 2
+
+
+def test_a_live_transcript_is_matched_to_its_turn_and_a_wrong_one_is_flagged(tmp_path):
+    from molty_voice.fake_agent import same
+
+    assert same("what's up?", "What's up.") == 1.0 and same("what is on my calendar today?", "what's on my calendar") < 1
+    rows = drive_rows()
+    for r in rows:
+        if r[1] == "agent" and r[2]["got"] == "hi":
+            r[2]["got"] = "Hi!"  # a live transcript: still turn 1
+        if r[1] == "agent" and r[2]["got"] == "my calendar?":
+            r[2]["got"] = "the weather tomorrow"  # heard wrong
+    box_log(tmp_path, rows)
+    text, ok = report(tmp_path, device_log(tmp_path))
+    assert not ok and "turn 2: the agent got 'the weather tomorrow' for 'my calendar?' (a wrong transcript)" in text
+    assert not [x for x in text.splitlines() if x.startswith("  thinker: turn 1")]  # "Hi!" is turn 1's words

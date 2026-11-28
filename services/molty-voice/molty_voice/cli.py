@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -41,6 +42,9 @@ def post_json(url: str, body: dict, timeout: float, method: str = "POST", token:
             return e.code, json.loads(e.read() or b"{}")
         except ValueError:
             return e.code, {"ok": False, "error": f"http_{e.code}"}
+
+
+LIVE_DRIVE_S = 300  # a live drive is stopped after this long, whatever is left of the script (the talker: ~90 s)
 
 
 class PairError(RuntimeError):
@@ -194,6 +198,10 @@ def cmd_run(a: argparse.Namespace) -> int:
     if cfg.engine not in ("kyutai", "realtime"):
         print("--engine is kyutai or realtime", file=sys.stderr)
         return 2
+    if a.drive and not a.fake and not a.live_ok:
+        print("a drive without --fake talks to the real provider with your key, and costs money (about $0.05 for the talker "
+              "script): add --live-ok to run it", file=sys.stderr)
+        return 2
     if a.fake:  # the fake provider on this machine: no key at all (an in-memory stand-in, never saved)
         cfg.engine, cfg.realtime_key = "realtime", "fake-local-key"
     if cfg.engine == "realtime" and not cfg.front_key():
@@ -205,7 +213,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     log_to_file(path.parent / LOG_NAME, [cfg.token, cfg.front_key(), cfg.api_key])
     logging.getLogger("molty_voice").info("molty-voice %s (%s engine) for %s via %s", __version__, cfg.engine, cfg.device_id, cfg.relay)
     try:
-        asyncio.run(run_fake(cfg, path.parent, a) if a.fake else Bridge(cfg, usage_path=path.parent / "realtime-usage.json").run_forever())
+        asyncio.run(run_rig(cfg, path.parent, a) if a.fake or a.drive else Bridge(cfg, usage_path=path.parent / "realtime-usage.json").run_forever())
     except (Fatal, PairError) as e:
         print(str(e), file=sys.stderr)
         return 3
@@ -214,11 +222,12 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
-async def run_fake(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
-    """`run --fake`: the box as usual (the paired relay, the real Molty), its provider the fake one on 127.0.0.1 playing
-    a script (default molty_voice/talker.yaml), and the script's agent (molty_voice/fake_agent.py) once paired. Its
-    usage, opener and fixed lines are kept in a `fake` folder of their own: nothing of the real voice is touched.
-    --drive: the person's side too (molty_voice/drive.py), recorded (record.BoxLog); it returns when the talk is over."""
+async def run_rig(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
+    """`run --fake` and `run --drive`, on the paired relay and the real Molty. --fake: the provider is the fake one on
+    127.0.0.1 playing a script (default molty_voice/talker.yaml), its usage, opener and fixed lines in a `fake` folder of
+    their own (nothing of the real voice touched). --drive: the person's side too (molty_voice/drive.py), recorded
+    (record.BoxLog), the script's agent (molty_voice/fake_agent.py) opening and answering; it returns when the talk is
+    over. A drive without --fake talks to the real provider (`--live-ok`): its session closes right after the script."""
     from . import fake_agent, say
     from .drive import Driver
     from .fake_realtime import FakeRealtime, load_script
@@ -239,13 +248,18 @@ async def run_fake(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
                     "and answers it; the box's own voice token is refused on every agent call")
     if a.drive and not cfg.realtime_record:
         cfg.realtime_record = str(folder / "drive" / time.strftime("%Y%m%d-%H%M%S"))
-    (folder / "fake").mkdir(exist_ok=True)
-    bridge = Bridge(cfg, usage_path=folder / "fake" / "realtime-usage.json")
+    if a.fake:
+        (folder / "fake").mkdir(exist_ok=True)
+    bridge = Bridge(cfg, usage_path=(folder / "fake" if a.fake else folder) / "realtime-usage.json")
     note = getattr(bridge, "note", None) or (lambda k, v: None)
     truth = (lambda e: note("truth", {k: e[k] for k in ("words", "starts", "total_s")}))
-    async with FakeRealtime(bursts=True, voice=say.speak if a.fake_voice == "say" else None, script=turns, on_words=truth) as fake:
-        cfg.realtime_url = fake.url
-        lg.info("fake provider at %s: %d scripted turns (%s), voice %s; past them, a short default line", fake.url, len(turns), a.script or "talker.yaml", a.fake_voice)
+    async with (FakeRealtime(bursts=True, voice=say.speak if a.fake_voice == "say" else None, script=turns, on_words=truth)
+                if a.fake else contextlib.nullcontext()) as fake:
+        if fake:
+            cfg.realtime_url = fake.url
+            lg.info("fake provider at %s: %d scripted turns (%s), voice %s; past them, a short default line", fake.url, len(turns), a.script or "talker.yaml", a.fake_voice)
+        else:
+            lg.info("live drive: the real provider (%s, %s): %d scripted turns, then its session closes", cfg.realtime_model, cfg.realtime_url, len(turns))
         agent = fake_agent.FakeAgent(cfg.relay, cfg.device_id, tok, turns, note) if tok else None
         jobs = [asyncio.ensure_future(bridge.run_forever())] + ([asyncio.ensure_future(agent.run())] if agent else [])
         if not a.drive:
@@ -257,9 +271,10 @@ async def run_fake(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
 
         bridge.drive = Driver(bridge.front, turns, wav_dir=a.wav, voice=a.fake_voice, note=note, start=start)
         try:
-            await bridge.drive.run()
+            await bridge.drive.run(timeout_s=600 if a.fake else LIVE_DRIVE_S)
             await asyncio.sleep(3)  # the conversation's last lines (an agent's goodbye) settle
         finally:
+            await bridge.front.end("drive_done")  # the provider session closes now, never on its idle timer
             for j in jobs:
                 j.cancel()
         print(f"drive record: {cfg.realtime_record}", flush=True)
@@ -368,7 +383,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--fake-voice", choices=["say", "bursts"], default="say", help="--fake: macOS speech (word sync judged on real words) or word-long bursts (default say)")
     pr.add_argument("--fake-agent-code", help="--fake: pair the script's agent once with this link code (Molty shows a code: tap it)")
     pr.add_argument("--fake-agent-dir", metavar="DIR", help="--fake: the script's agent is an agent paired before: DIR/env (MOLTY_DEVICE, MOLTY_RELAY) and DIR/token, as the molty skill keeps them (no tap)")
-    pr.add_argument("--drive", action="store_true", help="--fake: the person's side too: each turn's audio fed to the front at the script's timing (Molty's mic ignored), recorded for `molty-voice report`; exits when the talk is over")
+    pr.add_argument("--live-ok", action="store_true", help="--drive without --fake: yes, talk to the real provider with your key (it costs money)")
+    pr.add_argument("--drive", action="store_true", help="the person's side too (with --fake, or live with --live-ok): each turn's audio fed to the front at the script's timing (Molty's mic ignored), recorded for `molty-voice report`; exits when the talk is over")
     pr.add_argument("--wav", metavar="DIR", help="--drive: the person's turns as DIR/t1.wav, t2.wav, ... (missing ones: macOS speech of the words)")
     pr.add_argument("--no-stt", action="store_true", help="serve TTS only")
     pr.add_argument("--no-tts", action="store_true", help="serve STT only")

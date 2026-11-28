@@ -2,7 +2,7 @@
 # talker answers as the agent, from what it knows) or AGENT (a composed holding line, the agent's answer read after).
 # After the fake agent ("Dude") has said a few lines, "what's up?" and "who are you?" must be answered at once and in
 # character, never with a filler. Also `molty-voice run --fake`'s default script (on the real Molty). Fake provider:
-#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-talker.yaml  (a link to this file)
+#   cd tools/sim && .venv/bin/molty-sim front --script ../../services/molty-voice/molty_voice/talker.yaml
 # Live: the same checks, one WAV per turn in order (--live --wav t1.wav ... --wav t8.wav).
 name: talker
 agent: Dude

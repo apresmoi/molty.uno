@@ -14,12 +14,19 @@ import asyncio
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 from .cli import PairError, http_base, pair_token, post_json
 
 log = logging.getLogger("molty_voice")
 TOKEN_FILE = "fake-agent.json"
+
+
+def same(a: str, b: str) -> float:
+    """How much of `a`'s words `b` has (0..1, case and punctuation aside): a transcript against its script line."""
+    wa, wb = (set(re.findall(r"[a-z0-9']+", x.lower())) for x in (a, b))
+    return len(wa & wb) / len(wa) if wa else float(not wb)
 
 
 def agent_dir(d: str | Path, relay: str, device: str) -> str:
@@ -64,6 +71,7 @@ class FakeAgent:
         self.relay = relay
         self.note = note or (lambda k, v: None)
         self._tasks: set[asyncio.Task] = set()
+        self.n = 0  # turns heard so far: a live transcript that matches no script line is the next one
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -73,7 +81,8 @@ class FakeAgent:
     def heard(self, turn_id: str, text: str | None, front: dict | None, via: str = "utterance") -> None:
         """A turn of the person reached the agent (an utterance, or its own listen's result): logged, then its lines."""
         self.note("agent", {"got": text, "turn_id": turn_id, "front": front, "via": via})
-        t = next((t for t in self.turns if t["heard"] == text), None)
+        t = next((t for t in self.turns if same(t["heard"], text or "") >= 0.99), None) or (self.turns[self.n] if self.n < len(self.turns) else None)
+        self.n += 1
         for after_s, line in t["agent"] if t else []:
             self._spawn(self._say(after_s, line, turn_id))
 
