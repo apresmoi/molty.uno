@@ -353,3 +353,37 @@ curl -fsS "$D/api/lab" | jq '.frames.cells.p95, .frames.c_band.mean, .frames.sim
 
 Pass: `cells` p95 down by about `c_band`'s mean; the cost moves to core 1 (`sim` up by about as much): keep it only if
 `pres_pulses` stays at 2 pulses (no 3-pulse frames). A share between (`band` 80, 90) trades the two.
+
+## Round 3 (2026-11-28): producer flags, the send split, the band's balance
+
+- `cells` 3: the producer's flags. A rigged creature's draw (creature_dots.c `cd_changed`) marks, a bit a cell, what
+  it may have changed: the motes that twinkled (where they are written), the box round its box now and before, the
+  sky's cells; every cell when the floor moved, with water, with weather, while a ring shows (cpk_changed) or a
+  question, the dark or a change of picture is up. The drawer copies the mask at the handoff and visits only those
+  cells and the unsettled ones; it still compares the key and the mask (stale marks), scans the letters' cells and
+  checks the water's slopes. A scene uses the compare (as `cells` 1). Identity: cells_test, the same panel on all
+  1,766 frames with `cells` 0, 1, 2 and 3. Host model, idle cat, cells looked and model us (check, loop, stage):
+  cells 0 2,124 (7, 912, 1,015); cells 1 98 (275, 250, 629); cells 3 803 (179, 477, 762). The box is coarse (most of
+  it does not change a frame), and what is left of the check is the water's slopes and the key and mask compares.
+- The send stage split (`frames.s_*`, `lab s` line): `s_move` (the dust moved alone), `s_cache` (changed cells' shapes
+  rasterised into the cache), `s_draw` (those cells drawn into the kept glass), `s_cut` (the windows composed, less the
+  three above), `s_push` (handed over or sent), `s_wait` (the last transfer), `s_other` (the rest); they add up to
+  `send`. Beside them: `s_band` (the creature's band on this core in the stage, inside the parts) and `s_tx` (the other
+  core's sender busy for the frame's windows).
+- The raster's own time on the sim's core (`frames.k_draw`, of it `k_wait` waiting for the band, and `k_band` the band's
+  own on the other core), per frame.
+- `band` -1: the lab's balance. Each frame it picks the share (30 to 100, steps of 5) that makes the larger of the two
+  cores' predicted paths smallest: the sim's own work plus its share of the raster against the drawer's own (cells and
+  send less the band) plus the rest, from averages of the measured times, and holds the share unless another wins by
+  0.5 ms. The frame it predicts: `frames.band_frame_us`.
+
+```sh
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"cells":3,"band":100}'       # idle cat, 40 s: the producer's flags
+curl -fsS "$D/api/lab" | jq '.frames | {cells: .cells.mean, looked: .looked.mean, check: .c_check.mean, loop: .c_loop.mean}'
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"cells":1,"band":-1}'        # idle cat, 40 s: the lab's balance
+curl -fsS "$D/api/lab" | jq '.frames | {sim95: .sim.p95, cells95: .cells.p95, send95: .send.p95, pred: .band_frame_us, pres: .pres_pulses}'
+curl -fsS "$D/api/lab" | jq '.frames | {k_draw: .k_draw.mean, k_wait: .k_wait.mean, k_band: .k_band.mean, sim: .sim.mean}'
+curl -fsS "$D/api/lab" | jq '.frames | with_entries(select(.key|startswith("s_"))) | map_values(.mean)'   # waves: the send split
+curl -fsS "$D/api/log" | grep -E ' lab (c|s) '
+```
