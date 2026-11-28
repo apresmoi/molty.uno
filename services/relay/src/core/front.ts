@@ -571,23 +571,33 @@ const TEXT_MAX_BYTES = 4096;
  */
 export function frontFollow(sp: FrontSpeech, caps: string[] | undefined, first: string, clock: Clock, job: string, saying: Set<string>, cmd: (name: string, args: JsonObject) => Promise<Outcome<JsonObject>>): boolean {
   if (!caps?.includes(SAY_TEXT_CAP)) return false;
+  let sent = first;
+  const dev = { taken: true }; // the device's last answer: taken:false stops the text
+  /** The say's text, grown by whole words (false: it did not continue the last one: the text stops here). */
+  const give = (text: string): boolean => {
+    if (text === sent) return true;
+    if (!text.startsWith(sent) || !/\s/.test(text[sent.length] ?? "") || new TextEncoder().encode(text).length > TEXT_MAX_BYTES) return false;
+    // never awaited: the next text never waits for the device's answer to this one (only taken:false stops it)
+    void cmd("say_text", { job, text }).then((r) => (dev.taken = r.ok && r.result.taken !== false));
+    sent = text;
+    return true;
+  };
+  // a line the box composed goes at once, as its plan comes in: before the audio frames after it (an opener may
+  // have started the say before the line was known)
+  sp.onPlan = (text) => void (saying.has(job) && dev.taken && give(text));
+  if (sp.planned) sp.onPlan(sp.planned);
   void (async () => {
-    let sent = first;
-    const dev = { taken: true }; // the device's last answer: taken:false stops the text
-    await sleep(clock, FRONT.textEveryMs); // after the cmd say, the latest text of the window
+    // after the cmd say, the latest text of the window
+    const pause = async () => {
+      const until = clock.now() + FRONT.textEveryMs;
+      while (!sp.planned && !sp.final && clock.now() < until) await Promise.race([sp.changed(), sleep(clock, until - clock.now())]);
+    };
+    await pause();
     for (;;) {
-      const text = sp.final ? sp.said.trim() : sp.said.replace(/\S*$/, "").trim();
-      if (!saying.has(job)) return;
-      if (!dev.taken) return;
-      if (text !== sent) {
-        if (!text.startsWith(sent) || !/\s/.test(text[sent.length] ?? "") || new TextEncoder().encode(text).length > TEXT_MAX_BYTES) return;
-        // never awaited: the next text never waits for the device's answer to this one (only taken:false stops it)
-        void cmd("say_text", { job, text }).then((r) => (dev.taken = r.ok && r.result.taken !== false));
-        sent = text;
-      }
-      if (sp.final) return;
+      const text = sp.planned ?? (sp.final ? sp.said.trim() : sp.said.replace(/\S*$/, "").trim());
+      if (!saying.has(job) || !dev.taken || !give(text) || sp.final) return;
       await sp.changed();
-      await sleep(clock, FRONT.textEveryMs);
+      if (!sp.planned) await pause();
     }
   })();
   return true;

@@ -16,10 +16,11 @@ const NEXT = ["NEWC2345", "NEWD2345", "NEWE2345", "NEWF2345"];
 
 /** A device: answers cmds, streams 100 ms mic chunks every 15 ms for a listen (`chunks`, then its own end), stops on listen_stop, says say.done. */
 function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayText?: () => boolean; sayTextMs?: number } = {}) {
-  const cmds: Array<{ name: string; args: any; at: number }> = [];
+  let tick = 0; // one order for the device's commands and frames
+  const cmds: Array<{ name: string; args: any; at: number; n: number }> = [];
   const says: Record<string, number> = {};
   const ends: Record<string, number> = {}; // when each say's end frame reached the device
-  const frames: Record<string, Array<{ at: number; samples: number; end: boolean }>> = {}; // every frame of each say
+  const frames: Record<string, Array<{ at: number; samples: number; end: boolean; n: number }>> = {}; // every frame of each say
   let timers: ReturnType<typeof setTimeout>[] = [];
   let codes = 0;
   const text = sock.sendText.bind(sock);
@@ -29,7 +30,7 @@ function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayTex
     const f = JSON.parse(t);
     if (f.t === "pair.request") setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: NEXT[codes++] })), 2);
     if (f.t !== "cmd") return;
-    cmds.push({ name: f.name, args: f.args, at: Date.now() });
+    cmds.push({ name: f.name, args: f.args, at: Date.now(), n: tick++ });
     const result = f.name === "listen" ? { job: f.args.job, ms: 30000, ack: "chirp" } : f.name === "listen_stop" ? { job: f.args.job, stopping: true } : f.name === "say_text" ? { job: f.args.job, taken: o.sayText?.() ?? true } : {};
     setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "res", id: f.id, ok: true, result })), f.name === "say_text" ? (o.sayTextMs ?? 1) : 1);
     if (f.name === "listen") {
@@ -50,7 +51,7 @@ function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayTex
     bin(b);
     const fr = decodeAudioFrame(b)!;
     says[fr.header.s] = (says[fr.header.s] ?? 0) + fr.payload.byteLength / 2;
-    (frames[fr.header.s] ??= []).push({ at: Date.now(), samples: fr.payload.byteLength / 2, end: !!fr.header.end });
+    (frames[fr.header.s] ??= []).push({ at: Date.now(), samples: fr.payload.byteLength / 2, end: !!fr.header.end, n: tick++ });
     if (fr.header.end) ends[fr.header.s] = Date.now();
     if (fr.header.end) setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "evt", name: "say.done", data: { job: fr.header.s } })), 5);
   };
@@ -66,6 +67,8 @@ interface BoxOpts {
   reply?: (heard: string) => { said: string; wait: boolean };
   /** turn end after this many mic chunks */
   turnEndAfter?: number;
+  /** the opener sounds before its line is known (a device with say_text): "Mm," and its audio, the line 150 ms later */
+  openerFirst?: boolean;
   /** pieces: the box places each word again once the next one is in (its phrase measured: moved 50 ms later) */
   recue?: boolean;
   /** the box knows the whole line before its first sound (a composed line, read aloud): tts.plan first */
@@ -89,6 +92,25 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
   let talking = false;
   const say = (m: unknown) => void room.socketMessage(sock, JSON.stringify(m));
   const speak = (id: string, words: string, end: Record<string, unknown> = {}, delay = 5, inner = false) => {
+    if (o.openerFirst && words.startsWith("Mm, ")) {
+      const ws = words.split(" ");
+      const frame = (k: number) => void room.socketMessage(sock, encodeAudioFrame({ s: id, seq: k, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
+      setTimeout(() => {
+        say({ t: "tts.text", id, text: "Mm," });
+        say({ t: "tts.word", id, i: 0, text: "Mm,", start_s: 0 });
+        frame(0);
+      }, delay);
+      setTimeout(() => {
+        if (sock.closed) return;
+        say({ t: "tts.plan", id, text: words });
+        say({ t: "tts.text", id, text: words });
+        ws.slice(1).forEach((w, i) => say({ t: "tts.word", id, i: i + 1, text: w, start_s: 0.2 * (i + 1) }));
+        ws.slice(1).forEach((_, i) => frame(i + 1));
+        say({ t: "tts.text", id, text: words, final: true });
+        say({ t: "tts.end", id, ms: { first_audio: 300 }, ...end });
+      }, delay + 150);
+      return;
+    }
     if (o.plan) say({ t: "tts.plan", id, text: words });
     if (o.burst && inner) {
       const total = Math.round(o.burst.seconds * 16000);
@@ -758,6 +780,25 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
       const cued = ctx.sock.bins.map(head).filter((h) => h.s === say.args.job).flatMap((h) => h.w ?? []).map((c: number[]) => c[0]);
       expect(cued).toEqual(LINE2.split(" ").map((_, i) => i));
     }
+  });
+
+  it("with say_text, an opener's say shows Mm, and the line's text goes before the line's audio", async () => {
+    const LINE4 = "Mm, your calendar, let me check.";
+    const ctx = await setup({ caps: [...CAPS, "say_text"], box: { heard: ["what is on my calendar today?", ""], reply: () => ({ said: LINE4, wait: true }), openerFirst: true } });
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const say = ctx.dev.named("say")[0];
+    await until(() => ctx.dev.ends[say.args.job] !== undefined, 3000);
+    expect(say.args.text).toBe("Mm,");
+    const st = ctx.dev.named("say_text").filter((c) => c.args.job === say.args.job);
+    expect(st.at(-1)!.args.text).toBe(LINE4);
+    const full = st.find((c) => c.args.text === LINE4)!;
+    const fr = ctx.dev.frames[say.args.job];
+    // the opener's frame may go first; every frame carrying the line's audio comes after its text
+    let at = 0;
+    const after = fr.filter((f) => ((at += f.samples), at > 3200 && f.samples > 0));
+    expect(after.length).toBeGreaterThan(0);
+    for (const f of after) expect(f.n).toBeGreaterThan(full.n);
   });
 
   it("a word the box places again reaches the device with its new place, in a later frame", async () => {
