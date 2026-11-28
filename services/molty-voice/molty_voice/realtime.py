@@ -72,6 +72,7 @@ COMMIT_WAIT_S = 0.3
 # They came 0.26 to 0.91 s after the commit live (gpt-4o-mini-transcribe); none at all: "Sorry, say that again?".
 HEARD_WAIT_S = 1.5
 # The turn's decision (brief.CLASSIFY): one line of text. The talker's background: the agent's last lines, each this long.
+VET_WORDS = 3  # a talker reply's first words, read before any of it sounds (brief.doesnt_know)
 DECIDE_MAX_TOKENS = 200  # a cap, not a length: the line is a few tokens, the rest is room for reasoning
 LINES, LINE_MAX, TURNS = 8, 300, 6
 # Who the agent is and its fresh facts (the relay keeps both per device): each at most this long.
@@ -118,7 +119,6 @@ class _Speech:
     fwd: int = 0  # samples sent on
     plan: str = ""  # the whole text, known before the first sound (a composed or given line): its words are the cues
     said: str = ""  # the output transcript so far
-    words: int = 0  # words cued so far (tts.word)
     last_start: float = 0.0
     text_sent: str = ""
     text_final: bool = False
@@ -135,6 +135,9 @@ class _Speech:
     opener_end: float | None = None
     held: list = field(default_factory=list)  # audio held while the opener goes out (render: all of it)
     talk: bool = False  # reply: the talker answers (SELF), generated in the conversation
+    spec: bool = False  # a talker reply started at the turn's end, before the turn is decided: held until it is
+    vetted: bool = True  # a talker reply is held until its first words show it is not a "don't know" (VET_WORDS)
+    replaced: bool = False  # superseded by another speech for the same reply (same id): ends silently
     how: str = ""  # reply: why it was not asked of the classifier (identity, small talk, chit-chat), for the log
     item: str | None = None  # a generated reply's one output item (a second one is cut, never joined)
     reply: "_Speech | None" = None  # decide: the reply it decides
@@ -527,6 +530,13 @@ class RealtimeFront:
             return
         lst.replied, self._waiting_for = True, None  # a new turn wins: no earlier answer is awaited any more
         s = _Speech(sid=self._new_id(), kind="reply", listen=lst.mid, t0=time.monotonic(), lst=lst)
+        if self.cfg.realtime_speculate and self._active is None and self._creating is None and not self._queue:
+            # the talker starts at once, held: kept if the turn turns out to be chit-chat (its first sound ~0.5 s
+            # sooner than asking after the transcript), cancelled unheard otherwise
+            s.talk = s.spec = True
+            s.vetted = False
+            self._queue.insert(0, s)
+            asyncio.get_running_loop().create_task(self._next())
         asyncio.get_running_loop().create_task(self._branch(s))
 
     async def _branch(self, s: _Speech) -> None:
@@ -538,6 +548,13 @@ class RealtimeFront:
         while len(self._heard_of) > 16:
             self._heard_of.pop(next(iter(self._heard_of)))
         name = self._agent
+        chat = self.cfg.realtime_prefilter and brief.answers_alone(heard) and brief.small_talk(heard, self._n, name) is None
+        if s.spec and chat and heard and not brief.asks_identity(heard, name):
+            s.spec, s.how = False, "chit-chat"  # the talker already started: its reply goes on as soon as it is vetted
+            log.info("front %s: not asked (%s, started at the turn's end) for %r", s.sid, s.how, heard[:80])
+            return await self._vet(s)
+        if s.spec:
+            s = await self._replace(s)
         if not heard:
             s.asked, s.how = brief.AGAIN, "no words"  # never a hand-off without words; Molty listens again
         elif brief.is_hum(heard):
@@ -548,19 +565,47 @@ class RealtimeFront:
             s.asked, s.how = line, "small talk"  # composed: generated greetings and goodbyes were long and generic live
             if brief.is_goodbye(heard) and lst.waiting_before:
                 self._waiting_for = lst.waiting_before  # "bye" while the agent is still on an answer: it still comes
-        elif self.cfg.realtime_prefilter and brief.answers_alone(heard):
+        elif chat:
             s.talk, s.how = True, "chit-chat"  # "how is it going?" (a word list says so): the talker, no need to ask
+        elif self.cfg.realtime_prefilter and brief.needs_agent(heard):
+            # memory, the past, the person's data: the agent's, plainly (live, the classifier once said SELF to
+            # "what was the last thing I asked you to remember?" and the talker said it did not remember)
+            s.wait, s.how = True, "the agent's, by its words"
+            s.asked = brief.holding_line(heard, self._n, None)
         else:
             # decided with judgement: one small text-only request (CLASSIFY), checked mechanically (brief.decision)
             d = _Speech(sid=self._new_id(), kind="decide", lst=lst, reply=s)
             d.asked = brief.classify_input(name, self._persona, self._facts, self._lines, self._turns, heard)
             self._queue.insert(0, d)
-            if self.opener is not None:  # the opener covers the decision too: it plays now
-                s.opener = "planned"
-                asyncio.get_running_loop().create_task(self._play_opener(s, 0.0))
             return await self._next()
         log.info("front %s: not asked (%s) for %r", s.sid, s.how, heard[:80])
         await self._go(s)
+
+    async def _replace(self, s: _Speech, **kw) -> _Speech:
+        """Another speech for the same reply (same id, the relay's say goes on): `s` is cancelled unheard, its
+        conversation item removed (nothing of it was said)."""
+        s.replaced = s.cancelled = s.dropped = True
+        if s in self._queue:
+            self._queue.remove(s)
+        elif s is self._active:
+            await self._send({"type": "response.cancel"})
+        if s.item:
+            await self._send({"type": "conversation.item.delete", "event_id": f"cd_{s.sid}", "item_id": s.item})
+        return _Speech(sid=s.sid, kind="reply", listen=s.listen, t0=s.t0, lst=s.lst, announced=s.announced, **kw)
+
+    async def _vet(self, s: _Speech, done: bool = False) -> None:
+        """A talker reply's first words, before any of it sounds: a "don't know" is the agent's turn after all (the
+        reply is cancelled unheard and handed off with a holding line); anything else goes on."""
+        if s.vetted or s.spec or s.replaced or (len(s.said.split()) < VET_WORDS and not done):
+            return
+        if brief.doesnt_know(s.said):
+            log.warning("front %s: the talker began %r: not its to answer, handed to the agent", s.sid, s.said.strip()[:60])
+            heard = s.lst.heard_text if s.lst else ""
+            new = await self._replace(s, wait=True, how="the talker did not know")
+            new.asked = brief.holding_line(heard, self._n, None)
+            return await self._go(new)
+        s.vetted = True
+        await self._said(s, done)
 
     async def _decided(self, d: _Speech) -> None:
         s, heard = d.reply, d.lst.heard_text
@@ -570,16 +615,19 @@ class RealtimeFront:
         if how == "self":
             s.talk = True
         else:  # the classifier's topic, else the person's own words by template
-            s.wait, s.asked = True, brief.holding_line(heard, self._n, topic or None, lead=bool(s.opener))
+            s.wait, s.asked = True, brief.holding_line(heard, self._n, topic or None, lead=self.opener is not None)
         await self._go(s)
 
     async def _go(self, s: _Speech) -> None:
         log.info("front %s: %s %r for %r", s.sid, "handed to the agent," if s.wait else "the talker answers" if s.talk else "the front's line",
                  s.asked, s.lst.heard_text[:80])
-        if self.opener is not None and s.asked not in (brief.ACK, brief.AGAIN) and (s.opener or not s.talk):
-            # a generated reply has an opener only when it already plays (the decision): it then goes on after it
+        if self.opener is not None and s.asked not in (brief.ACK, brief.AGAIN) and not s.talk and s.how != "identity":
+            # only a line known whole before its first sound: the device takes a say's text once (with cmd say), so
+            # an opener before its line is known would leave only "Mm," on the glass (live: "\u2026")
             s.asked = brief.after_opener(s.asked) if s.asked else ""
             s.opener = s.opener or "planned"
+        if s.talk:
+            s.vetted = False  # its first words are read before any of it sounds (_vet)
         self._queue.insert(0, s)
         await self._next()
 
@@ -592,7 +640,8 @@ class RealtimeFront:
         await self._announce(s)
         s.said = brief.OPENER + " "
         await self._audio_out(s, self.opener)
-        s.al.barrier()  # the line's first word comes after it: the opener goes on whole
+        s.al.barrier()  # the line's first word comes after it: the opener goes on whole, now
+        await self._cue(s)
         s.opener_end = time.monotonic() + len(self.opener) / DEVICE_RATE
         while s.held:  # the line's audio that came while the opener went out: right after it
             await self._audio_out(s, s.held.pop(0))
@@ -630,8 +679,7 @@ class RealtimeFront:
                 "max_output_tokens": DECIDE_MAX_TOKENS, "input": [_user(s.asked)], "metadata": meta}})
         elif s.talk:  # the talker, in the conversation (it heard the turn): two short sentences, no tools
             await self._send({"type": "response.create", "event_id": eid, "response": {
-                "tool_choice": "none", "max_output_tokens": brief.SELF_MAX_TOKENS, "metadata": meta,
-                **({"instructions": self._instructions() + brief.AFTER_OPENER} if s.opener else {})}})
+                "tool_choice": "none", "max_output_tokens": brief.SELF_MAX_TOKENS, "metadata": meta}})
         else:  # a line the box composed (or the agent's), read aloud out of band: its own input, no context, no tools
             await self._send({"type": "response.create", "event_id": eid, "response": {
                 "conversation": "none", "output_modalities": ["audio"], "instructions": brief.READ_ALOUD, "tool_choice": "none",
@@ -700,7 +748,7 @@ class RealtimeFront:
         y = s.rs.process(pcm16_to_float(pcm))
         if s.first is None:
             s.first = time.monotonic()
-            if s.sent:
+            if s.sent and not s.talk:
                 self._ahead_ms = 0.7 * self._ahead_ms + 0.3 * (s.first - s.sent) * 1000  # the read-aloud's own delay, as it goes
             lst = s.lst
             log.info("front %s: first audio %.0f ms after %s%s", s.sid, (s.first - (lst.t_stop if lst and lst.t_stop else s.t0)) * 1000,
@@ -734,6 +782,8 @@ class RealtimeFront:
     async def _cue(self, s: _Speech) -> None:
         """Each word's cue from the audio itself (cues.Aligner), before the audio holding it goes on; a word
         placed again (its phrase measured whole) is cued again: the device takes its latest cue."""
+        if s.spec or not s.vetted:
+            return  # not decided yet: nothing of it goes on
         words = s.al.words
         for i, at in s.al.step():
             await self._send_json({"t": "tts.word", "id": s.sid, "i": i, "text": words[i][:64], "start_s": round(at / DEVICE_RATE, 4)})
@@ -756,8 +806,10 @@ class RealtimeFront:
             return
         if not done:
             s.said += delta
-        elif delta and (brief.OPENER + " " + delta if s.opener_end else delta).split()[:s.words] == s.said.split()[:s.words]:
+        elif delta and (brief.OPENER + " " + delta if s.opener_end else delta).split()[:len(s.al.starts)] == s.said.split()[:len(s.al.starts)]:
             s.said = (brief.OPENER + " " + delta) if s.opener_end else delta  # the final transcript, unless it changed words already cued
+        if not s.vetted:
+            return await self._vet(s, done)
         await self._said(s, done)
 
     async def _said(self, s: _Speech, done: bool) -> None:
@@ -768,6 +820,8 @@ class RealtimeFront:
         complete = len(words) if done or s.plan or s.said[-1:].isspace() else max(0, len(words) - 1)
         s.al.text(words[:complete], final=done or bool(s.plan))
         text = " ".join(words[:complete])
+        if s.spec or not s.vetted:
+            return
         if text and (done and not s.text_final or not done and text != s.text_sent):
             s.text_sent, s.text_final = text, done
             await self._send_json({"t": "tts.text", "id": s.sid, "text": text[:4000], **({"final": True} if done else {})})
@@ -782,7 +836,7 @@ class RealtimeFront:
         self.usage.add(resp.get("usage") or {})
         status = resp.get("status")
         why = (resp.get("status_details") or {}).get("reason") if isinstance(resp.get("status_details"), dict) else None
-        log.log(logging.INFO if status == "completed" else logging.WARNING, "front %s (%s): response %s%s, said %r", s.sid, s.kind, status,
+        log.log(logging.INFO if status == "completed" or s.replaced else logging.WARNING, "front %s (%s): response %s%s, said %r", s.sid, s.kind + (", replaced unheard" if s.replaced else ""), status,
                 f" ({why})" if why else "", s.said.strip()[:300])
         if s.kind == "decide":
             await self._decided(s)
@@ -805,7 +859,7 @@ class RealtimeFront:
                     "" if ok else f", missing {' '.join(missing[:12])}")
             await self._send({"type": "conversation.item.create", "event_id": f"ci_{s.sid}",
                               "item": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": s.said.strip()[:4000]}]}})
-        if s.kind == "reply" and s.lst is not None:
+        if s.kind == "reply" and s.lst is not None and not s.replaced:
             self._turns = (self._turns + [(s.lst.heard_text[:200], s.said.strip()[:200])])[-TURNS:]
         while s.opener in ("playing", "late"):  # an opener still going out: the line's tail follows it
             await asyncio.sleep(0.01)
@@ -817,6 +871,12 @@ class RealtimeFront:
         await self._next()
 
     async def _end_speech(self, s: _Speech, error: str | None) -> None:
+        if s.replaced:
+            return  # another speech carries its reply
+        if s.talk and not s.vetted and not s.cancelled:
+            await self._vet(s, done=True)  # a short reply (under VET_WORDS words): read whole now
+            if s.replaced:
+                return
         y = s.rs.flush()
         if y.size and not s.cancelled:
             await self._audio_out(s, y)

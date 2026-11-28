@@ -84,6 +84,9 @@ class Config:
     realtime_opener: bool = True
     # Plain chit-chat questions ("how is it going?", "what's up?": a word list) go to the talker without the classifier.
     realtime_prefilter: bool = True
+    # The talker starts at each turn's end, held until the turn is decided (kept for chit-chat, cancelled unheard
+    # otherwise): chit-chat sounds about as soon as a composed line does.
+    realtime_speculate: bool = True
     # The 2.x models reason; their reasoning tokens count against a response's cap (live, the decision's 24 went
     # on reasoning and it said nothing). "": never sent.
     realtime_reasoning: str = "minimal"

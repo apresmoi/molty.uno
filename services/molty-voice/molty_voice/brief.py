@@ -48,16 +48,23 @@ def talker(name: str, persona: str, facts: str, lines: list[str]) -> str:
     return out
 
 
-# A SELF reply after the opener ("Mm," already sounded): it continues that sentence.
-AFTER_OPENER = "\nYou already said \"Mm,\" aloud: go straight on with the rest of the sentence, lower case, no interjection of your own."
-
-
 CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
-            "either SELF, or AGENT: followed by 2 to 6 words naming what the person asked, using only the person's own words. "
-            "SELF: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), or anything that "
-            "can be answered from WHO, FACTS, SAID or CONVERSATION below. AGENT: anything that needs knowledge or memory "
-            "beyond that, the person's own data (calendar, mail, files, accounts), a tool, an action, or a judgement that "
-            "should be the agent's. When unsure: AGENT.")
+            "SELF, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
+            "words (never the question itself, never a verb or a question word first).\n"
+            "SELF only for: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), "
+            "or what WHO, FACTS, SAID or CONVERSATION below answer outright.\n"
+            "AGENT for everything else, and always for: memory or the past (what they asked, said, told or wanted to remember "
+            "before), the person's own data (calendar, mail, messages, files, schedule, accounts), a reminder, a tool, an action, "
+            "a judgement that should be the agent's, and anything whose honest SELF answer would be \"I don't know\", \"I don't "
+            "remember\" or \"I can't\". When unsure: AGENT.\n"
+            "Examples:\n"
+            "how is it going? -> SELF\n"
+            "who are you? -> SELF\n"
+            "what is on my calendar today? -> AGENT: my calendar\n"
+            "thanks, and what was the last thing I asked you to remember? -> AGENT: the last thing\n"
+            "it seems that you are speaking twice -> AGENT: speaking twice\n"
+            "did I get any email from Ana? -> AGENT: email from Ana\n"
+            "do you remember what I told you yesterday? -> AGENT: yesterday")
 _DECISION = re.compile(r"^\s*(SELF|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
 
 
@@ -78,7 +85,34 @@ def decision(out: str, heard: str) -> tuple[str, str]:
         return "self", ""
     said = set(re.findall(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
     words = re.findall(r"[a-z0-9']+", (m.group(2) or "").lower().replace("\u2019", "'"))
-    return "agent", " ".join(_SWAP.get(w, w) for w in words) if words and len(words) <= 6 and all(w in said for w in words) else ""
+    # a short noun phrase of their own words: never the question ("what is on my calendar today"), a verb or "it seems"
+    ok = words and len(words) <= 4 and all(w in said for w in words) and words[0] not in _NOT_FIRST
+    case = {w.lower(): w for w in re.findall(r"[A-Za-z0-9']+", heard.replace("\u2019", "'"))}  # "FPS" as they said it
+    return "agent", " ".join(_SWAP.get(w, case.get(w, w)) for w in words) if ok else ""
+
+
+_NOT_FIRST = set("what when where who whom whose which why how is are was were do does did can could will would should shall "
+                 "it there please tell show check find remind give get make let seems seem i you".split())
+# Plainly the agent's, from the words alone (no need to ask): memory, the past, the person's data, a reminder.
+_AGENT_WORDS = re.compile(r"\b(?:remember|remind|reminder|forgot|forget|calendar|e-?mails?|inbox|messages?|texts?|schedule|meetings?|"
+                          r"appointments?|agenda|files?|notes?|did i|what was|what were|what did|when is|when's|where is|where's|"
+                          r"last time|yesterday|earlier|before)\b")
+
+
+def needs_agent(heard: str) -> bool:
+    """A turn only the agent can answer, plainly (memory, the past, the person's data): handed off without asking."""
+    t = heard.lower().replace("\u2019", "'")
+    return bool(_AGENT_WORDS.search(t) or re.search(r"\bmy [a-z]+", t) and "?" in heard)
+
+
+# A SELF reply that starts to say it cannot answer: it was the agent's turn after all (the box hands it off).
+_NO_IDEA = re.compile(r"^(?:mm,?\s*|hm+,?\s*|oh,?\s*|hmm,?\s*)?(?:i\s+(?:don'?t|do not|can'?t|cannot|have no|haven'?t)\s+"
+                      r"(?:know|remember|recall|have|see|access|tell|find|idea|got)|i'?m\s+not\s+sure|no idea|not sure|"
+                      r"i\s+(?:wish|have no idea))", re.I)
+
+
+def doesnt_know(said: str) -> bool:
+    return bool(_NO_IDEA.search(said.strip().replace("\u2019", "'")))
 
 
 # The talker's own reply (SELF): one short sentence with margin (the 2.x models' reasoning tokens count against it too).
@@ -180,10 +214,10 @@ def small_talk(heard: str, n: int = 0, name: str = "") -> str | None:
 
 
 def identity_line(name: str, n: int = 0) -> str:
-    return (f"Yep, it's {name}.", f"It's {name}.", f"{name}, yes.")[n % 3] if name else "I'm your agent's voice."
+    return (f"Yep, it's {name}.", f"It's {name}.", f"Yep, {name} here.")[n % 3] if name else "I'm your agent's voice."
 
 
-_HOLD = ("Okay, {o}, let me check.", "{o}, let me look.", "{o}, one moment.")  # each still says it after the opener
+_HOLD = ("Okay, {o}, let me check.", "{o}, one moment.", "Checking {o}.")  # each still says it after the opener
 _HOLD_NEUTRAL = ("Okay, let me check that.", "One moment, let me look.", "Let me check on that.")
 _SWAP = {"my": "your", "me": "you", "i": "you", "i'm": "you're", "mine": "yours", "our": "your", "us": "you", "myself": "yourself"}
 _TRIM = {"today", "now", "please", "again", "right", "the", "a", "an", "to", "for", "of", "is", "are", "and", "it", "that", "this"}
