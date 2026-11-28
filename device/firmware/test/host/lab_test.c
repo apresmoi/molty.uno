@@ -269,6 +269,56 @@ static void test_share(const char *json, size_t len) {
     cc_destroy(c); cJSON_Delete(j);
 }
 
+/* the stepped idle life (cpk_life_hz): how often an idle pose repeats at 15, 10 and 8 steps a second and what a frame costs
+ * then; the frames that are drawn the same as a raster of their pose every frame (skip off); a gesture started mid-step
+ * plays its clip as without the steps, from the same frame */
+static bool start_gesture(cpk_t *k) {
+    static const char *const G[] = { "nod", "bounce", "wiggle", "peek", "blink", "look_up" };
+    for (int q = 0; q < 6; q++) if (cpk_gesture(k, G[q])) return true;
+    return false;
+}
+static void test_life_hz(const char *name, const char *json, size_t len) {
+    static const int HZ[4] = { 0, 15, 10, 8 };
+    const int W = 59, H = 36;
+    fluid_sim_t *s = fluid_sim_create(W, H, FLUID_STAGE_REF);
+    double us0 = 0;
+    for (int h = 0; h < 4; h++) {
+        const char *err = NULL;
+        cpk_t *k = cpk_create(json, len, 77, &err), *full = cpk_create(json, len, 77, &err), *ref = cpk_create(json, len, 77, &err);
+        if (!k || !full || !ref || !cpk_crisp(k)) { cpk_destroy(k); cpk_destroy(full); cpk_destroy(ref); break; }
+        cpk_reuse(k, true, true, 0); cpk_reuse(full, true, false, 0);
+        cpk_life_hz(k, HZ[h]); cpk_life_hz(full, HZ[h]);
+        int idle = 0, same = 0, bad = 0, drift = 0; double us = 0, worst = 0; bool g0 = false;
+        for (int f = 0; f < 900; f++) {
+            if (f == 455) { const bool a = start_gesture(k), b = start_gesture(full), c = start_gesture(ref); g0 = a && b && c; }
+            cpk_t *const all[3] = { k, full, ref };
+            for (int i = 0; i < 3; i++) cpk_set_idle(all[i], f / 30.f, 1.f);
+            const double t0 = now_us();
+            cpk_frame(k, s, 1.f / 30.f, 1.f);
+            const double t = now_us() - t0;
+            us += t; worst = t > worst ? t : worst;
+            cpk_frame(full, s, 1.f / 30.f, 1.f); cpk_frame(ref, s, 1.f / 30.f, 1.f);
+            const cd_reuse_t *st = cpk_reuse_stats(k);
+            if (!st->gesture) { idle++; same += st->last == CD_SAME; }
+            const uint8_t *d0, *d1; const uint32_t *c0, *c1;
+            cpk_cells(k, &d0, &c0); cpk_cells(full, &d1, &c1);
+            bad += !same_cells(d0, c0, cpk_cells_creature(k), d1, c1, cpk_cells_creature(full), W * H);
+            if (f >= 455 && f < 485) {   /* (the gesture's clip and its time as without the steps) */
+                float ta, tb; const int ca = cc_clip(cpk_clip(k), &ta), cb = cc_clip(cpk_clip(ref), &tb);
+                drift += ca != cb || fabsf(ta - tb) > 1e-4f;
+            }
+        }
+        if (!h) us0 = us;
+        printf("  %s life_hz %2d: idle frames whose pose repeats %5.1f%%, host us a frame %.1f (x%.2f), worst %.0f\n", name, HZ[h], 100.0 * same / (idle ? idle : 1),
+               us / 900, us / us0, worst);
+        CHECK(bad == 0, "%s life_hz %d: %d frames differ from a raster of their pose", name, HZ[h], bad);
+        CHECK(g0 && drift == 0, "%s life_hz %d: a gesture started mid-step plays as without the steps (%d frames off)", name, HZ[h], drift);
+        if (h) CHECK((long)same * 30 * 100 >= (long)idle * (30 - HZ[h]) * 98, "%s life_hz %d: an idle frame in (30 - hz) / 30 repeats (%d of %d)", name, HZ[h], same, idle);
+        cpk_destroy(k); cpk_destroy(full); cpk_destroy(ref);
+    }
+    fluid_sim_destroy(s);
+}
+
 /* a miss's cost: the key and a raster's cells kept, every frame, with no hit (the cache's poses all new) */
 static void test_miss_cost(const char *json, size_t len) {
     cJSON *j = cJSON_ParseWithLength(json, len);
@@ -301,7 +351,15 @@ int main(int argc, char **argv) {
     test_knobs();
     test_frames();
     test_poses();
-    if (json) { test_life(json, len); test_forced(json, len); test_share(json, len); test_miss_cost(json, len); }
+    if (json) { test_life(json, len); test_forced(json, len); test_share(json, len); test_miss_cost(json, len); test_life_hz("cat", json, len); }
+    for (int a = 2; a < argc; a++) {   /* the other creatures */
+        size_t l; char *j = slurp(argv[a], &l);
+        const char *b = strrchr(argv[a], '/');
+        char nm[32]; snprintf(nm, sizeof nm, "%s", b ? b + 1 : argv[a]);
+        if (strchr(nm, '.')) *strchr(nm, '.') = 0;
+        if (j) test_life_hz(nm, j, l);
+        free(j);
+    }
     free(json);
     printf("lab_test: %d passed, %d failed\n", s_pass, s_fail);
     return s_fail ? 1 : 0;
