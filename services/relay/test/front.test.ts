@@ -160,7 +160,7 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
     l.n++;
     if (l.hold) return; // held to talk: no turn detection, the release ends it
     if (l.n === 1 && l.heard) say({ t: "stt.hint", id: fr.header.s, k: "speech" });
-    if (l.n === 1 && l.heard && l.front) waitingFor = undefined; // a new turn wins
+    if (l.n === 1 && l.heard && l.front && !stopPhrase(l.heard)) waitingFor = undefined; // a new turn wins (a "bye" keeps the wait)
     if (!l.heard && l.n === 3) {
       l.turned = true;
       say({ t: "stt.turn_end", id: fr.header.s, reason: "no_speech" });
@@ -614,6 +614,20 @@ describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)
     expect(r.result.hint).toMatch(/did NOT say your line/);
     const act = ((await ctx.room.ownerActivity(ctx.owner, { action: "get", query: {} })) as any).result.entries;
     expect(act.find((e: any) => e.kind === "job" && e.job === r.result.job).data).toMatchObject({ how: "said", faithful: false });
+  });
+
+  it("a goodbye while the front waits on the agent's answer: the answer still comes, then the conversation ends", async () => {
+    // live 2026-11-28 (rig run 2, not_cut): "okay, bye" ended the conversation while a turn was waiting
+    const ctx = await setup({ chunks: 10, box: { heard: ["what is on my calendar today?", "okay, bye.", ""], reply: (h) => (h.includes("bye") ? { said: "Bye!", wait: false } : { said: "Okay, your calendar, let me check.", wait: true }), turnEndAfter: 3 }, timings: { frontWaitMs: 2000 } });
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).filter((e) => e.type === "utterance").length >= 2, 4000);
+    const t1 = (await ctx.inbox()).find((e) => e.type === "utterance")!.data.turn_id;
+    await sleep(200);
+    expect(ctx.box.of("front.end")).toEqual([]); // still waiting for the answer
+    const r = (await ctx.room.talk(ctx.token, { say: "Standup at ten.", in_reply_to: t1 })) as any;
+    expect(r.result).toMatchObject({ how: "said" });
+    await until(() => ctx.box.of("front.end").length > 0, 2000);
+    expect(ctx.box.of("front.end")[0].reason).toBe("stop_phrase");
   });
 
   it("an answer to a turn over a minute old is never sent to be said", () => {
