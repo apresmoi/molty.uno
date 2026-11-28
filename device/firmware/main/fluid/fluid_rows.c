@@ -28,6 +28,7 @@ struct fluid_rows {
     uint64_t settled[64];         /* per row, a bit a cell: the last look left it settled                             */
     uint64_t vis[64], would[64];  /* per row: the cells looked at this frame; (sparse 2) those it would have          */
     uint64_t flag[64];            /* per row (sparse 3, 4): the drawer's own producers' changes since the last look   */
+    uint8_t sweep;                /* sparse 3, 4: the row looked at whole this frame (rows_begin), one a frame in turn  */
     uint8_t *mask, *dots; uint16_t *key; uint32_t *sig; fluid_rgba16_t *col;   /* the inputs as last looked at      */
 };
 
@@ -69,7 +70,9 @@ static uint64_t rows_water(const fluid_frame_t *s, int j, int tx, int ty) {
  * producers say changed since the last look: the drawer's own (fluid_draw_t.flag: a stale mark, an overlay's, the halo
  * and the caption's box, a letter's cell), a rigged creature's draw or a scene's dots (o->changed: a scene's dots read
  * by their four neighbours too), the fine dust (its sig, fluid_fine_t.schg), the water where it is not calm; the
- * glass's mask is the sim's own, fixed. Each taken is cleared. sparse 4 (their check): the compare as 1 and the flags as
+ * glass's mask is the sim's own, fixed. Each taken is cleared. And a row a frame in turn is looked at whole (the sweep:
+ * every cell about once a second at 36 rows), a cell there that changed with no flag counted in misses and drawn: a
+ * producer missed heals within the sweep's turn. sparse 4 (their check): the compare as 1 and the flags as
  * 3, both looked at, and each settled cell the compare finds changed and no producer flagged counted (misses: none may) */
 static const uint64_t *rows_begin(fluid_draw_t *d, const fluid_frame_t *s, const fluid_draw_opts_t *o, bool hd, bool crisp) {
     const int W = s->W, H = s->H, N = W * H;
@@ -123,6 +126,13 @@ static const uint64_t *rows_begin(fluid_draw_t *d, const fluid_frame_t *s, const
     if (pc) memset(pc, 0, sizeof(uint64_t) * (size_t)H);
     if (pf) memset(pf, 0, sizeof(uint64_t) * (size_t)H);
     if (d->sparse == 2) { memcpy(r->would, r->vis, sizeof(r->vis)); for (int j = 0; j < H; j++) r->vis[j] = all; }
+    if (prod) {                                         /* (the sweep: a row a frame looked at whole, each change no producer
+                                                         * flagged counted, and drawn) */
+        r->sweep = (uint8_t)((r->sweep + 1) % H);
+        r->would[r->sweep] = r->vis[r->sweep];
+        d->nlook += (uint16_t)(W - __builtin_popcountll(r->vis[r->sweep]));   /* (the row all looked at) */
+        r->vis[r->sweep] = all;
+    }
     return r->vis;
 }
 /* a row passed over: as the look would leave it */
@@ -134,7 +144,7 @@ static void rows_pass(fluid_draw_t *d, int j) {
 static void rows_looked(fluid_draw_t *d, int j, uint64_t pure) {
     struct fluid_rows *r = d->rows;
     if (!r) return;
-    if (d->sparse == 2 && r->mode) r->misses += (uint32_t)__builtin_popcountll(~r->would[j] & ~pure & r->vis[j]);
+    if ((d->sparse == 2 || (d->sparse >= 3 && j == r->sweep)) && r->mode) r->misses += (uint32_t)__builtin_popcountll(~r->would[j] & ~pure & r->vis[j]);
     r->settled[j] = pure;
 }
 /* the rows looked at, their inputs as they are now */

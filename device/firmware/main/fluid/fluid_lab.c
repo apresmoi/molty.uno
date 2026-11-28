@@ -14,6 +14,10 @@ static void lab_drawn(int64_t t0, int64_t tc, int64_t t1, int64_t t2, int nc, ui
                                  d ? (uint32_t)d->m.cmp_us : 0, d ? (uint32_t)d->m.push_us : 0, b1 ? fluid_band_us(fluid_band_cyc() - b1) : 0,
                                  s_tx_frame ? s_tx_last.busy_us : 0, atomic_load(&s_pres_te), atomic_load(&s_pres_t) != 0, s_full_flush });
     if (s_draw) memset(s_draw->ct, 0, sizeof(s_draw->ct));
+    static uint32_t seen;                               /* (the sparse pass's sweep or checks: a change no producer flagged) */
+    const uint32_t m = fluid_draw_misses(d);
+    if (m > seen) mole_diag_event(false, "cells: %lu changed cells no producer flagged (all along), drawn by the sweep", (unsigned long)m);
+    seen = m;
 }
 
 /* the lab's cells 3 (fps_lab FL_CELLS 3, 4): the cells the sim's producers changed since the drawer last took them, gathered

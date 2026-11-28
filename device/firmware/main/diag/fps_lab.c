@@ -44,8 +44,8 @@ static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter
 static const struct { const char *name; int def, lo, hi; } KNOB[FL_N] = {
     [FL_REC] = { "rec", 0, 0, 1 }, [FL_TRACK] = { "track", -1, -1, FLUID_MAX_SHAPES - 1 }, [FL_POSE] = { "pose", 0, 0, 1 },
     [FL_SKIP] = { "skip", 0, 0, 1 }, [FL_CACHE] = { "cache", 0, 0, 1 }, [FL_CACHE_N] = { "cache_n", 16, 1, 128 },
-    [FL_CELLS] = { "cells", 0, 0, 4 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 }, [FL_LIFE_HZ] = { "life_hz", 0, 0, 30 },
-    [FL_STROKES] = { "strokes", 0, 0, 4 },
+    [FL_CELLS] = { "cells", 3, 0, 4 }, [FL_RUNS] = { "runs", 0, 0, 8 }, [FL_BAND] = { "band", 0, -1, 100 }, [FL_LIFE_HZ] = { "life_hz", 0, 0, 30 },
+    [FL_STROKES] = { "strokes", 1, 0, 4 }, [FL_FILL] = { "fill", 0, 0, 256 },
 };
 FL_PSRAM static volatile int s_off[FL_N];   /* each knob's offset from its default */
 
@@ -87,7 +87,7 @@ const char *const FL_METRIC_NAMES[FM_N] = { "sim", "dust", "job", "pace", "idle"
                                             "c_check", "c_loop", "c_after", "c_band", "c_other",
                                             "s_move", "s_cache", "s_draw", "s_cut", "s_push", "s_wait", "s_other", "s_band", "s_tx", "s_cells", "s_kept", "s_index", "s_near", "s_span", "s_px", "s_mark", "s_pixels",
                                             "k_draw", "k_wait", "k_band", "k_proj", "k_solid", "k_lines", "k_feat", "k_halo", "k_cells",
-                                            "k_moved", "w_trace", "w_simp", "w_items", "w_fill", "w_dust", "w_rest", "frame", "lab" };
+                                            "k_moved", "w_trace", "w_simp", "w_items", "w_fill", "w_dust", "w_now", "w_water", "w_rest", "frame", "lab" };
 _Static_assert(FM_C_OTHER - FM_C_CHANGE == FLUID_CT_N, "the cells stage's parts, as fluid_draw_t.ct has them");
 const int FL_LRU[FL_LRU_N] = { 1, 4, 16, 64 };
 
