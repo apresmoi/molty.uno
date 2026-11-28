@@ -96,6 +96,10 @@ HOLDING = ("Say ONE short holding line, at most 8 words: say you are checking wh
            "over, passing it on or asking someone. Nothing else.")
 
 
+# A backstop on the holding line's response only (8 words: ~3 s of audio at 1 token per 50 ms, and its text):
+# a line that would run on is cut, never a ramble. Replies of the front's own carry no cap (live, one cut a hand-off).
+HOLD_MAX_TOKENS = 150
+
 _CLAIM = re.compile(r"\b(?:i am|i'm|this is|it is|it's|i did|i have|i've|i can|i can't|yes|yep|no,|nope|that is|that's because|"
                     r"hand(?:ing)?\s+(?:that|it|this)?\s*(?:over|off)|pass(?:ing)?\s+(?:that|it|this)\s+on|over to)\b")
 _CHECK = re.compile(r"\b(?:check|checking|look|looking|see|moment|sec|second|find|finding|on it|let me)\b")
@@ -105,6 +109,9 @@ def is_holding(said: str, heard: str = "") -> bool:
     """Is the front's line on a handed-off turn only a holding line? A let-me-check form or an echo of the request,
     and no answer-like claim ("I am", "this is", "yes") nor talk about handing it over."""
     t = said.lower().replace("\u2019", "'")
+    parts = [p.strip() for p in re.split(r"[.!?]+", t) if p.strip()]
+    if len(parts) != len(set(parts)):
+        return False  # the same line twice (live: "Okay, your calendar, let me check.Okay, your calendar, let me check.")
     echo = {w for w in re.findall(r"[a-z']{4,}", heard.lower())} & set(re.findall(r"[a-z']{4,}", t))
     return not _CLAIM.search(t) and bool(_CHECK.search(t) or echo)
 

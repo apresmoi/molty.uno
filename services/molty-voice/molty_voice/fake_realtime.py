@@ -26,7 +26,7 @@ _log.setLevel(logging.WARNING)  # its handshake log would show the Authorization
 class FakeRealtime:
     def __init__(self, *, first_audio_ms: int = 300, speed: float = 3.0, silence_ms: int = 500, transcript: str | None = None,
                  reply=None, threshold: float = 0.02, final=None, script=None, auto_create_ms: int = 0, recite: bool = True,
-                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, hold=None, transcribe_ms: int = 250):
+                 commit_event_ms: int = 0, ends_together: bool = False, misread=None, hold=None, transcribe_ms: int = 250, extra_item=None):
         self.first_audio_ms = first_audio_ms
         self.speed = speed  # audio is generated this many times faster than real time
         self.silence_ms = silence_ms
@@ -50,6 +50,7 @@ class FakeRealtime:
         self.ends_together = ends_together
         # a read-aloud request (out of band, its own input): what the model says for the text (live: it changed facts)
         self.misread = misread or (lambda text: text)
+        self.extra_item = extra_item or (lambda words, instr: None)  # (words, instructions) -> a second output item's words
         self.transcribe_ms = transcribe_ms  # the input transcript comes this long after the commit (0.18 to 0.41 s live)
         # a holding line asked for on the person's words (out of band): what the model says
         self.hold = hold or (lambda heard: f"Okay, {' '.join(heard.split()[:3])}, let me check.")
@@ -163,24 +164,30 @@ class FakeRealtime:
                 words = " ".join(pending + [words]).strip()
             await asyncio.sleep(self.first_audio_ms / 1000)
             n = max(1, len(words.split()))
-            total = int(RATE * 0.3 * n) if words else 0  # 300 ms a word
             sent = 0
-            parts = words.split()
-            said = 0
-            for k in range(0, total, RATE // 10):
+            # as a model seen live: a holding line's response may go on with a second output item (its own answer,
+            # or the line again)
+            more = self.extra_item(words, instr) if given else None
+            for item, text in [(nid("out"), words)] + ([(nid("out"), more)] if more else []):
+                total = int(RATE * 0.3 * len(text.split())) if text else 0  # 300 ms a word
+                parts = text.split()
+                said = 0
+                for k in range(0, total, RATE // 10):
+                    if st["active"] != rid:
+                        break
+                    # the words' text runs a little ahead of their audio (two words), as a model's text does
+                    while said < len(parts) and said * int(RATE * 0.3) <= k + 2 * int(RATE * 0.3):
+                        await send({"type": "response.output_audio_transcript.delta", "response_id": rid, "item_id": item, "delta": parts[said] + " "})
+                        said += 1
+                    pcm = (np.sin(np.arange(k, min(total, k + RATE // 10)) * 2 * np.pi * 220 / RATE) * 6000).astype("<i2").tobytes()
+                    await send({"type": "response.output_audio.delta", "response_id": rid, "item_id": item, "delta": base64.b64encode(pcm).decode()})
+                    sent += len(pcm) // 2
+                    await asyncio.sleep(0.1 / self.speed)
                 if st["active"] != rid:
                     break
-                # the words' text runs a little ahead of their audio (two words), as a model's text does
-                while said < len(parts) and said * int(RATE * 0.3) <= k + 2 * int(RATE * 0.3):
-                    await send({"type": "response.output_audio_transcript.delta", "response_id": rid, "delta": parts[said] + " "})
-                    said += 1
-                pcm = (np.sin(np.arange(k, min(total, k + RATE // 10)) * 2 * np.pi * 220 / RATE) * 6000).astype("<i2").tobytes()
-                await send({"type": "response.output_audio.delta", "response_id": rid, "item_id": "x", "delta": base64.b64encode(pcm).decode()})
-                sent += len(pcm) // 2
-                await asyncio.sleep(0.1 / self.speed)
+                await send({"type": "response.output_audio_transcript.done", "response_id": rid, "item_id": item, "transcript": self.final(text)})
             cancelled = st["active"] != rid
             st["active"] = None
-            await send({"type": "response.output_audio_transcript.done", "response_id": rid, "transcript": self.final(words)})
             out = [{"type": "function_call", "name": tool if isinstance(tool, str) else "hand_to_agent", "call_id": "call_1", "arguments": "{}"}] if tool else []
             await send({"type": "response.done", "response": {"id": rid, "status": "cancelled" if cancelled else "completed", "metadata": meta, "output": out,
                                                               "usage": {"input_token_details": {"audio_tokens": st["audio_ms"] // 100, "text_tokens": 300, "cached_tokens_details": {"audio_tokens": 0}},

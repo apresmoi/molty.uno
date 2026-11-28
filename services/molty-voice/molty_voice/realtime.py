@@ -130,6 +130,7 @@ class _Speech:
     hold: bool = False  # reply: the guaranteed holding line (the model's reply said nothing)
     attempt: int = 0  # reply: responses so far for this one spoken reply
     dropped: bool = False  # wait: the agent's answer came first: never said (tts.end absorbed)
+    item: str | None = None  # the one output item it says (a second one in the same response is cut, never joined)
     faithful: bool = True  # inner: what it said holds every number, name and content word of `asked`
 
 
@@ -556,6 +557,7 @@ class RealtimeFront:
             text, how = (s.asked, brief.READ_ALOUD) if s.asked else (s.lst.heard_text if s.lst else "", brief.HOLDING)
             await self._send({"type": "response.create", **eid, "response": {
                 "conversation": "none", "output_modalities": ["audio"], "instructions": how, "tool_choice": "none",
+                **({} if s.asked else {"max_output_tokens": brief.HOLD_MAX_TOKENS}),
                 "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": text or "(unclear)"}]}], "metadata": meta}})
         elif s.kind == "plain":
             await self._send({"type": "response.create", **eid, "response": {"instructions": brief.exactly(s.text), "tool_choice": "none", "metadata": meta}})
@@ -586,9 +588,22 @@ class RealtimeFront:
             ms = {"created": round((time.monotonic() - lst.t_stop) * 1000)} if lst and lst.t_stop else {}
             await self._send_json({"t": "front.reply", "id": s.sid, "stt": s.listen, **({"ms": ms} if ms else {})})
 
-    async def _on_audio(self, rid: str | None, b64: str) -> None:
+    async def _one_item(self, s: _Speech, item: str | None) -> bool:
+        """One response, one piece of speech: its first output item. Live, a holding line's response went on with a
+        second output item (the model's own answer, or the line again, joined: "...let me check.I can't see your
+        calendar"): that response is cancelled at its second item, which is never said."""
+        if item is None or s.item in (None, item):
+            s.item = s.item or item
+            return True
+        if not s.cancelled:
+            s.cancelled = True
+            log.warning("front %s: the response went on with a second output item: cut", s.sid)
+            await self._send({"type": "response.cancel"})
+        return False
+
+    async def _on_audio(self, rid: str | None, b64: str, item: str | None = None) -> None:
         s = self._active
-        if s is None or (rid and s.rid and rid != s.rid) or s.cancelled:
+        if s is None or (rid and s.rid and rid != s.rid) or s.cancelled or not await self._one_item(s, item):
             return
         try:
             pcm = base64.b64decode(b64)
@@ -610,9 +625,9 @@ class RealtimeFront:
             s.seq += 1
         s.samples += y.size
 
-    async def _on_transcript(self, rid: str | None, delta: str, done: bool = False) -> None:
+    async def _on_transcript(self, rid: str | None, delta: str, done: bool = False, item: str | None = None) -> None:
         s = self._active
-        if s is None or (rid and s.rid and rid != s.rid):
+        if s is None or (rid and s.rid and rid != s.rid) or not await self._one_item(s, item):
             return
         if not done:
             s.said += delta
@@ -680,7 +695,7 @@ class RealtimeFront:
             # a holding line on the person's words, tools off; if that is empty too, a fixed one read aloud
             s.hold, s.asked = False, brief.HOLD_LINES[self._bridge % len(brief.HOLD_LINES)]
             log.info("front %s: the reply said %r: %s follows", s.sid, s.said.strip(), "a holding line" if s.hold else repr(s.asked))
-            s.said, s.rid = (s.said.strip() + " ") if s.said.strip() else "", None
+            s.said, s.rid, s.item = (s.said.strip() + " ") if s.said.strip() else "", None, None  # a new response, its own item
             self._queue.insert(0, s)
             return await self._next()
         await self._said(s, done=True)
@@ -790,13 +805,13 @@ class RealtimeFront:
             await self._on_created(ev.get("response") if isinstance(ev.get("response"), dict) else {})
         elif t in ("response.output_audio.delta", "response.audio.delta"):
             if isinstance(ev.get("delta"), str):
-                await self._on_audio(ev.get("response_id"), ev["delta"])
+                await self._on_audio(ev.get("response_id"), ev["delta"], ev.get("item_id"))
         elif t in ("response.output_audio_transcript.delta", "response.audio_transcript.delta"):
             if isinstance(ev.get("delta"), str):
-                await self._on_transcript(ev.get("response_id"), ev["delta"])
+                await self._on_transcript(ev.get("response_id"), ev["delta"], item=ev.get("item_id"))
         elif t in ("response.output_audio_transcript.done", "response.audio_transcript.done"):
             if isinstance(ev.get("transcript"), str):
-                await self._on_transcript(ev.get("response_id"), ev["transcript"], done=True)
+                await self._on_transcript(ev.get("response_id"), ev["transcript"], done=True, item=ev.get("item_id"))
         elif t == "response.done":
             await self._on_done(ev.get("response") if isinstance(ev.get("response"), dict) else {})
         elif t == "error":

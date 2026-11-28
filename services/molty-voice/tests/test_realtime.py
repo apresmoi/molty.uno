@@ -668,9 +668,28 @@ def test_holding_lines_are_checked_for_answers_claims_and_handing_over():
     assert not ok("Hey, just hanging out here, listening and waiting.", "what have you been doing")
     assert not ok("Yep, this is still a friendly voice, checking in and listening.", "is this dude")
     assert not ok("Okay, you're testing from Molty dot uno, let me hand that over.", "i am testing from molty dot uno")
+    assert not ok("Okay, your calendar, let me check.Okay, your calendar, let me check.", "what is on my calendar")
     assert brief.asks_identity("Sorry, is this Dude?") and brief.asks_identity("who are you") and not brief.asks_identity("what is on my calendar")
 
 
 def test_a_provider_message_quoting_a_key_never_reaches_the_log():
     from molty_voice.realtime import scrub
     assert scrub("Incorrect API key provided: sk-proj-****************Yufp. You can find") == "Incorrect API key provided: [key]. You can find"
+
+
+def test_a_holding_lines_response_that_goes_on_is_cut_at_its_second_item_never_joined():
+    # live 2026-11-28 (rig runs 8 and 9): "Okay, your calendar today, let me check.I can't see your calendar or what's
+    # scheduled for today unl..." and "Okay, your calendar, let me check.Okay, your calendar, let me check.": one
+    # response with two output items, joined into one stream
+    async def scenario(relay, fake, bridge):
+        await _turn(relay, "s1")
+
+    for more in ("I can't see your calendar or what's scheduled for today unless you share it.", None):
+        def extra(words, instr, more=more):
+            return (more or words) if "holding line" in instr else None
+        relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "what is on my calendar today?", "extra_item": extra}))
+        rid = relay.of("front.reply", stt="s1")[0]["id"]
+        said = relay.of("tts.text", id=rid)[-1]["text"]
+        assert said == "Okay, what is on, let me check." and len(relay.audio[rid]) // 2 < 16000 * 2.6, said  # the line once, nothing after
+        assert relay.of("tts.end", id=rid)[0]["wait"] is True and "error" not in relay.of("tts.end", id=rid)[0]
+        assert fake.sessions[0]["creates"][0]["max_output_tokens"] == brief.HOLD_MAX_TOKENS
