@@ -1226,6 +1226,12 @@ clear when the time is up, and the floor stays wet some minutes after ([CREATURE
 reports `weather {kind, s_left, level, wet}` and the setting `weather_on` (Settings › Molty "weather", kept in NVS; on
 out of the box). Kept in RAM: a restart is clear. A relay command for agents is to come; it maps onto this body.
 
+The floor the creature stands on is told the same way: `POST /api/creature/state {"floor": "water" | "ground"}` (kept in
+RAM). A creature with water's tables (the duck, the duckling) walks into the water and floats, with its water's moods,
+gestures and habits, and walks out when told `ground`; one without them (the cat) stays on the ground and GET reports
+`floor: "ground"`. The owner's setting is `floor_home`: `"auto"` (the creature's own, out of the box), `"ground"` or
+`"water"`, kept in NVS once the screen is calm; setting it ends a telling ([CREATURES.md](CREATURES.md#the-water-floor)).
+
 The device reacts to a shake by itself (a brief `surprised`), agent or not. A tap or a shake also calls
 the cat to the front of the frame ([CREATURES.md](CREATURES.md#playing)).
 

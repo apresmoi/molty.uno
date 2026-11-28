@@ -47,6 +47,14 @@ typedef struct {
 } layer_t;
 /* a moment (life.moments): its wait, lo..hi s, and the gestures it picks among, by weight */
 typedef struct { float lo, hi; int n; int16_t gest[CC_PICKS_MAX]; float w[CC_PICKS_MAX]; } moment_t;
+/* what it plays on a floor (docs/CREATURE.md, "Another floor"): its moods' loops, its gestures, chains and habits. The
+ * ground's from graph.moods, .gestures, .chains and life.moments; the water's from graph.floors.water */
+typedef struct {
+    int16_t mood_clip[7];
+    int ngest; gest_t gest[CC_GEST_MAX];
+    int nchain; chain_t chain[CC_CHAIN_MAX];
+    int nmom; moment_t mom[CC_MOMENTS_MAX];
+} table_t;
 
 struct cc {
     int nn; struct { int16_t parent; char id[CC_NAME_MAX + 1]; } node[CC_NODES_MAX];
@@ -58,13 +66,12 @@ struct cc {
     int nclip; clip_t clip[CC_CLIPS_MAX];
     int nfam; char fam[CC_FAMS_MAX][12]; int16_t rest_clip[CC_FAMS_MAX];
     int nedge; struct { int8_t a, b; int16_t clip; } edge[CC_EDGES_MAX];
-    int16_t mood_clip[7];
-    int ngest; gest_t gest[CC_GEST_MAX];
+    table_t tab[CC_FLOORS]; table_t *T;  /* each floor's tables; the one it is on (tab[floor])                */
+    int floor; bool has_floor[CC_FLOORS], home[CC_FLOORS];
+    bool wet[CC_FAMS_MAX];              /* the families the water's moods and gestures play in: in one it is in the water */
     int nenter; enter_t enter[8];
-    int nchain; chain_t chain[CC_CHAIN_MAX];
     int16_t center[2];
     int nlay; layer_t lay[CC_LAYERS_MAX];
-    int nmom; moment_t mom[CC_MOMENTS_MAX];
     /* play state (the JS player's s) */
     int cur_clip; double t; float blendT, blendD; float ox, oz, lockX, lockZ;
     int queue[16], nq;
@@ -235,6 +242,52 @@ static const char *parse_clip(cc_t *c, clip_t *k, const cJSON *j, const float sc
     return NULL;
 }
 
+static const char *parse_moments(cc_t *c, const cJSON *a);
+/* a floor's tables (c->T): its moods, gestures and chains from graph (the ground) or graph.floors.<name> */
+static const char *parse_table(cc_t *c, const cJSON *graph) {
+    const cJSON *moods = cJSON_GetObjectItemCaseSensitive(graph, "moods"), *gest = cJSON_GetObjectItemCaseSensitive(graph, "gestures"),
+                *hold = cJSON_GetObjectItemCaseSensitive(graph, "hold");
+    for (int m = 0; m < 7; m++) {
+        const cJSON *v = moods ? cJSON_GetObjectItemCaseSensitive(moods, MOODS[m]) : NULL;
+        int k = cc_clip_find(c, cJSON_IsString(v) ? v->valuestring : c->T == c->tab ? MOODS[m] : "");
+        c->T->mood_clip[m] = (int16_t)(k >= 0 ? k : c->T != c->tab ? c->tab[0].mood_clip[m] : c->rest_clip[fam_of(c, "sit") >= 0 ? fam_of(c, "sit") : 0]);   /* (a floor: as on the ground) */
+    }
+    if (gest) for (const cJSON *g = gest->child; g; g = g->next) {
+        if (c->T->ngest >= CC_GEST_MAX || !cJSON_IsString(g) || strlen(g->string) > CC_NAME_MAX) return "rig: gestures";
+        const int k = cc_clip_find(c, g->valuestring);
+        if (k < 0) return "rig: a gesture's clip";
+        strcpy(c->T->gest[c->T->ngest].name, g->string); c->T->gest[c->T->ngest].clip = (int16_t)k;
+        const cJSON *h = hold ? cJSON_GetObjectItemCaseSensitive(hold, g->string) : NULL;
+        c->T->gest[c->T->ngest++].hold = cJSON_IsNumber(h) ? (float)h->valuedouble : 0.f;
+    }
+    const cJSON *chains = cJSON_GetObjectItemCaseSensitive(graph, "chains");
+    if (chains) for (const cJSON *h = chains->child; h; h = h->next) {
+        static const char *const PART[3] = { "first", "then", "last" };
+        chain_t *x = &c->T->chain[c->T->nchain];
+        int g = -1;
+        for (int i = 0; i < c->T->ngest; i++) if (!strcmp(c->T->gest[i].name, h->string)) g = i;
+        const cJSON *r = cJSON_GetObjectItemCaseSensitive(h, "rounds");
+        if (c->T->nchain >= CC_CHAIN_MAX || g < 0 || !cJSON_IsArray(r) || cJSON_GetArraySize(r) != 2) return "rig: chain";
+        const cJSON *r0 = cJSON_GetArrayItem(r, 0), *r1 = cJSON_GetArrayItem(r, 1);
+        if (!cJSON_IsNumber(r0) || !cJSON_IsNumber(r1) || r0->valueint < 0 || r1->valueint < r0->valueint || r1->valueint > 16) return "rig: chain rounds";
+        x->gest = (int16_t)g; x->rmin = (uint8_t)r0->valueint; x->rmax = (uint8_t)r1->valueint;
+        for (int q = 0; q < 3; q++) {
+            const cJSON *a = cJSON_GetObjectItemCaseSensitive(h, PART[q]);
+            x->n[q] = 0;
+            if (!a) continue;
+            if (!cJSON_IsArray(a) || cJSON_GetArraySize(a) > CC_CHAIN_PICK) return "rig: chain";
+            for (const cJSON *v = a->child; v; v = v->next) {
+                const int k = cJSON_IsString(v) ? cc_clip_find(c, v->valuestring) : -1;
+                if (k < 0 || c->clip[k].loop) return "rig: a chain's clip";
+                x->pick[q][x->n[q]++] = (int16_t)k;
+            }
+        }
+        if (!x->n[1] || (!x->n[0] && !x->rmin)) return "rig: chain then";
+        c->T->nchain++;
+    }
+    return NULL;
+}
+
 static const char *parse(cc_t *c, const cJSON *rig) {
     if (!cJSON_IsObject(rig)) return "rig: not an object";
     const cJSON *fps = cJSON_GetObjectItemCaseSensitive(rig, "fps"), *nodes = cJSON_GetObjectItemCaseSensitive(rig, "nodes"),
@@ -340,22 +393,10 @@ static const char *parse(cc_t *c, const cJSON *rig) {
         c->rest_clip[f] = (int16_t)(cJSON_IsString(r) ? cc_clip_find(c, r->valuestring) : -1);
         if (c->rest_clip[f] < 0) return "rig: a family without its rest";
     }
-    const cJSON *moods = cJSON_GetObjectItemCaseSensitive(graph, "moods"), *gest = cJSON_GetObjectItemCaseSensitive(graph, "gestures"),
-                *hold = cJSON_GetObjectItemCaseSensitive(graph, "hold"), *enter = cJSON_GetObjectItemCaseSensitive(graph, "enter"),
-                *sync = cJSON_GetObjectItemCaseSensitive(graph, "sync");
-    for (int m = 0; m < 7; m++) {
-        const cJSON *v = moods ? cJSON_GetObjectItemCaseSensitive(moods, MOODS[m]) : NULL;
-        int k = cc_clip_find(c, cJSON_IsString(v) ? v->valuestring : MOODS[m]);
-        c->mood_clip[m] = (int16_t)(k >= 0 ? k : c->rest_clip[fam_of(c, "sit") >= 0 ? fam_of(c, "sit") : 0]);
-    }
-    if (gest) for (const cJSON *g = gest->child; g; g = g->next) {
-        if (c->ngest >= CC_GEST_MAX || !cJSON_IsString(g) || strlen(g->string) > CC_NAME_MAX) return "rig: gestures";
-        const int k = cc_clip_find(c, g->valuestring);
-        if (k < 0) return "rig: a gesture's clip";
-        strcpy(c->gest[c->ngest].name, g->string); c->gest[c->ngest].clip = (int16_t)k;
-        const cJSON *h = hold ? cJSON_GetObjectItemCaseSensitive(hold, g->string) : NULL;
-        c->gest[c->ngest++].hold = cJSON_IsNumber(h) ? (float)h->valuedouble : 0.f;
-    }
+    const cJSON *enter = cJSON_GetObjectItemCaseSensitive(graph, "enter"), *sync = cJSON_GetObjectItemCaseSensitive(graph, "sync");
+    c->T = c->tab; c->has_floor[0] = true;
+    const char *te = parse_table(c, graph);
+    if (te) return te;
     if (enter) for (const cJSON *t = enter->child; t; t = t->next)
         for (const cJSON *f = t->child; f; f = f->next) {
             if (c->nenter >= 8 || !cJSON_IsString(f)) return "rig: enter";
@@ -368,30 +409,18 @@ static const char *parse(cc_t *c, const cJSON *rig) {
         if (k < 0 || !cJSON_IsNumber(s) || s->valuedouble <= 0) return "rig: sync";
         c->clip[k].sync = (float)s->valuedouble;
     }
-    const cJSON *chains = cJSON_GetObjectItemCaseSensitive(graph, "chains");
-    if (chains) for (const cJSON *h = chains->child; h; h = h->next) {
-        static const char *const PART[3] = { "first", "then", "last" };
-        chain_t *x = &c->chain[c->nchain];
-        int g = -1;
-        for (int i = 0; i < c->ngest; i++) if (!strcmp(c->gest[i].name, h->string)) g = i;
-        const cJSON *r = cJSON_GetObjectItemCaseSensitive(h, "rounds");
-        if (c->nchain >= CC_CHAIN_MAX || g < 0 || !cJSON_IsArray(r) || cJSON_GetArraySize(r) != 2) return "rig: chain";
-        const cJSON *r0 = cJSON_GetArrayItem(r, 0), *r1 = cJSON_GetArrayItem(r, 1);
-        if (!cJSON_IsNumber(r0) || !cJSON_IsNumber(r1) || r0->valueint < 0 || r1->valueint < r0->valueint || r1->valueint > 16) return "rig: chain rounds";
-        x->gest = (int16_t)g; x->rmin = (uint8_t)r0->valueint; x->rmax = (uint8_t)r1->valueint;
-        for (int q = 0; q < 3; q++) {
-            const cJSON *a = cJSON_GetObjectItemCaseSensitive(h, PART[q]);
-            x->n[q] = 0;
-            if (!a) continue;
-            if (!cJSON_IsArray(a) || cJSON_GetArraySize(a) > CC_CHAIN_PICK) return "rig: chain";
-            for (const cJSON *v = a->child; v; v = v->next) {
-                const int k = cJSON_IsString(v) ? cc_clip_find(c, v->valuestring) : -1;
-                if (k < 0 || c->clip[k].loop) return "rig: a chain's clip";
-                x->pick[q][x->n[q]++] = (int16_t)k;
-            }
-        }
-        if (!x->n[1] || (!x->n[0] && !x->rmin)) return "rig: chain then";
-        c->nchain++;
+    /* another floor (graph.floors: water): its own tables, a mood it does not name as on the ground; home: it lives there */
+    const cJSON *floors = cJSON_GetObjectItemCaseSensitive(graph, "floors"), *w = floors ? cJSON_GetObjectItemCaseSensitive(floors, "water") : NULL;
+    if (w) {
+        if (!cJSON_IsObject(w)) return "rig: floors";
+        c->T = &c->tab[CC_WATER]; c->has_floor[CC_WATER] = true;
+        const cJSON *home = cJSON_GetObjectItemCaseSensitive(w, "home");
+        c->home[CC_WATER] = cJSON_IsTrue(home);
+        if ((te = parse_table(c, w)) || (te = parse_moments(c, cJSON_GetObjectItemCaseSensitive(w, "moments")))) return te;
+        for (int m = 0; m < 7; m++) c->wet[c->clip[c->T->mood_clip[m]].to] = true;
+        for (int g = 0; g < c->T->ngest; g++) c->wet[c->clip[c->T->gest[g].clip].to] = true;
+        for (int m = 0; m < 7; m++) if (c->T->mood_clip[m] == c->tab[0].mood_clip[m]) c->wet[c->clip[c->T->mood_clip[m]].to] = false;   /* (a mood kept from the ground) */
+        c->T = c->tab;
     }
     return NULL;
 }
@@ -607,28 +636,28 @@ static const char *parse_moments(cc_t *c, const cJSON *a) {
         if (!cJSON_IsObject(j) || cJSON_GetArraySize(j) != 2 || !cJSON_IsArray(pk) || !cJSON_GetArraySize(pk) || cJSON_GetArraySize(pk) > CC_PICKS_MAX) return "life: a moment";
         float e[2];
         if (!num3(ev, e, 2) || e[0] < 5.f || e[1] < e[0] || e[1] > 3600.f) return "life: a moment's every";
-        moment_t *m = &c->mom[c->nmom++];
+        moment_t *m = &c->T->mom[c->T->nmom++];
         m->lo = e[0]; m->hi = e[1]; m->n = 0;
         for (const cJSON *p = pk->child; p; p = p->next) {
             const cJSON *g = cJSON_GetArrayItem(p, 0), *w = cJSON_GetArrayItem(p, 1);
             int gi = -1;
             if (cJSON_IsArray(p) && cJSON_GetArraySize(p) == 2 && cJSON_IsString(g))
-                for (int i = 0; i < c->ngest; i++) if (!strcmp(c->gest[i].name, g->valuestring)) gi = i;
+                for (int i = 0; i < c->T->ngest; i++) if (!strcmp(c->T->gest[i].name, g->valuestring)) gi = i;
             if (gi < 0 || !cJSON_IsNumber(w) || !(w->valuedouble > 0)) return "life: a moment's pick";
             m->gest[m->n] = (int16_t)gi; m->w[m->n++] = (float)w->valuedouble;
         }
     }
     return NULL;
 }
-int cc_moments(const cc_t *c) { return c->nmom; }
+int cc_moments(const cc_t *c) { return c->T->nmom; }
 int cc_moment(const cc_t *c, int i, float *lo, float *hi, float *w) {
-    if (i < 0 || i >= c->nmom) return 0;
-    *lo = c->mom[i].lo; *hi = c->mom[i].hi;
-    for (int j = 0; j < c->mom[i].n; j++) w[j] = c->mom[i].w[j];
-    return c->mom[i].n;
+    if (i < 0 || i >= c->T->nmom) return 0;
+    *lo = c->T->mom[i].lo; *hi = c->T->mom[i].hi;
+    for (int j = 0; j < c->T->mom[i].n; j++) w[j] = c->T->mom[i].w[j];
+    return c->T->mom[i].n;
 }
 const char *cc_moment_name(const cc_t *c, int i, int j) {
-    return i >= 0 && i < c->nmom && j >= 0 && j < c->mom[i].n ? c->gest[c->mom[i].gest[j]].name : NULL;
+    return i >= 0 && i < c->T->nmom && j >= 0 && j < c->T->mom[i].n ? c->T->gest[c->T->mom[i].gest[j]].name : NULL;
 }
 
 int  cc_layers(const cc_t *c) { return c->nlay; }
@@ -808,7 +837,7 @@ static int draw(cc_t *c, const int16_t *all, int na, int avoid, int fam) {
 /* a chain's next clip (-1: it is done): each a pick among those that start in the pose the clip playing ends in */
 static int chain_next(cc_t *c) {
     if (c->chain_on < 0) return -1;
-    const chain_t *h = &c->chain[c->chain_on];
+    const chain_t *h = &c->T->chain[c->chain_on];
     const int fam = c->clip[c->cur_clip].to;
     if (c->chain_left > 0) {
         c->chain_left--;
@@ -821,7 +850,7 @@ static int chain_next(cc_t *c) {
     return -1;
 }
 
-static int target(const cc_t *c) { return c->gesture >= 0 ? c->gest[c->gesture].clip : c->mood_clip[c->mood]; }
+static int target(const cc_t *c) { return c->gesture >= 0 ? c->T->gest[c->gesture].clip : c->T->mood_clip[c->mood]; }
 
 static void plan(cc_t *c) {
     const int want = target(c), fam = c->clip[c->cur_clip].to;
@@ -844,7 +873,7 @@ static void advance(cc_t *c) {
     if (!c->nq) return;
     const int next = c->queue[0];
     memmove(c->queue, c->queue + 1, sizeof(int) * (size_t)(--c->nq));
-    if (c->gesture >= 0 && next == c->gest[c->gesture].clip) c->gstarted = true;
+    if (c->gesture >= 0 && next == c->T->gest[c->gesture].clip) c->gstarted = true;
     const bool cut = c->cut_blend > 0.f;
     start(c, next, cut ? c->cut_blend : c->blend);
     c->cut_blend = 0.f; c->cutting = cut;
@@ -921,14 +950,19 @@ static void interrupt(cc_t *c) {
     if (k->loop || k->from == k->to || k->dur - c->t > 1.2) { c->pending = false; advance(c); }
 }
 static void attend(cc_t *c) {
-    if (!act(c, CC_ATTEND)) { c->come = 0; return; }
-    c->gest[c->gesture].hold = CC_ATTEND_S; c->come = 2;
+    if (c->floor != CC_GROUND && c->T->ngest < CC_GEST_MAX) {   /* on another floor: its own listening loop (not the ground's) */
+        gest_t *g = &c->T->gest[c->T->ngest];
+        snprintf(g->name, sizeof(g->name), "%s", CC_ATTEND); g->clip = c->T->mood_clip[1]; g->hold = 0.f;
+        c->gesture = c->T->ngest; c->gestureT = 0.f; c->gstarted = false; c->pending = true; c->chain_on = -1;
+    } else if (!act(c, CC_ATTEND)) { c->come = 0; return; }
+    c->T->gest[c->gesture].hold = CC_ATTEND_S; c->come = 2;
     interrupt(c);
-    if (c->gest[c->gesture].clip == c->cur_clip) { c->gstarted = true; c->pending = false; }   /* attending already: it holds */
+    if (c->T->gest[c->gesture].clip == c->cur_clip) { c->gstarted = true; c->pending = false; }   /* attending already: it holds */
 }
 
 bool cc_come(cc_t *c, const char *first) {
     if (first && act(c, first)) { interrupt(c); c->come = 4; return true; }   /* its own reaction first (a shake's) */
+    if (c->floor != CC_GROUND) { attend(c); return c->come != 0; }   /* afloat it does not walk over: it turns to listen */
     const clip_t *cc = &c->clip[c->cur_clip];
     const float D2R = 3.14159265358979f / 180.f, Y = c->camyaw * D2R, TAU = 6.28318530718f;
     float f = c->hd + c->oyaw - (c->camyaw - cc->view) * D2R; f -= TAU * floorf(f / TAU + 0.5f);
@@ -948,22 +982,23 @@ bool cc_free(const cc_t *c) {
 
 static bool act(cc_t *c, const char *name) {
     int g = -1;
-    for (int i = 0; i < c->ngest; i++) if (!strcmp(c->gest[i].name, name)) g = i;
-    if (g < 0) {                                   /* a clip by its own name, as the JS player allows */
-        const int k = cc_clip_find(c, name);
-        if (k < 0 || c->ngest >= CC_GEST_MAX) return false;
-        g = c->ngest;                              /* a scratch slot past the declared ones */
-        snprintf(c->gest[g].name, sizeof(c->gest[g].name), "%s", name); c->gest[g].clip = (int16_t)k; c->gest[g].hold = 0.f;
+    for (int i = 0; i < c->T->ngest; i++) if (!strcmp(c->T->gest[i].name, name)) g = i;
+    if (g < 0) {                                   /* a clip by its own name, as the JS player allows (not with floors:
+                                                    * a clip of the other floor's would take it there) */
+        const int k = c->has_floor[CC_WATER] ? -1 : cc_clip_find(c, name);
+        if (k < 0 || c->T->ngest >= CC_GEST_MAX) return false;
+        g = c->T->ngest;                              /* a scratch slot past the declared ones */
+        snprintf(c->T->gest[g].name, sizeof(c->T->gest[g].name), "%s", name); c->T->gest[g].clip = (int16_t)k; c->T->gest[g].hold = 0.f;
     }
     c->gesture = g; c->gestureT = 0.f; c->gstarted = false; c->pending = true;
     c->chain_on = -1;
-    for (int i = 0; i < c->nchain; i++) if (c->chain[i].gest == g) {   /* a chain: its first clip now, the rest as each ends */
-        const chain_t *h = &c->chain[i];
+    for (int i = 0; i < c->T->nchain; i++) if (c->T->chain[i].gest == g) {   /* a chain: its first clip now, the rest as each ends */
+        const chain_t *h = &c->T->chain[i];
         c->chain_on = i; c->chain_stage = 0; c->chain_prev = -1;
         c->rng = c->rng * 1664525u + 1013904223u;
         c->chain_left = h->rmin + (int)((c->rng >> 8) % (uint32_t)(h->rmax - h->rmin + 1));
-        if (h->n[0]) c->gest[g].clip = (int16_t)draw(c, h->pick[0], h->n[0], -1, -1);
-        else { c->gest[g].clip = (int16_t)(c->chain_prev = draw(c, h->pick[1], h->n[1], -1, -1)); c->chain_left--; }
+        if (h->n[0]) c->T->gest[g].clip = (int16_t)draw(c, h->pick[0], h->n[0], -1, -1);
+        else { c->T->gest[g].clip = (int16_t)(c->chain_prev = draw(c, h->pick[1], h->n[1], -1, -1)); c->chain_left--; }
     }
     return true;
 }
@@ -986,6 +1021,18 @@ void cc_play(cc_t *c, const char *clip) {
     start(c, k, 0.f);
 }
 
+bool cc_floor(cc_t *c, int f) {
+    if (f < 0 || f >= CC_FLOORS || !c->has_floor[f]) return false;
+    if (f == c->floor) return true;
+    c->floor = f; c->T = &c->tab[f];
+    c->gesture = -1; c->chain_on = -1; c->come = 0; c->pending = true;   /* to that floor's mood, the way there */
+    return true;
+}
+int  cc_floor_now(const cc_t *c) { return c->floor; }
+bool cc_wet(const cc_t *c) { const clip_t *k = &c->clip[c->cur_clip]; return c->floor == CC_WATER || (k->from >= 0 && c->wet[k->from]) || (k->to >= 0 && c->wet[k->to]); }
+bool cc_has_floor(const cc_t *c, int f) { return f >= 0 && f < CC_FLOORS && c->has_floor[f]; }
+bool cc_floor_home(const cc_t *c, int f) { return f >= 0 && f < CC_FLOORS && c->home[f]; }
+
 void cc_update(cc_t *c, float dt) {
     const int ci = c->cur_clip;
     const clip_t *k = &c->clip[ci];
@@ -993,7 +1040,7 @@ void cc_update(cc_t *c, float dt) {
     if (c->gesture >= 0 && c->gstarted) c->gestureT += dt;
     if (c->come == 4 && c->gesture < 0) { c->come = 0; cc_come(c, NULL); }   /* its reaction done: now it comes */
     else if (c->come >= 2 && c->come <= 3 && c->gesture < 0) c->come = 0;   /* attended: back to its mood */
-    if (c->come != 1 && c->gesture >= 0 && c->gstarted && c->gest[c->gesture].hold > 0.f && c->gestureT >= c->gest[c->gesture].hold && c->clip[c->cur_clip].loop) {
+    if (c->come != 1 && c->gesture >= 0 && c->gstarted && c->T->gest[c->gesture].hold > 0.f && c->gestureT >= c->T->gest[c->gesture].hold && c->clip[c->cur_clip].loop) {
         c->gesture = -1; c->pending = true;
     }
     if (k->loop) {
@@ -1012,13 +1059,13 @@ void cc_update(cc_t *c, float dt) {
         }
     } else if (c->t >= k->dur - EPS) {
         int nx = -1; bool chained = false;
-        if (c->gesture >= 0 && c->gstarted && c->gest[c->gesture].clip == c->cur_clip && !c->clip[c->cur_clip].loop) {
+        if (c->gesture >= 0 && c->gstarted && c->T->gest[c->gesture].clip == c->cur_clip && !c->clip[c->cur_clip].loop) {
             chained = c->chain_on >= 0;
             if ((nx = chain_next(c)) < 0) c->gesture = -1;
         }
         c->t = k->dur;
         const float D2R = 3.14159265358979f / 180.f;
-        if (nx >= 0) { c->gest[c->gesture].clip = (int16_t)nx; start(c, nx, 0.f); }   /* the chain's next: it starts where this ended */
+        if (nx >= 0) { c->T->gest[c->gesture].clip = (int16_t)nx; start(c, nx, 0.f); }   /* the chain's next: it starts where this ended */
         else if (chained && fabsf(remainderf(c->hd + c->oyaw - (c->camyaw - k->view) * D2R, 6.28318530718f)) > CC_AWAY) cc_come(c, NULL);
         else { c->pending = false; advance(c); }   /* a chain that left it facing away: it comes round to the front on its feet */
     }

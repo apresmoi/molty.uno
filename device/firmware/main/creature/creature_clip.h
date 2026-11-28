@@ -42,6 +42,8 @@ extern "C" {
 #define CC_CHAIN_PICK 16          /* ...and clips a chain picks from at each step                      */
 #define CC_MOMENTS_MAX 16         /* life.moments: gestures it plays by itself (the device's clock)      */
 #define CC_PICKS_MAX  16          /* ...and gestures each picks from                                  */
+#define CC_FLOORS     2           /* the floors it may be on: the ground, the water (graph.floors.water) */
+enum { CC_GROUND, CC_WATER };
 
 enum { CC_BLOB, CC_ELL, CC_CAP, CC_CONE, CC_CYL, CC_PATCH };
 /* outline groups (in the depth buffer), then features */
@@ -89,6 +91,16 @@ bool cc_coming(const cc_t *c);
 bool cc_stop(cc_t *c);
 /** Play a clip at once (no route; the preview's player and the tests). */
 void cc_play(cc_t *c, const char *clip);
+/** The floor it is on (CC_GROUND, CC_WATER; docs/CREATURE.md, "Another floor"): its moods, gestures and habits are then
+ *  that floor's, and it goes there by the authored ways between poses (walking into the water, out of it). False (and
+ *  nothing changes) for a floor it has no tables for: the cat stays on the ground. */
+bool cc_floor(cc_t *c, int floor);
+int  cc_floor_now(const cc_t *c);
+/** Whether it has that floor's tables, and whether it says it lives there (graph.floors.<floor>.home). */
+bool cc_has_floor(const cc_t *c, int floor);
+bool cc_floor_home(const cc_t *c, int floor);
+/** In the water now: on the water floor, or still in a clip of the water's (walking out of it). */
+bool cc_wet(const cc_t *c);
 
 /** Its moments (creature.life.moments, docs/CREATURES.md section 12): how many; moment i's wait (seconds, lo..hi) and its
  *  picks' weights into w (CC_PICKS_MAX), returning how many; pick j's gesture by name (cc_act plays it). The clock is the

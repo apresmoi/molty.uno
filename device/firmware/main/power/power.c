@@ -65,9 +65,10 @@ static TaskHandle_t s_task;
 static volatile bool s_dnd_dirty;           /* a change the task has not shown yet   */
 static bool      s_dnd_unsaved;             /* (the task's) the switch not on the flash yet           */
 static bool      s_hist_due, s_hist_new;    /* ... the history's write due; samples since the last */
-static fg_hold_t s_dnd_hold, s_hist_hold, s_nap_hold, s_sky_hold, s_wx_hold;
+static fg_hold_t s_dnd_hold, s_hist_hold, s_nap_hold, s_sky_hold, s_wx_hold, s_floor_hold;
 static unsigned  s_nap_saved;               /* (the task's) the nap settings' generation on the flash */
 static unsigned  s_sky_saved;               /* (the task's) the sky setting's generation on the flash  */
+static unsigned  s_floor_saved;             /* (the task's) the floor setting's generation on the flash */
 static unsigned  s_wx_saved;                /* (the task's) the weather setting's generation on the flash */
 static volatile bool s_off;                 /* power_off: the goodbye, then off      */
 
@@ -132,6 +133,15 @@ static void sky_store(void)
     if (nvs_open("fluid", NVS_READWRITE, &h) == ESP_OK) { nvs_set_i32(h, "sky", on ? 1 : 0); nvs_commit(h); nvs_close(h); }
 }
 
+/* The floor setting as the fluid has it now (NVS "fluid"/"floor", where it loads it from). */
+static void floor_store(void)
+{
+    int home = 0;
+    s_floor_saved = mole_fluid_floor_setting(&home);
+    nvs_handle_t h;
+    if (nvs_open("fluid", NVS_READWRITE, &h) == ESP_OK) { nvs_set_i32(h, "floor", home); nvs_commit(h); nvs_close(h); }
+}
+
 /* The weather setting as the fluid has it now (NVS "fluid"/"wx", where it loads it from). */
 static void wx_store(void)
 {
@@ -190,6 +200,7 @@ static void flush_due(void)
     if (s_dnd_unsaved && mole_flash_may(&s_dnd_hold)) dnd_store();
     if (mole_fluid_nap_setting(NULL, NULL) != s_nap_saved && mole_flash_may(&s_nap_hold)) nap_store();
     if (mole_fluid_sky_setting(NULL) != s_sky_saved && mole_flash_may(&s_sky_hold)) sky_store();
+    if (mole_fluid_floor_setting(NULL) != s_floor_saved && mole_flash_may(&s_floor_hold)) floor_store();
     if (mole_fluid_weather_setting(NULL) != s_wx_saved && mole_flash_may(&s_wx_hold)) wx_store();
     if ((s_hist_due || (s_hist_new && mole_flash_forced())) && mole_flash_may(&s_hist_hold)) save();
 }
@@ -212,6 +223,7 @@ static void off_now(void)
     if (s_dnd_unsaved) dnd_store();
     if (mole_fluid_nap_setting(NULL, NULL) != s_nap_saved) nap_store();
     if (mole_fluid_sky_setting(NULL) != s_sky_saved) sky_store();
+    if (mole_fluid_floor_setting(NULL) != s_floor_saved) floor_store();
     if (mole_fluid_weather_setting(NULL) != s_wx_saved) wx_store();
     save();
     mole_diag_event(false, "power.off now");

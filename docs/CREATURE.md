@@ -263,7 +263,9 @@ action between their poses, found as any way between poses is (the duck's `enter
 
 The water is at the floor's height: what is below it is under the water. `build` checks the floor's actions and chains
 as it does the ground's and writes them beside them (`rig.graph.floors`); the gestures only a floor has are told with the
-others. Firmware that does not know floors plays the ground's.
+others. `"home": true` says it lives there: the device puts it on the water unless its owner (`floor_home`) or an agent
+(`floor`) says otherwise. A Molty without a floor's tables stays on the ground when told that floor. The device draws
+the water while it is in it ([CREATURES.md](CREATURES.md#the-water-floor)).
 
 ## Commands and limits
 

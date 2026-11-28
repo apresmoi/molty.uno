@@ -93,6 +93,7 @@ struct cd {
     /* the floor layer, kept while the camera does not move along it: a colour (0: none) | FON, per dot */
     uint32_t *frgb; float fscroll; bool fvalid, floor_new;
     uint8_t *fcell; uint32_t *fccol;        /* the floor layer as cells (bits, colour), made with it                 */
+    bool water;                             /* the floor is water (cd_floor, creature_water.h)                       */
     layer_t live; const layer_t *L;         /* the raster's layer; the one this frame's world goes round              */
     int lx0, lx1, ly0, ly1;                 /* the live layer's box before this raster (what it clears)               */
     uint8_t *catm;                          /* per cell: the creature is in it (cd_creature), kept for the frame       */
@@ -689,6 +690,8 @@ static void layer_make(cd_t *d, int ja, int jb) {
     }
 }
 
+#include "creature_water.h"
+
 static void ph_cells(cd_t *d, int part) {
     const int DW = d->DW, W = d->W;
     int ja, jb; band(0, d->H, d->csplit, part, &ja, &jb);
@@ -707,7 +710,8 @@ static void ph_cells(cd_t *d, int part) {
     static const float FLR[3] = { 0x8f / 255.f, 0x87 / 255.f, 0xc4 / 255.f }, TEX[3] = { 0x6c / 255.f, 0x65 / 255.f, 0x98 / 255.f },
                        DIM[3] = { 0x5c / 255.f, 0x56 / 255.f, 0x88 / 255.f }, MOTE[3] = { 0xb4 / 255.f, 0xac / 255.f, 0xec / 255.f };
     const float horizon = d->horizon;
-    if (d->floor_new) {     /* the floor layer and its own cells: redrawn only when the camera moved along it (walking) */
+    if (d->water) water_rows(d, ja, jb);    /* the water: its rows due this frame (creature_water.h) */
+    else if (d->floor_new) {     /* the floor layer and its own cells: redrawn only when the camera moved along it (walking) */
         const float scroll = d->fscroll;
         memset(d->fcell + ja * W, 0, (size_t)((jb - ja) * W)); memset(d->fccol + ja * W, 0, sizeof(uint32_t) * (size_t)((jb - ja) * W));
         for (int Y = (int)horizon + 1 > ya ? (int)horizon + 1 : ya; Y < yb; Y++) {
@@ -761,6 +765,7 @@ static void ph_cells(cd_t *d, int part) {
         }
         d->cdots[k] = bits; d->ccol[k] = v;
     }
+    if (d->water) water_cells(d, ja, jb);
     /* the dust: only its motes (made once), where neither the creature's halo nor the floor is; a cell with the creature
      * in it keeps only the creature's dots */
     for (int m = d->mote_row[ja]; m < d->mote_row[jb]; m++) {
@@ -936,6 +941,7 @@ static void wx_merge(cd_t *d) {
 }
 
 void cd_weather(cd_t *d, const weather_t *w, const int16_t *h) { d->wx = w; d->wh = h; }
+void cd_floor(cd_t *d, bool water) { if (d->water != water) { d->water = water; d->fvalid = false; } }   /* redrawn whole */
 void cd_weather_dots(const cd_t *d, int out[4]) { for (int q = 0; q < 4; q++) out[q] = weather_drawn(d->wx) ? d->wx_dots[q] : 0; }
 
 /* ── the frame ─────────────────────────────────────────────────────────── */
@@ -1052,10 +1058,11 @@ void cd_draw(cd_t *d, const cc_t *c, uint32_t frame) {
         const float scroll = (k->c[0] * k->r[0] + k->c[2] * k->r[2]) / d->dsx;
         d->floor_new = !d->fvalid || fabsf(scroll - d->fscroll) > 1e-4f;
         if (d->floor_new) { d->fvalid = true; d->fscroll = scroll; }
-        for (int Y = 0; Y < DH; Y++) d->wrow[Y] = (Y >= d->by0 && Y < d->by1 ? 2 * (d->bx1 - d->bx0) : 0) + (d->floor_new && Y > d->horizon ? DW : 0) + 8;
+        for (int Y = 0; Y < DH; Y++) d->wrow[Y] = (Y >= d->by0 && Y < d->by1 ? 2 * (d->bx1 - d->bx0) : 0) + (Y > d->horizon && (d->floor_new || d->water) ? (d->floor_new ? DW : DW / WATER_EVERY) : 0) + 8;
         d->csplit = balance(d->wrow, 0, DH, d->share) >> 2;
     }
     split_run(d, ph_cells);
+    if (d->water) water_ring(d);
     if (d->nsky[0] || d->nsky[1]) sky_merge(d);
     if (weather_drawn(d->wx)) wx_merge(d);
     if (d->rz.key) {

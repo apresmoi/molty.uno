@@ -49,6 +49,10 @@ void  cd_sky(cd_t *d, const sky_cell_t *moon, int nmoon, const sky_cell_t *star,
  *  caller's. Behind: as the sky. In front and on the glass: never on the creature's own cells nor near its eyes. */
 void  cd_weather(cd_t *d, const weather_t *w, const int16_t *h);
 /** The weather's dots merged in the last draw: mirrored in the wet floor, behind, in front, on the glass. */
+/** The floor for the next draws: the ground's dotted floor, or water (creature_water.h: ripple strokes in the dots, the
+ *  creature's halo kept clear of them, its cells under the water line dimmed with a few faint ripples, a ring round it at
+ *  the water line). A change redraws the floor whole. */
+void  cd_floor(cd_t *d, bool water);
 void  cd_weather_dots(const cd_t *d, int out[4]);
 /** The first band's share of the rows' work, percent (20..90; CD_SHARE at first): the caller balances the two cores. */
 void  cd_set_share(cd_t *d, int pct);
