@@ -1879,7 +1879,11 @@ line), IDLE (no session).
    ("Okay, your calendar, let me check."). No words in time: a fixed holding line read aloud. The
    model has no hand-off tool and never decides it (live, a model answered a question itself and the
    agent's answer followed: two answers). This costs the transcript's wait before the first sound
-   (about a quarter second). Every response's end is logged with its status and reason. **Never
+   (about a quarter second). **One response, one piece of speech:** only a response's first output
+   item is said; a second one in the same response (live: a holding line's response went on with
+   the model's own answer, or the line again, joined into one stream) is cut before it sounds
+   (`response.cancel`), and the holding line's response has a token cap (150) as a backstop. Every
+   response's end is logged with its status and reason. **Never
    silence:** a holding line that came back (almost) empty is followed at once, in the same stream,
    by a fixed one read aloud ("Okay, let me check.").
 2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
