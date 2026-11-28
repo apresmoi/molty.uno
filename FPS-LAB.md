@@ -634,3 +634,84 @@ curl -fsS "$D/api/log" | grep -E ' lab (w|k) |cells: '
 
 Pass: `cells_misses` stays 0 (and no `cells:` log line); `s_cache` below 6.5; with `fill` the `w_now` p95 near its mean
 and `sim` p95 under 16 ms; listen for clicks at each `fill`.
+
+## Round 8 (2026-11-28): strokes 4 by default, the cell's fixed cost, the still water, the sim's wall
+
+Device (step 72): the defaults held (outline 19.5 positions a second against 12.9, held 49 against 93, 0 misses). Pixels
+halved by strokes 4 barely moved `s_px` (3.98 to 3.60 ms): the cost is per cell remade (27 a frame, 0.24 ms each with
+its spans and near tests), not per pixel. `fill` made no difference (`w_now` 0.5 ms, p95 0.9): removed.
+
+### The knobs and their defaults (every one back to these at boot and on `{"reset":1}`)
+
+| knob | default | values |
+|---|---|---|
+| `rec` | 0 | 1 records frames |
+| `track` | -1 | the tracked shape |
+| `pose`, `skip`, `cache`, `cache_n` | 0, 0, 0, 16 | the creature's pose experiments |
+| `cells` | 3 | 0 full pass (reference), 1 compare, 2 its check, 3 producer flags with a swept row, 4 their check |
+| `runs` | 0 | the outline's stretches a frame (0 and 1: one) |
+| `band` | 0 | the creature's rows on the sim's core |
+| `life_hz` | 0 | the creature's idle life stepped |
+| `strokes` | 4 | 0 reference, 1 fast, 2 its check, 3 fast without the span store, 4 fast, only the changed shapes' pixels |
+| `calm` | 1 | 0 off; 1 while a wave scope holds its dust, its water's last hum set to rest and its steps skipped while at rest |
+| `group` | 0 | 1 the cache's changed cells of a row made together |
+| `aprio` | 0 | the speaker task's priority while it plays (0 its own, 4; 1 below the sim) |
+
+### The cell's fixed cost (`s_cache`)
+
+- What a remade cell does besides its pixels: its row's list (once a row), the near tests over the row's shapes (a
+  divide for each stroke), the preps and spans of its shapes, the cell's 13 pixel rows of the glass's cache (13 lines of
+  PSRAM 932 bytes apart, read and written back), each shape's record (72 bytes), its prep and its spans (about 4 lines a
+  shape). The compute is about 10 k cycles a cell; the device's 0.24 ms is about 58 k: the rest is waiting on PSRAM lines
+  (about 60 a cell) with the other core streaming. The code that makes a cell (5.8 KB) is too big for internal RAM.
+- `group` 1: a changed cell's changed neighbours in its row made with it, left to right: their shapes, spans and the
+  cache lines they share (two cells' rows a line) still in the data cache. The same pixels (identity run), the cells made
+  a few places sooner than their turn. The host cannot show it (no PSRAM): the device decides. A cell should cost what
+  its compute does, about 0.05 ms; `s_px / s_cells` is the measure.
+- `strokes` 4 is the default from the device's numbers (presents [17, 868, 16, 60] against [1, 734, 3, 141], held 33
+  against 49): its marking (0.7 ms in `c_diff`) buys fewer frames past two pulses. The identity run agrees (4,216
+  frames, cells 0 to 4, strokes 1 to 4, group on and off).
+
+### The sim
+
+- `w_water` was the scope's still water: under a scope (its dust held) the steps run the wave equation alone, on a hum
+  that never dies (|h| at most 10 of 1,024 in a slow chord: a dot's shift of 0.06 of a sub-dot, rounded away
+  everywhere). `calm` 1 (the default) sets that hum to rest once it is under 16 and skips the steps while every h is 0
+  (exactly what a step of a field at rest makes); a ripple brings them back at once. Over the identity run's scope frames
+  not a pixel differs; after the scope the water starts from rest instead of the hum, which tips a dot's rounding in some
+  frames of the next screens (343 of 4,216 frames differ there). Host: the sim's mean 1.86 to 1.50 (model), the device's
+  `w_water` 3.2 should go to about 0.2.
+- `w_fill` (3.0 ms): scene_fill, every frame: every item painted into shapes again (the outline's 150 strokes, the hits,
+  the hand, the texts), their dots from a canvas kept by the fixed items' key, the target and colours copied (3 x N).
+  `w_items` (2.4 ms): scene_wave, every frame: the hand, the ring, the texts, the hits' dots and shapes, the outline's
+  points. Both make all of it again when only the hand moved: an item's shapes kept by its own key would cut them, a
+  change inside scene_player.c (not built this round).
+- `w_trace` p95 9.6 against a mean of 4: on the host the trace's sums are steady (p95 1.1 times the mean), so its device
+  spikes are the core's other tasks inside the trace's wall time. The speaker's task (link_audio) is pinned to the sim's
+  core at priority 4, above the sim (2): each 16 ms block it makes (a few ms) lands inside whichever part of the sim runs
+  then, and every part's p95 shows it (fill 5.7, water 5.7, items 4.7). New: `w_audio`, the speaker's making a frame on
+  that core, and `aprio` to run it below the sim while it plays (it then fills the sim's gaps; listen for gaps in the
+  sound). The sim's mean under 11 and p95 under 16 need `calm` and the speaker off the sim's wall, or the scene's items
+  kept.
+
+### What remains
+
+Host model, slow chord (held of 300): the old paths 35 to 42, round 7's defaults 13 to 29, these 16 to 27. With the
+drawer near 14 ms and the sim under 16 at p95 the scope would sit at two pulses; a frame on every pulse still needs each
+core under about 14 ms at p95, which the drawer (cells 5.7 + send 10) is not: the hand lane stays the way to 60 for the
+hand.
+
+```sh
+D=http://molty.local
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'; curl -fsS -X POST "$D/api/lab" -d '{"rec":1}'   # the defaults, slow chord, 40 s
+curl -fsS "$D/api/lab" | jq '.frames | {sim: .sim.mean, sim95: .sim.p95, water: .w_water.mean, audio: .w_audio.mean, s_cache: .s_cache.mean, px: .s_px.mean, made: .s_cells.mean, pres: .pres_pulses, misses: .cells_misses}'
+for k in '{"rec":1,"group":1}' '{"rec":1,"aprio":1}' '{"rec":1,"calm":0}' '{"rec":1,"strokes":1}'; do
+  curl -fsS -X POST "$D/api/lab" -d '{"reset":1}' >/dev/null; curl -fsS -X POST "$D/api/lab" -d "$k" >/dev/null; sleep 40
+  curl -fsS "$D/api/lab" | jq -c "{k: $k, sim: .frames.sim.mean, sim95: .frames.sim.p95, trace95: .frames.w_trace.p95, audio: .frames.w_audio.mean, s_cache: .frames.s_cache.mean, px_per_cell: (.frames.s_px.mean / (.frames.s_cells.mean + 0.01)), pres: .frames.pres_pulses}"
+  curl -fsS "$D/api/log" | grep 'wave.frames' | tail -1
+done
+curl -fsS "$D/api/log" | grep -E ' lab (w|k) |cells: '
+```
+
+Pass: `w_water` near 0.2 with `calm` 1; with `group` 1 `s_px / s_cells` below the default's; with `aprio` 1 the sim's p95
+down by about `w_audio` and no gap in the tone; `cells_misses` 0.
