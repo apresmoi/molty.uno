@@ -440,7 +440,7 @@ static void sample_pose(const cc_t *c, int ci, double t, float *pose) {
     for (int i = 0; i < k->nch; i++) {
         const chan_t *h = &k->ch[i];
         sample_channel(h, f, period, k->loop, tmp);
-        if (k->loop && h->node == 0 && h->path == 0 && h->nk >= 2 && f >= h->keys[h->nk - 1]) {
+        if (k->loop && h->node == 0 && h->path == 0 && h->nk >= 2 && f >= h->keys[h->nk - 1] && t >= 0) {   /* (t < 0: just wrapped) */
             /* a loop's root travels: past its last key it carries on at the last step's pace (it does not swing back to
              * the first key's place), so a loop's end is its start plus one cycle's travel (the wrap in cc_update) */
             const int st = h->cubic ? 3 * h->w : h->w, vo = h->cubic ? h->w : 0, a = (h->nk - 2) * st + vo, b = (h->nk - 1) * st + vo;

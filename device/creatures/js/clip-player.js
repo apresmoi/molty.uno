@@ -90,7 +90,7 @@ export function samplePose(rig, rest, c, t, pose) {
   for (const h of c.ch) {
     sampleChannel(h, f, period, c.loop, tmp);
     const n = h.keys.length;
-    if (c.loop && h.node === 0 && h.path === 't' && n >= 2 && f >= h.keys[n - 1]) {
+    if (c.loop && h.node === 0 && h.path === 't' && n >= 2 && f >= h.keys[n - 1] && t >= 0) {   // (t < 0: just wrapped, a float's width short of the start)
       // a loop's root travels: past its last key it carries on at the last step's pace (it does not swing back to the
       // first key's place), so a loop's end is its start plus one cycle's travel (the wrap in update)
       const st = h.cubic ? 3 * h.w : h.w, vo = h.cubic ? h.w : 0, a = (n - 2) * st + vo, b = (n - 1) * st + vo, u = (f - h.keys[n - 1]) / (h.keys[n - 1] - h.keys[n - 2]);
