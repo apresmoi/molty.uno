@@ -310,3 +310,46 @@ done
 ```
 
 Keep the largest `runs` whose `wave.frames held` is under 5 percent of `n` (15 of 300) with `send` p95 under the gate.
+
+## The cells stage split (2026-11-28, after the device's first sparse run)
+
+With `rec` on, every frame's `cells` stage (the drawer's wall time from its frame's start to the end of
+`fluid_draw_cells`) is split into parts that add up to it exactly, each in `GET /api/lab` under `frames.<name>` (mean,
+p50, p95, p99, max, us), in the CSV, and as a `lab c` line (means, ms) every 10 s:
+
+| name | what |
+|---|---|
+| `c_pre` | before `fluid_draw_cells`: the frame's setup (the overlay's cells, the change's budget, the touch task woken) |
+| `c_change` | a change of picture's pass (only while one runs) |
+| `c_clear` | the per-frame clears (the change's line copy, the cells' animation marks) |
+| `c_shapes` | a scene: its halo clear, the dust's push, its shapes' boxes |
+| `c_halo` | a scene: the halo field (each dot's distance to the drawing) |
+| `c_dust` | a scene: the fine dust's frame when the drawer makes it, the caption and hold boxes, a repaint's cache clear |
+| `c_diff` | a scene: which shapes came, went or changed (the cells they cover marked) |
+| `c_letters` | the letters' cells, the dust experiments' count |
+| `c_check` | the sparse pass's comparison of inputs (and its copy after the loop) |
+| `c_loop` | the row loop itself |
+| `c_after` | after the loop: letters' signatures, owed cells, spans, the animations' marks |
+| `c_band` | inside all of the above: the creature's second band running on this core (it preempts the drawer) |
+| `c_other` | the stage less all of these (other tasks preempting the drawer, and anything not covered) |
+
+```sh
+curl -fsS -X POST "$D/api/lab" -d '{"reset":1}'; curl -fsS -X POST "$D/api/lab" -d '{"rec":1}'
+# 40 s in the state (idle cat, waves slow chord, the rhythm clock)
+curl -fsS "$D/api/lab" | jq '.frames | with_entries(select(.key|startswith("c_"))) | map_values(.mean)'
+curl -fsS "$D/api/lab" | jq '.frames.cells.mean'      # the sum of the means above
+curl -fsS "$D/api/log" | grep ' lab c '
+```
+
+The knob `band` (0 the fluid's own balance, as ever; 30..100 a fixed share of a rigged creature's rows on the fluid
+task's core; 100 none on the drawer's core) moves the creature's raster off the drawer's core, the expected biggest
+part of the idle cat's `cells` (`c_band`, about the band's 7.7 ms). Identity: lab_test draws the cat at shares 30, 55,
+90 and 100 against the default over four gestures: the same cells every frame.
+
+```sh
+curl -fsS -X POST "$D/api/lab" -d '{"rec":1,"cells":1,"band":100}'   # idle cat, 40 s
+curl -fsS "$D/api/lab" | jq '.frames.cells.p95, .frames.c_band.mean, .frames.sim.p95, .frames.pres_pulses'
+```
+
+Pass: `cells` p95 down by about `c_band`'s mean; the cost moves to core 1 (`sim` up by about as much): keep it only if
+`pres_pulses` stays at 2 pulses (no 3-pulse frames). A share between (`band` 80, 90) trades the two.
