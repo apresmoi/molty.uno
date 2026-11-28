@@ -194,8 +194,18 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     """The script's turns on the sim device's mic, the fake agent answering every utterance, then the checks."""
     from . import front_script
 
-    clips = iter([front_script.clip(t, i) for i, t in enumerate(script.turns)])
-    dev.mic_for = lambda job: Mic(next(clips, None))
+    clips = [front_script.clip(t, i) for i, t in enumerate(script.turns)]
+    given: list = []  # (listen record, clip) per listen, in order
+
+    def mic_for(job: str) -> Mic:
+        # the person speaks a turn only into a listen that hears it: a listen that ended before the clip's speech
+        # began (it yielded to an answer, Molty was not done) gives the same turn to the next one, never loses it
+        i = len([1 for rec, c in given if c is not None and not (rec is not None and rec.end_mic_s is not None and c.speech and rec.end_mic_s < c.speech[0][0])])
+        c = clips[i] if i < len(clips) else None
+        given.append((dev.listens.get(job) or next((r for r in dev.listens.values() if r.job == job), None), c))
+        return Mic(c)
+
+    dev.mic_for = mic_for
     pump = EventPump(rest)
     pump.start()
     lines: list[asyncio.Task] = []
