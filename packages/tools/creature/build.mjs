@@ -79,30 +79,40 @@ export function check(dir) {
   });
   // a chain: { first?, then, rounds, last? }, each a name or names; first and last as lists
   const listOf = (v) => (v === undefined ? [] : [v].flat()), chains = {};
-  const plays = (group, target) => {
-    for (const [n, v] of Object.entries(doc[group] ?? {})) {
+  const plays = (group, target, from = doc, into = chains) => {
+    for (const [n, v] of Object.entries(from[group] ?? {})) {
       const ch = group === 'gestures' && said(v).chain;
       if (ch) {
-        chains[n] = { ...(ch.first ? { first: listOf(ch.first) } : {}), then: ch.then, rounds: ch.rounds, ...(ch.last ? { last: listOf(ch.last) } : {}) };
+        into[n] = { ...(ch.first ? { first: listOf(ch.first) } : {}), then: ch.then, rounds: ch.rounds, ...(ch.last ? { last: listOf(ch.last) } : {}) };
         const missing = [...listOf(ch.first), ...ch.then, ...listOf(ch.last)].filter((a) => !actions.has(a));
-        if (missing.length) bad(where(doc[group], n), `gesture ${n}: its chain names ${list(missing)}, which are not actions (actions: ${list(names)})`);
-        if (ch.rounds[1] < ch.rounds[0]) bad(where(doc[group], n), `gesture ${n}: rounds [${ch.rounds}] goes down: say the fewest first`);
-        if (!ch.first && ch.rounds[0] < 1) bad(where(doc[group], n), `gesture ${n}: a chain without first plays at least one round: rounds from 1`);
-        target[n] = (chains[n].first ?? ch.then)[0];
+        if (missing.length) bad(where(from[group], n), `gesture ${n}: its chain names ${list(missing)}, which are not actions (actions: ${list(names)})`);
+        if (ch.rounds[1] < ch.rounds[0]) bad(where(from[group], n), `gesture ${n}: rounds [${ch.rounds}] goes down: say the fewest first`);
+        if (!ch.first && ch.rounds[0] < 1) bad(where(from[group], n), `gesture ${n}: a chain without first plays at least one round: rounds from 1`);
+        target[n] = (into[n].first ?? ch.then)[0];
         continue;
       }
       target[n] = said(v).plays ?? n;
-      if (!actions.has(target[n])) bad(where(doc[group], n), `${group.slice(0, -1)} ${n}: there is no action named ${target[n]}. Name an action ${n}, or say which one it plays: { "about": ..., "plays": ... } (actions: ${list(names)})`);
+      if (!actions.has(target[n])) bad(where(from[group], n), `${group.slice(0, -1)} ${n}: there is no action named ${target[n]}. Name an action ${n}, or say which one it plays: { "about": ..., "plays": ... } (actions: ${list(names)})`);
     }
   };
   plays('moods', moods); plays('gestures', gestures);
+  // another floor (water): its own moods, gestures and habits, played while the device shows it
+  const floors = Object.fromEntries(Object.entries(doc.floors ?? {}).map(([f, def]) => {
+    const fl = { moods: {}, gestures: {}, chains: {}, def };
+    plays('moods', fl.moods, def, fl.chains); plays('gestures', fl.gestures, def, fl.chains);
+    (def.moments ?? []).forEach((m, i) => { for (const g of [m.play, ...Object.keys(m.pick ?? {})].filter(Boolean)) if (!(g in fl.gestures)) bad(where(def.moments, i), `floors.${f}.moments[${i}]: ${g} is not one of its gestures there (${list(Object.keys(fl.gestures))})`); });
+    return [f, fl];
+  }));
+  const allGestures = new Set([...Object.keys(gestures), ...Object.values(floors).flatMap((fl) => Object.keys(fl.gestures))]);
+  if (allGestures.size > LIMITS.gestures) bad(where(doc, 'gestures'), `${allGestures.size} gestures on all its floors: a Molty holds ${LIMITS.gestures}`);
   for (const key of ['feet', 'center']) (doc[key] ?? []).forEach((n, i) => { if (node(n) < 0) bad(where(doc[key], i), `${key}: there is no bone named ${n} (bones: ${list(nodes.map((x) => x.name))})`); });
   const life = compileLife(doc, nodes, names, bad, gestures);
   if (errors.length) return { errors, warnings, doc, body };
 
   // a clip only a life layer plays keeps only what moves in it
-  const chained = Object.values(chains).flatMap((h) => [...(h.first ?? []), ...h.then, ...(h.last ?? [])]);
-  const loops = new Set([...Object.values(rest), ...Object.values(moods)]), baked = new Map(), played = new Set([...loops, ...Object.values(gestures), ...chained]);
+  const chained = [chains, ...Object.values(floors).map((fl) => fl.chains)].flatMap((c) => Object.values(c)).flatMap((h) => [...(h.first ?? []), ...h.then, ...(h.last ?? [])]);
+  const floorMoods = Object.values(floors).flatMap((fl) => Object.values(fl.moods)), floorGestures = Object.values(floors).flatMap((fl) => Object.values(fl.gestures));
+  const loops = new Set([...Object.values(rest), ...Object.values(moods), ...floorMoods]), baked = new Map(), played = new Set([...loops, ...Object.values(gestures), ...floorGestures, ...chained]);
   for (const a of body.actions) baked.set(a.name, bakeAction(nodes, a, fps, loops.has(a.name), !!life?.clips.has(a.name) && !played.has(a.name)));
   // which pose an action starts and ends in: what it says, what its name says (<a>_to_<b>), else the pose whose resting
   // action starts nearest to how it looks (the root's place left out)
@@ -118,7 +128,7 @@ export function check(dir) {
   const enter = {};
   for (const [m, a] of Object.entries(moods)) for (const p of poses) if (actions.has(`${p}_${m}`) && rest[p] !== `${p}_${m}`) (enter[a] ??= {})[p] = `${p}_${m}`;
   // the way from one pose to another: <a>_to_<b>, or the one action that goes that way and that nothing else plays
-  const taken = new Set([...Object.values(rest), ...Object.values(moods), ...Object.values(gestures), ...chained, ...Object.values(enter).flatMap((e) => Object.values(e)), ...(life?.clips ?? [])]), edges = {};
+  const taken = new Set([...Object.values(rest), ...Object.values(moods), ...Object.values(gestures), ...floorMoods, ...floorGestures, ...chained, ...Object.values(enter).flatMap((e) => Object.values(e)), ...(life?.clips ?? [])]), edges = {};
   for (const a of poses) for (const b of poses) {
     if (a === b) continue;
     const named = `${a}_to_${b}`, free = names.filter((n) => !taken.has(n) && ends.get(n)[0] === a && ends.get(n)[1] === b);
@@ -148,12 +158,12 @@ export function check(dir) {
   };
   // (after the first, a pick is only among those that start in the pose the one before ends in: only those pairs join)
   const follows = ([a, b]) => ends.has(a) && ends.has(b) && ends.get(a)[1] === ends.get(b)[0];
-  for (const [g, h] of Object.entries(chains)) {
+  for (const [g, h, at] of [...Object.entries(chains).map(([g, h]) => [g, h, doc.gestures]), ...Object.values(floors).flatMap((fl) => Object.entries(fl.chains).map(([g, h]) => [g, h, fl.def.gestures]))]) {
     const pairs = [...(h.first ?? []).flatMap((a) => h.then.map((b) => [a, b])), ...h.then.flatMap((a) => h.then.filter((b) => b !== a).map((b) => [a, b])), ...h.then.flatMap((a) => (h.last ?? []).map((b) => [a, b]))].filter(follows);
     for (const [a, b] of pairs) {
       if (!baked.has(a) || !baked.has(b)) continue;
       const gap = joinGap(baked.get(a).last, baked.get(b).first);
-      if (gap > 0.02) bad(where(doc.gestures, g), `gesture ${g}: ${a} ends ${gap.toFixed(3)} away from the pose ${b} starts in: a chain's actions must join (the same body pose, the props where they were)`);
+      if (gap > 0.02) bad(where(at, g), `gesture ${g}: ${a} ends ${gap.toFixed(3)} away from the pose ${b} starts in: a chain's actions must join (the same body pose, the props where they were)`);
     }
   }
 
@@ -166,8 +176,8 @@ export function check(dir) {
   const hold = Object.fromEntries(Object.entries(doc.gestures ?? {}).filter(([, v]) => said(v).hold !== undefined).map(([g, v]) => [g, v.hold]));
   const sync = Object.fromEntries(body.actions.filter((a) => a.stride !== undefined).map((a) => [a.name, a.stride]));
   const mean = (ns) => (ns?.length ? ns.reduce((s, n) => s + clips[n].dur, 0) / ns.length : 0);
-  const length = (g) => (chains[g] ? mean(chains[g].first) + mean(chains[g].then) * (chains[g].rounds[0] + chains[g].rounds[1]) / 2 + mean(chains[g].last) : clips[gestures[g]].dur);
-  const lasts = (g) => said(doc.gestures[g]).lasts ?? Math.min(10, Math.max(0.2, Math.round(length(g) * 10) / 10));
+  const length = (g, ch = chains, gs = gestures) => (ch[g] ? mean(ch[g].first) + mean(ch[g].then) * (ch[g].rounds[0] + ch[g].rounds[1]) / 2 + mean(ch[g].last) : clips[gs[g]].dur);
+  const lasts = (g, from = doc, ch = chains, gs = gestures) => said(from.gestures[g]).lasts ?? Math.min(10, Math.max(0.2, Math.round(length(g, ch, gs) * 10) / 10));
   const first = Math.max(0, nodes.findIndex((n) => n.parent === 0));
   const rig = {
     fps,
@@ -177,19 +187,26 @@ export function check(dir) {
     clips,
     graph: { families: poses, rest, edges, blend: doc.blend ?? BLEND, center: doc.center ? doc.center.map(node) : [first, first], moods, gestures,
       ...(Object.keys(hold).length ? { hold } : {}), ...(Object.keys(enter).length ? { enter } : {}), ...(Object.keys(sync).length ? { sync } : {}),
-      ...(Object.keys(chains).length ? { chains } : {}) },
+      ...(Object.keys(chains).length ? { chains } : {}),
+      ...(Object.keys(floors).length ? { floors: Object.fromEntries(Object.entries(floors).map(([f, fl]) => [f, { moods: fl.moods, gestures: fl.gestures,
+        ...(Object.keys(fl.chains).length ? { chains: fl.chains } : {}),
+        ...(fl.def.moments ? { moments: fl.def.moments.map((m) => ({ every: m.every, pick: m.play ? [[m.play, 1]] : Object.entries(m.pick) })) } : {}) }])) } : {}) },
     palette: doc.colors,
     scale: SCALE,
   };
   // a habit (life.moments plays it) is the Molty's own: agents are never told of it
-  const habit = (g) => said(doc.gestures[g]).habit === true, told = Object.keys(gestures).filter((g) => !habit(g));
+  const habit = (g, from = doc) => said(from.gestures[g]).habit === true, told = Object.keys(gestures).filter((g) => !habit(g));
+  const toldOn = Object.fromEntries(Object.entries(floors).map(([f, fl]) => [f, Object.keys(fl.gestures).filter((g) => !habit(g, fl.def))]));
   const pkg = { v: 'molty-pkg/2', id: doc.id, name: doc.name, version: doc.version, kind: 'creature',
     creature: {
-      about: { look: doc.look, gestures: Object.fromEntries(told.map((g) => [g, said(doc.gestures[g]).about])), moods: Object.fromEntries(Object.entries(doc.moods).map(([m, v]) => [m, said(v).about])) },
+      // (a gesture only another floor has is told with the rest)
+      about: { look: doc.look, gestures: Object.fromEntries([...told.map((g) => [g, said(doc.gestures[g]).about]),
+        ...Object.entries(floors).flatMap(([f, fl]) => toldOn[f].filter((g) => !told.includes(g)).map((g) => [g, said(fl.def.gestures[g]).about]))]), moods: Object.fromEntries(Object.entries(doc.moods).map(([m, v]) => [m, said(v).about])) },
       // the channel layers stay empty: everything a rigged Molty does is in its clips
       body: { palette: doc.colors, bones: [], parts: [] },
       // a gesture every Molty shares keeps its own length; one of its own says how long it plays
-      gestures: Object.fromEntries(told.map((g) => [g, g in ACTIONS ? { ch: [] } : { dur: lasts(g), ch: [] }])),
+      gestures: Object.fromEntries([...told.map((g) => [g, g in ACTIONS ? { ch: [] } : { dur: lasts(g), ch: [] }]),
+        ...Object.entries(floors).flatMap(([f, fl]) => toldOn[f].filter((g) => !told.includes(g)).map((g) => [g, g in ACTIONS ? { ch: [] } : { dur: lasts(g, fl.def, fl.chains, fl.gestures), ch: [] }]))]),
       moods: Object.fromEntries(Object.keys(moods).map((m) => [m, { ch: [] }])),
       rig,
       ...(life ? { life: life.life } : {}),

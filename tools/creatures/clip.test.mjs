@@ -40,16 +40,21 @@ for (const { id, pkg } of rigged) {
     }
     // between resting families every pair is one authored clip; in and out of the walk at most one stop on the way (standing up first);
     // a habit's own pose (a paw raised, the leg up: its ways only to and from sitting) is reached through sitting
-    const moodFam = new Set(Object.values(g.moods ?? {}).map((m) => rig.clips[m]?.from)), H = new Set(fams.filter((f) => f !== 'sit' && f !== 'walk' && !moodFam.has(f)));
+    // another floor (water) is a world of its own: between its families and the ground's, the way in or out of it is one more stop
+    // on the way, and its walk (a swim) is a walk
+    const floors = Object.values(g.floors ?? {}), wet = new Set(floors.flatMap((f) => [...Object.values(f.moods), ...Object.values(f.gestures)].map((c) => rig.clips[c]?.from)));
+    const walks = new Set(['walk', ...floors.map((f) => rig.clips[f.gestures?.walk]).filter((c) => c?.loop).map((c) => c.to)]);
+    const moodFam = new Set([...Object.values(g.moods ?? {}), ...floors.flatMap((f) => Object.values(f.moods))].map((m) => rig.clips[m]?.from)), H = new Set(fams.filter((f) => f !== 'sit' && !walks.has(f) && !moodFam.has(f)));
     for (let changed = true; changed;) { changed = false; for (const e of Object.keys(g.edges)) { const [x, y] = e.split('>'); for (const [u, v] of [[x, y], [y, x]]) if (H.has(u) && v !== 'sit' && !H.has(v)) { H.delete(u); changed = true; } } }
-    for (const a of fams) for (const b of fams) if (a !== b) assert.ok(route(g, a, b).length <= (a === 'walk' || b === 'walk' || H.has(a) || H.has(b) ? 2 : 1), `${a} -> ${b}: ${route(g, a, b).join(' + ')}`);
+    for (const a of fams) for (const b of fams) if (a !== b) assert.ok(route(g, a, b).length <= (walks.has(a) || walks.has(b) || H.has(a) || H.has(b) ? 2 : 1) + (wet.has(a) !== wet.has(b) ? 2 : 0), `${a} -> ${b}: ${route(g, a, b).join(' + ')}`);
     console.log(`routes (${id}):\n` + fams.map((a, i) => `  ${a.padEnd(7)} ${rows[i].map((c) => c.padEnd(15)).join(' ')}`).join('\n'));
   });
 
   test(`${id}: every mood and gesture name plays a clip; every family has a resting loop`, () => {
     for (const m of MOODS) assert.ok(rig.clips[g.moods[m]], `mood ${m}`);
     for (const a of Object.keys(ACTIONS)) assert.ok(rig.clips[g.gestures[a]], `shared gesture ${a}`);
-    for (const k of Object.keys(pkg.creature.gestures)) assert.ok(rig.clips[g.gestures[k]], `gesture ${k}`);
+    for (const k of Object.keys(pkg.creature.gestures)) assert.ok(rig.clips[g.gestures[k]] || Object.values(g.floors ?? {}).some((f) => rig.clips[f.gestures[k]]), `gesture ${k}`);
+    for (const [n, f] of Object.entries(g.floors ?? {})) for (const [k, c] of Object.entries({ ...f.moods, ...f.gestures })) assert.ok(rig.clips[c], `${n}: ${k}`);
     for (const f of g.families) assert.ok(rig.clips[g.rest[f]]?.loop, `family ${f} rest`);
     for (const [n, c] of Object.entries(rig.clips)) assert.ok(g.families.includes(c.from) && g.families.includes(c.to), `${n}: families`);
   });

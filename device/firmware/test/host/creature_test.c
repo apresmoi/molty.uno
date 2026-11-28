@@ -341,9 +341,8 @@ static double test_render(const char *pkgdir, const char *id, const char *outdir
  * PLANT_PX is a glyph cell (412 / 52 px): less than the device can draw as a move. */
 #define PLANT_PX 8.f
 #define LIFT     0.01f    /* above the lowest foot by more than this (body units, ~3 px): in the air */
-static void test_planted(const char *pkgdir, const char *id) {
-    char path[512]; size_t len;
-    snprintf(path, sizeof(path), "%s/%s/%s.json", pkgdir, id, id);
+static void test_planted(const char *path, const char *id) {
+    size_t len;
     char *json = slurp(path, &len);
     const char *err = NULL;
     cpk_t *k = json ? cpk_create(json, len, 77, &err) : NULL;
@@ -810,7 +809,7 @@ static void test_own_rigged(const char *pkgdir) {
 }
 
 /* a Molty with no life block plays as it did before the firmware learnt life (docs/alive-proposal.html section 8):
- * the duck, the octopus and the cat as it shipped (2.0.0, kept in fixtures/) through the device's whole creature frame
+ * the duck (1.0.0) and the cat (2.0.0) as they shipped (kept in fixtures/), and the octopus, through the device's whole creature frame
  * (engine, player, clips or body, dots or target) over moods, a gesture, work and a tap, every frame hashed. The hashes
  * were taken on the firmware before life; a change to them is a change to how today's Moltys look. */
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
@@ -843,7 +842,7 @@ static uint64_t pinned_frames(const char *path) {
 }
 static void test_pinned(const char *pkgdir) {
     static const struct { const char *file; uint64_t hash; } P[] = {
-        { "duck/duck.json", 0x95e7b9e4152cf148ull }, { "octopus/octopus.json", 0xb170585018046edfull },
+        { FIXTURES "/duck-1.0.0.json", 0x95e7b9e4152cf148ull }, { "octopus/octopus.json", 0xb170585018046edfull },
         { FIXTURES "/cat-2.0.0.json", 0xd682819335841d53ull },
     };
     for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
@@ -875,7 +874,7 @@ static void refused_life(const char *json, const char *from, const char *to, con
     CHECK(k == NULL && err && !strcmp(err, want), "life: %s accepted (%s)", want, err ? err : "no error");
     cpk_destroy(k); free(m);
 }
-static void test_life(const char *pkgdir) {
+static void test_life(void) {
     size_t len;
     char *json = slurp(LIFE_TINY, &len);
     const char *err = NULL;
@@ -950,7 +949,7 @@ static void test_life(const char *pkgdir) {
         refused_life(json, "\"life\":{\"ch\":[", heavy, "creature: life is too much work");
     }
     char path[512];
-    snprintf(path, sizeof(path), "%s/duck/duck.json", pkgdir);
+    snprintf(path, sizeof(path), "%s", FIXTURES "/duck-1.0.0.json");   /* the duck as it shipped (1.0.0): a Molty with no rig */
     char *duck = slurp(path, &len);
     if (duck) refused_life(duck, "\"creature\":{", "\"creature\":{\"life\":{\"ch\":[]},", "creature: life needs a rig");
     free(duck);
@@ -1008,21 +1007,21 @@ int main(int argc, char **argv) {
     if (argc < 4) { printf("usage: creature_test <packages dir> <golden dir> <duck.molty> [out dir]\n"); return 2; }
     printf("creature player host test\n");
     test_hash();
-    for (const char *const *id = (const char *const[]){ "duck", "cat", "octopus", NULL }; *id; id++) test_golden(argv[1], argv[2], *id);
+    for (const char *const *id = (const char *const[]){ "duck", "duckling", "cat", "octopus", NULL }; *id; id++) test_golden(argv[1], argv[2], *id);
     test_strict(argv[1]);
     test_pinned(argv[1]);
-    test_life(argv[1]);
+    test_life();
     test_own_rigged(argv[1]);
     test_crisp_panel(argv[1]);
     test_crisp_ring(argv[1]);
     test_prepare(argv[1]);
     test_crisp_progress(argv[1]);
-    for (const char *const *id = (const char *const[]){ "duck", "cat", "octopus", NULL }; *id; id++) test_info(argv[1], *id);
-    for (const char *const *id = (const char *const[]){ "duck", NULL }; *id; id++) test_planted(argv[1], *id);   /* the cat: clip_test.c */
+    for (const char *const *id = (const char *const[]){ "duck", "duckling", "cat", "octopus", NULL }; *id; id++) test_info(argv[1], *id);
+    test_planted(FIXTURES "/duck-1.0.0.json", "duck 1.0.0");   /* a Molty without a rig (the rigged ones, the cat and the duck: clip_test.c) */
     const double v1 = bench_v1(argv[3]);
     CHECK(v1 > 0, "the .molty duck to compare with (%s)", argv[3]);
     test_cat_life(argv[1], v1);
-    for (const char *const *id = (const char *const[]){ "duck", "cat", "octopus", NULL }; *id; id++) {
+    for (const char *const *id = (const char *const[]){ "duck", "duckling", "cat", "octopus", NULL }; *id; id++) {
         const double us = test_render(argv[1], *id, argc > 4 ? argv[4] : NULL), ms = 11.0 * us / (v1 > 0 ? v1 : 1), frame = 30.0 - 11.0 + ms;
         printf("  bench %-8s host %.1f us a frame (the .molty duck %.1f us): device estimate %.1f ms, frame %.1f ms = %.0f fps\n",
                *id, us, v1, ms, frame, 1000.0 / (frame > 30.0 ? frame : 30.0));
