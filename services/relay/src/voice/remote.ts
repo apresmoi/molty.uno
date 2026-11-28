@@ -25,6 +25,7 @@
 //                "still waiting"), {"t":"front.context","text","persona"?,"facts"?}, {"t":"front.end","reason"}
 //   box → relay  {"t":"stt.hint","id","k":"speech"} (the person started speaking)
 //                {"t":"front.reply","id","stt","ms"?} then frames s=id, tts.word, {"t":"tts.text","id","text","final"?},
+//                {"t":"tts.plan","id","text"} (a read-aloud's whole text, before its first sound: the device shows it at once)
 //                {"t":"tts.end","id","wait"?,"absorbed"?,"faithful"?,"ms"?} (as a tts; wait: the front handed the turn
 //                to the agent; absorbed: the agent's line is context only; faithful:false: what it read aloud lost facts)
 //                {"t":"front.session","state","reason"?,"s"?,"usage"?,"today_s"?} (the box's session, for the log)
@@ -64,6 +65,8 @@ export interface FrontSpeech {
   absorbed?: boolean;
   /** inner: the box found what was said missing the line's facts (tts.end faithful:false). */
   unfaithful?: boolean;
+  /** The whole text, known before the first sound (tts.plan: a line the box composed, read aloud): shown at once. */
+  planned?: string;
   /** The box's timings ({created} on a front.reply, {first_audio, total} at the end). */
   boxMs: JsonObject;
   /** Resolves when the box ended the stream (all of it generated: said and wait are final). */
@@ -243,7 +246,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
   }
 
   /** Silent context for the front (kept across its sessions; `as`: who the agent is, or its fresh facts, each replaced); false: no box. */
-  frontContext(text: string, as?: "persona" | "facts"): boolean {
+  frontContext(text: string, as?: "persona" | "facts" | "name"): boolean {
     const ch = this.link();
     if (!ch) return false;
     this.sendQuiet(ch, { t: "front.context", text, ...(as ? { [as]: true } : {}) });
@@ -416,6 +419,9 @@ export class RemoteVoiceProvider implements VoiceProvider {
       if (isRecord(frame.ms)) Object.assign(sp.boxMs, cleanMs(frame.ms));
       if (this.onFrontReply) this.onFrontReply(stt, sp);
       else sp.cancel();
+    } else if (frame.t === "tts.plan") {
+      const op = this.frontOps.get(id);
+      if (op && op.ch.same(from) && typeof frame.text === "string") op.sp.planned = frame.text.trim().slice(0, 4000);
     } else if (frame.t === "tts.text") {
       const op = this.frontOps.get(id);
       if (op && op.ch.same(from) && typeof frame.text === "string") op.text(frame.text.trim().slice(0, 4000), frame.final === true);
