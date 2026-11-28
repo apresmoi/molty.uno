@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -60,7 +61,8 @@ def load_clip(path: str | None) -> Clip:
     return Clip(pcm=resample(x, rate, 16000) if rate != 16000 else x, text=Path(path).name)
 
 
-async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None) -> int:
+async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
+                    model: str | None = None, transcribe: str | None = None) -> int:
     from . import front_script
 
     script = front_script.load(script_path) if script_path else None
@@ -84,7 +86,8 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         await asyncio.to_thread(stack.pair_bridge, voice_cfg, relay_http, device_id, dev.link_code, out / "bridge.log")
 
         env: dict[str, str] = {}
-        args = ["run", "--engine", "realtime", "--name", "front e2e"]
+        args = ["run", "--engine", "realtime", "--name", "front e2e", *(["--realtime-model", model] if model else []),
+                *(["--realtime-transcribe", transcribe] if transcribe else [])]
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
@@ -104,7 +107,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             raise RuntimeError(f"the front is not serving: {vs.get('front')}")
 
         if script:
-            return await _scripted(script, dev, rest, device_id, out, fake)
+            return await _scripted(script, dev, rest, device_id, out, fake, model)
         clips = [load_clip(w) for w in (wavs or [None])]
         heard_at: dict[str, float] = {}
         order = iter(clips)
@@ -190,7 +193,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         shutil.rmtree(out / "wrangler", ignore_errors=True)
 
 
-async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake) -> int:
+async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None) -> int:
     """The script's turns on the sim device's mic, the fake agent answering every utterance, then the checks."""
     from . import front_script
 
@@ -258,6 +261,11 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     print("\nchecks: " + ("all passed" if not bad else f"{len(bad)} failed"))
     for b in bad:
         print("  FAIL " + b)
+    blog = logs[0].read_text(errors="replace") if logs else ""
+    used = re.findall(r"realtime: session open \(([^,]+),", blog)
+    cost = sum(float(x) for x in re.findall(r"session closed .*?about \$([0-9.]+)", blog))
+    print(f"model: {', '.join(sorted(set(used))) or model or 'the box default'}; the run's provider cost (the box's estimate): ${cost:.4f}"
+          + (" (fake provider)" if fake is not None else ""))
     (out / "activity.json").write_text(json.dumps(entries, indent=1))
     print(f"\nlogs: {out}")
     return 1 if bad else 0

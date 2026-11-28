@@ -116,4 +116,5 @@ def test_a_turn_the_talker_must_answer_fails_when_handed_off_or_out_of_character
                                  ("Sure, I'm your assistant.", False, True)):
         rows, bad = fs.check(script, [utter, trace(1000, "j1", waiting=waiting), reply(1100, said), end], None, end, log)
         assert any(b.startswith("self:") for b in bad) is fails, (said, bad)
-        assert rows[0]["decided"] == "'SELF' -> SELF, 131 ms"
+        assert rows[0]["decided"] == "classifier 'SELF' -> SELF, 131 ms"
+    assert fs.decisions("front f2: not asked (identity) for 'who are you?'") == [("who are you", "not asked: identity")]

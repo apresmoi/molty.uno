@@ -131,17 +131,16 @@ def reply_ends(box_log: str) -> list[str]:
     return bad
 
 
-def decisions(box_log: str) -> dict[str, str]:
-    """From the box's log: what the person said -> the classifier's line and latency ("SELF 140 ms"), or how the
-    turn went without asking (a word list: "small talk", a hum)."""
-    out = {}
+def decisions(box_log: str) -> list[tuple[str, str]]:
+    """From the box's log, in turn order: (what the person said, how its turn was decided): the classifier's raw line,
+    its checked result and latency ("classifier 'AGENT: my calendar' -> AGENT (your calendar), 140 ms"), or why it was
+    not asked ("not asked: identity")."""
+    out = []
     for m in re.finditer(r"decided '((?:[^'\\]|\\.)*)' -> (\w+)(?: \(([^)]*)\))? in (\d+) ms for (['\"])(.*?)\5", box_log):
-        out[_norm(m.group(6))] = f"{m.group(1)!r} -> {m.group(2)}{f' ({m.group(3)})' if m.group(3) else ''}, {m.group(4)} ms"
-    for m in re.finditer(r"front \S+: the talker answers '' for (['\"])(.*?)\1", box_log):
-        out.setdefault(_norm(m.group(2)), "not asked (small talk)")
-    for m in re.finditer(r"front \S+: the front's line '([^']*)' for (['\"])(.*?)\2", box_log):
-        out.setdefault(_norm(m.group(3)), f"not asked ({m.group(1)})")
-    return out
+        out.append((m.start(), _norm(m.group(6)), f"classifier {m.group(1)!r} -> {m.group(2)}{f' ({m.group(3)})' if m.group(3) else ''}, {m.group(4)} ms"))
+    for m in re.finditer(r"front \S+: not asked \(([^)]*)\) for (['\"])(.*?)\2", box_log):
+        out.append((m.start(), _norm(m.group(3)), f"not asked: {m.group(1)}"))
+    return [(h, d) for _, h, d in sorted(out)]
 
 
 def check(script: Script, entries: list[dict], fake_log: list[dict] | None = None, ended: dict | None = None,
@@ -157,6 +156,7 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
     bad: list[str] = []
     rows: list[dict] = []
     dec = decisions(box_log or "")
+    dec_of = dict(dec)
 
     def asked_of(job: dict) -> str | None:
         c = next((c for c in calls if c.get("job") == job.get("job")), None)
@@ -185,7 +185,8 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
                      "lines": [{"who": who, "text": e["data"].get("said", ""), "words": len(e["data"].get("said", "").split()),
                                 "s": round(_play(e["data"].get("timings") or {}) / 1000, 1), "asked": asked_of(e) if who == "agent" else None}
                                for who, e in lines],
-                     "first_audio_ms": fa, "handoff": waiting, "decided": dec.get(_norm(utter.get(t.get("job"), "")), "")})
+                     "first_audio_ms": fa, "handoff": waiting, "decided": dec_of.get(_norm(utter.get(t.get("job"), "")))
+                     or (dec[i][1] if i < len(dec) else "")})  # by its words, else by its place
         if len(rs) != 1:
             bad.append(f"one_reply: turn {i + 1} got {len(rs)} front responses")
         if fa is None or fa > script.first_audio_ms:

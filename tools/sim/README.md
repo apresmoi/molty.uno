@@ -66,8 +66,9 @@ cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-run5.yaml
 ```
 
 It prints one row per turn (heard, answered / handed off / NO REPLY / MISSING, first audio,
-hand-off), the classifier's line and latency from the box's log ("decided: 'AGENT: my calendar' ->
-AGENT (your calendar), 122 ms", or "not asked" with why), with every line Molty said for it in full (who, seconds, words), then the checks, and
+hand-off), how each turn was decided, from the box's log ("decided: classifier 'AGENT: my calendar'
+-> AGENT (your calendar), 122 ms": its raw line, checked result and latency; or "not asked:
+identity / small talk / chit-chat / a hum / no words"), with every line Molty said for it in full (who, seconds, words), then the checks, and
 exits 1 when one fails: `all_turns` (every scripted turn happened, the conversation ended with a
 reason, and a last turn marked `ends` ended it by its goodbye; a run is given 2 minutes at most),
 `short` (the front's own replies at most 14 words), `handoff` (a turn marked `front: handoff`, a
@@ -83,7 +84,9 @@ provider only), `not_cut` (no end while a reply is made or the front waits for a
 `first_audio` (the script's bound), `no_session` (no box session opened for a line that is only
 context). With `--live` the front's behaviour is the real model's: the script's `front` / `said`
 are ignored, the agent's lines and the checks are the same. The run directory keeps
-`activity.json` and the logs (no key in them).
+`activity.json` and the logs (no key in them). `--model` and `--transcribe` set the box's realtime
+and transcription models for the run (A/B on one script); the end prints the model and the run's
+provider cost (the box's own estimate).
 
 ## Run it (from clean state)
 
