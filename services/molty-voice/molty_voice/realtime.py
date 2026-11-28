@@ -80,6 +80,9 @@ LINES, LINE_MAX, TURNS = 8, 300, 6
 PERSONA_MAX = FACTS_MAX = 1500
 # A held listen has no turn detection: a 100 ms chunk this loud (about -46 dBFS) is the person speaking.
 HOLD_VOICE_RMS = 0.005
+# A held line's forced alignment (molty_voice/ctc.py) takes at most this long, plus this much a second of its audio
+# (measured: 40 ms for a 2 s line, 100 ms for 6 s); past it, or failing, the line is cued from its envelope.
+ALIGN_S, ALIGN_PER_S = 0.3, 0.03
 
 
 @dataclass
@@ -136,6 +139,7 @@ class _Speech:
     opener: str = ""  # reply: "" | planned | playing | late | done
     opener_end: float | None = None
     held: list = field(default_factory=list)  # audio held while the opener goes out (render: all of it)
+    aligning: bool = False  # its words are being placed by the forced aligner: the hold budget waits for it
     talk: bool = False  # reply: the talker answers (SELF), generated in the conversation
     spec: bool = False  # a talker reply started at the turn's end, before the turn is decided: held until it is
     vetted: bool = True  # a talker reply is held until its first words show it is not a "don't know" (VET_WORDS)
@@ -194,8 +198,27 @@ class RealtimeFront:
         self._talking = False  # a conversation is going on: a front listen ran in this session
         self.opener: np.ndarray | None = None  # brief.OPENER rendered in this voice (16 kHz), once on disk
         self._ahead_ms = 750.0  # a read-aloud's request to its first audio, as measured (the opener is timed on it)
+        self.ctc = None  # the forced aligner (molty_voice/ctc.py), loaded once at the box's start (warm)
+        self._align_tried = False
+        self._aligned: dict[tuple[str, int], list[int] | None] = {}  # the fixed lines' word starts, aligned once per clip
         self.capped = False
         self.close_reason = ""
+
+    async def warm(self) -> None:
+        """The word aligner, chosen once at the box's start (never on a line): forced alignment (ctc.py) when
+        realtime_align is "ctc" and it is installed, else the envelope (cues.py); one log line says which and why."""
+        if self._align_tried:
+            return
+        self._align_tried = True
+        why = f"realtime_align is {self.cfg.realtime_align!r}"
+        if self.ctc is None and self.cfg.realtime_align == "ctc":
+            from . import ctc
+
+            t0 = time.monotonic()
+            self.ctc, why = await asyncio.to_thread(ctc.load)
+            if self.ctc is not None:
+                why += f", loaded in {time.monotonic() - t0:.1f} s"
+        log.info("front: word cues by %s (%s)", "forced alignment" if self.ctc is not None else "the audio's envelope", why)
 
     # ---------------- availability and limits ----------------
 
@@ -693,14 +716,57 @@ class RealtimeFront:
             if path is None or not path.exists():
                 return None
             self._clips[line] = np.frombuffer(path.read_bytes(), dtype="<i2").astype(np.float32) / 32768
+            self._align_clip(line)
         return self._clips[line]
 
     def _keep_clip(self, line: str, y: np.ndarray) -> None:
         self._clips[line] = y
+        self._align_clip(line)
         path = self._clip_path(line)
         if path is not None:
             with contextlib.suppress(OSError):
                 path.write_bytes(float_to_pcm16(y))
+
+    def _align_clip(self, line: str) -> None:
+        """A fixed line's words aligned once on its clip, in the background (its plays then wait for nothing)."""
+        if self.ctc is None:
+            return
+        y = self._clips[line]
+
+        async def run():
+            with contextlib.suppress(Exception):
+                self._aligned[(line, y.size)] = await asyncio.to_thread(self.ctc.starts, y, line.split())
+
+        asyncio.get_running_loop().create_task(run())
+
+    async def _align(self, s: _Speech) -> None:
+        """A line held whole and all here: its words placed by the forced aligner, off the event loop and within
+        ALIGN_S; none, a failure, too long or words it does not hear: cued from the envelope (cues.py)."""
+        al = s.al
+        if self.ctc is None or not al.whole or al.placed or len(al.words) <= al.line0:
+            return
+        words, x = al.words[al.line0:], al.audio()
+        t0, key, how, starts = time.monotonic(), (" ".join(words), x.size), "", None
+        if key in self._aligned:
+            starts, how = self._aligned[key], "cached"
+        else:
+            limit = ALIGN_S + ALIGN_PER_S * x.size / DEVICE_RATE
+            s.aligning = True
+            try:
+                starts = await asyncio.wait_for(asyncio.to_thread(self.ctc.starts, x, words), limit)
+                how = "the model does not hear its words" if starts is None else ""
+            except TimeoutError:
+                how = f"over {limit * 1000:.0f} ms"
+            except Exception as e:  # noqa: BLE001 - never a line lost to its cues: the envelope instead
+                how = f"failed: {type(e).__name__}"
+            finally:
+                s.aligning = False
+        ms = (time.monotonic() - t0) * 1000
+        if starts is not None and al.place(starts):
+            log.info("front %s (%s): %d words aligned in %.0f ms%s", s.sid, s.kind, len(words), ms, " (its clip's, aligned once)" if how == "cached" else "")
+        else:
+            log.info("front %s (%s): not aligned (%s, %.0f ms): cued from the envelope", s.sid, s.kind,
+                     {"cached": "its clip's words are not heard", "": "its opener not cued"}.get(how, how), ms)
 
     async def _play_clip(self, s: _Speech, y: np.ndarray) -> None:
         """A fixed line from its rendered audio: no request, it sounds as soon as the turn is decided (live, a hum's
@@ -835,7 +901,7 @@ class RealtimeFront:
         ms = self.cfg.realtime_hold_answer_ms if s.kind in ("inner", "wait", "plain") else self.cfg.realtime_hold_ms
         if ms > 0:
             await asyncio.sleep(ms / 1000)
-        if s.al.whole and not s.al.done and not s.cancelled and not s.replaced:
+        if s.al.whole and not s.al.done and not s.aligning and not s.cancelled and not s.replaced:
             s.al.whole = False
             log.info("front %s (%s): still coming %d ms after its first audio: cued span by span", s.sid, s.kind, ms)
             await self._cue(s)
@@ -959,6 +1025,7 @@ class RealtimeFront:
         if (s.said.strip() or s.plan) and not s.text_final:
             await self._said(s, done=True)
         if not s.cancelled:
+            await self._align(s)
             s.al.finish()  # all its audio is here: the last words cued, the rest of it sent on
             await self._cue(s)
         end: dict = {"t": "tts.end", "id": s.sid}

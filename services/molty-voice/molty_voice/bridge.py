@@ -135,7 +135,7 @@ class Bridge:
             raise
         self._ws = ws
         if self.front is not None:
-            pass  # no reflex, no first words, no STT anchor: the realtime model is the whole voice
+            await self.front.warm()  # no reflex, no first words, no STT anchor: the realtime model is the whole voice
         elif self.cfg.reflex and self.cfg.stt and not self._reflex_tried:
             self._reflex_tried = True
             from .reflex import load

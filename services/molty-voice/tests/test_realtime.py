@@ -85,7 +85,7 @@ async def run(scenario, cfg_extra=None, fake_kw=None, usage_path=None):
         relay = Relay()
         async with serve(relay.handler, "127.0.0.1", 0) as rs:
             cfg = Config(relay=f"http://127.0.0.1:{rs.sockets[0].getsockname()[1]}", device_id=DEVICE, token=TOKEN, name="laptop",
-                         engine="realtime", realtime_key=KEY, realtime_url=fake.url, **{"realtime_opener": False, "realtime_speculate": False, "realtime_clips": False, **(cfg_extra or {})})
+                         engine="realtime", realtime_key=KEY, realtime_url=fake.url, **{"realtime_opener": False, "realtime_speculate": False, "realtime_clips": False, "realtime_align": "energy", **(cfg_extra or {})})
             bridge = Bridge(cfg, usage_path=usage_path)
             task = asyncio.create_task(bridge.serve_once())
             await asyncio.wait_for(bridge.connected.wait(), 5)

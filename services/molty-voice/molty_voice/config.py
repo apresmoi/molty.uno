@@ -96,6 +96,10 @@ class Config:
     # waited for it already). 0: never held whole.
     realtime_hold_ms: int = 500
     realtime_hold_answer_ms: int = 2000
+    # How a held line's words are placed on its audio: "ctc", forced alignment by a small speech model on the CPU
+    # (molty_voice/ctc.py; needs `pip install 'molty-voice[align]'`, ~100 MB with its model), or "energy", from the
+    # audio's envelope (cues.py). Without the model, or when it fails on a line, the envelope; the log says which.
+    realtime_align: str = "ctc"
     # The 2.x models reason; their reasoning tokens count against a response's cap (live, the decision's 24 went
     # on reasoning and it said nothing). "": never sent.
     realtime_reasoning: str = "minimal"

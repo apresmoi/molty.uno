@@ -137,7 +137,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     path = Path(a.config) if a.config else default_path()
     cfg = load(path)
     for k in ("stt_url", "tts_url", "api_key", "default_voice", "name", "engine", "realtime_url", "realtime_model", "realtime_voice", "realtime_turn",
-              "realtime_transcribe", "realtime_reasoning"):
+              "realtime_transcribe", "realtime_reasoning", "realtime_align"):
         v = getattr(a, k, None)
         if v:
             setattr(cfg, k, v)
@@ -272,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--realtime-reasoning", help=f"the 2.x models' reasoning effort, \"\" for none sent (default {d.realtime_reasoning})")
     pr.add_argument("--realtime-turn", choices=["semantic", "server"], help=f"how the model ends the person's turn (default {d.realtime_turn})")
     pr.add_argument("--realtime-url", help="realtime websocket (default the provider's; a local fake for tests)")
+    pr.add_argument("--realtime-align", choices=["ctc", "energy"], help=f"how a line's words are placed on its voice: ctc (a small speech model, needs molty-voice[align]) or energy (default {d.realtime_align})")
     pr.add_argument("--daily-minutes", type=float, help=f"realtime minutes a day at most, 0 = no cap (default {d.realtime_daily_minutes})")
     pr.add_argument("--no-stt", action="store_true", help="serve TTS only")
     pr.add_argument("--no-tts", action="store_true", help="serve STT only")

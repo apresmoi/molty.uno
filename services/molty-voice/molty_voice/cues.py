@@ -1,9 +1,10 @@
 """Word cues from the audio itself: where each word of a line starts, in the samples Molty plays.
 
 WHOLE LINES first: the box holds a line's audio until it is all here (live it comes about 7x faster than it
-plays: a 5 s answer is complete 0.7 s after its first audio), aligns every word once (step, then _refit), and
-only then sends its audio with final cues: no early guess, no later move. Only a line still coming after the
-box's budget is cued span by span as below.
+plays: a 5 s answer is complete 0.7 s after its first audio), aligns every word once, and only then sends its
+audio with final cues: no early guess, no later move. A held line is aligned by a speech model when the box
+has one (molty_voice/ctc.py: `place`), else from its envelope as below (step, then _refit). Only a line still
+coming after the box's budget is cued span by span as below.
 
 The device shows word i when its speaker reaches word i's cue, and takes a word's latest cue (a frame may
 carry it again, moved), so the text is exactly as synchronised as these positions. The provider gives no
@@ -66,6 +67,7 @@ def syllables(word: str) -> float:
 class Aligner:
     def __init__(self) -> None:
         self.env = np.zeros(0, np.float32)  # RMS per HOP
+        self.pcm: list[np.ndarray] = []  # the audio itself, for a forced aligner (ctc.py) once the line is all here
         self._tail = np.zeros(0, np.float32)
         self.n = 0  # samples fed
         self.words: list[str] = []
@@ -81,6 +83,7 @@ class Aligner:
         self._barrier = 0  # no word after the first starts before this sample (the opener's end)
         self._line0 = 0  # the line's first word (1 after an opener)
         self._refit_done = False
+        self.placed = False  # every word placed by a forced aligner (place): nothing more to find
         self._unsure = False  # a span's words are not clear: nothing more is cued until the line is all here
         self._sure = True
         self._paced = 0.0  # syllables the pace was measured on
@@ -99,6 +102,7 @@ class Aligner:
             self.peak = max(self.peak, float(np.percentile(self.env, 95)))
         self._tail = x[k * HOP:]
         self.n += y.size
+        self.pcm.append(y.astype(np.float32))
 
     def text(self, words: list[str], final: bool = False) -> None:
         """The words known so far (they only grow: whitespace tokens, the device's own)."""
@@ -115,11 +119,36 @@ class Aligner:
     def finish(self) -> None:
         self.done = self.final = True
 
+    @property
+    def line0(self) -> int:
+        """The line's first word to align (1 after an opener, whose word is cued at its own sound)."""
+        return self._line0
+
+    def audio(self) -> np.ndarray:
+        """The line's audio after the opener (all of it without one)."""
+        x = np.concatenate(self.pcm) if self.pcm else np.zeros(0, np.float32)
+        return x[self._barrier:] if self._line0 else x
+
+    def place(self, starts: list[int]) -> bool:
+        """The line's words from `line0` on, placed by a forced aligner on `audio()` (its samples): final cues,
+        each after the one before. False (nothing placed): the opener's word is not cued yet."""
+        if len(self.starts) < self._line0 or len(starts) != len(self.words) - self._line0:
+            return False
+        prev = self.starts[self._line0 - 1] if self._line0 else -HOP
+        for i, s in enumerate(starts, self._line0):
+            prev = max(s + (self._barrier if self._line0 else 0), prev + HOP)
+            self._set(i, prev)
+        self.placed = True
+        return True
+
     # ---- output ----
 
     def step(self) -> list[tuple[int, int]]:
         """New cues (word, sample); a word cued again comes again, moved (its span closed). While the line is held
         whole (`whole`), only an opener's word: the rest once its audio is all here, each cue final."""
+        if self.placed:
+            out, self._out = self._out, []
+            return out
         if self.whole and not self.done:
             if self._barrier and not self.starts:
                 on = self._line_onset(0) if self._on is None else self._on
