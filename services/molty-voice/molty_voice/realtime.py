@@ -54,7 +54,7 @@ import numpy as np
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
-from . import brief, framing
+from . import brief, cues, framing
 from .audio import DEVICE_RATE, Resampler, float_to_pcm16, pcm16_to_float
 from .front import SendBin, SendJson, Usage, UsageBook
 
@@ -112,7 +112,11 @@ class _Speech:
     lst: _Listen | None = None
     rs: Resampler = field(default_factory=lambda: Resampler(PROVIDER_RATE, DEVICE_RATE))
     seq: int = 0
-    samples: int = 0  # 16 kHz samples sent
+    samples: int = 0  # 16 kHz samples made (sent on once their words are cued: `al`, `pend`)
+    al: cues.Aligner = field(default_factory=cues.Aligner)  # its words placed on its audio (molty_voice/cues.py)
+    pend: list = field(default_factory=list)  # audio made, held until every word that can start in it is cued
+    fwd: int = 0  # samples sent on
+    plan: str = ""  # the whole text, known before the first sound (a composed or given line): its words are the cues
     said: str = ""  # the output transcript so far
     words: int = 0  # words cued so far (tts.word)
     last_start: float = 0.0
@@ -588,6 +592,7 @@ class RealtimeFront:
         await self._announce(s)
         s.said = brief.OPENER + " "
         await self._audio_out(s, self.opener)
+        s.al.barrier()  # the line's first word comes after it: the opener goes on whole
         s.opener_end = time.monotonic() + len(self.opener) / DEVICE_RATE
         while s.held:  # the line's audio that came while the opener went out: right after it
             await self._audio_out(s, s.held.pop(0))
@@ -634,8 +639,9 @@ class RealtimeFront:
             if s.kind != "render":
                 # the whole line is known before its first sound: the device shows all of it (tts.plan), every word cued
                 await self._announce(s)
-                plan = (brief.OPENER + " " if s.opener else "") + s.asked
-                await self._send_json({"t": "tts.plan", "id": s.sid, "text": plan[:4000]})
+                s.plan = ((brief.OPENER + " " if s.opener else "") + brief.spoken(s.asked))[:4000]
+                await self._send_json({"t": "tts.plan", "id": s.sid, "text": s.plan})
+                await self._said(s, done=False)
         s.sent = time.monotonic()
         if s.opener == "planned":
             # the line's first audio is expected `_ahead_ms` from now: the opener ends about then (never a gap > OPENER_GAP_S)
@@ -720,10 +726,29 @@ class RealtimeFront:
     async def _audio_out(self, s: _Speech, y: np.ndarray) -> None:
         if y.size == 0:
             return
-        for fr in framing.chunks(s.sid, float_to_pcm16(y), s.seq):
-            await self._send_bin(fr)
-            s.seq += 1
+        s.al.feed(y)
+        s.pend.append(y)
         s.samples += y.size
+        await self._cue(s)
+
+    async def _cue(self, s: _Speech) -> None:
+        """Each word's cue from the audio itself (cues.Aligner), before the audio holding it goes on; a word
+        placed again (its phrase measured whole) is cued again: the device takes its latest cue."""
+        words = s.al.words
+        for i, at in s.al.step():
+            await self._send_json({"t": "tts.word", "id": s.sid, "i": i, "text": words[i][:64], "start_s": round(at / DEVICE_RATE, 4)})
+        n = s.al.safe - s.fwd
+        while n > 0 and s.pend:
+            y = s.pend[0]
+            if y.size > n:
+                s.pend[0], y = y[n:], y[:n]
+            else:
+                s.pend.pop(0)
+            for fr in framing.chunks(s.sid, float_to_pcm16(y), s.seq):
+                await self._send_bin(fr)
+                s.seq += 1
+            s.fwd += y.size
+            n -= y.size
 
     async def _on_transcript(self, rid: str | None, delta: str, done: bool = False, item: str | None = None) -> None:
         s = self._active
@@ -736,20 +761,17 @@ class RealtimeFront:
         await self._said(s, done)
 
     async def _said(self, s: _Speech, done: bool) -> None:
-        """Word cues and the text so far, from the output transcript: the same whitespace-split words, word i cue i,
-        and each text the one before it plus whole words (the device's say_text takes it so)."""
-        words = s.said.split()
-        complete = len(words) if done or s.said[-1:].isspace() else max(0, len(words) - 1)
-        while s.words < complete:
-            # the word's text arrives about when its audio does: cue it at the audio sent so far
-            s.last_start = max(s.last_start, s.samples / DEVICE_RATE) if s.words else 0.0
-            await self._send_json({"t": "tts.word", "id": s.sid, "i": s.words, "text": words[s.words][:64], "start_s": round(s.last_start, 3)})
-            s.words += 1
-        # the text so far, once per word (the relay shows it on the device when the first sound goes out)
+        """The words and the text so far: the plan's (a line known before its first sound), else the output
+        transcript's, whitespace-split (the device's own words: cue i is word i), each text the one before it
+        plus whole words (the device's say_text takes it so). The cues come from the audio (_cue)."""
+        words = (s.plan or s.said).split()
+        complete = len(words) if done or s.plan or s.said[-1:].isspace() else max(0, len(words) - 1)
+        s.al.text(words[:complete], final=done or bool(s.plan))
         text = " ".join(words[:complete])
         if text and (done and not s.text_final or not done and text != s.text_sent):
             s.text_sent, s.text_final = text, done
             await self._send_json({"t": "tts.text", "id": s.sid, "text": text[:4000], **({"final": True} if done else {})})
+        await self._cue(s)
 
     async def _on_done(self, resp: dict) -> None:
         s = self._active
@@ -798,8 +820,11 @@ class RealtimeFront:
         y = s.rs.flush()
         if y.size and not s.cancelled:
             await self._audio_out(s, y)
-        if s.said.strip() and not s.text_final:
+        if (s.said.strip() or s.plan) and not s.text_final:
             await self._said(s, done=True)
+        if not s.cancelled:
+            s.al.finish()  # all its audio is here: the last words cued, the rest of it sent on
+            await self._cue(s)
         end: dict = {"t": "tts.end", "id": s.sid}
         if error:
             end["error"] = error[:200]

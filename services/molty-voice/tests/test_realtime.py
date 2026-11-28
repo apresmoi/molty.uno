@@ -37,6 +37,7 @@ class Relay:
         self.ws = None
         self.got = asyncio.Event()
         self.persona = False
+        self.order: list[tuple] = []  # ("bin", stream, samples before it) / ("word", stream, i, sample), as they came
 
     async def handler(self, ws):
         self.ws = ws
@@ -45,6 +46,7 @@ class Relay:
         async for m in ws:
             if isinstance(m, bytes):
                 f = framing.decode(m)
+                self.order.append(("bin", f.s, len(self.audio.get(f.s, b"")) // 2, len(f.payload) // 2))
                 self.audio[f.s] = self.audio.get(f.s, b"") + f.payload
             else:
                 d = json.loads(m)
@@ -52,6 +54,8 @@ class Relay:
                     self.hellos.append(d)
                 elif d["t"] != "ping":
                     self.msgs.append(d)
+                    if d["t"] == "tts.word":
+                        self.order.append(("word", d["id"], d["i"], round(d["start_s"] * 16000)))
             self.got.set()
 
     async def send(self, obj):
@@ -311,12 +315,40 @@ def test_word_cues_and_texts_line_up_with_the_whole_line():
 
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"final": lambda w: w.replace("Hey", "Hi", 1).replace("  ", " ")}))
     for sid, said in (("t1", line), ("t2", "Hey Juan, all good.")):
-        assert [w["i"] for w in relay.of("tts.word", id=sid)] == list(range(len(said.split())))
-        assert [w["text"] for w in relay.of("tts.word", id=sid)] == said.split()
+        ws = relay.of("tts.word", id=sid)  # a word placed again (its phrase measured whole) comes again
+        assert list(dict.fromkeys(w["i"] for w in ws)) == list(range(len(said.split())))
+        assert [{w["i"]: w["text"] for w in ws}[i] for i in range(len(said.split()))] == said.split()
         texts = [m["text"] for m in relay.of("tts.text", id=sid)]
         for a, b in zip(texts, texts[1:]):
             assert b == a or b.startswith(a + " ")
         assert texts[-1] == said  # a final transcript that restates earlier words never replaces them
+
+
+def test_every_word_is_cued_from_its_audio_before_that_audio_goes_on():
+    # the owner: "the text we show on the screen is synchronized with the voice talking: it has to be perfect".
+    # The fake speaks each word as its own burst (its true starts logged): the cues must find them, and each
+    # word's first cue must come before the audio frame holding its start
+    line = "Ok, got it: You have the team standup at ten and the dentist at three. Then nothing until 6, enjoy the evening."
+
+    async def scenario(relay, fake, bridge):
+        await relay.send({"t": "tts", "id": "t1", "text": line, "front": "inner"})
+        await relay.until(lambda: relay.of("tts.end", id="t1"))
+
+    relay, fake, _ = asyncio.run(run(scenario, fake_kw={"bursts": True}))
+    truth = next(e["starts"] for e in fake.log if e.get("ev") == "words")  # seconds from the response's first sample
+    last = {w["i"]: round(w["start_s"] * 16000) for w in relay.of("tts.word", id="t1")}
+    assert sorted(last) == list(range(len(line.split())))
+    errs = [abs(last[i] / 16000 - t) * 1000 for i, t in enumerate(truth)]
+    assert max(errs) <= 80 and sum(errs) / len(errs) <= 30, [round(e) for e in errs]
+    sent, first = 0, {}
+    for ev in relay.order:
+        if ev[1] != "t1":
+            continue
+        if ev[0] == "bin":
+            sent = ev[2] + ev[3]
+        elif ev[2] not in first:
+            first[ev[2]] = ev[3]
+            assert ev[3] >= sent, f"word {ev[2]} cued at {ev[3]} after its audio went on (sent {sent})"
 
 
 def test_every_turn_end_gets_its_one_reply_even_when_the_listen_ends_at_once():

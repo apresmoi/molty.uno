@@ -80,7 +80,9 @@ background the talker knows but never says. The talker knows whom it speaks for 
 (the agent's paired name, from the relay), plus everything your agent sent (its last 8 lines, with
 what they answered), who it is (`front {context, persona: true}`, 1500 characters) and its fresh
 facts (`front {context, facts: true}`, 1500 characters), across sessions. The talker's model is
-`realtime_model` (default `gpt-realtime-2.1-mini`). The first provider is OpenAI's Realtime API.
+`realtime_model` (default `gpt-realtime-2.1-mini`). The text on Molty's screen follows the voice word by word: each word's cue is
+found in the audio itself (`molty_voice/cues.py`: the spans between pauses, words placed by their
+syllables on the dips between them) before that audio goes on to Molty. The first provider is OpenAI's Realtime API.
 
 - **Runs anywhere:** a laptop or a small server. No GPU, no Docker, no Kyutai.
 - **Your key never leaves your machine:** put it in this process's environment
