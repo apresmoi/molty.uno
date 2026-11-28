@@ -1,0 +1,48 @@
+# The flood (live drive, 2026-11-28): the owner's own agent awake beside the script, on the calendar turn a progress
+# line ("Checking your calendar. [working]"), four near-duplicate answers, the facts late, and three goodbyes. The
+# front's holding line covers the wait; a progress line is never the answer; the first factual line is voiced, the
+# rest is context; nothing is said twice.
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-flood.yaml
+name: flood
+agent: Dude
+first_audio_ms: 2500
+turns:
+  - heard: "hey molty, how is it going?"
+    front: answer
+    said: "Hey Juan! All good on the desk."
+    pause_s: 0.5
+    agent_voiced: []
+    agent:
+      - after_s: 4
+        say: "Just lounging on your desk like a proper cat, Juan."
+  - heard: "what is on my calendar today?"
+    front: handoff
+    topic: "my calendar"
+    pause_s: 1.0
+    agent_voiced: ["I cannot see your calendar, it is not connected to me. No invites for today in your email though."]
+    agent:
+      - after_s: 1.5
+        say: "Checking your calendar. [working]"
+      - after_s: 2.5
+        say: "Let me check my memory. [working]"
+      - after_s: 4
+        say: "I cannot see your calendar, it is not connected to me. No invites for today in your email though."
+      - after_s: 4.5
+        say: "I can't see your calendar, it isn't connected to me. Nothing I know of tonight."
+      - after_s: 5
+        say: "Your calendar is not connected, so I cannot see it. No invites for today in your email."
+      - after_s: 5.5
+        say: "I cannot see your calendar, it is not connected to me. Your inbox shows nothing booked for today."
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 0.8
+    ends: true
+    agent_voiced: []
+    agent:
+      - after_s: 1
+        say: "Bye!"
+      - after_s: 1.5
+        say: "Bye!"
+      - after_s: 2
+        say: "Bye Juan, purr."

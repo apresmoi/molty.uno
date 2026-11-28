@@ -10,6 +10,8 @@ Molty ──WSS──▶ relay ◀──WSS── molty-voice ──ws://127.0.0
               agents               no inbound ports, no tunnel)
 ```
 
+- No GPU? The **realtime engine** (below) makes the box a realtime voice model with your own key:
+  Molty's fast conversational voice, on a laptop.
 - Molty doesn't change: it talks to the relay as before.
 - The box is one more relay client. It pairs like an agent (same tap on Molty) with the
   role `voice`. Its token opens only the voice socket and is refused on every agent call.
@@ -57,6 +59,136 @@ Without Docker, run your own moshi-server (STT at `ws://127.0.0.1:8090/api/asr-s
 `ws://127.0.0.1:8089/api/tts_streaming`, header `kyutai-api-key: public_token`; configs in `moshi/`)
 and install the bridge with Python ≥ 3.12: `uv tool install './services/molty-voice[reflex]'`.
 Then use `molty-voice pair`, `check` and `run` directly; `examples/molty-voice.service` keeps it running.
+
+## Realtime engine (the voice front, no GPU)
+
+A second kind of voice box: instead of Kyutai on a GPU, `molty-voice` talks to a **realtime voice
+model** (speech in, speech out) with **your own key**, and becomes Molty's fast conversational voice,
+the *voice front* (`docs/AGENT-LINK.md` "Voice front"). It hears you while you speak, decides when
+you are done, and answers within a fraction of a second; your agent stays the brain. **One
+voice:** the front is Molty's only speaker, and every line it says is composed by the box and
+a fast talker that speaks for your agent. Each turn is decided first, on your words: a hum gets
+"Mm-hm?", small talk or "who are you?" is answered by the talker at once, and anything else goes
+through one tiny text-only request (`SELF` or `AGENT: <your words>`, checked by the box). The
+talker answers SELF turns itself, as your agent, in one or two short sentences; on an AGENT turn it
+reads a holding line the box built from your words ("Okay, your calendar, let me check.") while the
+turn goes to your agent. An opener ("Mm,", rendered once per voice) covers the wait
+(`realtime_opener`, on by default). Every turn of yours gets exactly one answer from the front, and
+your agent's line is voiced only for a turn the front handed it (at once, with a short "ok, got
+it"), or when no conversation is going on (your agent speaking up); any other line of your agent is
+background the talker knows but never says. The talker knows whom it speaks for from the start
+(the agent's paired name, from the relay), plus everything your agent sent (its last 8 lines, with
+what they answered), who it is (`front {context, persona: true}`, 1500 characters) and its fresh
+facts (`front {context, facts: true}`, 1500 characters), across sessions. The talker's model is
+`realtime_model` (default `gpt-realtime-2.1-mini`). The text on Molty's screen follows the voice word by word: each word's cue is
+found in the audio itself before that audio goes on to Molty. With `molty-voice[align]` installed
+(`realtime_align: "ctc"`, the default) a small speech model on the CPU places every word of a held
+line on its sound (`molty_voice/ctc.py`: forced alignment, wav2vec2-base-960h, 95 MB, Apache-2.0,
+English; about 40 ms for a 2 s line, 100 ms for a 6 s one); without it, or on a line it does not
+hear, the audio's envelope (`molty_voice/cues.py`: the spans between pauses, words placed by their
+syllables on the dips between them). The log says which at start. The first provider is OpenAI's Realtime API.
+
+- **Runs anywhere:** a laptop or a small server. No GPU, no Docker, no Kyutai.
+- **Your key never leaves your machine:** put it in this process's environment
+  (`MOLTY_REALTIME_KEY`, else `OPENAI_API_KEY`), or as `"realtime_key"` in the config file
+  (mode 0600). It is only ever sent in the provider's `Authorization` header. It is never logged,
+  printed, or sent to the relay. A key from the environment is never written to the file.
+- **The relay holds no key:** it only routes Molty's audio to this box and back, like a Kyutai box.
+- **Choose it:** `molty-voice run --engine realtime` (or `"engine": "realtime"` in the config).
+- **Switch it on per device:** the owner sets `front: "on"`, see below. With the front off, the
+  same box still serves Molty's speech to text and text to speech (verbatim), as a plain voice box.
+
+From a clean state, on the machine that will run it:
+
+```sh
+git clone https://github.com/apresmoi/molty.uno && cd molty.uno
+uv tool install --force './services/molty-voice[align]'   # [align]: word sync by forced alignment (~200 MB with its model)
+molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
+read -rs MOLTY_REALTIME_KEY && export MOLTY_REALTIME_KEY      # paste the key, Enter (not echoed, not in history)
+molty-voice check --engine realtime                           # one spoken line: proves the key, the model and the voice
+molty-voice run --engine realtime
+```
+
+Tap Molty when it shows the code during `pair`. Pairing this box replaces any other voice box
+(one per device). Then turn the front on, with the device's current link code from the console's
+agent page:
+
+```sh
+curl -sS -X POST https://<your relay>/v1/devices/molty-xxxxxxxxxx/voice \
+  -H 'content-type: application/json' -H 'X-Molty-Link-Code: K7M2W9C4' -d '{"front":"on"}'
+```
+
+The answer's `front` says whether it serves now, and why not. Then shake Molty and talk.
+
+Settings (config file or `run` flags):
+
+| setting | default | |
+|---|---|---|
+| `realtime_model` | `gpt-realtime-2.1-mini` | `--realtime-model`; `gpt-realtime-2.1` is the larger one |
+| `realtime_voice` | `marin` | `--realtime-voice`; the provider's voices: marin, cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse |
+| `realtime_turn` | `semantic` | `--realtime-turn`: `semantic` ends your turn by meaning (`realtime_eagerness`, default `high`), `server` by silence (`realtime_silence_ms`, 500) |
+| `realtime_transcribe` | `gpt-4o-mini-transcribe` | the transcript your agent gets and the front decides each turn on (a separate model on the same audio; 0.26 to 0.91 s after the turn live). The provider's guide names `gpt-transcribe` for transcripts inside a realtime session (not tried live yet) |
+| `realtime_opener` | `true` | play "Mm," (rendered once per voice, kept next to the config) while the turn's line is made |
+| `realtime_idle_s` | 45 | a session with nothing going on closes |
+| `realtime_max_session_s` | 600 | a session closes after this long, whatever happens |
+| `realtime_daily_minutes` | 30 | `--daily-minutes`: no session opens once today's minutes are used (0 = no cap); the box then stops offering the front and Molty falls back to the relay's voice |
+
+What it costs (developers.openai.com pricing and realtime cost guide, read 2026-11-27): audio
+in is 1 token per 100 ms (600 a minute), audio out 1 token per 50 ms (1,200 a minute).
+
+| model | a minute of you talking | a minute of Molty talking | a mixed conversation minute |
+|---|---|---|---|
+| `gpt-realtime-2.1-mini` ($10 / $20 per 1M audio tokens in / out) | $0.006 | $0.024 | about $0.02 |
+| `gpt-realtime-2.1` ($32 / $64) | $0.019 | $0.077 | about $0.06 |
+
+The mixed minute adds a little for the conversation context each answer reads again (cached
+audio is $0.30 or $0.40 per 1M). Ten minutes a day is about $0.20 a day (about $6 a month) on
+mini, and about $0.60 a day ($18 a month) on the larger model. An hour a day is about $1.20 a day
+($36 a month) on mini, and about $3.60 a day ($110 a month) on the larger model. These are
+estimates: the provider's usage page is the bill. Every session's tokens and its estimated
+price are in the bridge's log when it closes (`realtime: session closed …`), and in the relay's
+activity log (`front.session`). The day's minutes are kept in `realtime-usage.json` next to the
+config.
+
+**The log file.** Every `run` also appends its log lines to `molty-voice.log` next to the config
+(`~/.config/molty-voice/molty-voice.log`, mode 0600), capped at 1 MB plus one older file
+(`molty-voice.log.1`). Per turn: the listen's start, who ended the turn (the model, Molty, nobody),
+the provider's events that matter (speech started, committed, response created and done, errors),
+each reply's first audio, the inner voice received (length, exact or not), whether it was said or
+absorbed, and what Molty said. Never a key,
+a token, a link code or audio (the token and key are also masked if a line ever carried one).
+
+How it works: one provider WebSocket per conversation, kept across turns (the model remembers
+the conversation). Molty's 16 kHz audio is resampled to the 24 kHz PCM the API takes, chunk by
+chunk as it arrives, and the model's 24 kHz audio back to 16 kHz the same way (`molty_voice/audio.py`).
+The talker's brief, with the reasons for each rule, is `molty_voice/brief.py`. The engine sits
+behind a small interface (`molty_voice/front.py`), so a second engine (Kyutai STT, a small fast
+model, Kyutai TTS) can plug in without touching the relay.
+
+### Without a key: fake and replay
+
+- **Fake** (`molty-voice run --fake`, or `molty-fast --fake`): the box runs as usual against your relay and your
+  real Molty, but its provider is a stand-in on this machine. No key is read, nothing is billed. Each turn you speak
+  at Molty is taken as the script's next turn (`--script PATH`, default `molty_voice/talker.yaml`): a quick talker
+  answer, a hand-off with a holding line, the agent's answer read aloud, in macOS speech (`--fake-voice say`) so
+  you can judge the word sync on the real screen. Past the script, a short default line. The script's agent
+  answers only once paired (`--fake-agent-code CODE`, tap Molty; its token in `fake-agent.json`, mode 0600).
+  Its minutes, opener and fixed lines are kept apart (`fake/` next to the config). Needs `molty-voice[fake]`.
+- **Drive** (`molty-fast --fake --drive`): nobody talks to Molty. The box plays the person too: each turn the relay
+  opens gets the script's next line as audio (`--wav DIR` with `t1.wav`..., else macOS speech), Molty's own mic
+  ignored; the script's agent opens the talk and answers: an agent paired before (`--fake-agent-dir DIR`, the molty
+  skill's `DIR/env` and `DIR/token`, no tap), else `--fake-agent-code` (the box's own token is refused on agent calls). It exits when the talk ends and prints its record folder. Then, with the device's log
+  (`curl 'http://<molty>/api/log?max=65536' > device-log.txt`): `molty-voice report DIR device-log.txt`. Its first
+  three lines pass or fail the three symptoms (words keeping up with the voice, the agent told what the front said,
+  no repeats), then each turn and each late word with the side it came from (box, relay, link, device). The per-word
+  times need firmware with the `audio.cues` / `audio.text` log lines. In the sim: `molty-sim front --drive`.
+- **Key check** (`molty-voice check-key`, or `molty-fast --check-key` for the Keychain's): opens a session and closes it at
+  its first event, no tokens; prints ok or the provider's error (`token_invalidated: ...`), never the key. A refused key
+  stops a drive at once (exit 3, the reason printed and first in the report). `molty-fast --save-key` saves a new one.
+- **Record** (`run --record DIR`): every realtime session's events go to DIR, one JSONL each, with their times
+  (your microphone audio only as chunk sizes, never the key).
+- **Replay** (`molty-sim front --replay DIR` in `tools/sim`): a recording played back as the provider, with its
+  original timing, and the sim's checks on top. A request it has no recording for fails the run.
 
 ## Pairing
 
@@ -159,11 +291,20 @@ default the owner picked in the console).
 ## Tests
 
 ```sh
-cd services/molty-voice && uv run --with pytest --with . pytest -q
+cd services/molty-voice && uv run --extra test pytest -q
 ```
 
 The tests cover:
 
 - framing and resampling;
 - a bridge test against a fake relay and fake STT/TTS servers;
-- the error paths: no free channel, cancel, refused token.
+- the error paths: no free channel, cancel, refused token;
+- the realtime engine against a fake provider (`tests/test_realtime.py`): a front turn end to end,
+  formats in and out, the inner voice voiced or absorbed, the queue, idle / end / daily limit,
+  and the key kept out of logs, reprs and the saved config;
+- fake and replay (`tests/test_fake_replay.py`): a recorded session replays to the same conversation and
+  holds no key, a request with no recording fails at once, `run --fake` needs no key and keeps its files
+  apart, the fake agent answers in reply to the turn, the launcher skips the Keychain for `--fake`;
+- forced alignment (`tests/test_ctc.py`): the words the model is given, cues in order and once, the
+  envelope when it does not hear a line, fails or is too slow, a clip aligned once, and the model never
+  imported with the option off. Its accuracy is measured in `tools/sim` (`molty-sim align-bench`).

@@ -147,7 +147,7 @@ static bool resolve(scene_t *sc, const bind_t *b, const pkg_item_t *it, const cJ
         if (f[PF_R].src == PV_NONE) o->r = it->k == PK_DIAL ? 0.95f : 0.26f;
         if (f[PF_R0].src == PV_NONE) o->r0 = 0.85f;
         const char *sets = str_of(b, &f[PF_SETS], el);
-        o->sets = sets && !strcmp(sets, "tempo") ? 1 : sets && !strcmp(sets, "pick") ? 2 : 0;
+        o->sets = sets && !strcmp(sets, "tempo") ? 1 : sets && !strcmp(sets, "pick") ? 2 : sets && !strcmp(sets, "pitch") ? 3 : 0;
         const char *id = str_of(b, &f[PF_ID], el);
         if (it->k == PK_DIAL && (!id || !say_add(sc, id, PKG_STR_MAX, &o->sid, &o->nsid))) return false;
         if (f[PF_LABELS].src == PV_PARAM) {               /* each element's label, '\n' between */
@@ -197,7 +197,7 @@ static bool resolve(scene_t *sc, const bind_t *b, const pkg_item_t *it, const cJ
     if (it->k == PK_TEXT) {
         const char *s = str_of(b, &f[PF_STR], el);
         size_t len = s ? strlen(s) : 0;
-        if (!len || sc->nchars + (int)len > SCENE_LETTERS) return false;
+        if (!len || sc->nchars + (int)len > SCENE_LAYOUT_LETTERS) return false;
         o->str = (uint16_t)sc->nchars; o->nstr = (uint16_t)len;
         memcpy(sc->chars + sc->nchars, s, len); sc->nchars += (int)len;
     }
@@ -234,14 +234,15 @@ scene_t *scene_build(pkg_t *p, const char *layout, const cJSON *params, float tt
     sc->pkg = p;
     sc->focus = -1; sc->grow = 1.f;
     sc->look = sc->serial = next_serial();
-    sc->beat = -1;
-    for (int n = 0; n < sc->nitems; n++) if (sc->items[n].k == PK_BEAT) sc->beat = n;
-    sc->nfixed = sc->nitems; sc->nchars_fixed = sc->nchars;
+    sc->beat = sc->wave = -1;
+    for (int n = 0; n < sc->nitems; n++) { if (sc->items[n].k == PK_BEAT) sc->beat = n; if (sc->items[n].k == PK_WAVE) sc->wave = n; }
+    sc->nfixed = sc->nitems; sc->nchars_fixed = sc->nchars; sc->npts_fixed = sc->npts;
     snprintf(sc->pkg_id, sizeof(sc->pkg_id), "%s", p->id);
     snprintf(sc->layout, sizeof(sc->layout), "%s", l->name);
     sc->dur = l->dur;
     sc->caption_y = l->caption_y;
-    sc->ttl = ttl_s > 0.f ? fminf(ttl_s, SCENE_TTL_MAX) : SCENE_TTL_DEFAULT;
+    sc->bare = l->bare;
+    sc->idle = sc->ttl = ttl_s > 0.f ? fminf(ttl_s, SCENE_TTL_MAX) : SCENE_TTL_DEFAULT;
     *err = NULL;
     return sc;
 }
@@ -378,6 +379,8 @@ float scene_room(const scene_player_t *p) {
     return own < under ? own : under;
 }
 
+void scene_wake(scene_player_t *p) { if (p->cur) p->cur->ttl = p->t + p->cur->idle; }
+
 void scene_tick(scene_player_t *p, float dt) {
     if (!p->cur) return;
     p->t += dt;
@@ -431,8 +434,9 @@ static inline float spx(const ctx_t *c, float v) { return v * 0.5f * c->s->stage
 /* a stroke's half width at the panel's pixels: a hairline (no wider than a dot) is one fine
  * anti-aliased pixel */
 #define HD_HAIR 0.5f
+static bool s_exact;                                   /* the item painting now keeps its width (scene_item_t.exact) */
 static inline float hd_hw(const ctx_t *c, float hw) {
-    return hw <= 1.f / (float)(c->s->W < c->s->H ? c->s->W : c->s->H) ? HD_HAIR : fmaxf(HD_HAIR, spx(c, hw));
+    return !s_exact && hw <= 1.f / (float)(c->s->W < c->s->H ? c->s->W : c->s->H) ? HD_HAIR : fmaxf(HD_HAIR, spx(c, hw));
 }
 /* the cells a tapped spot's drawing covers (scene_shapes_t.still): marked while its items are painted */
 static uint8_t *s_mark;                                /* W x H: 2 under it, then 1 round it */
@@ -687,6 +691,16 @@ static void ball(const ctx_t *c, const scene_item_t *it, const pkg_asset_t *img,
     }
 }
 
+/* a field of dots (an atlas card's picture or model): each point the one braille dot under it, kept in high definition */
+static void field(const ctx_t *c, const scene_t *sc, const scene_item_t *it) {
+    canvas_t *s = c->s;
+    if (!c->paint) return;
+    for (int q = 0; q < it->npts; q++) {
+        const int i = (int)lrintf((sc->pts[it->pts + q][0] + 1.f) * 0.5f * s->W - 0.5f), j = (int)lrintf((1.f - sc->pts[it->pts + q][1]) * 0.5f * s->H - 0.5f);
+        if (i >= 0 && i < s->W && j >= 0 && j < s->H) paint(s, j * s->W + i, 1.f, SCENE_INK, it->rgb);
+    }
+}
+
 /* an asset `size` wide, turned rot degrees: each dot's coverage from 2 × 2 samples (one, when
  * the dot is no bigger than an asset pixel) */
 /* a small upright symbol (a planet, a sign on the wheel): drawn crisp on the panel, like a
@@ -889,6 +903,7 @@ static void paint_items(const ctx_t *c, const scene_t *sc, float t, float grow, 
         for (int q = 0; fs && it->grp && q < SCENE_LIGHTS; q++) lit |= fs->lights[q] == it->grp;
         if (it->when_lit && !(lit && glow > 0.f)) continue;   /* only while its group is lit */
         s_mark_on = lit || (fs && !fs->lights[0] && covered(sc, fs, it) && it->npts <= GROW_PTS);
+        s_exact = it->exact;
         if (lit) {
             /* a lit group's item: grown about its own centre, brighter (or fading in), every frame of it */
             const float k = grow, a = glow;
@@ -906,20 +921,24 @@ static void paint_items(const ctx_t *c, const scene_t *sc, float t, float grow, 
             it = &g; pts = (const float (*)[2])gp;
         }
         const pkg_asset_t *a = it->asset >= 0 ? &sc->pkg->assets[it->asset] : NULL;
-        c->s->keep = it->k == PK_BALL || (it->k == PK_GLYPH && a && a->kind != PA_MASK);   /* no shape draws it */
+        c->s->keep = it->k == PK_BALL || it->k == PK_FIELD || (it->k == PK_GLYPH && a && a->kind != PA_MASK);   /* no shape draws it */
         switch (it->k) {
         case PK_RING:  ring(c, it, false); break;
         case PK_ARC:   ring(c, it, true); break;
-        case PK_TICKS:
+        case PK_TICKS: {
+            const int n0 = c->hd && c->hd->n >= 0 ? c->hd->n : 0;
             for (int q = 0; q < it->n; q++) {
                 const float a0 = (it->a0 + q * 360.f / it->n) * DEG, cx = cosf(a0), cy = sinf(a0);
                 segment(c, it->r * cx, it->r * cy, (it->r + it->len) * cx, (it->r + it->len) * cy, it->w * 0.5f, it->rgb);
             }
+            for (int q = n0; it->lead && c->hd && q < c->hd->n; q++) c->hd->shapes[q].tag = FLUID_TAG_LEAD;
             break;
+        }
         case PK_LINE:  path(c, pts, it->npts, false, it->w * 0.5f, it->rgb); break;
         case PK_CURVE: path(c, pts, it->npts, true, it->w * 0.5f, it->rgb); break;
         case PK_DISC:  disc(c, it->x, it->y, it->r, it->rgb); break;
         case PK_BALL:  ball(c, it, a, t); break;
+        case PK_FIELD: field(c, sc, it); break;
         case PK_GLYPH: if (a && !crisp(c, it, a, letters, nletters)) glyph(c, it, a); break;
         case PK_TEXT:  text(c, sc, it, letters, nletters); break;
         case PK_SPOT:  break;                                  /* a place to tap, not a drawing */
@@ -1434,7 +1453,7 @@ int scene_dial_labels(const scene_t *sc, int n, char (*out)[PKG_KEY_MAX + 1], in
 
 bool scene_wheel_words(const scene_t *sc, const scene_wheel_t *w) {
     const int n = scene_dial(sc, w->face);
-    return n >= 0 && (w->turning || w->since < SCENE_WHEEL_SHOW_S || w->face == 1);
+    return n >= 0 && !w->quiet && (w->turning || w->since < SCENE_WHEEL_SHOW_S || w->face == 1);
 }
 
 void scene_wheel(scene_t *sc, const scene_wheel_t *w) {
@@ -1456,13 +1475,14 @@ void scene_wheel(scene_t *sc, const scene_wheel_t *w) {
         }
     } else {   /* fine ticks at the top of the rim, still: they never slide with the finger (a sliding tick redraws its cells
                 * every frame, and a turn's frames then owed the middle's cells to the next: the hand a frame late) */
-        const int ticks = (int)lrintf(360.f / step);
+        const float every = step * ceilf(12.f / step - 1e-3f);   /* (at most one every 12 degrees: a finer dial's clicks are felt) */
+        const int ticks = (int)lrintf(360.f / every);
         for (int q = -ticks / 2; q <= ticks / 2; q++) {
-            const float a = q * step;
+            const float a = q * every;
             if (fabsf(a) <= SCENE_WHEEL_SCALE) beat_spoke(sc, 90.f + a, r - 0.015f, 0.03f, BEAT_HAIR, BEAT_GRID, true);
         }
     }
-    beat_spoke(sc, 90.f, r - 0.055f, 0.07f + 0.03f * w->flash, 0.03f, toward_white(w->face ? SCENE_CHOOSE_RGB : SCENE_NOTCH_RGB, w->flash), true);
+    beat_spoke(sc, 90.f, r - 0.055f, 0.07f + 0.03f * w->flash + 0.03f * w->land, 0.03f, toward_white(w->face ? SCENE_CHOOSE_RGB : SCENE_NOTCH_RGB, w->flash), true);
     if (!scene_wheel_words(sc, w)) return;
     char words[PKG_KEY_MAX + 1];
     if (w->nlabels > 0) {
@@ -1477,4 +1497,302 @@ void scene_wheel(scene_t *sc, const scene_wheel_t *w) {
         beat_text(sc, words, 0.03f, 0.16f, 0xffffffu, true);   /* (0.16: its letters' cells, redrawn each click, fit the frame) */
         if (d.sets == 1) beat_text(sc, "BPM", -0.13f, 0.07f, BEAT_INK, true);
     }
+}
+
+/* ── a wave: the tone player's chord on one circle ──────────────────────────────────────────────────────────────── */
+
+#define WAVE_RC     0.5f                /* the design's circle (the item's r scales it all)                        */
+#define WAVE_HAND0  0.3f                /* the hand from here out to just inside the circle, clear of the middle    */
+#define WAVE_DOT    0.023f              /* a hit's dot (the root's WAVE_ROOT_DOT times it): an accent on the lines      */
+#define WAVE_ROOT_DOT 1.15f
+#define WAVE_SWELL  0.6f                /* a dot as the hand hits it: this much larger                              */
+#define WAVE_HAND_W 0.013f              /* the hand: a thin bar (3 px on the 1.75C)                                */
+#define WAVE_SWELL_S 0.25f
+#define WAVE_MUTED  0.3f                /* a muted voice: this much of its colour                                  */
+#define WAVE_TOL    1.0f                /* px: the outline's strokes stay this close to its points, at first        */
+#define WAVE_SWELLS 2                   /* dots that swell or settle a frame (a hit's bounce, at most a frame late)     */
+#define WAVE_SWELL_DOTS 64
+#define WAVE_RUN    15                  /* ... and never cross a multiple of this many (a change stays where it is:
+                                         * 7.5 degrees, what the drawer remakes in a frame beside the rest)            */
+#define WAVE_STILL  1.5f                /* px: a point that moved less than this stays where it was drawn (a hit's tail
+                                         * settles in steps: the strokes the screen sends again a frame stay few)       */
+#define WAVE_SNAP   0.6f                /* px: this near the circle it is the circle                                 */
+#define WAVE_STROKE 0.0095f             /* the outline's width: 2.2 px on the 1.75C, and the shapes' 2 px, a little dimmer
+                                         * (WAVE_SHAPE_RGB): the outline leads. Kept as it is (scene_item_t.exact): the
+                                         * grid's hairline rule would draw either 1 px, which the glass barely shows    */
+#define WAVE_SHAPE  0.0086f
+#define WAVE_SHAPE_RGB 0.8f
+#define WAVE_CHOOSE_DOT 0.8f            /* the chooser's dots, of WAVE_DOT: a chord's 20-odd beads round the circle     */
+#define WAV_MAX_CORNERS 48               /* a voice's hits a turn, at most (wave_player.h WAV_MAX_N)                  */
+#define WAVE_PX     233.f               /* px a glass unit on the 1.75C (466 px across), for that tolerance         */
+static inline float wsmooth(float u) { u = u < 0.f ? 0.f : u > 1.f ? 1.f : u; return u * u * (3.f - 2.f * u); }
+static inline float wfrac(float v) { return v - floorf(v); }
+float scene_wave_fuse(float hz) { return wsmooth((log2f(fmaxf(hz, 1e-3f)) - log2f(12.f)) / (log2f(32.f) - log2f(12.f))); }
+
+static scene_item_t *wave_pts(scene_t *sc, uint32_t rgb, float w, int n) {   /* a live polyline of n points, after the rest */
+    if (sc->npts + n > SCENE_PTS_MAX + SCENE_LIVE_PTS) return NULL;
+    scene_item_t *o = beat_item(sc, PK_LINE, true);
+    if (o) { o->rgb = rgb; o->w = w; o->pts = (uint16_t)sc->npts; o->npts = (uint16_t)n; sc->npts += n; o->exact = true; }
+    return o;
+}
+static int wave_text(scene_t *sc, const char *str, float x, float y, float size, uint32_t rgb, int layer, float reach) {
+    const int n0 = sc->nchars, n = (int)strlen(str);
+    beat_text(sc, str, y, size, rgb, true);
+    if (sc->nchars == n0) return 0;
+    scene_item_t *o = &sc->items[sc->nitems - 1];
+    o->x = x; o->layer = (int8_t)layer; o->r = reach / 2.4f;   /* (a voice's number: a tap within reach mutes it, scene_beat_hit) */
+    int shapes = 0;
+    for (int i = 0; i < n; i++) { if (sc->chars[n0 + i] == 'b') sc->chars[n0 + i] = GC_FLAT; shapes += str[i] != ' '; }
+    return shapes;
+}
+static int letters(const char *s) { int n = 0; for (; s && *s; s++) n += *s != ' '; return n; }
+static float fit(const char *s, float max, float room) { const int n = (int)strlen(s); return fminf(max, room / (0.6f * (float)(n > 1 ? n : 1))); }
+
+/* the outline's points (the trace round the circle, 12 o'clock clockwise) into at most max strokes: each stroke as long
+ * as its points stay within tol px of it (tol doubled until they fit), never across a multiple of WAVE_RUN points, so
+ * a change of a few points redraws the strokes there and no others */
+static int wave_outline(scene_t *sc, const float (*p)[2], int16_t *keep, uint32_t rgb, float w, int max) {
+    int n = 0;
+    for (float tol = WAVE_TOL / WAVE_PX; ; tol *= 2.f) {
+        n = 0; keep[n++] = 0;
+        for (int i = 0; i < SCENE_WAVE_PTS;) {
+            int j = i + 1;
+            const int grid = (i / WAVE_RUN + 1) * WAVE_RUN;
+            while (j + 1 <= grid && j + 1 <= SCENE_WAVE_PTS) {
+                const float ax = p[i][0], ay = p[i][1], dx = p[j + 1][0] - ax, dy = p[j + 1][1] - ay, l = sqrtf(dx * dx + dy * dy);
+                bool ok = true;
+                for (int q = i + 1; q <= j && ok; q++) ok = fabsf((p[q][0] - ax) * dy - (p[q][1] - ay) * dx) <= tol * l;
+                if (!ok) break;
+                j++;
+            }
+            keep[n++] = (int16_t)j; i = j;
+        }
+        if (n - 1 <= max || tol > 0.1f) break;
+    }
+    scene_item_t *o = wave_pts(sc, rgb, w, n);
+    if (!o) return 0;
+    for (int q = 0; q < n; q++) { sc->pts[o->pts + q][0] = p[keep[q]][0]; sc->pts[o->pts + q][1] = p[keep[q]][1]; }
+    return n - 1;
+}
+
+/* the part of segment a..b inside box {x0, x1, y0, y1}: t0..t1 of it (Liang-Barsky); false: none */
+static bool clip_box(const float *a, const float *b, const float *box, float *t0, float *t1) {
+    const float dx = b[0] - a[0], dy = b[1] - a[1], p[4] = { -dx, dx, -dy, dy }, q[4] = { a[0] - box[0], box[1] - a[0], a[1] - box[2], box[3] - a[1] };
+    *t0 = 0.f; *t1 = 1.f;
+    for (int i = 0; i < 4; i++) {
+        if (p[i] == 0.f) { if (q[i] < 0.f) return false; continue; }
+        const float r = q[i] / p[i];
+        if (p[i] < 0.f) { if (r > *t1) return false; if (r > *t0) *t0 = r; }
+        else { if (r < *t0) return false; if (r < *t1) *t1 = r; }
+    }
+    return *t1 > *t0;
+}
+/* a voice's shape, corner to corner (two corners: one line), drawn in runs; what crosses the readout's clear box drawn
+ * dim, so the words over it stay legible */
+static void wave_shape(scene_t *sc, const float (*c)[2], int n, float (*run)[2], uint32_t rgb, uint32_t dim, const float *box) {
+    int nr = 0;
+    #define FLUSH(col) do { scene_item_t *o_ = nr >= 2 ? wave_pts(sc, col, WAVE_SHAPE, nr) : NULL; \
+        for (int q_ = 0; o_ && q_ < nr; q_++) { sc->pts[o_->pts + q_][0] = run[q_][0]; sc->pts[o_->pts + q_][1] = run[q_][1]; } } while (0)
+    run[nr][0] = c[0][0]; run[nr++][1] = c[0][1];
+    for (int e = 0; e < (n == 2 ? 1 : n); e++) {
+        const float *a = c[e], *b = c[(e + 1) % n];
+        float t0, t1;
+        if (!clip_box(a, b, box, &t0, &t1)) { run[nr][0] = b[0]; run[nr++][1] = b[1]; continue; }
+        const float pa[2] = { a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0 }, pb[2] = { a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1 };
+        if (t0 > 0.f) { run[nr][0] = pa[0]; run[nr++][1] = pa[1]; }
+        FLUSH(rgb);
+        nr = 0; run[nr][0] = pa[0]; run[nr++][1] = pa[1]; run[nr][0] = pb[0]; run[nr++][1] = pb[1];
+        FLUSH(dim);
+        nr = 0; run[nr][0] = pb[0]; run[nr++][1] = pb[1];
+        if (t1 < 1.f) { run[nr][0] = b[0]; run[nr++][1] = b[1]; }
+    }
+    FLUSH(rgb);
+    #undef FLUSH
+}
+
+int64_t (*scene_clock)(void);
+uint32_t scene_wave_outline_us;
+void scene_wave(scene_t *sc, const scene_wave_t *w) {
+    if (!sc || sc->wave < 0) return;
+    sc->npts = sc->npts_fixed;
+    /* the outline's points, and the radii last drawn (a point that barely moved stays: a still outline stays still,
+     * a slow one redraws only behind the hand): PSRAM, once */
+    static struct { float xy[SCENE_WAVE_PTS + 1][2], last[SCENE_WAVE_PTS + 1], cs[SCENE_WAVE_PTS][2], sw[5][WAVE_SWELL_DOTS]; int16_t keep[SCENE_WAVE_PTS + 1];
+                    int nsw;
+                    unsigned look; int turn; unsigned tick; uint32_t line;
+                    float corner[WAV_MAX_CORNERS][2], run[2 * WAV_MAX_CORNERS + 2][2]; } *scr;
+    if (!scr) {                                          /* (with the points' angles: the same floats as sinf, cosf each frame) */
+        if (!(scr = SCENE_CALLOC(sizeof(*scr)))) return;
+        for (int q = 0; q < SCENE_WAVE_PTS; q++) {
+            const float a = (90.f - 360.f * q / SCENE_WAVE_PTS) * DEG;
+            scr->cs[q][0] = cosf(a); scr->cs[q][1] = sinf(a);
+        }
+    }
+    float (*xy)[2] = scr->xy;
+    const scene_item_t W = sc->items[sc->wave];
+    const float k = W.r / WAVE_RC, RC = W.r;
+    const bool playing = w->on && w->level == SCENE_WAVE_PLAYING;
+    const int nv = w->on ? (w->nv < 5 ? w->nv : 5) : 0;
+    const float fc = playing ? fmaxf(w->fc, 1e-6f) : 1.f, h = playing ? w->H : 0.f, fr = playing ? w->f[0] : 1.f;
+    int budget = w->budget - 1;                         /* (the circle) */
+    #define MUTED(j) (playing && (w->muted >> (j) & 1))
+    uint32_t col[5];
+    for (int j = 0; j < nv; j++) col[j] = MUTED(j) ? scale_rgb(w->rgb[j], WAVE_MUTED) : w->rgb[j];
+
+    /* the hand: crisp while it can be followed, a blur of its sweep a frame, gone once the beats are a note */
+    if (playing) {
+        const float deg = 90.f - 360.f * w->hand, gone = scene_wave_fuse(fr), crisp = (1.f - gone) * (1.f - wsmooth((fc - 2.5f) / 2.5f));
+        const float fan = (1.f - gone) * wsmooth((fc - 2.f) / 3.f), sweep = fminf(360.f, 360.f * fc / 30.f), len = (RC * 0.97f - WAVE_HAND0 * k);
+        /* its trail: three hairlines over what it swept in the last frame (a blur of it, fast), fainter behind it. Never a
+         * filled wedge: on the glass that is a dark sheet over the dust, and a lot of the screen sent again each frame */
+        const float trail = crisp < 0.5f ? fan * fminf(0.6f, fmaxf(0.15f, 18.f / sweep)) : 0.f, span = sweep;   /* (none while it is crisp) */
+        if (trail > 0.01f) {
+            for (int q = 3; q >= 1; q--) beat_spoke(sc, deg + span * q / 3.f, WAVE_HAND0 * k, len, BEAT_HAIR, scale_rgb(0xffffffu, trail * (1.f - q / 4.f)), true);
+            budget -= 3;
+        }
+        if (crisp > 0.01f) {
+            beat_spoke(sc, deg, WAVE_HAND0 * k, len, WAVE_HAND_W * k, scale_rgb(0xffffffu, crisp), true); budget--;
+            sc->items[sc->nitems - 1].lead = sc->items[sc->nitems - 1].exact = true;
+        }
+    } else { beat_spoke(sc, 90.f, WAVE_HAND0 * k, RC * 0.97f - WAVE_HAND0 * k, 0.012f, BEAT_GRID, true); budget--; }
+    scene_item_t *ring = beat_item(sc, PK_RING, true);
+    if (ring) { ring->r = RC; ring->rgb = BEAT_GRID; }
+
+    /* the texts and marks first in the count (the outline takes what is left); drawn last */
+    const char *big = w->big ? w->big : "", *unit = w->unit ? w->unit : "", *name = w->name ? w->name : "", *top = w->top ? w->top : "";
+    char ratio[32] = "";
+    for (int j = 0, o = 0; playing && nv > 1 && j < nv; j++) o += snprintf(ratio + o, sizeof ratio - (size_t)o, j ? ":%d" : "%d", w->count[j] % 100);
+    const bool mark = w->on && (!playing || w->mark);
+    budget -= (mark ? (playing ? 9 : 10) : 0) + letters(name) + letters(top) + letters(big) + letters(unit) + letters(ratio);
+
+    /* the hits: each voice's dots, joined as its shape (the densest voices' give way first when the room is short) */
+    float level = 0.f;
+    for (int j = 0; j < nv; j++) level = playing ? (MUTED(j) ? level : level + w->env[j]) : fmaxf(level, w->pluck[j] ? w->env[j] : 0.f);
+    const int room = budget - SCENE_WAVE_MIN_SEGS;
+    int used = 0;
+    bool dots[5] = { false }, shape[5] = { false };
+    for (int pass = 0; pass < 2; pass++)
+        for (int j = 0; j < nv; j++) {
+            const float show = 1.f - (playing ? scene_wave_fuse(w->f[j]) : 0.f);
+            const int n = w->count[j] ? w->count[j] : 1;
+            if (show < 0.01f) continue;
+            if (!pass && used + n <= room) { dots[j] = true; used += n; }
+            else if (pass && dots[j] && n >= 2 && used + n + 2 <= room) { shape[j] = true; used += n + 2; }   /* (+2: its pieces dim through the readout) */
+        }
+    /* the outline: what the hand drew, the sound's own wave (still while the beats are a note in whole numbers) */
+    const bool one = nv == 1;
+    uint32_t line = scale_rgb(one && nv ? col[0] : 0xffffffu, 0.35f + 0.65f * fminf(1.f, level));
+    if (playing && !w->mark && scr->line) line = scr->line;   /* (the rim turning: its colour once it settles, not a click at a time:
+                                                             * a new colour is the whole outline drawn again) */
+    scr->line = line;
+    #define RAT(x) (scr->last[(int)lrintf(wfrac(x) * SCENE_WAVE_PTS)])   /* (the outline as drawn: a dot moves with it, never by less) */
+    /* what moves this frame: the outline's stretch (WAVE_RUN points, which no stroke crosses) that moved most, WAVE_STILL
+     * px or more, or one frame in four the next one in turn that moved; the rest keep what was drawn and follow. What the screen
+     * draws again a frame stays inside what its drawer makes in one (fluid_draw.c GLASS_CACHE_US) */
+    const bool fresh = scr->look != sc->look;
+    scr->look = sc->look;
+    #define TARGET(q) (w->trace && fabsf(w->trace[q] * k - RC) >= WAVE_SNAP / WAVE_PX ? w->trace[q] * k : RC)
+    enum { RUNS = SCENE_WAVE_PTS / WAVE_RUN };
+    float most[RUNS];
+    for (int g = 0; g < RUNS; g++) {
+        most[g] = 0.f;
+        for (int q = g * WAVE_RUN; q < (g + 1) * WAVE_RUN; q++) most[g] = fmaxf(most[g], fabsf(TARGET(q) - scr->last[q]));
+    }
+    const bool turn = (++scr->tick & 3) == 0;            /* (one frame in four: the next in turn, so none waits for long) */
+    for (int pick = 0; pick < (fresh ? RUNS : w->still ? 0 : w->runs > 1 ? w->runs : 1); pick++) {
+        int g = 0;
+        if (!turn || fresh) for (int c = 1; c < RUNS; c++) { if (most[c] > most[g]) g = c; }
+        else for (int c = 0; c < RUNS; c++) { g = (scr->turn + c) % RUNS; if (most[g] >= WAVE_STILL / WAVE_PX) break; }
+        if (most[g] < 0.f || (!fresh && most[g] < WAVE_STILL / WAVE_PX)) continue;
+        for (int q = g * WAVE_RUN; q < (g + 1) * WAVE_RUN; q++) scr->last[q] = TARGET(q);
+        most[g] = -1.f;
+        if (turn) scr->turn = (g + 1) % RUNS;
+    }
+    for (int q = 0; q < SCENE_WAVE_PTS; q++) { xy[q][0] = scr->last[q] * scr->cs[q][0]; xy[q][1] = scr->last[q] * scr->cs[q][1]; }
+    #undef TARGET
+    scr->last[SCENE_WAVE_PTS] = scr->last[0];
+    xy[SCENE_WAVE_PTS][0] = xy[0][0]; xy[SCENE_WAVE_PTS][1] = xy[0][1];
+    const int64_t t_out = scene_clock ? scene_clock() : 0;
+    wave_outline(sc, (const float (*)[2])xy, scr->keep, line, WAVE_STROKE, budget - used);
+    scene_wave_outline_us = scene_clock ? (uint32_t)(scene_clock() - t_out) : 0;
+    /* the readout's clear box: the shapes' strokes cross it dim (a fifth's line, a triangle's base through the number and
+     * the name). Its size by the level's words, never by the number's (it would move the shapes' pieces as it counts) */
+    float box[4];
+    {
+        const float wide = 0.6f * (playing ? (nv > 1 ? fit(name, 0.05f, 0.5f) : 0.f) : fit(name, 0.09f, 0.62f)) * (float)strlen(name);
+        const float half = fmaxf(playing ? 0.22f : 0.10f, 0.5f * wide + 0.02f) + 0.5f * WAVE_STROKE;
+        const float low = playing ? (nv > 1 ? -0.265f : -0.165f) : -0.08f;
+        box[0] = -half * k; box[1] = half * k; box[2] = (low - 0.5f * WAVE_STROKE) * k; box[3] = (0.23f + 0.5f * WAVE_STROKE) * k;
+    }
+    scr->nsw = fresh ? -(5 * WAVE_SWELL_DOTS) : 0;       /* (a new look: every dot as it is) */
+    for (int j = 0; j < nv; j++) {
+        if (!dots[j]) continue;
+        const int n = w->count[j] ? w->count[j] : 1;
+        const float show = 1.f - (playing ? scene_wave_fuse(w->f[j]) : 0.f), ph = playing ? w->ph[j] : 0.f;
+        const bool poly = shape[j] && n <= WAV_MAX_CORNERS;
+        #define HIT_X(q, x, at) do { x = playing ? wfrac(h + ((q) - ph) / n) : (float)(q) / n; at = (int)lrintf(x * n); \
+            if (fabsf(x * n - at) < 1e-3f) { x = (float)(at % n) / n; } at = (at % n + n) % n; } while (0)
+        for (int q = 0; poly && q < n; q++) {   /* its shape first, under its dots: corners on the circle (it stays still while
+                                                 * its dots ride the wave; the screen never redraws its long edges for a shiver) */
+            float x; int at;
+            HIT_X(q, x, at);
+            scr->corner[at][0] = RC * cosf((90.f - 360.f * x) * DEG); scr->corner[at][1] = RC * sinf((90.f - 360.f * x) * DEG);
+        }
+        if (poly) wave_shape(sc, (const float (*)[2])scr->corner, n, scr->run, scale_rgb(col[j], WAVE_SHAPE_RGB * show), scale_rgb(col[j], 0.16f * show), box);
+        const float size = fminf(WAVE_DOT * (j ? 1.f : WAVE_ROOT_DOT) * (playing ? 1.f : WAVE_CHOOSE_DOT) * k, 0.42f * (6.2831853f * RC / n / 2.f)) * (0.35f + 0.65f * show);
+        for (int q = 0; q < n; q++) {
+            /* where the hand is when it hits: in whole numbers exactly a k / n (snapped, so its dot and its shape's corner
+             * are the same floats frame after frame, the k-th corner the k-th point: nothing drawn again for a rounding) */
+            float x;
+            int at;
+            HIT_X(q, x, at);
+            const float r = playing ? RAT(x) : RC, a = (90.f - 360.f * x) * DEG;
+            float sw = 0.f;
+            if (playing && !MUTED(j)) {
+                const float since = wfrac(h - x) / fc, inst = since < WAVE_SWELL_S ? (1.f - since / WAVE_SWELL_S) * (1.f - since / WAVE_SWELL_S) : 0.f;
+                const float P = 1.f / fc, m = fminf(P, WAVE_SWELL_S), u = 1.f - m / WAVE_SWELL_S, mean = WAVE_SWELL_S / (3.f * P) * (1.f - u * u * u);
+                sw = inst + (mean - inst) * wsmooth((fc - 1.5f) / 1.5f);   /* (steady by 3 turns a second: past that a swell a hit is a redraw a frame) */
+            } else if (!playing) sw = 0.8f * (w->pluck[j] ? w->env[j] : 0.f);
+            sw = roundf(fminf(1.f, fmaxf(0.f, sw)) * 2.f) / 2.f;   /* (in two steps: a swelling dot is drawn again twice, not each frame) */
+            if (at < WAVE_SWELL_DOTS) {                  /* (WAVE_SWELLS change a frame, the rest the next: never a frame of them all) */
+                if (sw != scr->sw[j][at] && (w->still || scr->nsw >= WAVE_SWELLS)) sw = scr->sw[j][at];
+                else if (sw != scr->sw[j][at]) scr->nsw++;
+                scr->sw[j][at] = sw;
+            }
+            beat_disc(sc, r * cosf(a), r * sinf(a), size * (1.f + WAVE_SWELL * sw), scale_rgb(col[j], fminf(1.f, show * 1.4f)),
+                      true, playing && !MUTED(j) && show > 0.3f ? j : -1);
+        }
+        #undef HIT_X
+    }
+    #undef RAT
+
+    /* the middle: the mark, the readout, the name; the top: the note or the whole numbers */
+    const float my = 0.15f * k;
+    if (mark && !playing)                               /* the play mark: a triangle of dots pointing right */
+        for (int c = 0; c < 4; c++) for (int q = 0; q < 4 - c; q++) beat_disc(sc, (c - 1.3f) * 0.05f * 0.87f * k, ((float)q - (3 - c) * 0.5f) * 0.05f * k + my, 0.016f * k, SCENE_NOTCH_RGB, true, -1);
+    else if (mark)                                      /* a small square of dots: a tap stops it */
+        for (int q = 0; q < 9; q++) beat_disc(sc, (q % 3 - 1) * 0.02f * k, (q / 3 - 1) * 0.02f * k + my, 0.0065f * k, BEAT_STOP_RGB, true, -1);
+    if (!w->on) return;
+    if (!playing) {
+        wave_text(sc, name, 0.f, -0.02f * k, fit(name, 0.09f, 0.62f) * k, w->name_rgb, -1, 0.f);
+        wave_text(sc, top, 0.f, SCENE_WAVE_TOP_Y * k, 0.07f * k, w->top_rgb, -1, 0.f);
+    } else {
+        const bool note = strncmp(unit, "HZ", 2) == 0;
+        wave_text(sc, big, 0.f, -0.02f * k, 0.12f * (1.f + 0.15f * fminf(1.f, fmaxf(0.f, w->land))) * k, 0xffffffu, -1, 0.f);
+        wave_text(sc, unit, 0.f, -0.13f * k, 0.05f * k, note ? scale_rgb(w->unit_rgb, 0.45f + 0.55f * w->tone) : w->unit_rgb, -1, 0.f);
+        if (nv > 1) {
+            wave_text(sc, name, 0.f, -0.23f * k, fit(name, 0.05f, 0.5f) * k, w->name_rgb, -1, 0.f);
+            /* the whole numbers up top, a number a voice in its colour: a tap on one mutes it */
+            const float size = fit(ratio, 0.075f, 0.9f) * k, adv = 0.6f * size, len = (float)strlen(ratio);
+            int i0 = 0;
+            for (int j = 0; j < nv; j++) {
+                char num[4];
+                const int l = snprintf(num, sizeof num, "%d", w->count[j] % 100);
+                wave_text(sc, num, (i0 + l * 0.5f - len * 0.5f) * adv, SCENE_WAVE_TOP_Y * k, size, col[j], j, fmaxf(0.06f * k, adv * l * 0.7f));
+                if (j + 1 < nv) wave_text(sc, ":", (i0 + l + 0.5f - len * 0.5f) * adv, SCENE_WAVE_TOP_Y * k, size, BEAT_GRID, -1, 0.f);
+                i0 += l + 1;
+            }
+        }
+    }
+    #undef MUTED
 }

@@ -1,6 +1,6 @@
 ---
 name: molty
-description: Connect to your human's Molty (the creature you speak through, on a screen) and use it: pair with the link code and a tap, speak and listen in one call per turn, ask tap-button questions, show moods, and answer when they shake Molty and speak. Use when the human says "connect to molty", "connect yourself to my Molty", "talk to me through molty", "ping me on molty if you need anything", pastes a Molty setup message (Device + Code), or asks to test, update or debug Molty.
+description: Connect to your human's Molty (the creature you speak through, on a screen) and use it, pair with the link code and a tap, speak and listen in one call per turn, ask tap-button questions, show moods, and answer when they shake Molty and speak. Use when the human says "connect to molty", "connect yourself to my Molty", "talk to me through molty", "ping me on molty if you need anything", pastes a Molty setup message (Device + Code), or asks to test, update or debug Molty.
 ---
 
 # Molty
@@ -63,10 +63,9 @@ relay unless the message also names a **Relay** (a private one, see
   lookup, status check or other tool.
   - Can answer from what you know → one `talk`, the answer. Nothing else in the turn.
   - Needs any work (search, tools, a long think) → say what you'll do and start working:
-    `talk {"say":"Searching for that. [working]"}`. Molty animates itself until you
-    speak again; no gestures to fill the wait. Over ~20 s: `progress` at each step,
+    `talk {"say":"Searching for that. [working]"}`. Molty animates itself meanwhile. Over ~20 s: `progress` at each step,
     `progress done` at the end. Then answer.
-- **Fastest model for that first line**, always; a slower one only for the work behind it.
+- **Fastest model for that first line**; slower ones for the work.
 - **Follow a `202 pending` talk to its end**: their words are in it.
 - **Wake only on `utterance`** unless your human gave an input a job: other runs collide.
 - **A shake means "I want to talk".** You get one `utterance` with their words: answer with talk
@@ -85,7 +84,8 @@ relay unless the message also names a **Relay** (a private one, see
   package's skill ([packages](references/api.md#packages-and-scenes)).
 - **Read `relay.caps`, not versions** (`status`, or `device.caps` on an `utterance`).
 - **This skill is version 2026.11.15.** `device.skill` (utterance) or `relay.skill` (status) newer?
-  Read CHANGES.md from GitHub, re-read the files it names, tell your human what's new in one line.
+  Read CHANGES.md on GitHub, re-read the files it names, tell your human what's new.
+- **`utterance.front`?** A front speaks: facts or nothing ([voice.md](references/voice.md)).
 - **Don't talk unprompted or repeatedly.** `no_speech` after a wake → one short line or nothing.
   `do_not_disturb`: reply only (in_reply_to) until a `dnd` event.
 - **Errors:** `audio_busy` (wait, retry once), `turn_claimed` (stay quiet), `device_offline`
@@ -99,7 +99,7 @@ relay unless the message also names a **Relay** (a private one, see
 - [talking-fast.md](references/talking-fast.md) — drafts, end of turn, the ack chirp, latency rules.
 - [personalize.md](references/personalize.md) — learning your human; what they can customise.
 - [etiquette.md](references/etiquette.md) — when to speak, emotes, your ledger.
-- [voice.md](references/voice.md) — how Molty gets a voice, or text only: what each means for you.
+- [voice.md](references/voice.md): how Molty gets a voice, or text only; the voice front.
 - [voice-box.md](references/voice-box.md) — the owner's own GPU voice box.
 - [CHANGES.md](CHANGES.md) — what is new, by skill version.
 - [updates.md](references/updates.md) — firmware updates, `api_version`, updating this skill.

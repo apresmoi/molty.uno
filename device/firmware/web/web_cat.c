@@ -51,7 +51,7 @@ bool web_cat_coming(cc_t *c) {
  * entrance ends exactly where a cat that never left sits. home: there now, whatever is left. */
 void web_cat_attend(cc_t *c, float seconds) {
     if (c->come < 2 || c->come > 3) return;
-    if (c->gesture >= 0 && c->gest[c->gesture].hold > seconds) c->gest[c->gesture].hold = seconds;
+    if (c->gesture >= 0 && c->T->gest[c->gesture].hold > seconds) c->T->gest[c->gesture].hold = seconds;
     c->px += (c->camx - c->px) * 0.08f; c->pz += (c->camz - c->pz) * 0.08f;
     c->tx = c->px; c->tz = c->pz;
 }

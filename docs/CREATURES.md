@@ -19,11 +19,12 @@ Each creature has a build script that writes its package with a shared kit. The 
 40 KB (a rigged creature: 256 KB). Two players read it: the reference one in JavaScript and its C port on the device.
 They give bone transforms, colours and marks.
 
-What ships, all three built into the firmware:
+What ships (the duck 1.0.0, made of channel layers, is kept as a test fixture; the duck and the duckling are two takes on one creature, to choose between):
 
 | creature | version | how it is made | how the device draws it | its own gestures |
 |---|---|---|---|---|
-| duck | 1.0.0 | channel layers (sections 1 to 8) | a body the fluid flows toward | none |
+| duck | 2.0.0 | a Blender rig with baked clips, a life block and a water floor (section 12, `moltys/duck`) | crisp dots, straight on the panel's lattice | `run`, `turn`, `quack`, `flap`, `eat`, `fish`, `dabble`, `dive`, `drink`, `bathe`, `walk`, `shaken` (and its own habits: `preen`, `oil`, `scratch`) |
+| duckling | 1.1.0 | the duck's rig approach with a baby's body and its own clips (`moltys/duckling`), on land and water | crisp dots, straight on the panel's lattice | `peep`, `tumble`, `snuggle`, `run`, `turn`, `flap`, `eat`, `fish`, `dabble`, `drink`, `bathe`, `walk`, `shaken` (and its own habits: `preen`, `scratch`) |
 | octopus | 1.0.0 | channel layers | a body the fluid flows toward | none |
 | cat | 2.3.2 | a Blender rig with baked clips and a life block (section 12) | crisp dots, straight on the panel's lattice | `eat`, `yarn`, `walk`, `shaken` (and its own habits: `groom`, `wash_l`, `wash_r`, `leg_up`) |
 
@@ -544,6 +545,27 @@ the drawer's work a frame from 18.8 ms with no weather to 23.1 (drizzle), 27.4 (
 still make the longest frames. On the sim task the weather itself
 is about 2 us a frame on a computer (about 0.2 ms on the device) plus its merge, a few hundred dots. Its memory: one
 25 KB block in PSRAM, made at start.
+
+
+### The water floor
+
+A rigged Molty may have tables for the water (`graph.floors.water`, [CREATURE.md](CREATURE.md#another-floor-water)): its
+moods, gestures and habits there. On the device:
+
+- **Choosing it.** An agent tells it (`floor`, RAM), else the owner's setting (`floor_home`: auto, ground, water; NVS),
+  else the creature's own (`floors.water.home`). A creature without the water's tables stays on the ground: the cat.
+- **The player** (creature_clip.c `cc_floor`) takes that floor's tables, and goes there the way it goes between any two
+  poses (the duck's and the duckling's `enter_water` and `leave_water`); afloat a call makes it turn to listen (it does
+  not walk over), and a gesture only the other floor has is not played. Its habits are the floor's (the director is
+  given them again when the floor changes).
+- **The drawing** (creature_water.h, a part of creature_dots.c's world pass): while it is in the water, the ground's
+  dotted floor gives way to rows of short ripple strokes in the same dots, thinning to the horizon and drifting, each
+  cell row moved on every 6 frames (a few rows a frame for the panel). The creature's halo keeps them off it as it keeps
+  the floor off; its cells under the water line are dimmed and cooled, with a few faint ripples in its halo there; a
+  broken ring of ripple dots hugs it at the water line, its far half hidden behind it.
+- **Cost** (floor_test.c, the 1.75C's model in the web module's device mode): the duckling on land 32.8 ms a frame,
+  walking in 32.6, afloat 32.7, swimming 33.1 (the worst frames 37.8 to 41.4, as on land); the duck afloat 30.4. The glass
+  is never behind the drawer's picture more than the test's 3 frames (0 measured), in and out of the water and swimming.
 
 ### Limits and cost
 

@@ -31,7 +31,9 @@
 #include "esp_tls_errors.h"
 #include "mbedtls/sha256.h"
 
-#define DL_STACK  8192                 /* the TLS handshake runs on this task */
+#define DL_STACK  8192                 /* the TLS handshake runs on this task, its stack in PSRAM (internal RAM is the
+                                        * scarce one: an 8 KB internal stack failed on fragmentation) */
+#define SAVE_STACK 4096                /* the store's write: internal (a PSRAM stack must not run while the flash is written) */
 #define SPARE     16384                /* SPIFFS bytes left free beside a package */
 #define COLOR_YES 0x3ccf96             /* green, as the self-update's question */
 #define COLOR_NO  0xf1f3f5
@@ -137,40 +139,54 @@ static void io_sha_start(void *ctx) { dl_t *d = ctx; mbedtls_sha256_init(&d->sha
 static void io_sha_update(void *ctx, const uint8_t *b, size_t n) { mbedtls_sha256_update(&((dl_t *)ctx)->sha, b, n); }
 static void io_sha_finish(void *ctx, uint8_t out[32]) { dl_t *d = ctx; mbedtls_sha256_finish(&d->sha, out); mbedtls_sha256_free(&d->sha); }
 
+/* the store's write (internal stack: it writes SPIFFS), the download task waiting: the file and its index, the cache */
+static struct { TaskHandle_t dl; uint8_t *buf; const char *e; pkg_entry_t ent; } s_save;
+static void save_task(void *arg)
+{
+    (void)arg;
+    lock();
+    s_save.e = pkg_store_put(PKG_ROOT, &s_req, s_save.buf, &s_save.ent);
+    unlock();
+    drop_cache(s_req.id);
+    if (!s_save.e) {   /* parsed here (this task runs under the screen's), so the first scene of it starts at once */
+        const char *pe;
+        pkg_t *p = pkg_parse((const char *)s_save.buf, s_req.size, &pe);
+        if (p) { lock(); pkg_unref(s_cache); s_cache = p; unlock(); }
+    }
+    mole_diag_event(false, "pkg.save stack left %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    xTaskNotifyGive(s_save.dl);
+    vTaskDelete(NULL);
+}
+
+/* the download (PSRAM stack: TLS, PSRAM buffers and the events, never the flash; the write is save_task's) */
 static void download_task(void *arg)
 {
     (void)arg;
     static dl_t d;
     const pkg_io_t io = { &d, io_open, io_read, io_close, io_sha_start, io_sha_update, io_sha_finish };
-    uint8_t *buf = heap_caps_malloc(s_req.size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    pkg_entry_t ent;
+    s_save.dl = xTaskGetCurrentTaskHandle();
+    s_save.buf = heap_caps_malloc(s_req.size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     d.got = 0;
     mole_fluid_progress(0.f, false);                   /* the ring forms as the question blows away */
-    const char *e = buf ? pkg_fetch(&s_req, &io, buf) : "oom";
+    const char *e = s_save.buf ? pkg_fetch(&s_req, &io, s_save.buf) : "oom";
     if (!e) {
-        lock();
-        e = pkg_store_put(PKG_ROOT, &s_req, buf, &ent);
-        unlock();
+        if (xTaskCreate(save_task, "pkg_save", SAVE_STACK, NULL, 1, NULL) == pdPASS) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); e = s_save.e; }
+        else e = "oom";
     }
-    drop_cache(s_req.id);
-    if (!e) {   /* parsed here (this task runs under the screen's), so the first scene of it starts at once */
-        const char *pe;
-        pkg_t *p = pkg_parse((const char *)buf, s_req.size, &pe);
-        if (p) { lock(); pkg_unref(s_cache); s_cache = p; unlock(); }
-    }
-    heap_caps_free(buf);
+    heap_caps_free(s_save.buf);
     if (e) mole_fluid_progress_stop();                 /* it lets go where it got to */
     else mole_fluid_progress(100.f, true);             /* full, then into the water */
     if (e) send_evt("failed", "error", e);
-    else send_evt("installed", "version", ent.version);
+    else send_evt("installed", "version", s_save.ent.version);
     atomic_store(&s_installing, false);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 /* the question ended (link task): yes downloads, anything else declines */
 static void on_answer(int index, const char *reason)
 {
-    if (index == 0 && xTaskCreate(download_task, "pkg_install", DL_STACK, NULL, 1, NULL) == pdPASS) return;
+    if (index == 0 && xTaskCreatePinnedToCoreWithCaps(download_task, "pkg_install", DL_STACK, NULL, 1, NULL, tskNO_AFFINITY,
+                                                      MALLOC_CAP_SPIRAM) == pdPASS) return;
     if (index == 0) send_evt("failed", "error", "oom");
     else send_evt("declined", "reason", index == 1 ? "declined" : reason);
     atomic_store(&s_installing, false);

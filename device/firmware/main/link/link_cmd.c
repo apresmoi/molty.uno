@@ -23,7 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
-#define LINK_CMD_MAX 32
+#define LINK_CMD_MAX 48
 static struct { const char *name; link_cmd_handler_t handler; } s_registry[LINK_CMD_MAX];
 static size_t s_count;
 static char s_mood[16] = "idle";
@@ -344,6 +344,7 @@ void link_cmd_init(void)
     link_cmd_register("say", link_audio_say); link_cmd_register("listen", link_audio_listen);
     link_cmd_register("listen_stop", link_audio_listen_stop);
     link_cmd_register("say_cancel", link_audio_say_cancel);
+    link_cmd_register("say_text", link_audio_say_text);
     link_cmd_register("gestures", cmd_gestures);
     link_cmd_register("volume", cmd_volume); link_cmd_register("imu", cmd_imu);
     link_cmd_register("buzz", haptic_cmd);
@@ -355,6 +356,9 @@ void link_cmd_init(void)
     link_cmd_register("scene.clear", pkg_cmd_scene_clear);
     link_cmd_register("rhythm.play", rhythm_cmd_play); link_cmd_register("rhythm.set", rhythm_cmd_set);
     link_cmd_register("rhythm.stop", rhythm_cmd_stop);
+    link_cmd_register("wave.play", wave_cmd_play); link_cmd_register("wave.set", wave_cmd_set);
+    link_cmd_register("wave.stop", wave_cmd_stop);
+    link_cmd_register("atlas.load", atlas_cmd_load); link_cmd_register("atlas.show", atlas_cmd_show);
     link_cmd_register("creature.select", pkg_cmd_creature_select); link_cmd_register("creature.list", pkg_cmd_creature_list);
 }
 

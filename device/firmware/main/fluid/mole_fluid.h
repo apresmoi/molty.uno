@@ -77,6 +77,11 @@ esp_err_t mole_fluid_set_text(const char *text, int len);
 /** Append streamed words (POST /api/reader/append): the text state keeps its place and
  *  resumes if it was holding the last word. Excess beyond 4 KB is dropped. */
 esp_err_t mole_fluid_append_text(const char *chunk, int len);
+/** A say's text, further (link_audio.c, cmd say_text): text is the whole text so far of the say whose words are text_ver
+ *  (mole_fluid_text_ver after its set), beginning with what the reader has. The same say goes on (no new version): its
+ *  words keep their place and type, the new ones come as the speaker reaches them. ESP_OK: taken (a piece it has already:
+ *  nothing changes); ESP_ERR_INVALID_STATE: another text since; ESP_ERR_INVALID_ARG: not that text's beginning or more. */
+esp_err_t mole_fluid_say_text(unsigned text_ver, const char *text, int len);
 
 /**
  * The creature (.molty, device/creatures/MOLTY-FORMAT.md) the "creature" state renders.
@@ -146,6 +151,9 @@ unsigned mole_fluid_sky_setting(bool *on);
 /** The weather's setting (on: the weather on the glass, weather.h) and its generation, as mole_fluid_sky_setting. Any
  *  task. */
 unsigned mole_fluid_weather_setting(bool *on);
+/** The floor's setting (home: 0 the creature's own, 1 the ground, 2 the water; docs/CREATURE.md, "Another floor") and its
+ *  generation, as mole_fluid_sky_setting (power.c keeps it once the screen is calm). Any task. */
+unsigned mole_fluid_floor_setting(int *home);
 /** The time now, unix s UTC (the network's: net_clock.c; the web page's: wm_time); <= 0: not known (no sky). It runs on
  *  from here by the uptime clock. Any task. */
 void mole_fluid_utc(double unix_s);
@@ -203,6 +211,14 @@ int  mole_fluid_gesture(const char *name, float *dur);
  *  sleepy blue, listening green; idle / speaking the palette's), until the next text. The
  *  creature itself shows the say's last mood when the words end (link_audio_tick). */
 void mole_fluid_cue_mood(int mood, unsigned text_ver);
+/** A say's word on the glass (link_audio.c's gate: its first sound waits for its first word): true once the panel shows
+ *  word `word` (or a later one) of the text text_ver whole, or when the screen will not show the reader's words now (off,
+ *  going dark, a question or a scene over them): nothing to wait for then. Any task. */
+bool mole_fluid_text_shown(unsigned text_ver, int word);
+/** A say's voice for its log line (mole_fluid.c "say ..."): its first sound goes to the speaker now, after gate_ms of
+ *  waiting for the glass; then the words the speaker reached (its cues), at its end. Any task. */
+void mole_fluid_say_sound(unsigned text_ver, int gate_ms);
+void mole_fluid_say_spoken(unsigned text_ver, int words);
 /** The reader's text version (bumped by every text set / append): a say captures it after
  *  setting its words and hands it to mole_fluid_cue_mood, which tints only while that text
  *  is still the one loaded. */
@@ -255,6 +271,8 @@ int  mole_fluid_take_closed(void);
 /** Clicks of a scene's wheel since the last call (sense.c ticks the motor for them, haptic_wheel_due), and its dial's
  *  tick: *ms, *strength (0: haptic_plan.h HAPTIC_WHEEL_*). */
 int mole_fluid_take_ticks(int *ms, int *strength);
+/** A wheel's clicks wait (taken when the motor's gap allows: clicks in the gap share one tick, the strongest's). */
+bool mole_fluid_ticks_waiting(void);
 /** A wheel settled (the finger left it, or a choice was made): evt `ring` (link_protocol.h link_evt_ring_frame). index
  *  -1: a number (value); id: the beat player's rhythm a pick chose. False: none since the last call. */
 typedef struct { char spot[41], label[25], id[25]; double value; int index; } mole_ring_evt_t;

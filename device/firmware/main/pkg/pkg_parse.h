@@ -48,8 +48,12 @@ extern "C" {
 #define PKG_GROW          1.25f         /* a spot's grow unless it says                      */
 
 /* PK_BEAT: the beat player's pattern as a clock (scene_player.h scene_beat), one a layout. PK_DIAL: a wheel round the
- * edge, turned in clicks on the device (scene_player.h "wheels"). PK_CENTRE: a tap in the middle plays and stops the beat. */
-enum { PK_RING, PK_ARC, PK_TICKS, PK_LINE, PK_CURVE, PK_DISC, PK_BALL, PK_GLYPH, PK_TEXT, PK_SPOT, PK_BEAT, PK_DIAL, PK_CENTRE, PK_KINDS };
+ * edge, turned in clicks on the device (scene_player.h "wheels"). PK_CENTRE: a tap in the middle plays and stops the beat.
+ * PK_WAVE: the tone player's chord on one circle (scene_player.h scene_wave), in a layout's beat's place. PK_ATLAS: the
+ * sky atlas's cards (atlas.h), in a beat's place. PK_FIELD: a field of dots on the braille lattice, an atlas card's
+ * (its points in scene_t.pts, never in a package). */
+enum { PK_RING, PK_ARC, PK_TICKS, PK_LINE, PK_CURVE, PK_DISC, PK_BALL, PK_GLYPH, PK_TEXT, PK_SPOT, PK_BEAT, PK_DIAL, PK_CENTRE, PK_WAVE, PK_ATLAS, PK_KINDS,
+       PK_FIELD = PK_KINDS };
 extern const char *const PKG_KIND_NAMES[PK_KINDS];
 
 /* an item's fields; the numeric ones first (PF_NUMS) */
@@ -83,6 +87,7 @@ typedef struct {
     const char *name;
     float dur;                   /* s; 0 = until replaced or its ttl ends                  */
     float caption_y;             /* where the reading's words go, glass units (y up)       */
+    bool bare;                   /* "dust": false: the drawing alone, no fine dust round it */
     int nparams, nitems;
     pkg_param_t params[PKG_PARAMS_MAX];
     pkg_item_t *items;

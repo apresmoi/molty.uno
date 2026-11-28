@@ -18,7 +18,7 @@ export const PROGRESS_CAP = "progress";
 export const MAX_PROGRESS_STEP = 80;
 /** A say's `[working]` cue: never a device mark. The relay plays the say to its end, then sets the mood. */
 export const WORKING_MOOD = "working";
-export const COMMANDS = ["status", "state", "mood", "show", "say", "quick", "keep", "listen", "volume", "imu", "diag", "log", "act", "buzz", "progress", "gestures", "pkg.install", "pkg.remove", "pkg.list", "pkg.available", "scene.play", "scene.queue", "scene.clear", "creature.select", "creature.list", "rhythm.play", "rhythm.set", "rhythm.stop"] as const;
+export const COMMANDS = ["status", "state", "mood", "show", "say", "quick", "keep", "listen", "volume", "imu", "diag", "log", "act", "buzz", "progress", "gestures", "pkg.install", "pkg.remove", "pkg.list", "pkg.available", "scene.play", "scene.queue", "scene.clear", "creature.select", "creature.list", "rhythm.play", "rhythm.set", "rhythm.stop", "wave.play", "wave.set", "wave.stop", "atlas.load", "atlas.show", "front"] as const;
 /** `buzz {pattern | ms, strength?}`: the vibration motor (firmware cap `haptic`, only on boards that have one). A pattern is
  *  a name the device knows (tick, tap, double, nudge: unknown_pattern otherwise) or [on, off, on, ...] ms. */
 export const HAPTIC_CAP = "haptic";
@@ -76,10 +76,43 @@ function muteArg(v: unknown): string[] {
   if (!Array.isArray(v) || v.length > 4 || !v.every((x) => typeof x === "string" && RHYTHM_LAYER_RE.test(x))) throw invalid("mute must be a list of up to 4 layer ids");
   return v as string[];
 }
+// ---- the tone player (docs/AGENT-LINK.md "Waves"): chord kinds, a note and a pitch, sent once; Molty holds it on the
+// beat player's speaker ----
+
+/** Firmware cap: wave.* (boards with a speaker). */
+export const WAVE_CAP = "wave";
+
+/** wave.play's chord kinds as JSON: up to 32 of about 90 bytes (the device checks each strictly). */
+export const MAX_WAVE_KINDS = 32;
+export const MAX_WAVE_BYTES = 8192;
+export const WAVE_MIDI = [-36, 127] as const;
+export const WAVE_HZ = [1, 5760] as const;
+function waveArgs(args: Record<string, unknown>, out: JsonObject, kinds: number) {
+  if (args.note !== undefined) out.note = int(args.note, "note", 0, 11);
+  if (args.pick !== undefined) out.pick = int(args.pick, "pick", 0, kinds - 1);
+  const pitch = ["midi", "hz", "octave", "count"].filter((k) => args[k] !== undefined);
+  if (pitch.length > 1) throw invalid("one of midi, hz, octave or count");
+  if (args.midi !== undefined) { if (typeof args.midi !== "number" || !(args.midi >= WAVE_MIDI[0] && args.midi <= WAVE_MIDI[1])) throw invalid(`midi must be a number ${WAVE_MIDI[0]}..${WAVE_MIDI[1]}`); out.midi = args.midi; }
+  if (args.hz !== undefined) { if (typeof args.hz !== "number" || !(args.hz >= WAVE_HZ[0] && args.hz <= WAVE_HZ[1])) throw invalid(`hz must be a number ${WAVE_HZ[0]}..${WAVE_HZ[1]}`); out.hz = args.hz; }
+  if (args.tuning !== undefined) { if (args.tuning !== "just" && args.tuning !== "equal") throw invalid("tuning must be just or equal"); out.tuning = args.tuning; }
+  if (args.mute !== undefined) {
+    if (!Array.isArray(args.mute) || args.mute.length > 5 || !args.mute.every((x) => Number.isInteger(x) && x >= 1 && x <= 5)) throw invalid("mute must be a list of voices 1..5 (1 the root)");
+    out.mute = args.mute as number[];
+  }
+  if (args.paused !== undefined) out.paused = boolArg(args.paused, "paused");
+}
+
 function boolArg(v: unknown, name: string): boolean {
   if (typeof v !== "boolean") throw invalid(`${name} must be a boolean`);
   return v;
 }
+
+/** Firmware cap: atlas.* (the sky atlas, docs/AGENT-LINK.md "Atlas"). */
+export const ATLAS_CAP = "atlas";
+/** atlas.load: one kind's objects (the molty-atlas skill's, at most 96; the device checks each strictly). */
+export const MAX_ATLAS_OBJECTS = 96;
+export const MAX_ATLAS_BYTES = 32768;
+const ATLAS_KIND_RE = /^[a-z0-9-]{1,24}$/;
 
 export const MAX_SHOW_BYTES = 16384;
 export const MAX_SAY_BYTES = 4096;
@@ -306,6 +339,18 @@ function turnId(v: unknown): string | undefined {
   return v;
 }
 
+/** The voice front's silent context (`front {context}`): at most this many characters. */
+export const MAX_FRONT_CONTEXT = 2000;
+/** `front {context, persona | facts: true}`: who the agent is / its fresh facts (each kept per device), at most this many characters. */
+export const MAX_FRONT_PERSONA = 1500;
+
+/** say / talk `exact`: word for word; with the voice front on, the front keeps the wording as close as it can (core/front.ts). */
+function exactArg(v: unknown): boolean {
+  if (v === undefined) return false;
+  if (typeof v !== "boolean") throw invalid("exact must be a boolean");
+  return v;
+}
+
 export function validateCommand(name: unknown, rawArgs: unknown): Validated {
   if (typeof name !== "string" || !(COMMANDS as readonly string[]).includes(name)) {
     throw new CommandError("unknown_command", `unknown command ${String(name)}`);
@@ -347,12 +392,13 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
         job: false,
       };
     case "say": {
-      only(args, ["text", "voice", "in_reply_to", "client_timing"]);
+      only(args, ["text", "voice", "in_reply_to", "client_timing", "exact"]);
       // relay-only `marks` (the text's [cues]): room.ts sends them to firmware with say_marks
       const said = sayText(args.text, "text");
       const out: JsonObject = { text: said.text };
       if (said.marks.length) out.marks = said.marks;
       if (args.voice !== undefined) out.voice = voiceId(args.voice);
+      if (exactArg(args.exact)) out.exact = true;
       const reply = turnId(args.in_reply_to);
       const ct = clientTiming(args.client_timing);
       return { name: n, args: out, job: true, ...(reply !== undefined ? { in_reply_to: reply } : {}), ...(ct ? { client_timing: ct } : {}) };
@@ -470,8 +516,50 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       return { name: n, args: out, job: false };
     }
     case "rhythm.stop":
+    case "wave.stop":
       only(args, []);
       return { name: n, args: {}, job: false };
+    case "wave.play": {
+      // the shape only: the device checks every chord kind strictly (wave_core.c) and answers invalid_args
+      only(args, ["chords", "pick", "note", "midi", "hz", "tuning", "paused", "mute"]);
+      const c = args.chords;
+      if (!Array.isArray(c) || c.length < 1 || c.length > MAX_WAVE_KINDS || !c.every(isRecord)) throw invalid(`chords must be a list of 1..${MAX_WAVE_KINDS} kinds (the molty-waves skill's)`);
+      if (new TextEncoder().encode(JSON.stringify(c)).byteLength > MAX_WAVE_BYTES) throw invalid(`chords exceed ${MAX_WAVE_BYTES} bytes`);
+      const out: JsonObject = { chords: c as JsonObject[], pick: int(args.pick, "pick", 0, c.length - 1) };
+      waveArgs(args, out, c.length);
+      return { name: n, args: out, job: false };
+    }
+    case "wave.set": {
+      only(args, ["midi", "hz", "octave", "count", "note", "pick", "tuning", "mute", "paused"]);
+      if (!Object.keys(args).length) throw invalid("wave.set needs midi, hz, octave, count, note, pick, tuning, mute or paused");
+      const out: JsonObject = {};
+      waveArgs(args, out, MAX_WAVE_KINDS);
+      if (args.octave !== undefined) out.octave = int(args.octave, "octave", -3, 8);
+      if (args.count !== undefined) { if (args.count !== true) throw invalid("count must be true"); out.count = true; }
+      return { name: n, args: out, job: false };
+    }
+    case "atlas.load": {
+      // the shape only: the device checks every object strictly (scene/atlas.c) and answers invalid_args
+      only(args, ["kind", "objects", "kinds", "clock"]);
+      if (args.kinds === undefined && args.objects === undefined) throw invalid("atlas.load needs kinds, objects, or both");
+      if (args.kinds !== undefined && (!Array.isArray(args.kinds) || args.kinds.length < 1 || args.kinds.length > 10 || !args.kinds.every(isRecord))) throw invalid("kinds must be a list of 1..10 kinds");
+      if (args.objects !== undefined) {
+        if (typeof args.kind !== "string" || !ATLAS_KIND_RE.test(args.kind)) throw invalid("kind must name the kind the objects are of");
+        if (!Array.isArray(args.objects) || args.objects.length < 1 || args.objects.length > MAX_ATLAS_OBJECTS || !args.objects.every(isRecord)) throw invalid(`objects must be a list of 1..${MAX_ATLAS_OBJECTS} objects (the molty-atlas skill's)`);
+      }
+      if (args.clock !== undefined && (!Number.isInteger(args.clock) || (args.clock as number) < -1 || (args.clock as number) > 1439)) throw invalid("clock must be the place's minutes of the day, 0..1439, or -1 for no place");
+      if (new TextEncoder().encode(JSON.stringify(args)).byteLength > MAX_ATLAS_BYTES) throw invalid(`atlas.load exceeds ${MAX_ATLAS_BYTES} bytes: send one kind at a time`);
+      return { name: n, args: args as JsonObject, job: false };
+    }
+    case "atlas.show": {
+      only(args, ["kind", "index", "level", "face"]);
+      const out: JsonObject = {};
+      if (args.kind !== undefined) { if (typeof args.kind !== "string" || !ATLAS_KIND_RE.test(args.kind)) throw invalid("kind must be a kind's id"); out.kind = args.kind; }
+      if (args.index !== undefined) out.index = int(args.index, "index", 0, MAX_ATLAS_OBJECTS - 1);
+      if (args.level !== undefined) { if (args.level !== "kinds" && args.level !== "objects") throw invalid("level must be kinds or objects"); out.level = args.level; }
+      if (args.face !== undefined) { if (args.face !== "drawing" && args.face !== "where") throw invalid("face must be drawing or where"); out.face = args.face; }
+      return { name: n, args: out, job: false };
+    }
     case "progress": {
       // relay-checked; step is the agent's words for the activity log (the device draws no text)
       only(args, ["pct", "step", "done"]);
@@ -505,6 +593,26 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       const reply = turnId(args.in_reply_to);
       return { name: n, args: out, job: false, ...(reply !== undefined ? { in_reply_to: reply } : {}) };
     }
+    case "front": {
+      // the voice front (core/front.ts): {context?, persona? | facts?, end?}; relay-only, never forwarded to the device
+      only(args, ["context", "persona", "facts", "end"]);
+      const out: JsonObject = {};
+      if (args.context !== undefined) {
+        if (typeof args.context !== "string" || !args.context.trim() || args.context.length > MAX_FRONT_CONTEXT) throw invalid(`context must be text of 1..${MAX_FRONT_CONTEXT} characters`);
+        out.context = args.context.trim();
+      }
+      for (const k of ["persona", "facts"] as const) {
+        if (args[k] !== undefined && (typeof args[k] !== "boolean" || (args[k] && (typeof out.context !== "string" || out.context.length > MAX_FRONT_PERSONA)))) {
+          throw invalid(`${k}: true takes a context of 1..${MAX_FRONT_PERSONA} characters (${k === "persona" ? "who you are and how you talk" : "3 to 5 fresh facts"})`);
+        }
+        if (args[k] === true) out[k] = true;
+      }
+      if (out.persona && out.facts) throw invalid("give persona or facts, not both");
+      if (args.end !== undefined && typeof args.end !== "boolean") throw invalid("end must be a boolean");
+      if (args.end === true) out.end = true;
+      if (!Object.keys(out).length) throw invalid("give context, or end: true");
+      return { name: n, args: out, job: false };
+    }
     case "act":
       only(args, ["action"]);
       if (typeof args.action !== "string" || !GESTURE_RE.test(args.action)) {
@@ -533,13 +641,15 @@ export interface TalkArgs {
   in_reply_to?: string;
   /** The agent's own latency report (clientTiming): timings.client and the turn's trace. */
   client_timing?: JsonObject;
+  /** With the voice front on: keep the wording of `say` as close as it can (it still decides whether and when). */
+  exact?: boolean;
 }
 
 /** molty_talk / POST /v1/devices/<id>/talk: `{say?, listen? (default true), listen_ms? (0 = unlimited, 1..30000; default the device's setting, 30000 out of the box), voice?, end_silence_ms?, no_speech_ms?, vad?, ring_color?, ack?, in_reply_to?}`. */
 export function validateTalk(raw: unknown): TalkArgs {
   const args = raw === undefined || raw === null ? {} : raw;
   if (!isRecord(args)) throw invalid("args must be an object");
-  only(args, ["say", "listen", "listen_ms", "voice", "ring_color", "ack", "in_reply_to", "client_timing", ...VAD_KEYS]);
+  only(args, ["say", "listen", "listen_ms", "voice", "ring_color", "ack", "in_reply_to", "client_timing", "exact", ...VAD_KEYS]);
   if (args.listen !== undefined && typeof args.listen !== "boolean") throw invalid("listen must be a boolean");
   const out: TalkArgs = { listen: args.listen !== false, vad: vadArgs(args) };
   // `[working]`: off to work after this line, nobody to listen for (unless listen is asked for)
@@ -559,6 +669,7 @@ export function validateTalk(raw: unknown): TalkArgs {
   if (reply !== undefined) out.in_reply_to = reply;
   const ct = clientTiming(args.client_timing);
   if (ct) out.client_timing = ct;
+  if (exactArg(args.exact)) out.exact = true;
   if (out.say === undefined && !out.listen) throw invalid("give say, or listen (or both)");
   return out;
 }

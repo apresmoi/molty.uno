@@ -17,11 +17,26 @@ static bool    s_once_set;
  * the clock (the dust's build, a change's cache fill) stops after as much of it as the device's cores do. */
 static double  s_cpu_x, s_wall0;
 #define CPU_RUN_US 25000.                          /* under the firmware's frame (30 ms), over its longest budget (20 ms) */
-static double wall_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
+/* (natively the thread's own CPU time, not the wall clock: what the firmware's work took, not how busy this computer is;
+ * the page has only the wall clock) */
+#if defined(__EMSCRIPTEN__) || !defined(CLOCK_THREAD_CPUTIME_ID)
+#define WEB_CPU_CLOCK CLOCK_MONOTONIC
+#else
+#define WEB_CPU_CLOCK CLOCK_THREAD_CPUTIME_ID
+#endif
+static double wall_us(void) { struct timespec t; clock_gettime(WEB_CPU_CLOCK, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
 
 void web_sdk_clock(int64_t us) { s_now = us; if (s_cpu_x > 0.) s_wall0 = wall_us(); }
 void web_sdk_clock_once(int64_t us) { s_once = us; s_once_set = true; }
 void web_sdk_cpu(double x) { s_cpu_x = x > 0. ? x : 0.; s_wall0 = wall_us(); }
+static double s_work_cost, s_work_acc;
+void web_sdk_work_cost(double us) { s_work_cost = us > 0. ? us : 0.; s_work_acc = 0.; }
+void web_sdk_work(uint32_t units) {
+    if (s_work_cost <= 0.) return;
+    s_work_acc += units * s_work_cost;
+    const int64_t whole = (int64_t)s_work_acc;
+    s_now += whole; s_work_acc -= (double)whole;
+}
 int64_t esp_timer_get_time(void) {
     if (s_once_set) { s_once_set = false; return s_once; }
     if (s_cpu_x <= 0.) return s_now;

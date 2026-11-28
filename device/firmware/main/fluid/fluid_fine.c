@@ -159,6 +159,7 @@ fluid_fine_t *fluid_fine_create(int W, int H, int fb_w, int fb_h) {
     f->rowbuf = FINE_CALLOC(sizeof(uint16_t) * (size_t)S);
     f->sx = FINE_CALLOC((size_t)f->N); f->sy = FINE_CALLOC((size_t)f->N);
     f->sig = FINE_CALLOC(sizeof(uint32_t) * (size_t)f->N); f->sig0 = FINE_CALLOC(sizeof(uint32_t) * (size_t)f->N);
+    memset(f->schg, 0xff, sizeof(f->schg));            /* (none known yet: every cell) */
     f->lgrid = FINE_CALLOC((size_t)f->lg * (size_t)f->lg);
     f->px0 = FINE_CALLOC(sizeof(int16_t) * FINE_PARTICLES * 4); f->pc = FINE_CALLOC(sizeof(uint16_t) * FINE_PARTICLES * 2);
     f->pa = FINE_CALLOC(3 * FINE_PARTICLES);
@@ -245,6 +246,7 @@ void fluid_fine_clear(fluid_fine_t *f) {
 
 bool fluid_fine_want(fluid_fine_t *f, uint32_t scene, uint32_t key, bool keep, const fluid_shape_t *sh, int n, int palette) {
     if (!f) return true;
+    if (f->bare) key = (key ^ 0x5bd1e995u) | 1u;                /* (a bare set is its own: not the drawing's dusty one) */
     if (!key) key = 1;
     if (keep) f->keep = key;
     f->scene = scene;
@@ -293,7 +295,7 @@ bool fluid_fine_want(fluid_fine_t *f, uint32_t scene, uint32_t key, bool keep, c
     f->nshp = m; f->nsym = ns; f->pal = palette;
     nset->key = 0; nset->n = 0; nset->base = scene; nset->used = f->clock;
     if (f->ready == slot) f->ready = -1;
-    f->build = slot; f->bkey = key; f->phase = PH_RASTER; f->row = 0;
+    f->build = slot; f->bkey = key; f->bbare = f->bare; f->phase = f->bare ? PH_EXTRACT : PH_RASTER; f->row = 0;
     f->build_t0 = now_us(); f->build_us = 0; f->build_calls = 0;
     memset(f->lit, 0, ((size_t)f->S * f->S + 7) / 8);
     return true;
@@ -361,7 +363,7 @@ static bool extract(fluid_fine_t *f, fine_set_t *st, int j) {
     const int S = f->S, W = f->W, S2 = f->S2;
     const float c = S * 0.5f, R = S * 0.5f - 2.f;
     int nb = 0;
-    for (int y = f->cy[j]; y < f->cy[j + 1] && y < S; y++) {
+    for (int y = f->cy[j]; !f->bbare && y < f->cy[j + 1] && y < S; y++) {
         if (y < 1 || y > S - 2) continue;
         const float dy = y + 0.5f - c, h2 = R * R - dy * dy;
         if (h2 <= 0.f) continue;
@@ -703,6 +705,7 @@ void fluid_fine_publish(fluid_fine_t *f, bool ahead) {
     if (B->lv) { FINE_SWAP(f->lv, B->lv); FINE_SWAP(f->lvcap, B->lvcap); }
 #undef FINE_SWAP
     f->npd = B->npd;
+    for (int j = 0; j < 64; j++) f->schg[j] |= B->sok ? B->schg[j] : ~0ull;   /* (the sparse pass's: what changed, or all) */
     memcpy(f->pbb, B->pbb, sizeof(f->pbb)); memcpy(f->dim, B->dim, sizeof(f->dim));
     for (int k = 0; k < f->N; k++) f->lvchg[k] = f->lvchg[k] & 1 ? 2 : 0;   /* (b is now the frame before: behind where it changed) */
     f->bready = false;
@@ -953,6 +956,13 @@ void fluid_fine_frame_ahead(fluid_fine_t *f, const fluid_frame_t *s, const fluid
     }
     B->npd = live_p;
     f->prof_parts += (uint32_t)(now_us() - t_pt);
+    B->sok = f->rows_on && W <= 64 && H <= 64;         /* (the drawer's sparse pass, cells 3: the cells whose sig moves) */
+    for (int j = 0; B->sok && j < H; j++) {
+        const uint32_t *a = B->sig + j * W, *b = f->sig + j * W;
+        uint64_t m = 0;
+        if (memcmp(a, b, sizeof(uint32_t) * (size_t)W)) for (int i = 0; i < W; i++) m |= (uint64_t)(a[i] != b[i]) << i;
+        B->schg[j] = m;
+    }
     f->bready = true;
     f->prof_frame += (uint32_t)(now_us() - t_in); f->prof_n++;
 }

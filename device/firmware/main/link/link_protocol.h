@@ -185,14 +185,23 @@ cJSON *link_evt_ring_frame(const char *spot, double value, int index, const char
 /* evt `rhythm`: the beat player's state changed on the device (a button, the clock leaving the screen). data
  * {state: "playing" | "paused" | "stopped", rhythm, bpm} */
 cJSON *link_evt_rhythm_frame(const char *state, const char *rhythm, int bpm);
+/* evt `wave`: the tone player's state changed on the device (the centre, a button, the scope leaving the screen). data
+ * {state: "playing" | "paused" | "stopped", chord, note, hz} */
+cJSON *link_evt_wave_frame(const char *state, const char *chord, const char *note, double hz);
 /* {"t":"evt","name":"dnd","data":{"on":bool}}: do not disturb (power.h), after each welcome and each change. */
 cJSON *link_evt_dnd_frame(bool on);
 cJSON *link_evt_double_tap_frame(double x, double y);
-/* A say's watchdog: no audio at all is given up on far sooner than a stream that stops
- * (the relay's job has failed, or the link lost it; the creature is hidden meanwhile). */
+/* A say's watchdog (the audio task's: link_audio.c play): the speaker waiting dry_ms for audio
+ * that does not come, its first (the relay's job may still be synthesising) or, once it began,
+ * more after all it had was played. Dry LINK_SAY_PROBE_MS, it asks the relay (a ping): heard
+ * (its pong came, so the socket carries what the relay sends) it waits LINK_SAY_LIVE_MS, past
+ * the relay's own TTS timeout (20 s, after which it ends the stream itself); not heard, the
+ * stream is stuck in the socket: LINK_SAY_DRY_MS. */
 #define LINK_SAY_FIRST_AUDIO_MS 8000u
-#define LINK_SAY_STALL_MS       30000u
-bool link_say_stalled(uint32_t idle_ms, uint32_t frames);
+#define LINK_SAY_PROBE_MS       1000u
+#define LINK_SAY_DRY_MS         4000u
+#define LINK_SAY_LIVE_MS        25000u
+bool link_say_stalled(uint32_t dry_ms, bool started, bool heard);
 /* A colour on the wire: "#rrggbb" (hex digits either case) → 0xRRGGBB. Anything else → false. */
 bool link_color_parse(const char *s, uint32_t *rgb);
 /* An optional colour field (listen's "ring_color"): absent → *rgb = -1 and true; a

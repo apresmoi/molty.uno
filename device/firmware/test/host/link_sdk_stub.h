@@ -42,6 +42,7 @@ typedef struct sdk_queue *QueueHandle_t;
 typedef struct sdk_ring *RingbufHandle_t;
 #define portMAX_DELAY UINT32_MAX
 #define pdMS_TO_TICKS(ms) (ms)
+#define pdTICKS_TO_MS(t) (t)
 #define pdTRUE 1
 #define pdPASS 1
 #define RINGBUF_TYPE_BYTEBUF 0
@@ -166,11 +167,14 @@ esp_err_t httpd_register_uri_handler(httpd_handle_t, const httpd_uri_t *);
 
 extern int64_t sdk_now;
 extern void (*sdk_wait)(void);
+/* the tests: an empty ring's timed receive waits its ticks and runs this (NULL: returns at once, no time passes) */
+extern void (*sdk_ring_wait)(void);
 extern unsigned sdk_random, sdk_commits, sdk_erases;
 /* mutexes held right now; whether the last state set ran with one held */
 extern int sdk_locks; extern bool sdk_state_locked;
 /* run as a mutex is acquired / about to be released (critical-section boundaries) */
 extern void (*sdk_on_lock)(void), (*sdk_on_unlock)(void);
+extern char sdk_event[4096];   /* the diag events so far (mole_diag_event), one per line */
 extern char sdk_id[64], sdk_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
 extern const char *sdk_saved_state;   /* what mole_creature_state_get reports */
 extern uint8_t sdk_key[32];

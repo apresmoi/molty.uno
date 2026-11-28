@@ -89,7 +89,7 @@ Speech comes from a TTS/STT provider (Workers AI first; swappable).
 
 ## Device ↔ relay wire (WS/WSS `/v1/device?id=<device_id>`)
 
-First frame from device: `{"t":"hello","id":"molty-k7m2w9c4ya","key":"<b64 device_key>","fw":"...","caps":["fluid","say","say_cues","say_marks","listen","listen_stop","listen_window","ack","shake_talk","trace","hints","resume","say_cancel","gestures","dnd","show","mood","act","creature","working","progress","react","ask","ask_title","update","pkg","scene","creatures","log_upload"],"board":"waveshare-esp32-s3-touch-lcd-1.46","link_code":"..."}`
+First frame from device: `{"t":"hello","id":"molty-k7m2w9c4ya","key":"<b64 device_key>","fw":"...","caps":["fluid","say","say_cues","say_marks","say_text","listen","listen_stop","listen_window","ack","shake_talk","trace","hints","resume","say_cancel","gestures","dnd","show","mood","act","creature","working","progress","react","ask","ask_title","update","pkg","scene","atlas","creatures","log_upload"],"board":"waveshare-esp32-s3-touch-lcd-1.46","link_code":"..."}`
 → relay answers `{"t":"welcome","features":["listen_adopt"],"now":<relay unix ms>,"log":{"max_lines":48}}` or closes with 4401.
 `features` lists what the relay does for the device (`listen_adopt`: it adopts a listen the device
 began by itself — [Shake to talk](#shake-to-talk)); `now` is the device's time sync and `log` says the
@@ -99,7 +99,8 @@ the device then never starts a shake listen nor uploads.
 `board` names the hardware (`device/firmware/boards/`, see [PORTING.md](PORTING.md)). `caps`
 lists `say` / `listen` only when the board has a speaker / microphone (`say_cues` with `say`,
 firmware that shows a say's words as they are spoken; `say_marks` with `say`, firmware that
-fires a say's inline cues on their word — see [Inline cues and actions](#inline-cues-and-actions); `listen_stop` with
+fires a say's inline cues on their word — see [Inline cues and actions](#inline-cues-and-actions); `say_text` with `say`,
+firmware that takes more of a running say's text — see `say` below; `listen_stop` with
 `listen`, firmware that can end a listen on the relay's word; `listen_window` with `listen`,
 firmware whose window is optional, 0..30000 or unlimited — see `listen` below; `ack` with
 `listen`, firmware that acknowledges the end of a turn itself — see [Turn acknowledgement](#turn-acknowledgement); `shake_talk` on
@@ -179,7 +180,11 @@ Header: `{"s":"<stream id>","seq":N,"kind":"pcm16","rate":16000,"end":bool}`.
   unknown `t`. What the device does with it: [Turn trace](#turn-trace) › listener reactions.
 - `say`: relay sends `cmd say {job,text,ms,rate:16000,voice?,cues?}`; device starts `speaking`
   and text immediately, then acknowledges. Relay sends 320 ms PCM frames (`s` = job id),
-  with three lead frames and paced delivery thereafter. TTS is streamed: the relay sends
+  paced to the device's playback whatever the audio's speed: the first frame at once, then never
+  more than 2 frames (640 ms, about 20 KB) in flight, well inside the ESP32's 32 KB TCP window (a
+  front reply's whole audio often exists before the say starts: a burst of several frames stalled
+  the device's TLS reads for seconds). Audio that arrives at real time goes out as it comes; a
+  cancelled say sends no more audio, only its end frame. TTS is streamed: the relay sends
   `cmd say` once the first sentence is synthesised — with the voice box, at once, in parallel
   with the synthesis (its first audio is ~0.25 s away) — and streams while the rest is still
   being synthesised, so `ms` is then an estimate (informational; exact when synthesis finished
@@ -203,8 +208,20 @@ Header: `{"s":"<stream id>","seq":N,"kind":"pcm16","rate":16000,"end":bool}`.
   the voice box's own word timing (Kyutai's TTS `Text {start_s}` less its one-step lag, `tts.word` below, offset by
   the audio of the segments before it); any word without one — every word with the cloud — is
   estimated when its segment's audio is complete, from its real length in proportion to
-  characters. A malformed cue list is a malformed frame (the stream ends). Firmware without
-  the cap gets neither: its reader runs at its own pace as before.
+  characters; with the voice front, from the audio itself (below). A word may be cued again in a
+  later header, moved: the device keeps a word's latest cue (one that arrives after the speaker
+  passed it shows the word at once). A malformed cue list is a malformed frame (the stream ends).
+  Firmware without the cap gets neither: its reader runs at its own pace as before.
+  **What the device must honour** (for the firmware owner): cues are 16 kHz samples counted from
+  the stream's first sample, the opener's included (the say's text starts with its "Mm,", word
+  0); word k is the text's k-th whitespace token, punctuation-only tokens included; a word is
+  revealed when the speaker's position plus CUE_LEAD_SAMPLES (480, 30 ms) reaches its latest cue,
+  never before word k-1; a cue for a word not yet revealed replaces the one before it, a cue for
+  a word already revealed changes nothing; a word with no cue holds every later word back until
+  playback ends, so every word must have one. To verify sync on the glass, the device would log
+  per say `say.sync {job, words, cued, mean_ms, max_ms, late}`: for each revealed word, the time
+  its text was drawn minus the time the speaker played its cue sample (the mean and the largest,
+  in ms), and how many cues came after their sample had played.
   **Marks (cap `say_marks`, with `say_cues`)**: `cmd say` adds `marks: [[word, "name"], ...]`
   (≤ 16, in text order; `word` 0..4096; `name` a mood or an action) — the agent's inline cues,
   already stripped from `text`. The device fires mark k when word `word` is revealed (its word
@@ -212,6 +229,37 @@ Header: `{"s":"<stream id>","seq":N,"kind":"pcm16","rate":16000,"end":bool}`.
   word, or past word 511); a cancelled or failed say fires none of the rest. Malformed marks
   refuse the say (`invalid_args`); marks without `cues:true` are ignored. What firing does:
   [Inline cues and actions](#inline-cues-and-actions).
+  **Text in pieces (cap `say_text`)**: for a voice that makes its words as it speaks, so the say's
+  text is not all known when it starts. `cmd say` carries the words known then (at least one; its
+  `marks` may name words still to come), and while the say plays the relay sends its text again
+  each time it grew: `cmd say_text {job, text}`, e.g.
+  `{"t":"cmd","id":"c42","name":"say_text","args":{"job":"j_7","text":"Hey Juan! Purring along nicely,"}}`
+  after `cmd say {"job":"j_7","text":"Hey Juan!",...,"cues":true}`, answered
+  `{"t":"res","id":"c42","ok":true,"result":{"job":"j_7","taken":true}}`.
+  - `job`: the say's job id. `text`: the say's **whole text so far** (never a piece alone),
+    1..4096 bytes, beginning byte for byte with every text sent before for that job (the
+    `cmd say` text first): words already sent never change. It ends at the end of a word (send
+    whole words only: a word sent cut may show cut).
+  - Words are counted as for `cues` (0-based over the whole text's whitespace-split words, < 512),
+    and the frames' `w` cues name them as usual, also a word whose text has not been sent yet:
+    the device shows a word once it has both its text and its cue, and the speaker reached it.
+  - Ordering: after the `cmd say` of that job, on the same socket (commands run in order: no need
+    to wait for its answer), whenever the text grew, until that say's `say.done` (or until the
+    relay gave it up). Send it before the frames that carry its new words' audio where possible;
+    a text that comes after its words' voice shows them late, one a frame, none skipped. A repeat,
+    or an older text arriving after a newer one, changes nothing; a lost one is made good by the
+    next, so it needs no retry.
+  - The device: the words shown keep their place and size (a longer word to come may make the
+    words after it smaller, never those already shown), each new word shows as any cued word
+    does (when the speaker reaches its cue, never sooner than the reveal lead), and the say's log
+    line counts the whole text (`say words= spoken= shown=`). Without `cues:true` the reader takes
+    the new words at its own pace. Answer `{job, taken}`: `true`, the say has that text now (more
+    of it, or a piece it had); `false`, that job is not the say playing (it ended, failed or was
+    cancelled, or another job runs) or another text took the screen over its words: nothing
+    changed, send no more for it. `invalid_args`: `job` or `text` missing or empty, `text` over
+    4096 bytes, or a text that neither continues the device's text for that say nor is its beginning.
+  - Older firmware (no `say_text` cap): do not send it (it answers `unknown_command`); it shows
+    only the `cmd say` text, the rest of the voice plays without words.
   `talk` requires this `say.done` before it opens the mic: none within the streamed playback
   time + 2.5 s fails the turn with `playback_timeout` (REST 504); an elapsed estimate is never
   taken as playback.
@@ -293,7 +341,7 @@ Header: `{"s":"<stream id>","seq":N,"kind":"pcm16","rate":16000,"end":bool}`.
   (`""`, `"."`, `"[BLANK_AUDIO]"`). No utterance, opener, filler or thinking follows. `speech_ms` alone never skips STT (firmware before this change sent `speech_ms:0` with
   `vad:false`). Older firmware sends no reason: STT as before, reason derived (`max` window
   full, `ended` stopped early, `no_speech` empty transcript).
-- `say_cancel` (cap `say_cancel`): relay sends `cmd say_cancel {job}` when a say / talk / quick job fails: the device stops waiting for that say's audio (`{job, cancelling}`; any other job is a no-op). Without audio a say also gives up by itself after 8 s (30 s once frames have arrived).
+- `say_cancel` (cap `say_cancel`): relay sends `cmd say_cancel {job}` when a say / talk / quick job fails: the device stops waiting for that say's audio (`{job, cancelling}`; any other job is a no-op). Without audio a say also gives up by itself, on the speaker's own clock (whatever the link is doing): after 8 s with none at all; once frames have arrived and its speaker has played all it had for 1 s, it sends a `ping`: no `pong` back, the stream is stuck in the socket and the say ends 4 s after its audio ran out; a `pong` back (a relay that hears it, whose voice is only slow), it waits up to 25 s, past the relay's own TTS timeout (20 s, after which the relay ends the stream). Either way no `say.done`, back to idle. A say held through a drop the relay may resume waits out the resume window (15 s) instead. The relay needs nothing new for this: it already answers `ping` with `pong`.
 - `gestures` (cap `gestures`): `cmd gestures {bindings?}` sets `{tap|double_tap|button_accept|button_reject: none|talk|event|stop}` (NVS) and answers `{bindings}`; a tap during a recording ends it with reason `tap`, whatever is bound.
 - `listen_stop` (cap `listen_stop`, boards with a mic): relay sends `cmd listen_stop {job, reason}`
   when its STT called the end of the listen (a [voice box](#voice-box) `stt.turn_end`): `reason`
@@ -1049,6 +1097,79 @@ sound and places each hit on its exact sample (`rhythm_player.h`). Nothing beat 
   to speed when the beat is heard; dropped like any buzz (no motor, the mic open). While it buzzes the shake detector is
   deaf, so shake to talk waits.
 
+### Waves
+
+The tone player (`device/firmware/main/rhythm/wave_player.h`, `wave.h`) is the beat player's sibling on the same
+speaker: the agent sends the chord kinds, a note and a pitch once (`wave.play`), and Molty holds the chord by itself,
+each voice the beat player's own low drum with a beater's click on it, hit once a cycle. Slow it is a rhythm; past about
+20 hits a second the hits fuse into a note. Cap `wave` (boards with a speaker); the relay refuses `wave.*` with
+`unsupported` to a Molty without it. Playing it stops the rhythm, and `rhythm.play` stops it: one player on the speaker.
+
+- **A chord kind** is `{id, label, semis, ratio, spell}`: up to 5 voices, `semis` above the root (0 first), `ratio` the
+  voices' whole numbers (their hits a turn, up to 48, rising), `spell` the key its note names are spelt in. Up to 32
+  kinds, sent whole so the wheel browses them with no round trip (the molty-waves skill's `data/chords.json`).
+- **`wave.play`** `{chords, pick, note?, midi? | hz?, tuning?, paused?, mute?}`: kind `pick` on note `note` (0 is C) at
+  `midi` (fractions allowed, from -36, 1.02 Hz, up to where the top voice reaches 5760 Hz) or `hz`. `tuning: "just"`
+  (the default: voice i at `root * ratio[i] / ratio[0]`, its phase locked to the clock, the picture still) or
+  `"equal"` (the piano's). `paused: true`: stopped on the chooser, the chord plucked once. `mute`: voices, 1 the root.
+- **`wave.set`** one of `midi`, `hz`, `octave`, `count: true` (the octave where the clock turns about a turn a second)
+  and any of `note`, `pick`, `tuning`, `mute`, `paused`: a pitch glides in 30 ms, never restarts; a new kind or note
+  while playing starts it again in its octave after a 12 ms fade. **`wave.stop`**: silence.
+- **The sound.** Under 24.5 Hz the hit itself from each hit (a new one chokes the last over 2 ms); over 32 Hz one cycle
+  of that same choked hit for each semitone, band-limited under 7.2 kHz by FFT, between them the two crossfaded, one
+  waveform at one phase. The cycles (int16, about 257 KB of PSRAM with the hit) are made off the link task once a chord
+  is first sent, on a low-priority task with its stack in PSRAM, the ones a voice needs first: `wave.play` answers at
+  once, a voice starts on its own cycles a few tens of ms later, and the rest follow in about a second of idle time.
+  Freed when nothing plays.
+  Each pitch to a 0.45 peak or a 0.2 RMS, the chord times 1.25 over its voices, the beat player's soft knee, 16 kHz.
+  The speaker is shared and synced exactly as the rhythm's (its delay, its `sync` trim, its yield to a say or a listen).
+- **The scope** is the waves package's screen (a `wave` item, [PACKAGES.md](PACKAGES.md#layouts)): with none on screen
+  for 2 s the chord stops; stopped, the scope goes.
+- **On Molty itself:** two faces. Stopped, the chooser: the chord kinds on the rim, each plucked as the rim reaches it
+  at the pitch it last played (middle C before any); the note up top is that pitch's, a readout. The middle plays it
+  there. Playing, the rim is the pitch, 6 degrees a click: a quarter semitone a click to C5, with a detent on each note
+  (a firmer tick, 30 ms at 90 percent against the fine step's 15 at 50, and one click's hold before a fine step leaves
+  it), a semitone a click to C6, a whole tone above; under 20 hits a second tenths of a hit a second to 4, fifths to 10,
+  then whole ones (each whole one a detent); turning fast an octave a click (the strongest tick). The chord stays in
+  whole numbers on the root between notes too; the readout names the nearest note and its cents off ("HZ A4 +25"). A
+  tap on a whole number up top (or a voice's dots while slow) mutes that voice (`tap` `{spot: "voice-2", muted}`); the
+  middle stops it back to the chooser at the same pitch. `ring` events as the rhythm's (`pitch` value, `chord` index
+  and id); a `wave` event `{state, chord, note, hz}` when the human plays or stops it (`note` the nearest; opt-in for a
+  webhook, as `rhythm`). The accept button is the middle; the reject button or a held finger closes it.
+
+### Atlas
+
+The sky atlas (`device/firmware/main/scene/atlas.h`): the night sky's best known objects as cards Molty browses by
+itself. The agent works out the sky (its catalogue, the maths, the place it keeps: the molty-atlas skill) and sends each
+kind's objects once; the wheel, the cards and their two faces then run on Molty with no round trip. Cap `atlas`; the
+relay refuses `atlas.*` with `unsupported` to a Molty without it.
+
+- **`atlas.load`** `{kinds?, clock?, kind?, objects?}`, one kind at a time (at most 32 KB): `kinds` (1 to 10
+  `{id, name, tint, count, up?}`) starts a new atlas (what was loaded goes); `clock` is the minutes of the place's day
+  now, 0 to 1439 (-1 or none: no place, and no where face); `kind` and `objects` (1 to 96, in the wheel's order) load
+  that kind. An object is `{id, name, facts, see, d, w?}`: `name` (21 letters) and `facts` (22) as the glass shows them,
+  `see` `eye` | `binoculars` | `telescope`; its drawing `d` one of `{k: "stars", p, l, focus?}` (stars, 3 bytes each in
+  base64: x and y signed in 0.6 / 127 of the drawing's reach, then level << 3 | colour; lines 2 bytes each),
+  `{k: "dots", p}` (a picture's stipple, up to 700), `{k: "model", m, hubble?, ratio?, pa?, size?}` (a galaxy, a
+  globular, a nebula, a planetary or an open cluster Molty makes from these, `atlas_model`),
+  `{k: "globe", tint, lit, side, rings?}` or `{k: "radiant", p, l, at: [x, y]}`, each with `moon?` (the full Moon's
+  radius at its scale). `w`, with a place: its path in the sky from now, `p` (up to 16 points, 2 bytes each: azimuth / 2,
+  altitude + 90) every `step` minutes, `t` [rise, highest, set] in minutes from now (-1: none), `ha` its highest
+  altitude, `never`. A bad object refuses the load whole (`invalid_args`); what was there stays. Parsed into PSRAM on
+  the link task, quickly; nothing is drawn there.
+- **`atlas.show`** `{kind?, index?, level?: "kinds" | "objects", face?: "drawing" | "where"}`: where the screen is.
+- **The screen** is the atlas package's (an `atlas` item, [PACKAGES.md](PACKAGES.md#layouts)); with none on screen for
+  2 s (`ATLAS_ORPHAN_S`) the store is freed (a load no screen has shown waits a minute).
+- **On Molty itself:** the kinds on the rim (a bead each in its tint, 30 degrees), the middle opens one; its objects
+  (15 degrees a click, five turned fast, a firmer tick passing the first), each its card, drawn at once in place as the
+  rim turns (no dissolve between cards, and no dust round them: its layout's `dust: false`): its drawing, its name, its
+  numbers, what shows it and whether it is up now (each object's path read at the time since the load). With a place
+  the middle turns the card to where it is now (the horizon seen from above, north up and east right, its path, the
+  direction and height, when it rises, is highest or sets, on the place's clock) and back. The kind's name above a card
+  goes back up. A `ring` event `{spot: "kind" | "object", index, label, id}` when the wheel settles somewhere new. The
+  accept button is the middle; the reject button or a held finger closes it. Its `ttl_s` (`scene.play`) is how long it
+  stays up untouched: every touch on it, a turn of the rim included, starts that time again.
+
 ## Closing a screen
 
 Every scene a skill shows can be closed by the human on Molty itself, whatever it is:
@@ -1056,7 +1177,8 @@ Every scene a skill shows can be closed by the human on Molty itself, whatever i
 - **The reject button** (the one that is not accept): one press closes the scene whole and the creature comes back,
   whatever the button is bound to. With no scene up it does what it is bound to, as ever. It never buzzes.
 - **A finger held still** anywhere on the glass for a second (`SCENE_HOLD_S`): a ring of dots fills round the rim from
-  a quarter second on; lifting early, moving more than ~12 px, or a wheel's click under it cancels. Complete, it closes
+  a quarter second on; lifting early, moving more than ~12 px, or a wheel's click under it cancels (after a click, that
+  press closes nothing: a finger resting on the rim after turning it never closes). Complete, it closes
   one level with the touch buzz: a layout opened over another goes back to it (a press beside such a layout has already
   gone back, as a tap does), the top one leaves to the creature.
 - Either way the scene leaves as scenes leave when they end, a rhythm on it stops, and the agent gets a `scene` event,
@@ -1076,6 +1198,7 @@ pairing). Rate-limited on the device. `shake`, `tap` and `button` reach agents t
 | `tap` | `{x, y, spot?, opened?, closed?, muted?}` | a finger touched the screen (boards with touch); 0..1 of the panel from the top left; ≤ 4/s. On a rhythm clock's drum dot: `spot` the drum, `muted` whether it is silent now (Molty muted it itself). On a scene's tap spot it also names the spot (`spot: "<id>"`), whatever tap is bound to, and Molty already shows that spot's reading, or opened the layout the spot names (`opened: "<layout>"`) and reads the spot over it once it is up; `closed: true`: the tap landed beside the spots of a layout so opened, and Molty went back to the scene under it ([PACKAGES.md](PACKAGES.md#layouts)) |
 | `ring` | `{spot, value}` · `{spot, index, label?, id?}` | a scene's wheel settled ([PACKAGES.md](PACKAGES.md#layouts)): the finger left a wheel where it moved it: a number (`value`) or a choice (`index`, `label`; `id`: the rhythm a pick chose, shown stopped until a tap in the middle plays it; `spot: "region"`: a pick's regions, one level up). Never one a click |
 | `rhythm` | `{state: "playing" \| "paused" \| "stopped", rhythm, bpm}` | the beat player's state changed on the device itself: a tap in the middle or the accept button played it (`playing`) or stopped it on the clock, choosing (`paused`); the reject button, or its clock leaving the screen, stopped it and it left (`stopped`) ([Rhythm](#rhythm)) |
+| `wave` | `{state: "playing" \| "paused" \| "stopped", chord, note, hz}` | the tone player's state changed on the device itself: the centre or the accept button played it (`playing`) or stopped it to choose (`paused`); the reject button, or its scope leaving the screen, stopped it (`stopped`) ([Waves](#waves)) |
 | `scene` | `{why, pkg?, layout?, spot?}` | the scene on screen changed on the device itself, no command having asked: `why` `open` (a tap on `spot` opened `layout`), `back` (a tap beside it: the scene under it is up again), `close` (the human closed it: the reject button or a finger
 held a second, [Closing a screen](#closing-a-screen)) or `end` (a scene ran out: `layout` is the one under it or the next queued; neither `pkg` nor `layout`: nothing is up, the creature is back) |
 | `double_tap` | `{x, y}` | two taps within 350 ms, when bound to `event` (out of the box a double tap talks) |
@@ -1117,6 +1240,12 @@ The weather on the glass is told the same way, with how long it holds: `POST /ap
 clear when the time is up, and the floor stays wet some minutes after ([CREATURES.md](CREATURES.md#the-weather)). GET
 reports `weather {kind, s_left, level, wet}` and the setting `weather_on` (Settings › Molty "weather", kept in NVS; on
 out of the box). Kept in RAM: a restart is clear. A relay command for agents is to come; it maps onto this body.
+
+The floor the creature stands on is told the same way: `POST /api/creature/state {"floor": "water" | "ground"}` (kept in
+RAM). A creature with water's tables (the duck, the duckling) walks into the water and floats, with its water's moods,
+gestures and habits, and walks out when told `ground`; one without them (the cat) stays on the ground and GET reports
+`floor: "ground"`. The owner's setting is `floor_home`: `"auto"` (the creature's own, out of the box), `"ground"` or
+`"water"`, kept in NVS once the screen is calm; setting it ends a telling ([CREATURES.md](CREATURES.md#the-water-floor)).
 
 The device reacts to a shake by itself (a brief `surprised`), agent or not. A tap or a shake also calls
 the cat to the front of the frame ([CREATURES.md](CREATURES.md#playing)).
@@ -1276,7 +1405,7 @@ flowchart TD
 | Step | Detail |
 |---|---|
 | Relay room | `DeviceRoom.onEvt`, over the device's WSS |
-| Allow list | `shake`, `tap`, `button`, `answer`, `ring`, `rhythm`, `scene`; the rest stays internal |
+| Allow list | `shake`, `tap`, `button`, `answer`, `ring`, `rhythm`, `wave`, `scene`; the rest stays internal |
 | Relay's own events | `utterance`, `utterance.partial`; `draft.used` / `draft.dropped` to one agent |
 | Cap | 30 a minute per device; the excess is dropped and counted |
 | Event ring | `ev:<seq>`, 200 events / 24 h, in Durable Object storage |
@@ -1298,6 +1427,7 @@ flowchart TD
 | `button` | `{id: "accept" \| "reject"}` |
 | `ring` | `{spot, value: number}` or `{spot, index: int 0..31, label?, id?}`: a wheel settled. Webhooks only when their `events` name it |
 | `rhythm` | `{state: "playing" \| "paused" \| "stopped", rhythm?, bpm}`. Webhooks only when their `events` name it |
+| `wave` | `{state: "playing" \| "paused" \| "stopped", hz, chord?, note?}`. Webhooks only when their `events` name it |
 | `answer` | `{job, index: int 0..4 \| null, label?: string, reason?: "timeout" \| "cancelled"}`, checked against the pending ask (see the `ask` wire bullet) |
 
 **Who Molty is.** The device's `creature` frame (Device events) is checked and bounded (`creatureData` in
@@ -1830,7 +1960,7 @@ the console is served by the device.
   jev, openai, keywords}, engine, fallback?, timeout_ms, liveliness}, box:{paired, name, paired_at,
   connected, connected_since, reported_name, version, voices, stt, tts, last:{stt_ms,
   tts_first_audio_ms, …}}}` (`reflex.engine`: what the next listen fires with, null when off).
-- **POST** `{mode?, voice?, reflex?, reflex_compare?, liveliness?}` changes the settings (`voice:
+- **POST** `{mode?, voice?, reflex?, reflex_compare?, liveliness?, front?}` changes the settings (`front`: `on` | `off`, [Voice front](#voice-front); `voice:
   null` = the box's default; `reflex` one of `off auto local jev openai keywords`, `liveliness` one
   of `calm normal lively`, see [Reflex](#reflex)).
 - **DELETE** unpairs the box.
@@ -1843,6 +1973,317 @@ The console's agent page has a **Voice** card with:
 - the default box voice;
 - unpair;
 - the `molty-voice pair` command, filled in.
+
+## Voice front
+
+A realtime voice model is Molty's **outer voice**; the person's agent is its **inner voice**. The
+model hears the person as they speak, ends their turn and answers within a fraction of a second;
+the agent gets what was said, thinks at its own speed, and feeds the front the facts, which the
+front then says. The agent stays the brain: the front only talks.
+
+**One voice, one place that decides.** With the front serving, the front is Molty's only speaker,
+and the box's session decides deterministically (`services/molty-voice/molty_voice/realtime.py`
+"state"; the relay only pipes, enforces the switch and the limits). States: LISTENING, REPLYING
+(a response is made or played), WAITING (the front handed the turn to the agent with a holding
+line), IDLE (no session).
+
+1. **Every turn of the person gets exactly one line, decided first with judgement.** The realtime
+   model is a fast TALKER that speaks for the agent (the chat supervisor pattern of OpenAI's
+   openai-realtime-agents: the realtime agent handles small talk itself and defers the rest to a
+   slower, smarter one). The box waits for the person's words (the transcript: 1.5 s at most; 0.26
+   to 0.91 s after the commit live, with `gpt-4o-mini-transcribe`; logged every turn), then:
+   no words: "Sorry, say that again?" (never a hand-off without words); a bare hum: "Mm-hm?" (it,
+   "Sorry, say that again?" and the identity lines are rendered once per voice, kept next to the
+   config and then played with no request, `realtime_clips`: live they were the slowest lines);
+   who the talker is, in any phrasing ("who are you", "do you know who you are", "is this Dude"):
+   a composed line with the paired name ("Yep, it's Dude."); a greeting, thanks or goodbye: a
+   composed line from a table ("Hey, Dude here.", "See you."; generated ones ran long and generic
+   live); a chit-chat question ("how is it going?", "what's up?", a word list, `brief.py` `kinds`,
+   `realtime_prefilter`): SELF at once; plainly the agent's by its words (memory, the past, the
+   person's data: "remember", "calendar", "did I", "what was", "my <noun>?", `brief.needs_agent`):
+   AGENT at once; anything else is **decided** by one out-of-band text-only
+   request (`conversation: "none"`, `brief.CLASSIFY`, a 200-token cap: the 2.x models reason, and
+   their reasoning counts against it; live, a 24-token cap went on reasoning and the decision said
+   nothing; the session asks for `reasoning.effort` `realtime_reasoning`, default `minimal`, in an
+   update of its own so a model without it refuses only that; its input: the turn, who the agent
+   is, its facts, its recent lines and the last turns) that must answer `SELF` or `AGENT: <2 to 6
+   of the person's words>`; the box checks it (`brief.decision`: the form, and every topic word
+   one the person said, 1 to 4 of them, never starting with a question word or a verb) and anything
+   else is AGENT with the topic taken from their words by template. The prompt sends memory, the
+   past, the person's data and anything whose honest answer would be "I don't know" to the agent,
+   with examples. Its raw line, result and
+   latency are logged every turn. **SELF:** the talker answers in the conversation, as the agent,
+   ONE sentence of at most 12 words (no tools, its first output item only: the 2.x models may say
+   a preamble item first). It starts at the turn's end, before the turn is decided, held
+   (`realtime_speculate`): kept when the turn is chit-chat (its first sound comes about half a
+   second sooner), cancelled unheard otherwise (its conversation item removed). Its first three
+   words are read before any of it sounds: a reply that starts to say it does not know, remember
+   or cannot is cancelled unheard and the turn handed off with a holding line. **AGENT** (WAITING): a holding line composed by the box from the topic,
+   else from the person's words by template ("Okay, your calendar, let me check.", a neutral
+   "Okay, let me check that." when nothing can be pulled), read aloud out of band: never an answer or a
+   claim, by construction. The box asks for every response itself (`create_response` is off) and
+   cancels any it did not ask for. A turn has one end: the model's and Molty's may arrive in
+   either order or together; a provider error fails only the request it names (`event_id`). Every
+   response's end is logged with its status and reason. **The opener:** "Mm,", rendered once per
+   voice and kept on disk next to the config, plays while a composed line is made, and the line
+   follows without its first word ("Mm, your calendar, let me check."). With a device that takes
+   a say's text as it grows (cap `say_text`: the relay says so in `stt.start text_later`) it plays
+   as soon as a turn goes to the decision: the say starts with "Mm," and the line's whole text goes
+   by `say_text` the moment its plan comes in, before any frame of its audio (a SELF reply after it
+   is told to go on from it, in lower case). Without the cap the device takes a say's text once,
+   so the opener waits until its line is known whole (an opener during the decision left only
+   "..." on the glass). Chit-chat and identity answers have none. `realtime_opener` turns it off. A line known before its first sound (a composed
+   line, an agent's answer) is announced whole (`tts.plan`, opener included): the device shows all
+   of it in `cmd say`, every word cued.
+2. **An agent line that replies to turn T** (`in_reply_to`) is voiced only when the front is
+   WAITING for T: at once, a short bridge ("Ok, got it:", the box's own) and the agent's words,
+   then LISTENING. A voiced agent line is a read-aloud job out of band (`response.create` with
+   `conversation: "none"`, its own `input`, read-aloud instructions, no tools): the model has no
+   conversation to answer from, so it cannot override the agent (live, it said "I can't see your
+   calendar" over the agent's answer). The box checks what was said against what it asked for
+   (every number, name and nearly every content word, `molty_voice/brief.py` `faithful`); a
+   deviation is reported, never hidden
+   (`tts.end faithful: false`, the agent's result `faithful: false` with a hint, the activity log). In every other case (the
+   front answered T itself, T is not the latest turn, the person is speaking, a newer turn began)
+   it is context only: never voiced, no response, no session opened, and the
+   agent's result says so at once (`how: "absorbed"`).
+3. **An agent line with no `in_reply_to`** is voiced (one response, opening a session) only when
+   no conversation is going on: the agent speaking up on its own. During a conversation it is
+   context (rule 2).
+4. **The conversation never ends under a reply or a wait**: a listen the front's model heard
+   speech in is the model's turn (the relay's own voice check does not overrule it), and a listen
+   the front replied to never ends the conversation as idle. WAITING ends by its own limit: "still
+   on it" once at 8 s, then a listen; nobody speaking ends it. "Still on it" is a fixed line read
+   aloud, naming the task in the person's words when that is easy ("Still checking your calendar."),
+   never free words; when the agent's answer comes before it has sounded, it is dropped (`tts.end
+   absorbed`) and the answer plays.
+5. **Who the talker is, and what the agent knows** is the session's instructions, background never
+   recited, refreshed in the open session as it changes (`session.update`) and kept for later
+   sessions: who it speaks for (the agent's paired name, from the relay's pairing records: "You
+   are Dude. ... Dude thinks slowly in the background and you are its quick voice.") with hard
+   rules (one sentence, at most 12 words, never offer help, never ask a question back), the
+   agent's own last 4 lines as style examples ("Dude talks like this: ..."), the persona and fresh facts (`front {context, persona | facts}`), and every
+   line the agent sent, voiced or absorbed, with the question it answered (the last 8, 300
+   characters each). A voiced agent answer is also added to the conversation as the talker's own
+   speech. With only the name known the talker is friendly and brief and never invents anything
+   about itself. The box logs at each session's open whom it speaks for and the sizes it was given.
+
+Answering itself is final for that turn, so the front leans to handing off whenever the agent
+would know better (`services/molty-voice/molty_voice/brief.py`).
+
+**The rig.** `tools/sim` runs whole scripted conversations through a local relay, a local box and
+the fake provider, with a fake agent that answers every utterance seconds later, and checks them:
+one front response per turn, an agent line voiced only for a waiting turn, no line spoken twice,
+nothing created while the person speaks, no end under a reply or a wait, the first audio's bound,
+no session for context (`tools/sim/README.md` "Scripted conversations").
+
+```mermaid
+sequenceDiagram
+  accTitle: The voice front
+  participant M as Molty
+  participant R as Relay
+  participant B as Box
+  participant V as Model
+  participant A as Agent
+  M->>R: mic chunks
+  R->>B: as they come
+  B->>V: as they come
+  V-->>B: end of turn, answer
+  B-->>R: stop, audio
+  R-->>M: speaks at once
+  R->>A: utterance + front's words
+  A->>R: say or talk, facts
+  R->>B: inner voice
+  B->>V: say it now
+  V-->>M: says it, listens again
+```
+
+**Where it runs.** In the owner's voice box (`services/molty-voice`, engine `realtime`), with the
+owner's own provider key on the owner's machine. The relay never holds a key and never talks to a
+model provider; it never accepts, stores or forwards a key from anyone: no endpoint, command,
+pairing step or setting takes one. A box serves only the device it was paired to with a tap
+(`Voice box` above), so a key pays only for its owner's conversations.
+
+**Switch.** Owner API `POST …/voice {front: "on" | "off"}` (default off). It serves only when the
+voice mode is `auto` or `box` and the connected box's hello offers it; `GET …/voice` reports
+`front: {mode, available, serving, reason?, conversation, engine}` (`reason`: why not, in plain
+words). Turning it off (or the voice mode to `cloud` / `off`) is the **kill switch**: the
+conversation ends and the box is told to close its session at once. Off, everything works as
+before; the same box then serves plain STT and verbatim TTS.
+
+**Box protocol, version 1** (additions to the voice socket; an older relay or box ignores them,
+and then the box is a plain STT / TTS box):
+
+| Direction | Message |
+|---|---|
+| box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"`. A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
+| relay → box | `stt.start` adds `"front": true`: a front listen; answer it yourself at the turn's end, whoever ends it (your model, or Molty: `stt.end` first) |
+| relay → box | `stt.start` adds `"hold": true` on a front listen held to talk (the button): the release ends it, never your turn detection |
+| relay → box | `stt.start` adds `"text_later": true` on a front listen when the device takes a say's text as it grows (cap `say_text`): an opener may sound before its line is known |
+| box → relay | `{"t":"stt.hint","id","k":"speech"}`: the person started speaking |
+| box → relay | `{"t":"front.reply","id","stt","ms"?:{created}}`: the front answers listen `stt`; audio frames `s=id`, `tts.word`, `tts.text`, `tts.end` follow as for a `tts` |
+| relay → box | `{"t":"tts",…,"front":"inner"\|"wait","exact"?,"turn"?}`: an agent line (`turn`: the box's listen id of the turn it answers, `"-"` for one the box never heard), voiced only by rules 2 and 3 above, else `tts.end absorbed` at once (`exact`: keep its wording as close as it can) / "still waiting", naming the task (no text needed). A plain `tts` is word for word; an older relay's `own` / `exact` are `inner` |
+| box → relay | `{"t":"tts.text","id","text","final"?}`: what is being said (the model's output transcript), once per word, `final` at the end |
+| box → relay | `{"t":"tts.plan","id","text"}`: a line's whole text, known before its first sound (a composed line, an agent's answer; the opener included): the device's say shows all of it (with `say_text`, sent at once as it comes in, before the frames after it) |
+| box → relay | `tts.end` adds `"wait": true` when the front handed the turn to the agent (a holding line), `"absorbed": true` when an agent line is context only (no audio, no error, sent at once), and `ms: {first_audio, total}` |
+| relay → box | `{"t":"front.context","text","persona"?,"facts"?,"name"?}`: the talker's background, kept across the box's sessions (never a session opened for it): `name` who it speaks for, `persona`, `facts`, else one more line the agent said or knows. `{"t":"front.end","reason"}`: the conversation is over, close the session |
+| box → relay | `{"t":"front.session","state":"open"\|"closed","reason"?,"s"?,"usage"?,"today_s"?}`: for the activity log |
+
+**A turn.** The person shakes Molty (or an agent's `talk` listens). The relay adopts the listen as
+a *front listen*: the device's silence VAD is off (`vad:false`, firmware with `listen_stop`), the
+mic chunks go to the box as they arrive, and the model's turn detection ends the turn: the relay
+sends `listen_stop {reason:"turn_end"}` at once. The box's `front.reply` plays as a relay-owned say
+the moment the device's listen is over (its end frame, ≤ 600 ms): `cmd say` waits for the first
+audio, then at most 150 ms for its transcript, and shows those words. Firmware with the cap
+`say_text` gets the rest as the model speaks it: `cmd say_text {job, text}` with the say's whole
+text so far (whole words, each continuing the last; at most every 300 ms and never waiting for the
+device's answer to the last one, the final text always,
+none after the say ended or after `taken: false`; a transcript that changed words already sent
+stops it), and every word is cued. Older firmware shows only the first words. **Whole lines:** the
+box holds a line's audio until it is all here (live it comes about 7x faster than it plays), aligns
+every word once, then sends the audio with final cues: no cue ever moves or comes after its audio.
+The added wait to first sound is the line's length over 7: a composed line or a table line (1 to
+3 s) about 0.15 to 0.45 s, covered by the opener; a talker reply (one sentence, about 2 s) about
+0.3 s; an agent's answer (5 s) about 0.7 s, after seconds of waiting for the agent anyway; a fixed
+line from its rendered audio none. A line still coming past its budget (`realtime_hold_ms` 800,
+`realtime_hold_answer_ms` 2000 after its first audio; at 7x, 800 ms holds a 5.6 s line whole, and a
+3.5 s talker reply sounds about 0.55 s after its first audio) is **aligned as it comes** (below);
+without the model, span by span on the envelope. **Word cues come
+from the audio**, never from when the text arrived (the provider's transcript runs ahead of or behind
+its audio; measured on the rig, those cues were 532 ms early on average, 1.3 s at worst). A held
+line's words are placed by **forced alignment** when the box has `molty-voice[align]`
+(`realtime_align: "ctc"`, `services/molty-voice/molty_voice/ctc.py`): a small CTC speech model
+(wav2vec2-base-960h, 95 MB, on the CPU) finds the one path through the line's letters the audio makes
+most likely; a word starts at its first letter's frame less the model's lead, or exactly where the
+sound comes back after a pause. Every whitespace word gets one cue, in order (a token with nothing
+to say goes between its neighbours); a line after the opener is aligned on its own audio; a fixed
+line's clip once. It adds 40 to 100 ms per line on top of the hold (a 2 s to a 6 s line), at most
+300 ms plus 30 ms a second of audio; a line it does not hear, a failure or a timeout falls back on
+the envelope below, logged. **Aligned as it comes:** a line past its budget, and with the model any
+line after an opener from its first audio (its first words go on while "Mm," still plays), is aligned
+again every 250 ms of new audio: the audio so far against the text known so far, the path free to end
+inside the text; a word is cued once the word after it starts 300 ms before the audio's end (its
+boundary can no longer move), its audio going on up to the next word's start less 100 ms; each
+alignment starts at a cued word at least 1 s back (an anchor, never moved); the line's last words are
+placed on the rest of its audio when it is all here. A cue, once sent, never moves. Measured the same
+as held whole (natural voices: 17.8 ms mean, worst 137, against 17.1 and 138). **Sign convention:**
+a cue is the stream sample where the word's sound starts, an error is cue minus truth (+ late); the
+device's CUE_LEAD_SAMPLES (30 ms) covers its decision-to-glass latency and is never subtracted by the
+box nor counted by the bench. On speech with known word starts (`tools/sim` `molty-sim align-bench`:
+macOS's synthesizer, its own word marks) every word lands 21 ms from its sound on average, 98% within
+80 ms; the envelope, 122 ms and 59%. **The envelope** (`services/molty-voice/molty_voice/cues.py`),
+without the model and for a line past its budget: the box finds the spans of sound between pauses (140 ms
+of quiet or more), gives each span the run of words whose predicted length fits it best (a run
+ending on punctuation, never across a full stop without a pause), places them across it by the
+one path through its envelope where each word lasts about its syllables' share and starts on a
+dip between words (the span's first word at its onset, exactly), and measures the voice's pace
+on it. An opener is a span of its own: the line's first word is the first sound after it that
+lasts, at a quarter of the level of what follows (a breath or a click before the words is not
+them; live, "your" after "Mm," was cued 0.69 s early, inside the opener's audio). Once the line
+is all there, its words are fitted again over all its spans at once: each span takes the run of
+words that fits it best, by length and by how well its words sit on its dips, a run ending on
+punctuation preferred and never across a sentence's end without a pause, a quiet span (a
+breath) taking none; so a long pause after a bridge, a comma read straight on or a pause no
+punctuation marks never parks a word a pause away (live: +0.96 s). Ahead of a span's close each word is cued at once from the last
+one (its predicted length, snapped), and the audio holding a word goes on only once that word is
+cued, so no cue comes after its frame; when the span closes, any word it moved is cued again.
+Time for that: the relay paces frames about one frame (320 ms) ahead of playback and the box gets
+audio faster than real time (about 7x live), so a moved cue reaches the device before its word
+sounds; a line's first span, where no move could come in time, is held until it closes and
+cued only then (3 s of audio at most: a few tens of ms live, once a line). Audio waits for a generated reply's text at most 350 ms. Word i is the same
+whitespace-split token everywhere: the plan's (opener included) for a line known before its
+first sound, else the transcript's. On the rig (`molty-sim front`, the fake speaking each word as
+a burst with its true start) every word shows within 49 ms of its sound, 12 ms on average. No auto filler, no first words: the front answered.
+
+**The agent (inner voice).** It works as the skill says, with one more field and these changes:
+
+- Every turn still reaches agents as ONE `utterance`, now with `front: {said, waiting, role}`: what
+  the front already said, whether it handed the turn to the agent with a holding line (`waiting:
+  true`, the person is waiting for the answer), and `role`, one plain sentence for any agent
+  whatever its skill ("you are the inner voice: a voice front speaks for you ...; send only facts
+  or decisions it lacks, no greetings, no chat"). It waits at most 1.5 s for the reply to be known
+  (`partial: true` when it was not complete). A listen-only `talk`'s result carries the same `front`.
+- The agent's `say` / `talk` is never text to speech: its text goes to the box first (`tts
+  front:"inner"` with its turn), and the box decides by rules 2 and 3 at once; the relay waits for
+  that verdict (400 ms at most) before it queues anything for the speaker, so a line that is only
+  context never takes the speaker nor ends a listen. A voiced line plays behind whatever is being
+  said, never while the person speaks. `exact: true` takes the same path (the front keeps the
+  wording as close as it can; inline `[cues]` are never spoken nor shown with the front).
+  A `talk` with `say` does not listen itself: the front's hands-free listen follows (`listen:
+  false`: none), so a webhook agent is never held through a listen; the person's words come as the
+  next `utterance`.
+- **What the agent gets back** (a say's job result; a talk's result), promptly and truthfully:
+
+  | It | Result |
+  |---|---|
+  | was voiced (the front waited for it; or no conversation was going on) | `status: "done", spoken: true, as: "inner", how: "said", said` (what the front actually said), `hint` |
+  | is context only (rules 2 and 3) | `status: "done", spoken: false, as: "inner", how: "absorbed", hint`, at once |
+  | is voiced but waits for the device past the talk budget | `202 status: "pending", spoken: false, as: "inner", how: "queued", job` (`molty_wait` for the rest) |
+  | answers a turn over 60 s old (`TURN_HOLD_MS`) | `status: "done", spoken: false, how: "absorbed", reason: "old_turn"`: context only |
+  | repeats this agent's answer to the same turn (queued, playing or done) | the first answer's `job` and result, `repeated: true` (a first answer that failed does not count) |
+
+  The claim rule keeps its meaning: only an answer the relay admits to the speaker queue claims
+  the turn (`turn_claimed` for the other agents as before). A say / talk while Molty is offline is
+  `device_offline` and opens no box session.
+- `front {context?, persona? | facts?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
+  `context` = facts the front may use (nothing is said now; the box keeps it across sessions).
+  **Who the front speaks for**, the handshake: with `persona: true` the context is who the agent is
+  and how it talks (2 or 3 sentences, at most 1500 characters), with `facts: true` its 3 to 5 fresh
+  facts (what it is doing, recent memories; at most 1500 characters, replaced whenever they change).
+  The relay keeps both per device (KV `front:persona`, `front:facts`) and gives them to every box
+  that connects (background, never recited; both full: about 750 text tokens a response, cached
+  after the first, well under a cent a session). **Who** the talker speaks for comes from the
+  relay's pairing records, never from who sent the persona: the agent that last answered a turn,
+  else the one with a webhook, else the one paired first; the box hears its name at connect and
+  whenever it changes (`front.context {name: true}`). Until the agent sets its persona, every
+  utterance's `front.role` says how to set it (an agent with an old skill reads it too).
+  `end: true` ends the conversation.
+  `{skipped:"front_off", reason}` when the front is not serving.
+- The agent never answers a `waiting` turn: after 8 s Molty says it is still on it, once, naming
+  the task (`tts front:"wait"`), then listens again (a new turn from the person wins). Molty shows
+  `thinking` while it waits.
+
+**Hands-free.** After Molty speaks, it listens again (a relay-owned listen; nobody speaking ends it
+by the box's `no_speech`, 8 s). An agent's answer arriving during that listen before anyone spoke
+ends it at once (`listen_stop no_speech`) and plays. The conversation ends when: a listen hears
+nobody (`idle`), the person says a stop phrase alone ("bye", "that's all", "stop": after the
+front's goodbye), a tap while Molty is not listening, the agent's `front {end}`, do not disturb
+turning on, the owner's switch, the box or the device going away, 30 turns or 15 minutes. Do not
+disturb keeps its meaning: the conversation is the person's own (they started it); an agent still
+cannot start one unprompted.
+
+**The device's limits.** Molty cannot hear while it speaks (one audio job at a time in
+`device/firmware/main/link/link_audio.c`: a say and a listen exclude each other), so turns are
+strictly one after the other, with no interruption. Real barge in would need firmware that keeps
+the mic open during a say (both I2S channels running at once; not checked on the board), echo cancellation
+on the device (or a reference of the played audio sent up with the mic), mic frames streamed
+during the say with a flag, and a relay command to stop playback at once (`say_cancel` exists;
+it would need to cut the DMA within one write); the front would then use
+`interrupt_response` and `conversation.item.truncate`.
+
+**Timings.** Per turn, one activity entry `kind:"trace", ev:"front"` on the turn's listen job, ms
+after the end of the person's speech as the relay got it: `reply` (front.reply in), `box` (the
+model's own end of turn to its first audio, as the box measured it), `reply_first_audio` (to the
+device), `utterance`, `agent_answer` (the agent's call), `agent_first_audio`, `waiting`, and
+`line`: one sentence ("front turn: Molty answered 0.46 s after the person stopped (model 0.30 s),
+utterance 0.82 s, handed to the agent, agent answered 2.33 s, spoken 2.78 s"; parts not measured are
+left out). `reply` is near 0 when the model ended the turn: it creates its answer the moment it
+detects the end, so `front.reply` follows `stt.turn_end` at once; it is the box's commit and response
+creation when Molty ended the turn (a tap, the button). The box's `first_audio` for a reply counts
+from its response's creation (`created` covers the turn's end to that). The reply's say job
+carries `timings.front {created, first_audio, text_wait}`. `front.start`, `front.end {reason,
+turns, ms}` and the box's `front.session` (usage) are `voice_box` entries.
+
+**Cost.** Realtime audio is billed per minute of audio on the owner's key: about $0.02 a
+conversation minute on the small model (services/molty-voice/README.md "Realtime engine"). The
+box enforces the guards: a session closes after 45 s with nothing going on and after 10 minutes in
+all, at most 30 minutes a day by default, and one session at a time. The relay adds its own
+conversation limits (above) and never warms quick phrases through such a box (each would be billed).
+
+**Later: a hosted plan.** If the operator ever offers the front without a box, the same engine
+(`molty_voice/front.py`) runs next to the relay with the operator's key, gated per device by a paid
+plan and metered per device from the usage each session reports (`front.session`). Nothing of
+that exists: today the key is always the owner's own.
 
 ## Activity log
 

@@ -94,6 +94,8 @@ Every shape except `tap_zone` also takes `color`.
 | `tap_zone` | see [Taps](#taps) | nothing: a place to tap |
 | `beat_clock` | `radius`, `dot` | the rhythm Molty plays, as a clock (see [A clock and a wheel](#a-clock-and-a-wheel)) |
 | `wheel` | `id`, `radius`, `grab_from`, `step`, `by`, `fast`, `min`, `max`, `value`, `face`, `sets`, `labels`, `tick_ms`, `tick` | a ring at the edge the finger turns |
+| `wave_ring` | `radius` | the chord Molty plays, on one circle (in a `beat_clock`'s place; its wheels set `pitch` and `pick`) |
+| `sky_atlas` | `radius` | the sky atlas `atlas.load` sent (the molty-atlas skill), in a `beat_clock`'s place; its wheel steps through the kinds and the objects |
 | `centre_tap` | `radius` | nothing: a tap in the middle plays and stops the clock |
 
 ```yaml
@@ -206,7 +208,13 @@ draw:
   to the next one. `sets: tempo` or `pick` drives the beat player. Each click ticks the motor (`tick_ms` at `tick`
   percent; left out, Molty's own). The agent hears one `ring` event when it settles. `face: 0` is up while the clock
   plays (or with no clock), `face: 1` while it is stopped.
-- `centre_tap` plays the clock (after a count-in) and stops it; it needs a `beat_clock` on the screen.
+- `centre_tap` plays the clock (after a count-in) and stops it; it needs a `beat_clock` (or a `wave_ring`) on the screen.
+- `wave_ring` draws the chord `wave.play` sent (the molty-waves skill): each voice's hits as dots joined as its shape,
+  the hand, the outline the sound pushes out; its `sets: pitch` wheel turns the pitch (fine steps, a detent on each
+  note; its own tick the fine step's), its `sets: pick` wheel the chord kinds, its `centre_tap` plays and stops.
+- `sky_atlas` draws the sky atlas `atlas.load` sent (the molty-atlas skill): the kinds on the rim, a kind's objects, each
+  object's card (its drawing, name, numbers), with a place where it is now; its `wheel` steps through them (30 degrees a
+  kind, 15 an object), its `centre_tap` opens a kind and turns a card.
 - Sent with regions (`rhythm.play`'s `regions`), a `sets: pick` wheel shows one region's rhythms, the region's name small
   above: a tap on it goes up to the regions, and `centre_tap` there opens the one chosen.
 
@@ -236,6 +244,7 @@ An SVG needs `pixels` (its width on Molty, 128 at most). A PNG is used at its ow
 ```yaml
 duration: 6                           # seconds; or hold (stays until replaced)
 subtitles: middle                     # where readings show: bottom, middle, or a y
+dust: false                           # the drawing alone, no dust round it (default true): cheaper to redraw
 draw:
   - dot: { radius: 0.1, show: { from: 0.4, until: 2 } }
 ```

@@ -245,6 +245,28 @@ A gesture with `"habit": true` is one only the Molty plays: agents are never tol
 
 A pulse on a touch (`on`) and the mouth following the voice (`peaks`) come in a later firmware.
 
+## Another floor: water
+
+A Molty that swims says what it does on the water under `floors.water`: the moods, gestures and habits it has there,
+written as above. While the device shows that floor, these are played instead of the ground's; a mood the floor does
+not name stays as on the ground, a gesture it does not name is not played there. The way between the two floors is an
+action between their poses, found as any way between poses is (the duck's `enter_water` goes from `stand` to `float`,
+`leave_water` back).
+
+```json
+"floors": { "water": {
+  "moods": { "idle": { "about": "floats, its feet paddling slowly under it", "plays": "float_idle" } },
+  "gestures": { "fish": { "about": "catches a fish and flips it", "chain": { "first": "fish_watch", "then": ["fish_miss"], "rounds": [0, 1], "last": ["fish_lunge", "fish_dabble"] } } },
+  "moments": [{ "every": [30, 75], "pick": { "dabble": 3, "preen": 3 } }]
+} }
+```
+
+The water is at the floor's height: what is below it is under the water. `build` checks the floor's actions and chains
+as it does the ground's and writes them beside them (`rig.graph.floors`); the gestures only a floor has are told with the
+others. `"home": true` says it lives there: the device puts it on the water unless its owner (`floor_home`) or an agent
+(`floor`) says otherwise. A Molty without a floor's tables stays on the ground when told that floor. The device draws
+the water while it is in it ([CREATURES.md](CREATURES.md#the-water-floor)).
+
 ## Commands and limits
 
 `molty-creature check <folder>` finds what is wrong and says how to fix it; `build` checks, then writes the file a

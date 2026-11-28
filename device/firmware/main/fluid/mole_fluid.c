@@ -41,6 +41,7 @@
 #include "molty_board.h"
 
 #include <string.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -70,8 +71,11 @@
 #include "screen_nap.h"   /* the screen off a while after the creature fell asleep */
 #include "sky.h"          /* the moon and the falling stars behind the creature */
 #include "rhythm.h"       /* the beat player a scene's beat draws (scene_beat) */
+#include "wave.h"         /* the tone player a scene's wave draws (scene_wave) */
+#include "atlas.h"        /* the sky atlas */
 #include "ring_input.h"   /* a scene's wheel turned by the finger */
 #include "weather.h"      /* the weather on the glass behind the creature */
+#include "fps_lab.h"      /* the frame rate lab's records (FPS-LAB.md) */
 
 static const char *TAG = "mole_fluid";
 
@@ -148,6 +152,7 @@ static char   *s_text     = NULL;               /* PSRAM, FLUID_TEXT_MAX+1      
 static int     s_text_len = 0;
 static int     s_text_ver = 0;
 static bool    s_text_appended = false;         /* last change(s) only appended     */
+static unsigned s_text_grew = 0;                /* a say's text further (mole_fluid_say_text): same version */
 static int     s_req_state = -1;                /* pending explicit state           */
 static bool    s_req_implied = false;          /* ...or the creature a mood alone implies */
 static bool    s_req_text_hold = false;         /* …"text" holding its last word    */
@@ -231,6 +236,14 @@ static weather_t *s_wx;
 static bool     s_twx_on = true;                /* (the task's) copy of the setting */
 static int64_t  s_wx_t;                         /* (the task's) its last frame, uptime us (0: none yet) */
 static void     wx_setting_load(void);
+/* the floor the creature stands on (docs/CREATURE.md, "Another floor"): the owner's setting (floor_home: 0 the creature's
+ * own, 1 the ground, 2 the water; NVS "fluid"/"floor", written by power.c: mole_fluid_floor_setting), an agent's telling
+ * (floor: -1 none, else CC_GROUND / CC_WATER; RAM only), under s_mutex; what it is on now (s_floor_rep, for GET) */
+static int      s_floor_home, s_floor_told = -1, s_floor_rep;
+static bool     s_floor_loaded;
+static unsigned s_floor_gen;
+static int      s_tfloor = -1;                  /* (the task's) the floor last given the creature */
+static void     floor_setting_load(void);
 static int      s_req_act = -1;                 /* an agent's action (act / a say's mark)  */
 static bool     s_req_spoke = false;            /* a say played to its end                 */
 /* scenes (mole_fluid_scene): ops wait here for the task, which owns the player */
@@ -304,6 +317,8 @@ static uint32_t s_frame_no = 0;
 static char   *s_ttext  = NULL;                 /* task copy of the text (PSRAM)    */
 static ftok_t *s_toks   = NULL;                 /* PSRAM, FLUID_MAX_TOKENS           */
 static int     s_ntok   = 0, s_seen_ver = -1;
+static unsigned s_seen_grew = 0;                /* (s_text_grew as the task last took it) */
+static float   s_text_ext = 1.f;                /* the text state's type size, as fluid_text_set_sentence was given it */
 
 /* the question on screen, over whatever the director shows (its transitions wait while the question stands) */
 static struct {
@@ -345,6 +360,25 @@ static unsigned s_dask;                         /* ...the question a tap on it m
 /* the question a tap may answer on the frame last flushed to the panel (0 none): written
  * by the drawer after each flush, read by the touch path (mole_fluid_ask_shown) */
 static atomic_uint s_glass_ask;
+/* A say's words on the glass (link_audio's gate: nothing is spoken before the screen can show it). The sim tags the frame it
+ * hands over with the reader's say and word (s_dword: SAY_TAG); the drawer, once that frame is on the panel with its
+ * letters whole, publishes the tag (s_glass_word), counts the say's words shown (s_glass_n) and when its first one was
+ * (s_glass_t0, us). s_words_away: the reader's words will not show now (a question or a scene over them, the glass going
+ * dark): nothing to wait for. */
+#define SAY_TAG(ver, word) (0x80000000u | ((uint32_t)(ver) & 0x7FFFFu) << 12 | ((uint32_t)(word) & 0xFFFu))
+#define SAY_TAG_VER(t)     ((t) >> 12 & 0x7FFFFu)
+#define SAY_TAG_WORD(t)    ((t) & 0xFFFu)
+static uint32_t s_dword;
+static atomic_uint s_glass_word, s_glass_n, s_glass_t0;
+static atomic_bool s_words_away;
+/* The say on the screen, for its one log line ("say ...", when its words leave the glass): what link_audio told of its
+ * voice (under s_mutex: when its first sound went to the speaker, how long that waited for the glass, the words the
+ * speaker reached) and what the sim saw (the change that brought its words: frames, ms). */
+typedef struct { unsigned ver; int64_t sound_us; int gate_ms, spoken; } say_in_t;
+static say_in_t s_say_in = { .ver = ~0u, .spoken = -1 };
+typedef struct { unsigned ver; int words, chg_f, chg_ms; bool on, logged; } say_log_t;
+static say_log_t s_say_log;
+static atomic_uint s_glass_last;                /* (the drawer's last say word whole on the panel: whose s_glass_n is) */
 
 static fluid_director_t s_dir;                 /* states, moods, idle life, status  */
 static int   s_cur = ST_CREATURE;               /* the state the sim is drawing (none loaded: nothing) */
@@ -547,11 +581,94 @@ static void read_text(const char *text, int len) {
     s_rd_on = s_rd->n > 0;
 }
 
+/* The reader's pages: a text's sentences, each at its own type size, so a long say's words are as large as a short one's
+ * (one size for the whole text made every word as small as its longest needed). Token i ends a sentence when the word
+ * after it is in and i ends in . ! ? (past closing quotes and brackets) or a paragraph: a "." followed by a lowercase
+ * word, or after an initial or a title ("J.", "e.g.", "Dr."), does not; "10.30" never ends in its dot. */
+static bool sentence_end(int i) {
+    if (i + 1 >= s_ntok) return false;
+    const ftok_t *t = &s_toks[i];
+    if (t->para) return true;
+    const char *w = s_ttext + t->off;
+    int b = t->len - 1;
+    while (b > 0 && strchr("\"')]", w[b])) b--;
+    if (w[b] == '!' || w[b] == '?') return true;
+    if (w[b] != '.') return false;
+    const char *nx = s_ttext + s_toks[i + 1].off;
+    while (*nx && strchr("\"'([", *nx)) nx++;
+    if (*nx >= 'a' && *nx <= 'z') return false;
+    if (b > 0 && w[b - 1] == '.') return true;                                   /* an ellipsis */
+    if (b >= 2 && w[b - 2] == '.' && isalpha((unsigned char)w[b - 1])) return false;   /* "e.g.", "U.S." */
+    if (b == 1 && w[0] >= 'A' && w[0] <= 'Z' && w[0] != 'I') return false;          /* "J." */
+    static const char *const TITLES[] = { "Mr", "Mrs", "Ms", "Dr", "St", "Prof", "Sr", "Jr", "vs" };
+    for (size_t k = 0; k < sizeof(TITLES) / sizeof(TITLES[0]); k++)
+        if ((int)strlen(TITLES[k]) == b && !memcmp(w, TITLES[k], (size_t)b)) return false;
+    return true;
+}
+static bool page_start(int i) { return i == 0 || sentence_end(i - 1); }
+/* the type size of word w's page: the widest pivot half of its words, those in so far (fluid_text_set_sentence) */
+static float page_ext(int w) {
+    while (!page_start(w)) w--;
+    float ext = 1.f;
+    for (int i = w; i < s_ntok; i++) {
+        float a = s_toks[i].orp < 0 ? s_toks[i].len / 2.f : s_toks[i].orp + 0.5f, b = s_toks[i].len - a;
+        if (a > ext) ext = a;
+        if (b > ext) ext = b;
+        if (sentence_end(i)) break;
+    }
+    return ext;
+}
+
+static float s_word_t = -1e9f;                  /* when the reader last showed a word (its clock, s_tnow) */
 static void show_word(int idx) {
     const ftok_t *t = &s_toks[idx];
+    if (idx > 0 && page_start(idx)) fluid_text_set_sentence(s_tx, s_text_ext = page_ext(idx));   /* the next page */
     fluid_text_set_word(s_tx, s_sim, s_ttext + t->off, t->len, t->orp);
     if (s_tint) tint_letters();
+    s_word_t = s_tnow;
 }
+
+/* The say's one log line, as its words leave the glass (back to the creature, or another say's in their place): its words,
+ * those the speaker reached (link_audio's cues; - with none), those whole on the panel, its first one's time on the glass
+ * against its first sound (want <= 34 ms), how long that sound waited for it (the gate), and the change that brought them
+ * (frames, ms; 0f: none, the words came over words). */
+static void say_log(void) {
+    if (!s_say_log.on || s_say_log.logged || (s_cur == ST_TEXT && (unsigned)s_seen_ver == s_say_log.ver)) return;
+    s_say_log.logged = true;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const say_in_t in = s_say_in;
+    xSemaphoreGive(s_mutex);
+    const bool mine = SAY_TAG_VER(atomic_load(&s_glass_last)) == (s_say_log.ver & 0x7FFFFu), heard = in.ver == s_say_log.ver;
+    char spoken[12] = "-", first[24] = "-", gate[24] = "-";
+    if (heard && in.spoken >= 0) snprintf(spoken, sizeof(spoken), "%d", in.spoken);
+    if (heard && mine) snprintf(first, sizeof(first), "%+dms", (int)((int32_t)(atomic_load(&s_glass_t0) - (uint32_t)in.sound_us) / 1000));
+    if (heard) snprintf(gate, sizeof(gate), "%dms", in.gate_ms);
+    mole_diag_event(false, "say words=%d spoken=%s shown=%d first=%s gate=%s into=%df/%dms", s_say_log.words, spoken,
+                    mine ? (int)atomic_load(&s_glass_n) : 0, first, gate, s_say_log.chg_f, s_say_log.chg_ms);
+}
+
+/* ── A say's words on the glass: the rules in one place ──
+ * - Nothing is spoken before the screen can show it: the voice's first sound waits for its first word on the glass
+ *   (link_audio.c SAY_GATE_MS at most; mole_fluid_text_shown), and each later word is drawn the frame the speaker reaches
+ *   it, a change of picture or not (fluid_draw_opts_t.words: drawn live over the change, its dust around them).
+ * - They come and go by a quick change, WORDS_IN_S and WORDS_OUT_S (the dissolve's own length; its first two or three
+ *   frames, that read its pictures, come before), the fluid under it held still.
+ * - Back to the creature: once the voice is over, the change that brought them has ended, and the last word was readable
+ *   WORDS_LAST_S. A filler takes the screen as any say does: its words are shown, its way back waits for the change into
+ *   them (never turned back in mid-flight). */
+#define WORDS_LAST_S 0.4f
+/* (tried on the host player at true speed, 0.25 to 0.7 s: at 0.25 the cloud never forms, the cat goes out in four frames
+ * of scatter, close to a cut; at 0.35 the dust still leaves, swirls and settles round the word; the cat coming back
+ * reads as gathering, its lines arriving over frames, from about 0.45) */
+#ifndef WORDS_IN_S
+#define WORDS_IN_S   0.35f               /* the creature to a say's words: ~13 frames, 0.43 s with the two that read it */
+#endif
+#ifndef WORDS_OUT_S
+#define WORDS_OUT_S  0.45f               /* a say's words back to the creature: ~15 frames, 0.5 s */
+#endif
+/* the text state shows a say's words (not the boot word, not the goodbye's): the drawer draws them live over a change */
+static bool say_words(void) { return s_cur == ST_TEXT && !s_word_dots && !fd_bye_word(&s_dir); }
+
 
 static cJSON *gestures_json(uint32_t packed) {
     cJSON *o = cJSON_CreateObject();
@@ -574,6 +691,25 @@ static void ripple(float x, float y, float strength, float radius) {
     fluid_sim_impulse(s_sim, x, y, strength, radius);
 }
 
+/* following a say: each word when the speaker reaches it (link_audio's cues), never on the reader's own clock; once the
+ * say is over, the clock takes the rest. One word a frame (s_stepped: one came since the last frame went to the drawer):
+ * two reached at once, or words whose text came after their voice (mole_fluid_say_text), each on the glass, none skipped.
+ * True: a word came (its letters are the reader's now) */
+static bool s_stepped;
+static bool reader_follow(const fluid_cfg_t *cfg) {
+    const int t = s_follow_word < s_ntok ? s_follow_word : s_ntok - 1;
+    bool came = false;
+    if (t >= 0 && (t > s_word || s_text_hidden) && !s_stepped) {
+        if (!s_text_hidden) s_word++;
+        s_text_hidden = false;
+        show_word(s_word);
+        ripple(0.f, 0.f, 0.45f + 0.6f * 0.3f, 0.12f);
+        s_stepped = came = true;
+    }
+    s_word_until = s_tnow + word_delay_s(s_ttext, &s_toks[s_word], cfg->wpm);
+    return came;
+}
+
 /* Enter a state on the sim: the ripple + swirl that melt the old shape, the new relax
  * rates. Only for transitions the director hands out (fd_take) and a grid rebuild:
  * re-entering the shown state is exactly what melts the creature. */
@@ -592,14 +728,9 @@ static void enter_state(int st, const fluid_cfg_t *cfg) {
         s_word = 0; s_word_until = 1e9f; s_text_hidden = false;
     } else if (st == ST_TEXT) {
         if (s_ntok == 0) { strcpy(s_ttext, "..."); tokenize(); }
-        float ext = 1.f;
-        for (int i = 0; i < s_ntok; i++) {
-            float a = s_toks[i].orp < 0 ? s_toks[i].len / 2.f : s_toks[i].orp + 0.5f, b = s_toks[i].len - a;
-            if (a > ext) ext = a;
-            if (b > ext) ext = b;
-        }
-        fluid_text_set_sentence(s_tx, ext);
+        fluid_text_set_sentence(s_tx, s_text_ext = page_ext(0));
         s_word = 0;
+        if (s_say_log.ver != (unsigned)s_seen_ver || !s_say_log.on) s_say_log = (say_log_t){ (unsigned)s_seen_ver, s_ntok, 0, 0, true, false };
         /* following a say whose voice has not reached word 0 yet: blank until it does (the
          * word lands with its voice, not ~0.3 s before it) */
         s_text_hidden = s_follow && s_follow_word < 0;
@@ -738,207 +869,8 @@ static volatile int64_t s_dtouch;     /* drawer: tap time riding with the curren
 typedef struct { bool on, done; float x0, y0; int64_t t0; const void *sc; } hold_t;   /* sc: the scene it came down on */
 static hold_t s_hold;
 
-/* ── wheels (scene_player.h): a scene's dial turned by the finger, its centre, a beat's dots, all on this task ───────
- * A touch that comes down on the wheel (from its r0 out), the centre or a beat's dot is theirs until it lifts: no
- * ripple under it, no stir as it moves, no spot or tap (sense.c asks mole_fluid_zone first). The face up follows the
- * beat player: face 0 (the tempo) while it plays, face 1 (the choice) while it is stopped at rest, never changed under
- * a finger. Each click moves the value at once (the beat player's tempo; at rest, the rhythm the clock shows) and asks
- * the motor for a tick, the dial's own (sense.c takes them, mole_fluid_take_ticks). The centre's tap plays and stops
- * (rhythm_local_play), a dot's mutes its drum. The agent hears where a wheel settled when the finger leaves it
- * (mole_fluid_ring_event): a number that moved, a choice that moved. None of it changes the picture whole. */
-enum { ZONE_NONE, ZONE_RING, ZONE_CENTRE, ZONE_DOT, ZONE_LABEL };
-static struct {
-    unsigned gen;                                      /* the scene it is for                              */
-    scene_wheel_t w;
-    float v0; int i0;                                  /* the value, the choice when the finger came down    */
-    ring_drag_t drag;
-    int zone;                                          /* the touch down now is the wheel's, the centre's, a dot's */
-    char labels[SCENE_WHEEL_LABELS][PKG_KEY_MAX + 1];
-    /* a pick's levels (the library has regions): 0 a region's rhythms, 1 the regions; the region the rhythms are of,
-     * each label's library index (level 0), each label's tint, the regions' names and sizes, the last rhythm of each */
-    int region, nregions, map[SCENE_WHEEL_LABELS], count[RHY_REGIONS], last[RHY_REGIONS];
-    uint32_t tint[SCENE_WHEEL_LABELS], region_rgb[RHY_REGIONS];
-    char regions[RHY_REGIONS][RHYTHM_LABEL_ROOM], counted[16];
-} s_wh;
-static atomic_int s_ticks;                             /* clicks the motor has not ticked yet               */
-static atomic_int s_tick_plan;                         /* their dial's tick: ms << 8 | percent (0: the motor's own) */
-static mole_ring_evt_t s_ring_evt;                     /* s_mutex */
-static bool s_ring_evt_on;
-/* the zones for sense.c (any task), s_mutex: the dial up (its r0), the centre (its r), the beat's dots */
-#define ZONE_DOTS 64
-static struct { int face; bool label; float r0, rc, dx[ZONE_DOTS], dy[ZONE_DOTS], dr[ZONE_DOTS]; int nd; } s_zones;
+#include "scene_wheel.c"   /* a scene's wheels and its beat's and wave's frames (this file's statics) */
 
-static void ring_evt(const scene_item_t *d, const char *id_of_pick) {
-    mole_ring_evt_t e = { 0 };
-    const scene_t *sc = s_sp.cur;
-    if (s_wh.w.level) snprintf(e.spot, sizeof(e.spot), "region");   /* (a pick's regions: the wheel one level up) */
-    else snprintf(e.spot, sizeof(e.spot), "%.*s", (int)d->nsid, sc->say + d->sid);
-    e.index = s_wh.w.nlabels ? s_wh.w.index : -1;
-    e.value = s_wh.w.value;
-    if (s_wh.w.nlabels) snprintf(e.label, sizeof(e.label), "%s", s_wh.labels[s_wh.w.index]);
-    snprintf(e.id, sizeof(e.id), "%s", id_of_pick ? id_of_pick : "");
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    s_ring_evt = e; s_ring_evt_on = true;
-    xSemaphoreGive(s_mutex);
-    mole_diag_event(false, "scene.ring %s %s", e.spot, e.label[0] ? e.label : "");
-}
-/* a pick's labels at its level: a region's rhythms (each its library index, the region's tint), or the regions */
-static void pick_labels(void) {
-    s_wh.nregions = rhythm_regions(s_wh.regions, s_wh.region_rgb, s_wh.count, RHY_REGIONS);
-    if (s_wh.w.level && s_wh.nregions > 1) {
-        s_wh.w.nlabels = s_wh.nregions;
-        for (int r = 0; r < s_wh.nregions; r++) { strcpy(s_wh.labels[r], s_wh.regions[r]); s_wh.tint[r] = s_wh.region_rgb[r]; }
-        s_wh.w.index = s_wh.region;
-    } else {
-        s_wh.w.level = 0;
-        s_wh.w.nlabels = rhythm_labels(s_wh.nregions > 1 ? s_wh.region : -1, s_wh.labels, s_wh.map, SCENE_WHEEL_LABELS);
-        for (int i = 0; i < s_wh.w.nlabels; i++) s_wh.tint[i] = s_wh.nregions > 1 ? s_wh.region_rgb[s_wh.region] : 0;
-    }
-    s_wh.w.tints = s_wh.tint;
-    /* above the name, small and in its tint: the region (a tap there goes up a level); at the regions, under the
-     * region's name: how many rhythms it holds */
-    s_wh.w.above = s_wh.nregions > 1 && !s_wh.w.level ? s_wh.regions[s_wh.region] : NULL;
-    s_wh.w.above_rgb = s_wh.nregions > 1 ? s_wh.region_rgb[s_wh.region] : 0;
-}
-static void counted(void) {   /* the regions' level: the one under the notch, its size */
-    const int r = s_wh.w.index, n = r >= 0 && r < s_wh.nregions ? s_wh.count[r] : 0;
-    snprintf(s_wh.counted, sizeof(s_wh.counted), "%d RHYTHM%s", n, n == 1 ? "" : "S");
-    s_wh.w.below = s_wh.w.level ? s_wh.counted : NULL;
-}
-/* the face up now: its labels (a pick's are the beat player's library, at its level) and its value */
-static void wheel_face(const scene_t *sc, int face) {
-    const int n = scene_dial(sc, face);
-    s_wh.w.face = face; s_wh.w.since = SCENE_WHEEL_SHOW_S; s_wh.w.index = 0; s_wh.w.level = 0;
-    s_wh.w.above = s_wh.w.below = NULL; s_wh.w.tints = NULL;
-    if (n >= 0 && sc->items[n].sets == 2) pick_labels();
-    else s_wh.w.nlabels = n < 0 ? 0 : scene_dial_labels(sc, n, s_wh.labels, SCENE_WHEEL_LABELS);
-    s_wh.w.labels = (const char (*)[PKG_KEY_MAX + 1])s_wh.labels;
-    if (n >= 0) s_wh.w.value = sc->items[n].val;
-}
-/* a pick's level: up to the regions, or into region r (its last rhythm, or its first, on the clock at once) */
-static void pick_level(int level, int r) {
-    s_wh.w.level = level;
-    s_wh.region = r;
-    pick_labels();
-    if (!level && s_wh.w.nlabels) {
-        int i = 0;
-        for (int q = 0; q < s_wh.w.nlabels; q++) if (s_wh.map[q] == s_wh.last[r]) i = q;
-        s_wh.w.index = i;
-        rhythm_local_pick(s_wh.map[i]);
-    }
-    counted();
-}
-/* each frame: a new scene starts its wheel afresh; the face and a beat player's dial follow the player while no
- * finger is on it */
-static void wheel_frame(float rdt) {
-    scene_t *sc = s_cur == ST_SCENE ? s_sp.cur : NULL;
-    if (!sc || (scene_dial(sc, 0) < 0 && scene_dial(sc, 1) < 0 && scene_centre(sc) < 0)) { s_wh.gen = 0; return; }
-    if (s_wh.gen != s_sp.gen) {
-        memset(&s_wh, 0, sizeof(s_wh));
-        for (int r = 0; r < RHY_REGIONS; r++) s_wh.last[r] = -1;
-        s_wh.gen = s_sp.gen;
-        wheel_face(sc, 0);
-    }
-    rhy_view_t v;
-    const bool beat = rhythm_now(&v, NULL) && v.on;
-    if (!s_wh.drag.down) {
-        const int face = beat && v.rest && scene_dial(sc, 1) >= 0 ? 1 : 0;
-        const int n = scene_dial(sc, face);
-        const bool pick = n >= 0 && beat && sc->items[n].sets == 2;
-        if (pick) s_wh.last[rhythm_region_of(v.cur)] = v.cur;
-        /* a new face; or at a region's rhythms, the player on a rhythm of another (the agent's pick): its region */
-        if (face != s_wh.w.face || (pick && !s_wh.w.level && s_wh.nregions > 1 && rhythm_region_of(v.cur) != s_wh.region)) {
-            if (pick) s_wh.region = rhythm_region_of(v.cur);
-            wheel_face(sc, face);
-        }
-        if (n >= 0 && beat && sc->items[n].sets == 1) s_wh.w.value = v.bpm;
-        if (pick && !s_wh.w.level)
-            for (int q = 0; q < s_wh.w.nlabels; q++) if (s_wh.map[q] == v.cur) s_wh.w.index = q;
-    }
-    s_wh.w.since += rdt;
-    s_wh.w.flash = fmaxf(0.f, s_wh.w.flash - rdt / 0.15f);
-    s_wh.w.turning = s_wh.drag.down;
-}
-/* the finger turned the wheel `clicks` (clockwise positive) */
-static void wheel_turn(int clicks, bool fast) {
-    scene_t *sc = s_sp.cur;
-    const int n = scene_dial(sc, s_wh.w.face);
-    if (n < 0) return;
-    const scene_item_t *d = &sc->items[n];
-    if (!clicks) return;
-    if (s_wh.w.nlabels) {
-        s_wh.w.index = ((s_wh.w.index + clicks) % s_wh.w.nlabels + s_wh.w.nlabels) % s_wh.w.nlabels;
-        if (d->sets == 2 && s_wh.w.level) counted();         /* the regions: the one under the notch, its size */
-        else if (d->sets == 2) rhythm_local_pick(s_wh.map[s_wh.w.index]);   /* the clock shows it at once (at rest: silent) */
-    } else {
-        const float v = fminf(d->vmax, fmaxf(d->vmin, s_wh.w.value + clicks * (fast ? d->fast : d->by)));
-        if (v == s_wh.w.value) return;                    /* at its end: no click to feel */
-        s_wh.w.value = v;
-        if (d->sets == 1) rhythm_local_bpm(v);            /* the rhythm keeps playing, at the new tempo at once */
-    }
-    s_wh.w.flash = 1.f;
-    s_hold.on = false;                                    /* (a turn is never a hold) */
-    atomic_store(&s_tick_plan, d->tick_ms << 8 | d->tick);
-    atomic_fetch_add(&s_ticks, abs(clicks));
-}
-/* the region's label above the name (a tap there: up to the regions), while it shows */
-static bool label_at(float x, float y) {
-    return s_wh.w.above && fabsf(x) <= SCENE_WHEEL_ABOVE_W && fabsf(y - SCENE_WHEEL_ABOVE_Y) <= SCENE_WHEEL_ABOVE_H;
-}
-/* where (x, y) (glass units, y up) is: the dial up (from its r0 out), the region's label, the centre, a beat's dot (a
- * dot only while it plays: at rest the clock shows a choice) */
-static int zone_at(const scene_t *sc, float x, float y, int *layer) {
-    *layer = -1;
-    if (!sc || s_cur != ST_SCENE || s_ask.scr.phase != FLUID_ASK_NONE || s_listen) return ZONE_NONE;
-    const bool ours = s_wh.gen == s_sp.gen;
-    const int d = scene_dial(sc, ours ? s_wh.w.face : 0), c = scene_centre(sc);
-    if (d >= 0 && ring_grabs(sc->items[d].r0, x, y)) return ZONE_RING;
-    if (ours && label_at(x, y)) return ZONE_LABEL;
-    if (c >= 0 && x * x + y * y <= sc->items[c].r * sc->items[c].r) return ZONE_CENTRE;
-    if ((!ours || s_wh.w.face == 0) && (*layer = scene_beat_hit(sc, x, y)) >= 0) return ZONE_DOT;
-    return ZONE_NONE;
-}
-/* the touch at (x, y) (glass units, y up) at t s: down (first), moved, or lifted (n 0). True: the wheel's (the water
- * leaves it alone). */
-static bool wheel_touch(int n, float x, float y, float t) {
-    scene_t *sc = s_sp.cur;
-    if (n <= 0) {
-        if (s_wh.zone == ZONE_RING && sc) {
-            const int d = scene_dial(sc, s_wh.w.face);
-            ring_up(&s_wh.drag);
-            s_wh.w.since = 0.f; s_wh.w.turning = false;
-            if (d >= 0 && (s_wh.w.nlabels ? s_wh.w.index != s_wh.i0 : s_wh.w.value != s_wh.v0)) {   /* settled where it moved to */
-                char id[RHY_ID_MAX + 1] = "";
-                if (sc->items[d].sets == 2 && !s_wh.w.level) rhythm_id(s_wh.map[s_wh.w.index], id);
-                ring_evt(&sc->items[d], id);
-            }
-        }
-        const bool was = s_wh.zone != ZONE_NONE;
-        s_wh.zone = ZONE_NONE;
-        return was;
-    }
-    if (s_wh.zone == ZONE_RING) {
-        const int d = scene_dial(sc, s_wh.w.face);
-        bool fast;
-        if (d >= 0) wheel_turn(ring_move(&s_wh.drag, sc->items[d].step, x, y, t, &fast), fast);
-        return true;
-    }
-    if (s_wh.zone != ZONE_NONE) return true;
-    if (s_touch_down) return false;                       /* (a touch that began elsewhere) */
-    int layer;
-    s_wh.zone = zone_at(sc, x, y, &layer);
-    switch (s_wh.zone) {
-    case ZONE_RING: ring_down(&s_wh.drag, x, y, t); s_wh.v0 = s_wh.w.value; s_wh.i0 = s_wh.w.index; s_wh.w.turning = true; break;
-    case ZONE_CENTRE:                                     /* the regions: into the one chosen; else plays and stops */
-        if (s_wh.w.face == 1 && s_wh.w.level) pick_level(0, s_wh.w.index);
-        else rhythm_local_play();
-        break;
-    case ZONE_LABEL: pick_level(1, s_wh.region); break;   /* up to the regions, on its own */
-    case ZONE_DOT: rhythm_local_mute(layer, (x + 1.f) * 0.5f, (1.f - y) * 0.5f); break;   /* (the tap's place, 0..1 of the panel) */
-    default: break;
-    }
-    return s_wh.zone != ZONE_NONE;
-}
 /* ── closing a scene by hand (mole_fluid.h mole_fluid_scene_close): any skill's scene, the fluid task's ──────────────
  * The reject button closes it whole (sense.c asks, mole_fluid_scene_close); a finger held still anywhere on the glass
  * for SCENE_HOLD_S closes one level (an opened layout goes back under it, as a tap beside it does, and a press beside
@@ -965,6 +897,7 @@ static void scene_close(bool whole) {
     if (s_cur != ST_SCENE || !s_sp.cur) return;
     if (!whole && scene_back(&s_sp)) { s_rd_on = false; scene_event("close", NULL); return; }
     if (s_sp.cur->beat >= 0) rhythm_local_stop();       /* (the rhythm goes with its clock) */
+    if (s_sp.cur->wave >= 0) wave_local_stop();         /* (and the chord with its circle) */
     scene_clear(&s_sp);
     scene_event("close", NULL);
 }
@@ -983,6 +916,7 @@ static touch_read_t s_tp;
 static void poll_touch(int n, const uint16_t *xs, const uint16_t *ys, int64_t t) {
     if (n <= 0) { hold_touch(0, 0.f, 0.f, t); wheel_touch(0, 0.f, 0.f, 0.f); s_touch_down = false; return; }
     float x = (float)(xs[0] - s_ox) / (float)s_stage * 2.f - 1.f, y = (float)(ys[0] - s_oy) / (float)s_stage * 2.f - 1.f;
+    if (s_cur == ST_SCENE && atlas_item(s_sp.cur) >= 0) scene_wake(&s_sp);   /* (an atlas in use stays: its ttl is its idle time) */
     hold_touch(n, x, y, t);
     if (wheel_touch(n, x, -y, (float)t * 1e-6f)) {           /* the wheel's, the centre's, a dot's: never the water */
         if (!s_touch_down) { s_touch_down = true; s_tpx = x; s_tpy = y; s_last_tx = xs[0]; s_last_ty = ys[0]; motion(); fd_user(&s_dir); }
@@ -1087,46 +1021,8 @@ static void wx_tick(void) {
         weather_shook(s_wx);
 }
 
-/* The picture's own delay, for the beat (rhythm_view_ahead): from the sim reading the player to the light, measured
- * each frame (the sim's frame to its first window on the panel: the wait for the handoff, the drawer's cells and the
- * sender's start, ~45 ms on the 1.75C at 30 fps), plus half a refresh (the panel's scan reaches the middle of the
- * glass) and half a frame (a frame shows for a whole frame: its moment is its middle). The fluid task's. */
-static int32_t s_view_lat_us = 45000, s_view_ahead_us = 45000 + 8400 + 16700;
-
-/* A scene's beat (scene_player.h scene_beat): the beat player's pattern and where the speaker is in it, each frame. The
- * sound lives as long as its clock: no clock on screen for RHYTHM_ORPHAN_S stops it, and once the rhythm a clock showed
- * stops (rhythm.stop, the reject button) the clock goes too. */
-static void beat_frame(float rdt) {
-    scene_t *sc = s_cur == ST_SCENE ? s_sp.cur : NULL;
-    const bool shown = sc && sc->beat >= 0, active = rhythm_active();
-    static unsigned seen_gen;                          /* the scene whose clock showed a rhythm playing */
-    rhythm_orphan(shown, rdt);
-    if (shown && active) seen_gen = s_sp.gen;
-    if (shown && !active && seen_gen == s_sp.gen) { seen_gen = 0; scene_event("end", NULL); scene_clear(&s_sp); return; }
-    if (!shown) {
-        if (sc) scene_beat(sc, &(scene_beat_t){ 0 });   /* (no beat: back to the layout's own items, for the wheel's) */
-        return;
-    }
-    static rhy_pattern_t pt;                           /* (a static: the task's stack stays small) */
-    rhythm_view_ahead(s_view_ahead_us);                /* (where the sound is when this frame is seen) */
-    static int logged;                                 /* (now and then, while it shows: /api/log) */
-    if (++logged >= 600) { logged = 0; mole_diag_event(false, "beat.view lat=%dms ahead=%dms sync=%dms", (int)(s_view_lat_us / 1000), (int)(s_view_ahead_us / 1000), rhythm_sync()); }
-    rhy_view_t v;
-    scene_beat_t b = { 0 };
-    if (rhythm_now(&v, &pt) && v.on) {
-        const double L = pt.start[pt.steps];
-        b.on = true; b.steps = pt.steps; b.beats = pt.beats; b.nlayers = pt.nlayers; b.muted = v.mute; b.rest = v.rest;
-        for (int s = 0; s < pt.steps && s < SCENE_BEAT_STEPS; s++) b.angle[s] = (float)(90.0 - 360.0 * rhy_onset(&pt, s) / L);
-        for (int l = 0; l < pt.nlayers && l < SCENE_BEAT_LAYERS; l++) { b.rgb[l] = pt.layer[l].rgb; b.hits[l] = v.hits[l]; }
-        b.step = v.rest ? 0 : v.paused && v.count_in ? -1 : v.step;     /* (at rest: the hand at 12 o'clock) */
-        b.cin_step = v.paused ? -1 : v.cin_step;
-        b.since = v.rest ? SCENE_BEAT_SWELL_S : v.since; b.slot = v.slot; b.norder = v.norder;
-        b.enter = v.rest && s_wh.gen == s_sp.gen && s_wh.w.face == 1 && s_wh.w.level;   /* (the regions: the centre enters) */
-        snprintf(b.label, sizeof(b.label), "%s", pt.label);
-    }
-    b.hide_name = s_wh.gen == s_sp.gen && scene_wheel_words(sc, &s_wh.w);
-    scene_beat(sc, &b);
-}
+/* the glass is to go dark (the screen off by hand or the nap, the goodbye's end, a restart): s_dark from the handoff on */
+static bool dark_wanted(void) { return !atomic_load(&s_screen_want) || fd_bye_dark(&s_dir) || atomic_load(&s_dark_req); }
 
 static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     fluid_sim_t *s = s_sim;
@@ -1174,8 +1070,9 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     }
     fd_set_scene(&s_dir, scene_playing(&s_sp));
     fd_set_busy(&s_dir, s_listen || s_follow, covered);
-    /* (a habit is motion inside one picture: none starts while the picture changes or the glass goes dark) */
-    fd_set_creature_free(&s_dir, cpk_free(s_cpk) && !s_dark && !fluid_draw_morphing(s_draw));
+    /* (a habit is motion inside one picture: none starts while the picture changes or the glass goes dark, nor in the
+     * frame it is asked to: s_dark follows at this frame's handoff) */
+    fd_set_creature_free(&s_dir, cpk_free(s_cpk) && !s_dark && !dark_wanted() && !fluid_draw_morphing(s_draw));
     if (atomic_load(&s_bye) && !s_dir.bye) fd_bye(&s_dir);
     fd_tick(&s_dir, rdt, s_cur == ST_TEXT && s_word_until > 1e8f && !s_follow);
     direct(cfg);
@@ -1189,6 +1086,19 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
 
     const bool asking = s_ask.scr.phase == FLUID_ASK_SHOW;
     sky_tick(rdt);                                         /* (every frame: a star out at once when the creature goes) */
+    if (s_cpk) {   /* the floor: an agent's telling, else the owner's setting, else the creature's own; its habits that floor's */
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        if (!s_floor_loaded) floor_setting_load();
+        const int want = s_floor_told >= 0 ? s_floor_told : s_floor_home ? s_floor_home - 1 : cpk_floor_home_water(s_cpk) ? 1 : 0;
+        xSemaphoreGive(s_mutex);
+        const int on = cpk_floor(s_cpk, want);
+        if (on != s_tfloor) {
+            s_tfloor = on;
+            fd_moment_t mom[FD_MOMENTS_MAX];
+            fd_set_moments(&s_dir, mom, cpk_moments(s_cpk, mom, FD_MOMENTS_MAX));
+            xSemaphoreTake(s_mutex, portMAX_DELAY); s_floor_rep = on; xSemaphoreGive(s_mutex);
+        }
+    }
     wx_tick();                                             /* (after the sky: the moon's light on the rain) */
     if (s_ask.scr.phase != FLUID_ASK_NONE) {               /* the question's clocks */
         s_ask.scr.t += rdt;
@@ -1232,19 +1142,10 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
         scene_grow_tick(&s_grow, s_rd_on || s_sub, rdt);
         if (s_sp.cur) scene_grow_apply(&s_grow, s_sp.cur);
     }
-    /* speed reader (paused under a question: the labels own s_tx; its own clock waits while the words' picture comes) */
-    if (s_cur == ST_TEXT && fluid_draw_morphing(s_draw)) s_word_until += rdt;
+    /* speed reader (paused under a question: the labels own s_tx; a change of picture never pauses it: a say's words are
+     * drawn live over it) */
     if (!asking && s_cur == ST_TEXT && s_word < s_ntok && s_follow) {
-        /* following a say: each word when the speaker reaches it (link_audio's cues),
-         * never on the reader's own clock; once the say is over, the clock takes the rest */
-        const int t = s_follow_word < s_ntok ? s_follow_word : s_ntok - 1;
-        if (t >= 0 && (t > s_word || s_text_hidden)) {
-            if (t > s_word) s_word = t;
-            s_text_hidden = false;
-            show_word(s_word);
-            ripple(0.f, 0.f, 0.45f + 0.6f * 0.3f, 0.12f);
-        }
-        s_word_until = s_tnow + word_delay_s(s_ttext, &s_toks[s_word], cfg->wpm);
+        reader_follow(cfg);
     } else if (!asking && s_cur == ST_TEXT && s_word < s_ntok && s_text_hidden) {
         /* the say ended (or failed) before word 0 was cued: the reader's own pace from word 0 */
         s_text_hidden = false;
@@ -1307,9 +1208,18 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     close_frame();
     wheel_frame(rdt);
     beat_frame(rdt);                                       /* (every frame: a rhythm with no clock on screen stops) */
+    wave_frame(rdt);                                       /* (... and a chord with no circle on screen) */
+    atlas_frame(s_cur == ST_SCENE ? s_sp.cur : NULL, rdt, s_draw && s_draw->nowed > 0);
     if (s_cur == ST_SCENE && s_sp.cur && s_wh.gen == s_sp.gen) scene_wheel(s_sp.cur, &s_wh.w);
+    /* a say's words under a change of picture (the drawer draws them live, the rest it reads once, at its pass): the ink
+     * stands on its target, as a creature's and a scene's do. Their target, floor and view are made again only while the
+     * drawer may still read them and when a word came (the change's end goes on from that, nothing older) */
+    static float held_t = -1e9f;
+    const bool held = s_cur == ST_TEXT && say_words() && fluid_draw_morphing(s_draw);
+    const bool held_fresh = held && (!fluid_draw_morph_still(s_draw) || s_word_t >= held_t);
+    if (held_fresh) { held_t = s_tnow; s->p.settle = true; }   /* (the glow round the word at once: nothing eases unseen) */
     switch (s_cur) {   /* under a question too: it keeps moving */
-    case ST_TEXT:     fluid_text_fill(s_tx, s, s_tnow); break;
+    case ST_TEXT:     if (!held || held_fresh) fluid_text_fill(s_tx, s, s_tnow); break;
     case ST_SCENE: {
         const scene_caption_t cap = scene_caption();
         scene_shapes_t hd = { s_shp, 0, s_kdots, s_still };
@@ -1355,12 +1265,14 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
             }
             if (!s_cap_box_on) box_txt = NULL;
         }
+        const int64_t dust_t0 = esp_timer_get_time(); fps_lab_wave(FL_W_FILL, (uint32_t)(dust_t0 - fill_t0));   /* (the lab) */
         /* its fine dust: for the drawing at full growth (the calm one kept), built a few ms a frame */
         if (s_fine && hd.n >= 0) {
             static uint32_t wanted;                        /* the shapes are painted again only when they change */
             const uint32_t k0 = scene_full_key(s, s_sp.cur, s_sp.t);
             if (k0 != wanted || (s_fine->live < 0 && s_fine->ready < 0 && s_fine->build < 0)) {
                 uint32_t key;
+                s_fine->bare = s_sp.cur && s_sp.cur->bare;            /* (a layout's dust: false: the drawing alone, its set empty) */
                 const int nf = scene_full_shapes(s, s_sp.cur, s_sp.t, s_fshp, &key);
                 /* (not now: the scene's calm set is still being made; asked again next frame) */
                 if (nf >= 0 && fluid_fine_want(s_fine, s_sp.cur->look, key, !(s_sp.cur->focus >= 0 && s_sp.cur->glow > 0.f), s_fshp, nf, cfg->palette)) wanted = k0;
@@ -1371,6 +1283,7 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
             s_build_left = (ahead ? FINE_AHEAD_US : FINE_BUILD_US) - (int)(esp_timer_get_time() - fill_t0);
             s_build_ahead = ahead;
             s_sim_fill_us = (uint32_t)(esp_timer_get_time() - fill_t0);
+            fps_lab_wave(FL_W_DUST, (uint32_t)(esp_timer_get_time() - dust_t0));
         }
         /* a new word: a gentle wave under its letters; the reading's end: under the last one's, as it breaks up */
         static const char *cap_was;
@@ -1402,6 +1315,7 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
                 cpk_set_work(s_cpk, fd_working(&s_dir));
                 cpk_set_idle(s_cpk, s_dir.quiet, s_dir.idle_life == FD_IDLE_LIVELY ? 1.f : s_dir.idle_life == FD_IDLE_CALM ? 0.5f : 0.f);
                 cpk_frame(s_cpk, s, rdt, swell);
+                fps_lab_cpk(s_cpk);                        /* (the lab: its pose; its knobs for the next) */
             }
             else cute_rt_update(s_cute, rdt);              /* mood engine + kit + behaviours */
             {   /* paddle's strokes splash the real water, either side of the creature */
@@ -1440,9 +1354,10 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
         else scene_hd_tick(&s_hd, scene ? s_sp.gen : 0, plain, rdt);
         fine_was = fine;
     }
-    const bool still = (s_hd.gen != 0 && s_cur == ST_SCENE && !asking) || s_crisp;
+    const bool still = (s_hd.gen != 0 && s_cur == ST_SCENE && !asking) || s_crisp || held;
     s->p.still = still;
-    if (!still) fluid_sim_background(s, s_tnow, breath, (s_frame_no & 1) == 0 || s_frame_no < 2);
+    const int64_t water_t0 = esp_timer_get_time();     /* (the lab: the water's part) */
+    if (!still || held_fresh) fluid_sim_background(s, s_tnow, breath, (s_frame_no & 1) == 0 || s_frame_no < 2);
 
     /* surface drivers (main.js): thinking = the motor's fine standing shimmer; the creature's
      * speech envelope rings the surface from its mouth; mic adds shimmer + random drops */
@@ -1461,7 +1376,8 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     if (!still && ((s_frame_no & 1) == 1 || s_frame_no < 2)) fluid_sim_swirl_field(s);
     s_acc += rdt;
     int n = 0;
-    while (s_acc >= FLUID_STEP && n < 4) { fluid_sim_step(s, FLUID_STEP); s_acc -= FLUID_STEP; n++; }
+    const bool rest = s_dust_hold && fps_lab(FL_CALM) && fluid_sim_rest(s, 16);   /* (the lab's calm: a scope's still water) */
+    while (s_acc >= FLUID_STEP && n < 4) { (rest ? fluid_sim_step_rest : fluid_sim_step)(s, FLUID_STEP); s_acc -= FLUID_STEP; n++; }
     if (n == 4) s_acc = 0.f;
     fluid_sim_color(s, n * FLUID_STEP);                    /* colour rides the same flow, once per frame */
     if (s_crisp) {                                         /* a rigged creature: each cell its dots' colour, and the rings */
@@ -1476,7 +1392,9 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
         cpk_paint(s_cpk, s);
         FLUID_PROF_END(FP_C_FILL, cpaint);                 /* prof_ms.c_fill: a rigged creature's paint and rings */
     }
-    if (!still) fluid_sim_view(s);
+    if (held_fresh) memcpy(s->ink, s->T, sizeof(int16_t) * (size_t)s->N);
+    if (!still || held_fresh) fluid_sim_view(s);
+    fps_lab_wave(FL_W_WATER, (uint32_t)(esp_timer_get_time() - water_t0));
     s_shimmer = 0.12f + (thinking ? 0.35f : 0.f) + cfg->mic * 0.4f;
 
     /* the question over it all, from the water as it is now */
@@ -1902,6 +1820,29 @@ const char *const MOLE_ANIM_PART_NAMES[MOLE_ANIM_PARTS] = {
 _Static_assert(10 + FLUID_MP_N == MOLE_ANIM_PARTS, "the bench's parts: the frame's ten and the change's own");
 static uint32_t s_touch_us;                         /* the drawer's touch polls since the last fine log line (us) */
 static volatile uint32_t s_sim_work_us;             /* the sim's last frame's own work (sim_frame, the dust's build in it) */
+/* The touch poll, its own task: a read of the touch chip waits ~1.5 ms on the shared I2C bus, which in the drawer's frame
+ * was 1.5 ms of every frame. Woken by the drawer as a frame starts (frames flow: the screen is up), at most every
+ * FLUID_TOUCH_US; made once, it waits for the drawer while there is none */
+static TaskHandle_t s_ttask;
+static void touch_poll(int64_t *last) {
+    const int64_t t0 = esp_timer_get_time();
+    if (t0 - *last < FLUID_TOUCH_US) return;
+    uint16_t xs[MOLTY_TOUCH_MAX_POINTS] = { 0 }, ys[MOLTY_TOUCH_MAX_POINTS] = { 0 };
+    const uint32_t bt = atomic_exchange(&s_bench_touch, 0);   /* (the bench's finger: down for one poll) */
+    const int n = bt ? (xs[0] = (uint16_t)(bt >> 16 & 0x7FFF), ys[0] = (uint16_t)(bt & 0xFFFF), 1) : molty_touch_poll(xs, ys, MOLTY_TOUCH_MAX_POINTS);
+    s_touch_us += (uint32_t)(esp_timer_get_time() - t0);   /* (for the fine log's tp=) */
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_tp = (touch_read_t){ n, xs[0], ys[0], t0, s_tp.seq + 1 };
+    xSemaphoreGive(s_mutex);
+    *last = t0;
+}
+static void touch_task(void *arg) {
+    (void)arg;
+    int64_t last = 0;
+    for (;;) { touch_poll(&last); ulTaskNotifyTake(pdTRUE, portMAX_DELAY); }
+}
+
+#include "fluid_lab.c"   /* the frame rate lab's glue (this file's statics) */
 static void draw_task(void *arg) {
     (void)arg;
     esp_err_t wdt_err = esp_task_wdt_add(NULL);
@@ -1919,16 +1860,8 @@ static void draw_task(void *arg) {
         int64_t t0 = esp_timer_get_time();
         atomic_store(&s_pres_t, 0);                     /* (the sender is idle: drained at the last frame's end) */
         int64_t touch_t = s_dtouch; s_dtouch = 0;
-        if (t0 - last_touch >= FLUID_TOUCH_US) {        /* for the sim's next frame */
-            uint16_t xs[MOLTY_TOUCH_MAX_POINTS] = { 0 }, ys[MOLTY_TOUCH_MAX_POINTS] = { 0 };
-            const uint32_t bt = atomic_exchange(&s_bench_touch, 0);   /* (the bench's finger: down for one poll) */
-            const int n = bt ? (xs[0] = (uint16_t)(bt >> 16 & 0x7FFF), ys[0] = (uint16_t)(bt & 0xFFFF), 1) : molty_touch_poll(xs, ys, MOLTY_TOUCH_MAX_POINTS);
-            s_touch_us += (uint32_t)(esp_timer_get_time() - t0);   /* (the poll's share of the cells, for the fine log) */
-            xSemaphoreTake(s_mutex, portMAX_DELAY);
-            s_tp = (touch_read_t){ n, xs[0], ys[0], t0, s_tp.seq + 1 };
-            xSemaphoreGive(s_mutex);
-            last_touch = t0;
-        }
+        if (s_ttask) xTaskNotifyGive(s_ttask);          /* the touch poll, for the sim's next frame, beside this one */
+        else touch_poll(&last_touch);
         uint16_t *fb = molty_display_framebuffer();   /* NULL: the display is down */
         int nc = 0;
         int ds = s_dstatus, mark = ds > 0 && ds < FD_STATUS_COUNT ? MARK[ds] : FLUID_MARK_NONE;
@@ -1943,7 +1876,9 @@ static void draw_task(void *arg) {
         }
         const fluid_overlay_t ov = s_dov;
         const unsigned ask_seq = s_dask;
-        int64_t t1 = t0;
+        const uint32_t word_tag = s_dword;
+        int64_t t1 = t0, tc = t0;
+        uint32_t b1 = 0;                                /* (the band's cycles at the send's start: the lab) */
         s_tx_frame = false;
         if (fb && s_draw && s_frame) {
             if (full) s_draw->force = true;
@@ -1953,8 +1888,10 @@ static void draw_task(void *arg) {
             fluid_draw_morph_spent(s_draw, (int)(esp_timer_get_time() - t0));   /* (a change's budget: what the frame leaves) */
             const int64_t gate = s_gate_at;            /* (a change's frame sent on the next pulse: its cells till then) */
             fluid_draw_morph_room(s_draw, gate ? (int)(gate - esp_timer_get_time()) : 0);
+            fps_lab_knobs(s_draw);                       /* (the lab's: the sparse pass, its split, the cache's cells) */
+            tc = esp_timer_get_time();
             nc = fluid_draw_cells(s_draw, s_frame, &s_dopts);
-            t1 = esp_timer_get_time();
+            t1 = esp_timer_get_time(); b1 = fluid_band_cyc();
             /* a scene's windows of its kept glass go to the sender (core 1) while this core draws the next band; a sender
              * that did not answer last frame: nothing goes to the panel until it has */
             const bool txok = tx_idle() || tx_drain();
@@ -1981,6 +1918,14 @@ static void draw_task(void *arg) {
                 xSemaphoreGive(s_fb_done);
             }
             atomic_store(&s_glass_ask, ask_seq);        /* on the panel now */
+            {   /* a say's word, whole on the panel now (its first one's time, and the say's words shown so far) */
+                static uint32_t last;                   /* (the last word whole: blank frames between count nothing) */
+                const uint32_t tag = sent && s_draw->words_whole ? word_tag : 0;
+                if (tag && SAY_TAG_VER(tag) != SAY_TAG_VER(last)) { atomic_store(&s_glass_n, 1); atomic_store(&s_glass_t0, (uint32_t)esp_timer_get_time()); last = tag; }
+                else if (tag && tag != last) { atomic_fetch_add(&s_glass_n, 1); last = tag; }
+                atomic_store(&s_glass_last, last);
+                atomic_store(&s_glass_word, tag);
+            }
         }
         int64_t t2 = esp_timer_get_time();
         mole_diag_panel_frame((uint32_t)(t1 - t0), (uint32_t)(t2 - t1));
@@ -2122,6 +2067,7 @@ static void draw_task(void *arg) {
             }
         }
         if (touch_t) mole_diag_touch_latency((uint32_t)(t2 - touch_t));
+        lab_drawn(t0, tc, t1, t2, nc, b1);              /* (the lab: fluid_lab.c) */
         dms = dms * 0.9f + (t1 - t0) / 1000.f * 0.1f;
         lms = lms * 0.9f + (t2 - t1) / 1000.f * 0.1f;
         pema[0] = pema[0] * 0.9f + (float)fluid_prof[FP_DSAMPLE] / (float)s_cpu_mhz / 1000.f * 0.1f;
@@ -2319,7 +2265,7 @@ static void fluid_task(void *arg) {
         fluid_cfg_t cfg;
         int req = -1; bool req_hold = false;
         float rip[FLUID_RIPPLE_Q][3]; int nrip = 0;
-        bool text_changed = false, text_append = false;
+        bool text_changed = false, text_append = false, text_grew = false;
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         cfg = s_cfg;
         req = s_req_state; req_hold = s_req_text_hold; s_req_state = -1;
@@ -2364,7 +2310,11 @@ static void fluid_task(void *arg) {
             memcpy(s_ttext, s_text, (size_t)s_text_len + 1);
             s_seen_ver = s_text_ver; text_changed = true;
             text_append = s_text_appended; s_text_appended = false;
+        } else if (s_text_grew != s_seen_grew) {        /* the say's words further: the same say, its words in place */
+            memcpy(s_ttext, s_text, (size_t)s_text_len + 1);
+            text_changed = text_append = text_grew = true;
         }
+        s_seen_grew = s_text_grew;
         xSemaphoreGive(s_mutex);
 
         /* hot fields moved: the same grid again, rebuilt into PSRAM (the heap guard: internal
@@ -2394,6 +2344,12 @@ static void fluid_task(void *arg) {
         }
         if (text_changed) {
             tokenize();
+            if (text_grew && s_cur == ST_TEXT && s_ntok > 0) {   /* (its page's type smaller for a longer word to come,
+                                                                  * never larger: the words shown stay as they are) */
+                const float ext = page_ext(s_word < s_ntok ? s_word : s_ntok - 1);
+                if (ext > s_text_ext) fluid_text_set_sentence(s_tx, s_text_ext = ext);
+            }
+            if (text_grew && s_say_log.ver == (unsigned)s_seen_ver && !s_say_log.logged) s_say_log.words = s_ntok;
             if (s_cur == ST_TEXT && req < 0) {
                 if (!text_append) { req = ST_TEXT; req_hold = s_dir.text_hold; }   /* new text: start over */
                 else if (s_word_until > 1e8f && s_word + 1 < s_ntok)    /* streamed words arrived */
@@ -2421,6 +2377,14 @@ static void fluid_task(void *arg) {
         if (s_cur == ST_SCENE && scene_playing(&s_sp)) {
             if (req == ST_TEXT && s_follow) { s_sub = true; s_sub_word = -1; req = -1; }
             else if (req == ST_CREATURE && req_implied) req = -1;
+        }
+        {   /* a say's words go back to the creature once its voice is over, the change that brought them has ended (never a
+             * change turned back in mid-flight: a filler's dust) and its last word was readable WORDS_LAST_S */
+            static bool back, back_hold;
+            if (req >= 0 && req != ST_CREATURE) back = false;   /* (anything else the agent shows wins) */
+            if (req == ST_CREATURE && say_words()) { back = true; back_hold = req_hold; req = -1; }
+            if (back && (!say_words() || nsops)) back = false;
+            if (back && !s_follow && !fluid_draw_morphing(s_draw) && s_tnow - s_word_t >= WORDS_LAST_S) { req = ST_CREATURE; req_hold = back_hold; back = false; }
         }
         if (req >= 0) fd_request_state(&s_dir, req, req_hold);
         for (int q = 0; q < nsops; q++) {                   /* scenes, in the order they came */
@@ -2470,7 +2434,7 @@ static void fluid_task(void *arg) {
             fo.palette = cfg.palette; fo.time = s_tnow; fo.shapes = s_shp; fo.nshapes = s_nshp; fo.kdots = s_kdots; fo.cap_word = s_cap_word;
             fo.cap_unformed = s_cap_word && FINE_REVEAL_S > 0.f ? fmaxf(0.f, 1.f - (s_tnow - s_cap_t0) / (FINE_REVEAL_S + 1e-6f)) : 0.f;
             fluid_fine_caption_box(s_fine, s_cap_box_on ? s_cap_box : NULL);
-            s_fine->pause = false;
+            s_fine->hold = s_fine->pause = s_dust_hold;
             fluid_fine_frame_ahead(s_fine, &fv, &fo);
         }
         const int64_t tb0 = esp_timer_get_time();
@@ -2538,6 +2502,18 @@ static void fluid_task(void *arg) {
         const int64_t tw = esp_timer_get_time();
         /* hand the frame to the drawer: wait until it finished the previous one */
         xSemaphoreTake(s_idle, portMAX_DELAY);
+        {   /* a word the speaker reached since this frame was simulated goes with it, not with the next (the voice's first
+             * sound waits for its first word on the glass: link_audio's gate) */
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            const bool same = s_text_ver == s_seen_ver;
+            if (same) { s_follow = s_follow_in; s_follow_word = s_follow_word_in; }
+            xSemaphoreGive(s_mutex);
+            if (same && s_follow && say_words() && s_word < s_ntok && s_ask.scr.phase != FLUID_ASK_SHOW && reader_follow(&cfg)) {
+                s_noverlay = s_tx->nletters;
+                memcpy(s_overlay, s_tx->letters, sizeof(fluid_letter_t) * (size_t)s_noverlay);
+            }
+            s_stepped = false;                          /* (this frame's word goes to the drawer: the next may come) */
+        }
         {   /* the picture's delay (s_view_ahead_us): the frame the drawer just finished, from its sim to its first window */
             const uint32_t pres = atomic_load(&s_pres_t);
             const int32_t lat = (int32_t)(pres - (uint32_t)view_t[0]);
@@ -2559,7 +2535,7 @@ static void fluid_task(void *arg) {
         ho_at = te_at;
         {   /* dark: the screen off (by hand, the nap), the goodbye's end, a restart: the picture dissolves to an empty
              * glass (FLUID_LOOK_EMPTY), then the panel sleeps, the power goes, the chip restarts */
-            s_dark = !atomic_load(&s_screen_want) || fd_bye_dark(&s_dir) || atomic_load(&s_dark_req);
+            s_dark = dark_wanted();
             const bool empty = s_dark && glass_empty();
             atomic_store(&s_dark_done, empty);
             if (empty && s_dir.bye) atomic_store(&s_bye_done, true);
@@ -2594,12 +2570,11 @@ static void fluid_task(void *arg) {
             static uint32_t look_was;
             static int cuts;
             const bool whole = s_draw && s_draw->m.whole, on = fluid_draw_morphing(s_draw);
-            fluid_draw_morph_look(s_draw, look, molty_display_framebuffer(), ready);
-            if (!on && fluid_draw_morphing(s_draw)) motion();   /* (its first frames read and send nothing: they can wait) */
-            if ((look ^ look_was) & ~FLUID_LOOK_DUST)
-                mole_diag_event(false, "look %08x -> %08x %s kept=%d running=%d st=%d", (unsigned)look_was, (unsigned)look,
-                                fluid_draw_morphing(s_draw) ? "change" : "at once", whole, on, s_cur);
-            if (s_draw && s_draw->m.cuts != cuts) { cuts = s_draw->m.cuts; mole_diag_event(false, "change waited to its limit, the rest made at once (%d)", cuts); }
+            /* (a say's words coming, or going back to the creature: the quick change, WORDS_IN_S / WORDS_OUT_S) */
+            static bool words_was;
+            const bool words = say_words() && !asking && !s_dark;
+            static int64_t into_t0;                     /* (a change into a say's words began: its log's length) */
+            /* (a change that ended: its line, before a new look's change starts over its stages) */
             static int ends;
             if (s_draw && s_draw->m.ends != ends) {     /* (where each change's reading of its new picture got to, by frame) */
                 const int *g = s_draw->m.dg;
@@ -2642,12 +2617,25 @@ static void fluid_task(void *arg) {
                                     j[0] / 1000.f, j[1] / 1000.f, j[2 + FLUID_MJ_GRAINS] / 1000.f, j[2 + FLUID_MJ_LINES] / 1000.f,
                                     j[2 + FLUID_MJ_READ] / 1000.f, j[2 + FLUID_MJ_SORT] / 1000.f, j[2 + FLUID_MJ_ALLOC] / 1000.f);
                 }
+                if (into_t0 && s_say_log.on && !s_say_log.logged && (unsigned)s_seen_ver == s_say_log.ver) {   /* (the say's own line: its change) */
+                    s_say_log.chg_f = g[FLUID_MD_FRAMES]; s_say_log.chg_ms = (int)((esp_timer_get_time() - into_t0) / 1000);
+                }
+                into_t0 = 0;
                 memset(lost, 0, sizeof(lost));
                 memset(p, 0, sizeof(s_draw->m.pace));
                 memset(s_draw->m.jslow, 0, sizeof(s_draw->m.jslow));
             }
+            fluid_draw_morph_quick(s_draw, words ? WORDS_IN_S : words_was && s_cur == ST_CREATURE && !asking && !s_dark ? WORDS_OUT_S : 0.f);
+            fluid_draw_morph_look(s_draw, look, molty_display_framebuffer(), ready);
+            if ((look ^ look_was) & ~FLUID_LOOK_DUST) { words_was = words; into_t0 = words && fluid_draw_morphing(s_draw) ? esp_timer_get_time() : 0; }
+            if (!on && fluid_draw_morphing(s_draw)) motion();   /* (its first frames read and send nothing: they can wait) */
+            if ((look ^ look_was) & ~FLUID_LOOK_DUST)
+                mole_diag_event(false, "look %08x -> %08x %s kept=%d running=%d st=%d", (unsigned)look_was, (unsigned)look,
+                                fluid_draw_morphing(s_draw) ? "change" : "at once", whole, on, s_cur);
+            if (s_draw && s_draw->m.cuts != cuts) { cuts = s_draw->m.cuts; mole_diag_event(false, "change waited to its limit, the rest made at once (%d)", cuts); }
             look_was = look;
         }
+        say_log();                                      /* (after the change that brought its words is known to have ended) */
         atomic_store(&s_dust_in, ready);
         {
             fluid_sim_snapshot(s_sim, s_frame, cfg.edge_mode == FLUID_EDGE_OFF);
@@ -2660,8 +2648,10 @@ static void fluid_task(void *arg) {
                 .dots = s_cur == ST_SCENE || s_hd.out || s_crisp ? s_sdots_d : s_word_dots && (s_cur == ST_TEXT || s_melt_t < 0.8f) ? s_tx->dots : NULL,
                 .scene = s_hd.gen != 0 || s_crisp, .dust = scene_hd_dust(&s_hd), .frame = s_crisp && s_cpk ? cpk_draw_frame(s_cpk) : 0,
                 .haze_live = s_haze_live, .haze_water = { s_haze_water[0], s_haze_water[1] },
+                .words = say_words() && !s_hd.out && !(s_ask.v && s_ask.scr.phase != FLUID_ASK_NONE),
             };
             /* the drawer is idle (s_idle); a scene breaking into dust keeps what it showed */
+            uint64_t *chg = lab_changed();                /* (the lab's cells 3: what changed, gathered) */
             if (s_crisp) {   /* a rigged creature's cells, as a scene's dots */
                 const uint8_t *cd; const uint32_t *cc;
                 cpk_cells(s_cpk, &cd, &cc);
@@ -2670,12 +2660,14 @@ static void fluid_task(void *arg) {
                 for (int q = 0; q < s_sim->N; q++) n += __builtin_popcount(s_sdots_d[q]);
                 s_crisp_dots = n;
             } else if (s_cur == ST_SCENE && !s_hd.out) {
-                memcpy(s_sdots_d, s_sdots, (size_t)s_sim->N);
+                fluid_rows_copy(s_sdots_d, s_sdots, s_sim->W, s_sim->H, chg);
                 memcpy(s_kdots_d, s_kdots, (size_t)s_sim->N);
                 if (s_nshp > 0) memcpy(s_dshp, s_shp, sizeof(fluid_shape_t) * (size_t)s_nshp);
                 s_dnshp = s_nshp;
             }
             if (s_hd.gen && s_dnshp >= 0) { s_dopts.shapes = s_dshp; s_dopts.nshapes = s_dnshp; s_dopts.kdots = s_kdots_d; }
+            /* ... and the cells the creature's frame may have changed */
+            s_dopts.changed = lab_gather(chg, s_crisp && s_cpk && !asking && !s_dark ? cpk_changed(s_cpk) : NULL, s_crisp, s_sim->H);
             if (s_fine) {   /* the fine dust: a set built since swaps in (the drawer is idle); none once no scene shows */
                 if (s_hd.gen && s_dnshp >= 0) {
                     if (s_cur == ST_SCENE && !s_hd.out) {      /* (its set swapped in above) */
@@ -2709,15 +2701,18 @@ static void fluid_task(void *arg) {
         s_dstatus = fd_status(&s_dir);
         if (!s_dark) ask_compose();
         s_dask = s_ask.scr.whole && fluid_draw_morphing(s_draw) ? 0u : fluid_ask_tappable(&s_ask.scr, cfg.speed);   /* (whole: once on the glass) */
+        s_dword = s_dopts.words && !s_text_hidden && s_word < s_ntok ? SAY_TAG(s_seen_ver, s_word) : 0;
+        atomic_store(&s_words_away, s_sub || asking || s_dark);
         {   /* the dust's frame: worked out ahead (above), else here now; the next one ahead only while the drawer works out
              * none itself: a scene on the fine specks, no change of picture (a change works its dust out its own way) */
             const bool go = s_fine && s_dopts.fine == s_fine && s_cur == ST_SCENE && !s_hd.out && s_hd.dust < 1.f &&
                             !fluid_draw_morphing(s_draw) && fluid_fine_dust_kind_get() == FINE_DUST_SPECKS;
-            if (go && !s_fine->bready) { s_fine->pause = false; fluid_fine_frame_ahead(s_fine, s_frame, &s_dopts); atomic_store(&s_fine_boot_seen, true); }
+            if (go && !s_fine->bready) { s_fine->pause = s_fine->hold; fluid_fine_frame_ahead(s_fine, s_frame, &s_dopts); atomic_store(&s_fine_boot_seen, true); }
             fluid_fine_publish(s_fine, go);
             s_fine_go = go;
         }
         s_gate_at = te_at && fluid_draw_morphing(s_draw) ? te_at + te_per - FLUID_SEND_EARLY_US : 0;   /* (gate_wait) */
+        fps_lab_handoff(c1, (int)(tw - tj0) - c1[3], idle_us, te_n, &s_dopts, s_sim->N, s_crisp);   /* (the lab: rec on) */
         xSemaphoreGive(s_go);
         int64_t t3 = esp_timer_get_time();
 
@@ -2762,7 +2757,7 @@ static void fluid_task(void *arg) {
             for (int q = sc ? sc->nfixed : 0; sc && q < sc->nitems && s_zones.nd < ZONE_DOTS; q++)
                 if (sc->items[q].layer >= 0) { s_zones.dx[s_zones.nd] = sc->items[q].x; s_zones.dy[s_zones.nd] = sc->items[q].y; s_zones.dr[s_zones.nd++] = sc->items[q].r; }
             s_zones.face = s_listen || s_ask.scr.phase != FLUID_ASK_NONE ? -1 : 0;   /* (-1: none takes a press now) */
-            s_zones.label = s_wh.gen == s_sp.gen && s_wh.w.above;
+            s_zones.label = s_wh.gen == s_sp.gen && label_shown(sc, &s_zones.ly);
             if (s_wh.gen == s_sp.gen && s_wh.w.face == 1) s_zones.nd = 0;          /* (at rest the dots take no press) */
         }
         snprintf(s_stats.scene_pkg, sizeof(s_stats.scene_pkg), "%s", s_sp.cur ? s_sp.cur->pkg_id : "");
@@ -2787,7 +2782,9 @@ static void fluid_task(void *arg) {
             const float step = fminf(5.f, fabsf(d) * 0.5f);   /* faster the further apart (the ring's wave comes and goes in a second) */
             share += d > 1.f ? step : kw > 1.5f ? 1.f : d < -1.f && kw < 1.f ? -step : 0.f;
             share = share < 30.f ? 30.f : share > 90.f ? 90.f : share;
-            cpk_set_share(s_cpk, (int)share); s_stats.share = (int)share;
+            const int fixed = fps_lab(FL_BAND);           /* (the lab: a share held, 100 none on core 0; -1 its balance) */
+            const int sh = fixed < 0 ? fps_lab_band(s_stats.share >= 30 ? s_stats.share : 55) : fixed ? fixed : (int)share;
+            cpk_set_share(s_cpk, sh); s_stats.share = sh;
         }
         s_stats.inside = s_sim->inside; s_stats.grid_w = s_sim->W; s_stats.grid_h = s_sim->H;
         s_stats.internal = s_sim->internal;
@@ -2923,7 +2920,7 @@ esp_err_t mole_fluid_creature_init(void) {
     s_gx = s_gy = 0.f; s_touch_down = false;
     s_ask.scr.phase = FLUID_ASK_NONE; s_ask.scr.seq = s_ask_want.seq;     /* a question from before is gone */
     fluid_askview_destroy(s_ask.v); fluid_askview_destroy(s_ask.old); s_ask.v = s_ask.old = NULL;
-    s_dask = 0; atomic_store(&s_glass_ask, 0);
+    s_dask = 0; atomic_store(&s_glass_ask, 0); atomic_store(&s_glass_word, 0); s_dword = 0;
     s_follow = false; s_follow_word = 0; s_text_hidden = false;
     s_rg = (fluid_ring_t){ 0 }; s_pg = (fluid_progress_t){ 0 }; s_dov = (fluid_overlay_t){ 0 };   /* the fluid's own ring is in the sim */
     s_sim->p.relax_up = RATE_UP[ST_CREATURE]; s_sim->p.relax_down = RATE_DOWN[ST_CREATURE];
@@ -2939,6 +2936,10 @@ esp_err_t mole_fluid_creature_init(void) {
         free_grid();
         return ESP_ERR_NO_MEM;
     }
+    /* the touch poll on core 0 above the drawer (it waits on the bus, the drawer runs meanwhile); a PSRAM stack, as the
+     * sense task's that reads the IMU on the same bus. Made once: no frames, no polls */
+    if (!s_ttask && xTaskCreatePinnedToCoreWithCaps(touch_task, "fluid_touch", 3072, NULL, 3, &s_ttask, 0, MALLOC_CAP_SPIRAM) != pdPASS)
+        s_ttask = NULL;
     mole_diag_set_calm(fluid_calm_ms);
     if (xTaskCreatePinnedToCore(fluid_task, "fluid_task", 6144, NULL, 2, &s_task, 1) != pdPASS) {
         s_run = false; s_task = NULL;
@@ -2975,6 +2976,7 @@ void mole_fluid_creature_deinit(void) {
         return;
     }
     atomic_store(&s_glass_ask, 0);                   /* nothing of the fluid on the panel now */
+    atomic_store(&s_glass_word, 0);
     scene_clear(&s_sp);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     for (int q = 0; q < s_scene_nops; q++) scene_free(s_scene_ops[q].sc);
@@ -3021,6 +3023,8 @@ esp_err_t mole_fluid_creature_state_get_json(char **out) {
     const bool sky = s_sky_on;
     if (!s_wx_loaded) wx_setting_load();
     const bool wx_on = s_wx_on;
+    if (!s_floor_loaded) floor_setting_load();
+    const int floor_on = s_floor_rep, floor_home = s_floor_home;
     const int wx_kind = s_wx_rep.kind;
     const float wx_left = s_wx_rep.left, wx_level = s_wx_rep.level, wx_wet = s_wx_rep.wet;
     char cname[40], cerr[40], cid[PKG_ID_MAX + 1];
@@ -3081,6 +3085,8 @@ esp_err_t mole_fluid_creature_state_get_json(char **out) {
     cJSON_AddNumberToObject(root, "screen_off_usb_s", nap_usb);
     cJSON_AddBoolToObject(root, "sky", sky);
     cJSON_AddBoolToObject(root, "weather_on", wx_on);
+    cJSON_AddStringToObject(root, "floor", floor_on ? "water" : "ground");
+    cJSON_AddStringToObject(root, "floor_home", floor_home == 2 ? "water" : floor_home == 1 ? "ground" : "auto");
     {   /* the weather as the task had it: what was told and how long it still holds, where it is on the way there (level:
          * 0 clear .. 3 downpour) and how wet the floor is */
         cJSON *wj = cJSON_AddObjectToObject(root, "weather");
@@ -3251,6 +3257,19 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
         else if (js) wx_life = (float)js->valuedouble;
         if (wx_kind < 0) ret = ESP_ERR_INVALID_ARG;
     }
+    /* floor: "ground" | "water", what the creature stands on now (an agent's telling, kept in RAM; a creature without the
+     * water's tables stays on the ground); floor_home: "auto" (the creature's own) | "ground" | "water", the owner's
+     * setting, kept in NVS by power.c (mole_fluid_floor_setting). Telling floor_home ends a telling */
+    int floor_told = -2, floor_home = -1;
+    if ((j = cJSON_GetObjectItem(root, "floor"))) {
+        floor_told = cJSON_IsString(j) && !strcmp(j->valuestring, "ground") ? 0 : cJSON_IsString(j) && !strcmp(j->valuestring, "water") ? 1 : -2;
+        if (floor_told < 0) ret = ESP_ERR_INVALID_ARG;
+    }
+    if ((j = cJSON_GetObjectItem(root, "floor_home"))) {
+        static const char *const FH[3] = { "auto", "ground", "water" };
+        for (int q = 0; q < 3; q++) if (cJSON_IsString(j) && !strcmp(j->valuestring, FH[q])) floor_home = q;
+        if (floor_home < 0) ret = ESP_ERR_INVALID_ARG;
+    }
     /* EXPERIMENT scene_dust: 0 | 1 | 2 | 3, scene_hard_pct: 0..25 (mole_fluid_scene_dust, _scene_hard; not kept) */
     if ((j = cJSON_GetObjectItem(root, "scene_dust"))) {
         if (cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint <= 3) mole_fluid_scene_dust(j->valueint);
@@ -3396,6 +3415,12 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
         if (s_wx_on != (wx_on == 1)) { s_wx_on = wx_on == 1; if (++s_wx_gen == 0) s_wx_gen = 1; }
     }
     if (wx_kind >= 0) { s_wx_kind_in = wx_kind; s_wx_life_in = wx_life; s_wx_told++; }
+    if (floor_home >= 0) {
+        if (!s_floor_loaded) floor_setting_load();
+        if (s_floor_home != floor_home) { s_floor_home = floor_home; if (++s_floor_gen == 0) s_floor_gen = 1; }
+        s_floor_told = -1;
+    }
+    if (floor_told >= 0) s_floor_told = floor_told;
     if (act >= 0) s_req_act = act;
     bool told_only = true;                             /* the weather alone (an agent keeping it): not someone driving */
     for (const cJSON *it = root->child; it && told_only; it = it->next) told_only = it->string && (!strcmp(it->string, "weather") || !strcmp(it->string, "weather_on"));
@@ -3423,6 +3448,23 @@ esp_err_t mole_fluid_append_text(const char *chunk, int len) {
     }
     xSemaphoreGive(s_mutex);
     return ESP_OK;
+}
+
+esp_err_t mole_fluid_say_text(unsigned text_ver, const char *text, int len) {
+    if (!text || len < 0 || len > FLUID_TEXT_MAX) return ESP_ERR_INVALID_ARG;
+    esp_err_t e = alloc_bufs();
+    if (e != ESP_OK) return e;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const int have = len < s_text_len ? len : s_text_len;
+    if ((unsigned)s_text_ver != text_ver) e = ESP_ERR_INVALID_STATE;
+    else if (memcmp(text, s_text, (size_t)have)) e = ESP_ERR_INVALID_ARG;
+    else if (len > s_text_len) {                       /* (shorter or the same: a piece it has already) */
+        memcpy(s_text + s_text_len, text + s_text_len, (size_t)(len - s_text_len));
+        s_text_len = len; s_text[len] = '\0';
+        s_text_grew++;
+    }
+    xSemaphoreGive(s_mutex);
+    return e;
 }
 
 esp_err_t mole_fluid_set_text(const char *text, int len) {
@@ -3559,6 +3601,26 @@ static uint32_t mood_tint(int mood) {
     }
 }
 
+bool mole_fluid_text_shown(unsigned text_ver, int word) {
+    if (!s_mutex || !atomic_load(&s_screen) || atomic_load(&s_words_away)) return true;   /* (nothing to wait for) */
+    const uint32_t t = atomic_load(&s_glass_word);
+    return t && SAY_TAG_VER(t) == (text_ver & 0x7FFFFu) && (int)SAY_TAG_WORD(t) >= word;
+}
+
+void mole_fluid_say_sound(unsigned text_ver, int gate_ms) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_say_in = (say_in_t){ text_ver, esp_timer_get_time(), gate_ms, -1 };
+    xSemaphoreGive(s_mutex);
+}
+
+void mole_fluid_say_spoken(unsigned text_ver, int words) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_say_in.ver == text_ver) s_say_in.spoken = words;
+    xSemaphoreGive(s_mutex);
+}
+
 unsigned mole_fluid_text_ver(void) {
     if (!s_mutex) return 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
@@ -3629,7 +3691,7 @@ int mole_fluid_zone(int px, int py) {
     int z = 0;
     if (s_zones.face >= 0 && s_spot_gen) {
         if (ring_grabs(s_zones.r0, x, y)) z = ZONE_RING;
-        else if (s_zones.label && fabsf(x) <= SCENE_WHEEL_ABOVE_W && fabsf(y - SCENE_WHEEL_ABOVE_Y) <= SCENE_WHEEL_ABOVE_H) z = ZONE_LABEL;
+        else if (s_zones.label && fabsf(x) <= SCENE_WHEEL_ABOVE_W && fabsf(y - s_zones.ly) <= SCENE_WHEEL_ABOVE_H) z = ZONE_LABEL;
         else if (x * x + y * y <= s_zones.rc * s_zones.rc) z = ZONE_CENTRE;
         for (int q = 0; !z && q < s_zones.nd; q++) {
             const float reach = fmaxf(s_zones.dr[q] * 2.4f, 0.08f), dx = x - s_zones.dx[q], dy = y - s_zones.dy[q];
@@ -3644,6 +3706,7 @@ bool mole_fluid_scene_up(void) { return atomic_load(&s_scene_up); }
 void mole_fluid_scene_close(void) { atomic_store(&s_close_req, 1); motion(); }
 int mole_fluid_take_closed(void) { return atomic_exchange(&s_closed_buzz, 0); }
 
+bool mole_fluid_ticks_waiting(void) { return atomic_load(&s_ticks) > 0; }
 int mole_fluid_take_ticks(int *ms, int *strength) {
     const int plan = atomic_load(&s_tick_plan);
     *ms = plan >> 8; *strength = plan & 255;
@@ -3734,6 +3797,28 @@ unsigned mole_fluid_weather_setting(bool *on) {
     if (!s_wx_loaded) wx_setting_load();
     if (on) *on = s_wx_on;
     const unsigned gen = s_wx_gen;
+    xSemaphoreGive(s_mutex);
+    return gen;
+}
+
+/* (under s_mutex) */
+static void floor_setting_load(void) {
+    nvs_handle_t h;
+    int32_t v = 0;
+    if (nvs_open("fluid", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_i32(h, "floor", &v) != ESP_OK) v = 0;
+        nvs_close(h);
+    }
+    s_floor_home = v >= 0 && v <= 2 ? (int)v : 0;
+    s_floor_loaded = true;
+}
+
+unsigned mole_fluid_floor_setting(int *home) {
+    if (!s_mutex) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (!s_floor_loaded) floor_setting_load();
+    if (home) *home = s_floor_home;
+    const unsigned gen = s_floor_gen;
     xSemaphoreGive(s_mutex);
     return gen;
 }

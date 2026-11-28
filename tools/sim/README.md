@@ -29,6 +29,104 @@ agent (scripted | local LLM) ──REST talk/say──▶ relay ◀────�
 Why Python: it reuses `services/molty-voice/` directly (Kyutai TTS/STT clients, resampler, framing) and runs the
 second molty-voice bridge from the same venv; the relay side needs no hook (a stock `wrangler dev`).
 
+## The voice front (`molty-sim front`)
+
+The realtime voice front end to end, no device and no key: a local `wrangler dev`, a sim device,
+a local `molty-voice run --engine realtime` and a fake realtime provider
+(`services/molty-voice/molty_voice/fake_realtime.py`). The person shakes Molty and says a WAV;
+the front answers, hands the turn to a scripted agent, says its answer, listens again, and the
+conversation ends when nobody speaks. It prints each turn's activity line and the sim device's own
+measures (voice ended -> listen_stop -> Molty's first sound -> the agent's answer).
+
+```sh
+cd services/relay && pnpm install --frozen-lockfile && cd ../..
+cd tools/sim && uv run molty-sim front                          # synthetic clip, fake provider
+say -o /tmp/q.wav --data-format=LEI16@16000 "What is on my calendar today?"
+uv run molty-sim front --wav /tmp/q.wav --live                  # the real provider: MOLTY_REALTIME_KEY in this shell
+```
+
+`--live` passes the key from this command's environment to the bridge child process only; the run
+directory keeps the logs (no key in them) and deletes the bridge's voice token at the end.
+
+### Scripted conversations (`molty-sim front --script`)
+
+A whole conversation, end to end, with its checks: a script of the person's turns (what they say,
+the pause before, how long, voiced or not), what the fake provider's front does with each (answers
+itself, or a holding line and a hand-off), and a fake agent that behaves like a real webhook agent
+(it answers EVERY utterance seconds later with a chatty line in_reply_to that turn, sometimes twice).
+`scenarios/front-run5.yaml` is the fifth live run (2026-11-27) as a script; `services/molty-voice/molty_voice/talker.yaml` (the talker script, shared with the box)
+adds turns the talker must answer at once and in character from what the agent said (`front: self`,
+`mentions`), with the agent paired as "Dude" (`agent:`).
+
+```sh
+cd services/relay && pnpm install --frozen-lockfile && cd ../..
+cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-run5.yaml
+# the real provider: one WAV per turn, in order; the key only in this shell's environment
+.venv/bin/molty-sim front --script scenarios/front-run5.yaml --live --wav /tmp/t1.wav --wav /tmp/t2.wav --wav /tmp/t3.wav --wav /tmp/t4.wav
+```
+
+`--record DIR` keeps the provider's sessions, the script and the fake's word truth in DIR; `--replay DIR`
+plays them back as the provider (molty_voice/replay.py) with the same checks, plus `replay` (a request
+with no recording, or a recorded answer never asked for, fails). `--box-fake` runs the bridge's own
+`molty-voice run --fake` (no key at all), the code the real-Molty fake run uses. `--drive` runs `molty-voice run --fake
+--drive` as on the real Molty (the box plays the person, its fake agent opens and answers, the sim device's mic is
+silent), writes the device's log as the firmware does (`device-log.txt`) and prints `molty-voice report` on both.
+
+It prints one row per turn (heard, answered / handed off / NO REPLY / MISSING, first audio,
+hand-off), how each turn was decided, from the box's log ("decided: classifier 'AGENT: my calendar'
+-> AGENT (your calendar), 122 ms": its raw line, checked result and latency; or "not asked:
+identity / small talk / chit-chat / a hum / no words"), with every line Molty said for it in full (who, seconds, words), then the checks, and
+exits 1 when one fails: `all_turns` (every scripted turn happened, the conversation ended with a
+reason, and a last turn marked `ends` ended it by its goodbye; a run is given 2 minutes at most),
+`short` (the front's own replies at most 14 words), `handoff` (a turn marked `front: handoff`, a
+question only the agent can answer, was handed off), `self` (a turn marked `front: self` was
+answered at once, not handed off nor with a holding line, and its reply holds the turn's `mentions`), `faithful` (every voiced agent answer holds
+all the numbers, names and content words of what the agent said; printed "agent said" / "front
+voiced"), `reply_end` (every reply the box asked for ended "completed" in the box's log: none cut,
+cancelled, failed or without an end), `holding` (on a handed-off turn the front's line is only a holding line: a let-me-check form or
+an echo of the request, no answer-like claim such as "this is" or "I am", no talk of handing it over), `one_reply` (exactly one front response per
+turn), `agent_waiting` (an agent line is voiced only for a turn the front handed off), `never_twice`
+(no agent line spoken twice), `not_over_them` (no response created while the person speaks; fake
+provider only), `not_cut` (no end while a reply is made or the front waits for an answer that comes),
+`first_audio` (the script's bound), `no_session` (no box session opened for a line that is only
+context), `order` (a holding line over before the agent's answer), `second_item` (no reply went on with a
+second output item). With `--live` the front's behaviour is the real model's: the script's `front` / `said`
+are ignored, the agent's lines and the checks are the same. The run directory keeps
+`activity.json` and the logs (no key in them). After the table, **sync**: for every say with cues, each word's reveal on the glass (the device's
+rule: its latest cue in time, never before the word before it, a late cue at once) minus when
+it is really spoken, mean and worst per say and over the run, failing a word off by more than
+80 ms or with no cue (`molty_sim/sync.py`). The truth never comes from the box's estimator: with
+the fake provider its own word starts (it speaks each word as a speech-like burst, `bursts`);
+live, the sound's return after each pause, matched to the words after punctuation. With `--live --truth words`
+every word's start comes from `whisper-1`'s word timestamps on the audio each say played ($0.006 a
+minute, under a cent a run; the key from the environment, never printed).
+Each run keeps every say's audio, cues and truth under `says/` (the aligners' bench on live voice).
+`--align ctc|energy` picks the box's word aligner (`molty-voice --realtime-align`); `--voice say` makes
+the fake provider speak real speech from macOS's synthesizer, each word's start from the synthesizer's
+own marks, so forced alignment is checked through the whole rig with exact truth; `--fake-speed 2`
+makes the fake generate audio at 2x real time (live: about 7x), so every line outlasts its hold
+budget and is aligned as it comes.
+
+### The word aligners (`molty-sim align-bench`)
+
+```sh
+cd tools/sim && .venv/bin/molty-sim align-bench      # --rebuild renders the truth again
+```
+
+Molty's lines (the ones that failed live among them) rendered by macOS's speech synthesizer in four
+natural and three robotic voices, each word's start from the synthesizer's own marks
+(`molty_voice/say.py`, calibrated per voice on the sound's return after a pause), cached under
+`.cache/align-bench/`; and the runs' kept says with whisper-1's word starts (a second opinion, noisy to
+about 100 ms). For the envelope (`cues.py`) and forced alignment (`ctc.py`): mean, p95 and worst error
+per word, the share within 30 and 80 ms, and the time a line takes. `tests/test_align_bench.py` holds
+both to fixed thresholds (macOS only).
+
+The sim device has the 1.46 firmware's `say_text` (a say's text as it grows: the prefix rule, `taken`,
+a word shown only once its text and its cue are there); `--old-device` runs it without the cap.
+`--model` and `--transcribe` set the box's realtime
+and transcription models for the run (A/B on one script); the end prints the model and the run's
+provider cost (the box's own estimate).
+
 ## Run it (from clean state)
 
 ```sh

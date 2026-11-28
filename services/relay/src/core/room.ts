@@ -53,10 +53,10 @@ import {
   type WebhookRequest,
   type ActivityOwnerRequest,
 } from "./api.js";
-import { durationMs, bytesToPcm16, levels, pcm16ToBytes } from "./audio.js";
+import { durationMs, bytesToPcm16, fadeOut, levels, pcm16ToBytes } from "./audio.js";
 import { hasVoice, junkTranscript } from "./voiced.js";
-import { ASK_TITLE_CAP, HAPTIC_CAP, RHYTHM_CAP, LEGACY_ASK_LABEL, CREATURES_CAP, DND_CAP, PROGRESS_CAP, DEFAULT_WPM, PKG_CAP, SCENE_CAP, MAX_SCENE_TTL_S, WORKING_ACTIONS, WORKING_CAP, WORKING_MOOD, ACK_CAP, ACK_MODES, GESTURES_CAP, RESUME_CAP, RESUME_FEATURE, type AskArgs, type SayMarks, COMMANDS, BOX_NO_SPEECH_MS, CommandError, DEVICE_NO_SPEECH_MS, LEGACY_MAX_LISTEN_MS, LISTEN_CEILING_MS, LISTEN_WINDOW_CAP, TALK_BUDGET_MS, THINK_HOLD_S, type TalkArgs, validateAsk, validateCommand, validateTalk, MAX_DRAFTS_PER_TURN, MAX_KEEP_WORDS, REACT_CAP, REACT_MIN_GAP_MS, REACT_SHOW_MS, validateDraft, validateReact } from "./commands.js";
-import { FIRST_WORDS_MODES, type FirstWordsMode, type LinePlay, OPENER, type OpenerMessage, clauseEnd, guardOpener, hangs, planReply, pushHistory } from "./opener.js";
+import { ASK_TITLE_CAP, ATLAS_CAP, HAPTIC_CAP, RHYTHM_CAP, WAVE_CAP, LEGACY_ASK_LABEL, CREATURES_CAP, DND_CAP, PROGRESS_CAP, DEFAULT_WPM, PKG_CAP, SCENE_CAP, MAX_SCENE_TTL_S, WORKING_ACTIONS, WORKING_CAP, WORKING_MOOD, ACK_CAP, ACK_MODES, GESTURES_CAP, RESUME_CAP, RESUME_FEATURE, type AskArgs, type SayMarks, COMMANDS, BOX_NO_SPEECH_MS, CommandError, LEGACY_MAX_LISTEN_MS, LISTEN_CEILING_MS, LISTEN_WINDOW_CAP, TALK_BUDGET_MS, THINK_HOLD_S, type TalkArgs, validateAsk, validateCommand, validateTalk, MAX_DRAFTS_PER_TURN, MAX_KEEP_WORDS, REACT_CAP, REACT_MIN_GAP_MS, REACT_SHOW_MS, validateDraft, validateReact } from "./commands.js";
+import { FIRST_WORDS_MODES, type FirstWordsMode, type LineState, OPENER, lineCut, linePlay, type OpenerMessage, clauseEnd, guardOpener, hangs, planReply, pushHistory } from "./opener.js";
 import { PcmFeed, estimateSpeechMs, speechWords, splitSpeech, synthesize } from "./speech.js";
 import { DEFAULT_PARTIAL_POLICY, DRAFT_DROPPED_EVENT, DRAFT_USED_EVENT, type DropReason, PARTIAL_EVENT, PartialChunker, PauseTracker, judgeDraft, words } from "./partials.js";
 import { CALIBRATION, type DraftOutcome, type SpeechStats, addOutcome, addTurn, emptyStats, markMisfire, policyFor, speechSummary } from "./calibration.js";
@@ -84,10 +84,10 @@ import { type AgentEvent, CREATURE_EVENT, DND_EVENT, DEFAULT_WEBHOOK_EVENTS, typ
 import { type Play, SCREEN, type Screen, deviceSaid, held, played, queued, reconnected, sceneChanged, sceneContext, tapped } from "./screen.js";
 import { LISTEN_ADOPT_FEATURE, LOCAL_LISTEN_RE, type TurnClaim, type TurnRecord, claimTurn, turnTimings, utteranceData } from "./turns.js";
 import { API_VERSION, FEATURES, compareVersions } from "./version.js";
-import type { ReleaseLookup, ReleaseSource } from "./releases.js";
+import type { ReleaseSource } from "./releases.js";
 import { PackageCatalog } from "./catalog.js";
 import { SkillVersion } from "./skill-version.js";
-import { type DeviceFacts, type FirmwareBlock, CONSOLE_HINT, firmwareBlock, howToUpdate, installable, tooOld, updateActions } from "./updates.js";
+import { type DeviceFacts, CONSOLE_HINT, firmwareBlock, howToUpdate, installable, tooOld, updateActions } from "./updates.js";
 import {
   type DeliveryError,
   type GuardResult,
@@ -108,7 +108,8 @@ import {
 } from "./webhook.js";
 import type { SttStream, VoiceProvider } from "../voice/types.js";
 import { ACTIVITY_LIMITS, ACTIVITY_PREFIX, ActivityLog, type Who, jobDraft, parseActivityQuery } from "./activity.js";
-import { BOX_OFFLINE, RemoteVoiceProvider } from "../voice/remote.js";
+import { BOX_OFFLINE, type FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
+import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, voiced, absorbedOr, frontFollow, SAY_TEXT_CAP } from "./front.js";
 import {
   type AgentPhrases,
   BUILTIN_PHRASES,
@@ -141,7 +142,7 @@ export interface SocketMeta {
   /** voice: the box token's hash (revocation closes the socket). */
   tok?: string;
   /** voice: what the box offers, set by its voice.hello (absent = not greeted yet: not used). */
-  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean };
+  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean; front?: boolean };
   /**
    * voice: replaced / revoked / unpaired. Set BEFORE the socket is closed, in its own
    * serialized metadata (survives hibernation): the host may keep listing a closing socket
@@ -173,7 +174,7 @@ export interface RoomTimings {
   jobTtlMs: number;
   /** say streaming: samples per frame (<= 8192 for the 16 KB payload cap). */
   sayChunkSamples: number;
-  /** say streaming: frames sent ahead of real time to fill the device ring buffer. */
+  /** say streaming: frames ahead of the device's playback (its TCP window: 32 KB). */
   sayLeadFrames: number;
   /** talk: after the stream's playback end, how long to wait for the device's say.done before opening the mic. */
   sayDoneGraceMs: number;
@@ -206,6 +207,9 @@ export interface RoomTimings {
   reactShowMs: number;
   /** partials: none before an open turn ran this long (PartialPolicy.lead_ms; a shorter turn gets none). */
   partialLeadMs: number;
+  /** Voice front (core/front.ts FRONT). */
+  frontWaitMs: number;
+  frontSaidWaitMs: number;
 }
 
 export const DEFAULT_TIMINGS: RoomTimings = {
@@ -217,7 +221,7 @@ export const DEFAULT_TIMINGS: RoomTimings = {
   listenGraceMs: 5000,
   jobTtlMs: 15 * 60 * 1000,
   sayChunkSamples: 5120, // 320 ms, 10240 B
-  sayLeadFrames: 3,
+  sayLeadFrames: 1, // <= 2 frames (20 KB) in flight
   sayDoneGraceMs: 2500,
   resumeWindowMs: 20000, // the device gives up at LINK_RESUME_WINDOW_MS (15 s), and the relay may notice later
   resumeMaxAgeMs: 20000,
@@ -234,6 +238,8 @@ export const DEFAULT_TIMINGS: RoomTimings = {
   boxSttFinalMs: 5000,
   reactShowMs: REACT_SHOW_MS,
   partialLeadMs: DEFAULT_PARTIAL_POLICY.lead_ms,
+  frontWaitMs: FRONT.waitMs,
+  frontSaidWaitMs: FRONT.saidWaitMs,
 };
 
 /** Firmware cap: say {cues:true} and frames with "w" word cues (the text follows the voice). */
@@ -425,6 +431,10 @@ interface ListenBuffer {
   pauses: PauseTracker;
   /** Molty's own reactions to what the human says (core/reflex.ts), when the owner turned it on. */
   reflex?: ReflexSession;
+  /** Voice front (core/front.ts): a front listen, the person speaking, ended for a queued answer. */
+  front?: boolean;
+  speaking?: boolean;
+  yielded?: boolean;
 }
 
 /** A finished listen's trace, until its job's activity entry is written (finishJob). */
@@ -455,6 +465,8 @@ interface VoiceCfg {
   liveliness?: Liveliness;
   /** First words (core/opener.ts): the box's small model starts the reply (absent = off: the filler). */
   first_words?: FirstWordsMode;
+  /** The voice front (core/front.ts), absent = off. */
+  front?: "on";
 }
 /** The connected box's voice.hello (KV `vbox`). */
 interface BoxInfo {
@@ -465,6 +477,8 @@ interface BoxInfo {
   tts: boolean;
   /** It runs the reflex classifier (stt.reflex). */
   reflex?: boolean;
+  front?: boolean;
+  engine?: string;
   since: number;
 }
 /** The box's last measured latencies (KV `vstat`). */
@@ -485,9 +499,9 @@ interface PendingAsk {
   options: string[];
   resolve(a: AskAnswer): void;
 }
-type SpeakResult = { ok: true; start: number; ms: number; timings: JsonObject } | { ok: false; error: string };
+type SpeakResult = { ok: true; start: number; ms: number; timings: JsonObject; said?: string } | { ok: false; error: string };
 type ListenResult = (
-  | { ok: true; opener?: string; start: number; text: string; reason: string; speech_ms?: number; duration_ms: number; peak: number; rms: number; timings: JsonObject; ack?: string; pauses: PauseTracker; endAt: number; fillerMs: number }
+  | { ok: true; opener?: string; start: number; text: string; reason: string; speech_ms?: number; duration_ms: number; peak: number; rms: number; timings: JsonObject; ack?: string; pauses: PauseTracker; endAt: number; fillerMs: number; front?: boolean; yielded?: boolean }
   | { ok: false; error: string }
 ) & { trace?: ListenTrace; audio?: boolean };
 
@@ -500,6 +514,8 @@ interface Prepared {
   cached?: boolean;
   /** ...synthesised just now on a cache miss (then cached). */
   fresh?: boolean;
+  /** Said by the voice front (core/front.ts). */
+  front?: FrontSpeech;
 }
 
 /** The relay itself, as the owner of a lead-in (Molty's own filler): anyone's answer may follow it. */
@@ -581,46 +597,6 @@ interface OpenerPlay {
   follow?: string;
   /** A misfire was counted for it already. */
   counted?: boolean;
-}
-
-/** First words playing for a turn (core/opener.ts): how far the stream got, and where it stops. */
-interface LineState {
-  turn: string;
-  job: string;
-  text: string;
-  /** The line's words, as the device and the word cues count them. */
-  words: string[];
-  /** Each word's first sample on the stream (the TTS word cues: the box's own timing). */
-  starts: number[];
-  /** Samples sent to the device so far, and when they will all have played (relay clock). */
-  samples: number;
-  playEnd: number;
-  feed?: PcmFeed;
-  ended: boolean;
-  stop?: number;
-  keep?: number;
-  /** Its first answer took it: only that one continues it. */
-  replied?: boolean;
-}
-
-/** The line for planReply: words whose audio already went out can no longer be held back. */
-function linePlay(l: LineState): LinePlay {
-  let sent = 0;
-  while (sent < l.words.length && l.starts[sent] !== undefined && l.starts[sent]! < l.samples) sent++;
-  return { words: l.words, sent: l.ended ? (l.stop ?? l.words.length) : sent, ended: l.ended, ...(l.stop !== undefined ? { stop: l.stop } : {}), ...(l.keep !== undefined ? { keep: l.keep } : {}) };
-}
-
-/** The sample the line's stream ends at (undefined: its end, or the next word's cue is not in yet). */
-function lineCut(l: LineState | undefined): number | undefined {
-  return l?.stop !== undefined && l.stop < l.words.length ? l.starts[l.stop] : undefined;
-}
-
-/** The last few ms of a cut stream fade out: no click where a word is cut off. */
-function fadeOut(pcm: Int16Array): Int16Array {
-  const out = pcm.slice();
-  const n = Math.min(out.length, 160);
-  for (let i = 0; i < n; i++) out[out.length - n + i] = Math.round(out[out.length - n + i]! * (1 - (i + 1) / n));
-  return out;
 }
 
 /** Everything a listen recorded, as one PCM16 clip. */
@@ -815,6 +791,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** Phrase syntheses in flight, by voice + text (deduped). */
   private readonly synthing = new Map<string, Promise<PhraseAudio | undefined>>();
   private readonly phraseCache: PhraseCache;
+  private readonly ft: FrontTalk;
 
   constructor(deps: RoomDeps) {
     this.deviceId = deps.deviceId;
@@ -834,6 +811,46 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.classifier = deps.classifier;
     this.voiced = deps.voiced ?? ((pcm) => hasVoice(pcm));
     this.box = new RemoteVoiceProvider(() => this.boxSocket(), this.clock);
+    this.ft = new FrontTalk({
+      clock: this.clock,
+      box: this.box,
+      timings: () => this.t,
+      log: (msg, data) => this.log(msg, { device: this.deviceId, ...data }),
+      record: (e) => this.activity.record(e),
+      whyNot: async () => {
+        const cfg = await this.voiceCfg();
+        return frontWhyNot(cfg.front, cfg.mode, this.boxSocket()?.getMeta()?.box);
+      },
+      play: async (sp, args, takeover) => {
+        const pick = await this.pickVoice("tts");
+        if (!pick.ok || !pick.box) return fail(pick.ok ? BOX_OFFLINE : pick.error);
+        return this.startJob("say", { text: "…", ...args }, true, undefined, undefined, { ...(takeover && this.audioJob === takeover ? { takeover } : {}), prepared: { pick, feed: sp.feed, at: this.clock.now(), front: sp }, lead: RELAY_LEAD });
+      },
+      listen: () => this.startJob("listen", { trigger: "front" }, true, undefined, undefined, { lead: RELAY_LEAD }),
+      kv: this.kv,
+      openTurn: () => this.openTurn?.id,
+      prepare: async (t, e, turn) => {
+        const pick = await this.pickVoice("tts");
+        if (!this.liveSocket() || !pick.ok || !pick.box) return undefined;
+        const sp = this.box.frontSpeak(t, "inner", e, turn);
+        return { pick, feed: sp.feed, at: this.clock.now(), front: sp };
+      },
+      latestTurn: () => this.kv.get<TurnRecord>(K.turn),
+      jobStatus: async (job) => (await this.kv.get<JobRecord>(K.job(job)))?.status,
+      doneJob: async (kind, by, result) => {
+        const now = this.clock.now();
+        const rec: JobRecord = { job: this.jobId(), kind, status: "done", created: now, updated: now, result, by };
+        await this.kv.put(K.job(rec.job), rec);
+        await this.activity.record(jobDraft(rec, by));
+        return rec.job;
+      },
+      busy: () => !!this.audioJob || !!this.handoff,
+      online: () => !!this.liveSocket(),
+      agentSeq: () => this.agentSeq,
+      thinking: () => this.thinking(),
+    });
+    this.box.onFrontReply = (stt, sp) => void this.ft.reply(stt, sp);
+    this.box.onFrontSession = (f) => void this.ft.session(f);
     this.activity = new ActivityLog({ deviceId: this.deviceId, kv: this.kv, clock: this.clock, log: this.log });
     this.audioKeep = new AudioKeep(this.kv, this.clock);
     this.phraseCache = new PhraseCache(this.kv, () => this.clock.now());
@@ -902,12 +919,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // A voice box that goes away fails its own requests at once (auto mode falls back, box mode fails).
     if (sock.getMeta()?.stage === "voice") {
       this.box.drop(sock);
+      if (sock.getMeta()?.box?.front && !this.boxSocket()) void this.ft.end("box_gone");
       if (sock.getMeta()?.box) void this.rewarmPhrases(); // auto mode: the cloud's voice speaks now
       return;
     }
     if (sock.getMeta()?.stage !== "live") return;
     // The runtime may still list the closing socket; anything else live is a replacement.
     if (this.liveSocket(sock)) return;
+    void this.ft.end("device_offline");
     this.dropInFlight("device_offline", !!sock.getMeta()?.caps?.includes(RESUME_CAP));
   }
 
@@ -1054,6 +1073,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // the screen follows the device before the event is counted: the inbox's rate cap never costs it a change
     if (clean && frame.name === SCENE_EVENT) await this.screenTo((s) => sceneChanged(s, clean, this.clock.now()));
     if (clean && frame.name === "tap" && typeof clean.spot === "string") await this.screenTo((s) => tapped(s, clean.spot as string, this.clock.now()));
+    // a tap while not listening ends a front conversation
+    if (frame.name === "tap" && this.ft.live && !this.listenBuf) await this.ft.end("tap");
     if (clean) await this.appendEvent(frame.name, clean);
     if (clean) await this.activity.device(frame.name, clean);
   }
@@ -1087,6 +1108,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (typeof data.on !== "boolean") return;
     if (((await this.kv.get<boolean>(K.dnd)) ?? false) === data.on) return;
     await this.kv.put<boolean>(K.dnd, data.on);
+    if (data.on) await this.ft.end("do_not_disturb");
     await this.appendEvent(DND_EVENT, { on: data.on }, true);
   }
 
@@ -1265,6 +1287,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    const late = cmd.name === "say" ? await this.ft.lateAnswer("say", hash, by, cmd.in_reply_to, cmd.args.text as string, cmd.args.exact === true) : undefined;
+    if (late?.result.job) return late;
     // the human is talking: nothing that makes a sound or takes the screen (draft / react instead)
     if (HUSHED.includes(cmd.name) || (cmd.name === "state" && Object.keys(cmd.args).length > 0)) {
       const hush = this.humanSpeaking();
@@ -1275,6 +1299,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (dnd) return dnd;
     }
     if (cmd.name === "pkg.available") return this.available();
+    if (cmd.name === "front") return this.ft.command(cmd.args);
     const live = this.liveSocket();
     if (!live) return fail("device_offline");
     if (cmd.name === "act") {
@@ -1282,24 +1307,24 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // lists caps without it is unsupported. It never takes the screen: no screenRev / screenInFlight.
       const caps = live.getMeta()?.caps;
       if (!caps?.includes(FEATURES.act.cap)) {
-        const old = tooOld("act", await this.facts(), await this.releases.latest("wait"));
-        if (old) return fail("firmware_too_old", `molty_act needs Molty firmware ${old.needed} or newer; this Molty runs ${old.current}`, old);
+        const old = await this.outdated("act", "molty_act");
+        if (old) return old;
         if (caps) return fail("unsupported", "this Molty has no gestures (no `act` in its caps)");
       }
     }
     if ((cmd.name === "mood" && cmd.args.mood === WORKING_MOOD) || (cmd.name === "act" && WORKING_ACTIONS.includes(cmd.args.action as string))) {
       const caps = live.getMeta()?.caps;
       if (!caps?.includes(WORKING_CAP)) {
-        const old = tooOld("working", await this.facts(), await this.releases.latest("wait"));
-        if (old) return fail("firmware_too_old", `this needs Molty firmware ${old.needed} or newer; this Molty runs ${old.current}`, old);
+        const old = await this.outdated("working", "this");
+        if (old) return old;
         return fail("unsupported", "this Molty has no working mood (no `working` in its caps)");
       }
     }
     if (cmd.name === "progress") {
       const caps = live.getMeta()?.caps;
       if (!caps?.includes(PROGRESS_CAP)) {
-        const old = tooOld("progress", await this.facts(), await this.releases.latest("wait"));
-        if (old) return fail("firmware_too_old", `molty_progress needs Molty firmware ${old.needed} or newer; this Molty runs ${old.current}`, old);
+        const old = await this.outdated("progress", "molty_progress");
+        if (old) return old;
         return fail("unsupported", "this Molty has no progress ring (no `progress` in its caps): update it");
       }
     }
@@ -1311,6 +1336,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
     if (cmd.name.startsWith("rhythm.") && !live.getMeta()?.caps?.includes(RHYTHM_CAP)) {
       return fail("unsupported", `this Molty's firmware has no beat player (no \`${RHYTHM_CAP}\` in its caps): update it, or it has no speaker`);
+    }
+    if (cmd.name.startsWith("wave.") && !live.getMeta()?.caps?.includes(WAVE_CAP)) {
+      return fail("unsupported", `this Molty's firmware has no tone player (no \`${WAVE_CAP}\` in its caps): update it, or it has no speaker`);
+    }
+    if (cmd.name.startsWith("atlas.") && !live.getMeta()?.caps?.includes(ATLAS_CAP)) {
+      return fail("unsupported", `this Molty's firmware has no sky atlas (no \`${ATLAS_CAP}\` in its caps): update it`);
     }
     if (cmd.name.startsWith("creature.") && !live.getMeta()?.caps?.includes(CREATURES_CAP)) {
       return fail("unsupported", `this Molty's firmware has no creature packages (no \`${CREATURES_CAP}\` in its caps): update it`);
@@ -1349,8 +1380,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         const sayArgs = cmd.client_timing ? { ...cmd.args, client_timing: cmd.client_timing } : cmd.args;
         // its own opener is playing: this say queues behind it and starts the moment it ends
         const after = this.followUpOf(hash);
-        const started = await this.startJob("say", sayArgs, true, by, () => this.claimFor(hash, cmd.in_reply_to, called), after ? { after } : {});
+        const started = await this.startJob("say", sayArgs, true, by, () => this.claimFor(hash, cmd.in_reply_to, called), { after, prepared: late?.prepared as Prepared });
+        if (!started.ok) late?.prepared?.front?.cancel();
         if (started.ok && after) this.noteFollow(after, started.result.job as string);
+        if (started.ok) this.ft.answerOf(hash, cmd.in_reply_to, started.result.job as string);
         return started;
       }
       return this.startJob(cmd.name as "say" | "listen", cmd.args, true, by);
@@ -1557,42 +1590,45 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
-    const hush = this.humanSpeaking() ?? (await this.disturbs(args.in_reply_to));
-    if (hush) return hush;
-    const live = this.liveSocket();
-    if (!live) return fail("device_offline");
-    const caps = live.getMeta()?.caps;
-    if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker");
-    if (caps && args.listen && !caps.includes("listen")) return fail("unsupported", "this device has no microphone");
-    if (args.listen) {
-      const w = this.listenWindow(args.listen_ms);
-      if (!w.ok) return w;
+    const late = await this.ft.lateAnswer("talk", a.hash, this.who(a), args.in_reply_to, args.say, args.exact === true);
+    let job = (late?.result.job as string) ?? "";
+    if (!job) {
+      const hush = this.humanSpeaking() ?? (await this.disturbs(args.in_reply_to));
+      if (hush) return hush;
+      const live = this.liveSocket();
+      if (!live) return fail("device_offline");
+      const caps = live.getMeta()?.caps;
+      if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker");
+      if (caps && args.listen && !caps.includes("listen")) return fail("unsupported", "this device has no microphone");
+      if (args.listen) {
+        const w = this.listenWindow(args.listen_ms);
+        if (!w.ok) return w;
+      }
+      // a human turn is open: the first answer claims it, other agents get turn_claimed (not audio_busy);
+      // the claim is taken only once the talk holds the audio lock (a refused talk claims nothing)
+      const pre = await this.claimCheck(a.hash, args.in_reply_to);
+      if (!pre.ok) return pre;
+      await this.kv.put(K.lastAnswerer, a.hash); // a talk converses with the human: Molty's fillers are its own
+      const after = this.followUpOf(a.hash);
+      const started = await this.startJob("talk", args as unknown as JsonObject, true, this.who(a), () => this.claimFor(a.hash, args.in_reply_to, t0), { after, prepared: late?.prepared as Prepared });
+      if (!started.ok) late?.prepared?.front?.cancel();
+      if (!started.ok) return started;
+      job = started.result.job as string;
+      if (after) this.noteFollow(after, job);
+      this.ft.answerOf(a.hash, args.in_reply_to, job);
     }
-    // a human turn is open: the first answer claims it, other agents get turn_claimed (not audio_busy);
-    // the claim is taken only once the talk holds the audio lock (a refused talk claims nothing)
-    const pre = await this.claimCheck(a.hash, args.in_reply_to);
-    if (!pre.ok) return pre;
-    await this.kv.put(K.lastAnswerer, a.hash); // a talk converses with the human: Molty's fillers are its own
-    const after = this.followUpOf(a.hash);
-    const started = await this.startJob("talk", args as unknown as JsonObject, true, this.who(a), () => this.claimFor(a.hash, args.in_reply_to, t0), after ? { after } : {});
-    if (!started.ok) return started;
-    const job = started.result.job as string;
-    if (after) this.noteFollow(after, job);
+    return this.jobAnswer(a, "talk", job, t0, "still talking: call molty_wait {job} (REST: GET /v1/jobs/<job>?wait_s=8) for the result", late?.result);
+  }
+
+  /** A talk / ask's job within the talk budget, else 202 pending with `hint`. */
+  private async jobAnswer(a: { rec: TokenRecord; hash: string }, kind: "talk" | "ask", job: string, t0: number, hint: string, extra?: JsonObject): Promise<Outcome> {
     let out = await this.runJob(job, Math.max(0, this.t.talkBudgetMs - (this.clock.now() - t0)));
+    if (out.ok && out.result.status === "done" && (await this.collect(job))) out = await this.runJob(job, 0);
     if (!out.ok) return out;
-    if (out.result.status === "done" && (await this.collect(job))) {
-      out = await this.runJob(job, 0);
-      if (!out.ok) return out;
-    }
     const v = out.result;
-    if (v.status === "failed") return fail(v.error ?? "failed", `talk job ${job} failed`, { job });
-    if (v.status === "done") {
-      return this.ride(a, { ok: true, result: { ...(v.result ?? {}), job, status: "done" } });
-    }
-    return this.ride(a, {
-      ok: true,
-      result: { job, status: "pending", state: v.status, hint: "still talking: call molty_wait {job} (REST: GET /v1/jobs/<job>?wait_s=8) for the result" },
-    });
+    if (v.status === "failed") return fail(v.error ?? "failed", `${kind} job ${job} failed`, { job });
+    if (v.status === "done") return this.ride(a, { ok: true, result: { ...extra, ...(v.result ?? {}), job, status: "done" } });
+    return this.ride(a, { ok: true, result: { job, status: "pending", state: v.status, hint, ...extra } });
   }
 
   async ask(token: string, req: unknown): Promise<Outcome> {
@@ -1619,8 +1655,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // firmware that has ask but leaves it out is a board without touch (unsupported).
     const caps = live.getMeta()?.caps;
     if (!caps?.includes(FEATURES.ask.cap)) {
-      const old = tooOld("ask", await this.facts(), await this.releases.latest("wait"));
-      if (old) return fail("firmware_too_old", `molty_ask needs Molty firmware ${old.needed} or newer; this Molty runs ${old.current}`, old);
+      const old = await this.outdated("ask", "molty_ask");
+      if (old) return old;
       if (caps) return fail("unsupported", "this device has no touch screen for answers: use molty_talk instead");
     }
     if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker: ask without say, or show the question first");
@@ -1637,16 +1673,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // Only the spoken part needs the speaker; waiting for the tap holds no audio lock.
     const started = await this.startJob("ask", { ...(args as unknown as JsonObject), ...answers }, args.say !== undefined, this.who(a));
     if (!started.ok) return started;
-    const job = started.result.job as string;
-    const out = await this.runJob(job, Math.max(0, this.t.talkBudgetMs - (this.clock.now() - t0)));
-    if (!out.ok) return out;
-    const v = out.result;
-    if (v.status === "failed") return fail(v.error ?? "failed", `ask job ${job} failed`, { job });
-    if (v.status === "done") return this.ride(a, { ok: true, result: { ...(v.result ?? {}), job, status: "done" } });
-    return this.ride(a, {
-      ok: true,
-      result: { job, status: "pending", state: v.status, hint: "still waiting for the tap: call molty_wait {job} (REST: GET /v1/jobs/<job>?wait_s=8) until it is done" },
-    });
+    return this.jobAnswer(a, "ask", started.result.job as string, t0, "still waiting for the tap: call molty_wait {job} (REST: GET /v1/jobs/<job>?wait_s=8) until it is done");
   }
 
   // ---------------- updates ----------------
@@ -1945,12 +1972,22 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     admit?: (id: string) => Promise<Outcome<JsonObject>>,
     opts: { takeover?: string; after?: string; prepared?: Prepared; lead?: string } = {},
   ): Promise<Outcome> {
-    const id = `${this.deviceId}.j_${b64urlEncode(randomBytes(12))}`;
+    const id = this.jobId();
     let ready: Promise<void> | undefined;
     if (audio && this.audioJob) {
-      if (opts.takeover !== undefined && this.audioJob === opts.takeover) this.takeLock(id, opts.lead);
-      else if (opts.after !== undefined && this.audioJob === opts.after && !this.handoff)
+      if (opts.takeover !== undefined && this.audioJob === opts.takeover) {
+        this.takeLock(id, opts.lead);
+        // what queued behind the old holder queues behind this one
+        if (this.handoff?.after === opts.takeover) this.handoff.after = id;
+      } else if (opts.after !== undefined && this.audioJob === opts.after && !this.handoff) {
         ready = new Promise<void>((go) => (this.handoff = { after: opts.after!, job: id, go, ...(opts.lead !== undefined ? { lead: opts.lead } : {}) }));
+        // a front listen nobody spoke into yet yields to the answer
+        const buf = this.listenBuf;
+        if (buf?.job === opts.after && buf.front && !buf.speaking && !buf.ended) {
+          buf.yielded = true;
+          this.onTurnEnd(buf, "no_speech");
+        }
+      }
       // the running job's id is not disclosed: it may be another agent's
       else return fail("audio_busy", "another say / listen / talk is still running on Molty");
     } else if (audio) this.takeLock(id, opts.lead);
@@ -1987,7 +2024,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
                 ? this.runQuick(id, args, now, ready)
                 : kind === "pkg"
                   ? this.runPkgInstall(id, args)
-                : this.runTalk(id, args as unknown as TalkArgs, now, ready);
+                : this.runTalk(id, args as unknown as TalkArgs, now, ready, opts.prepared);
     run
       .catch((e: unknown) => this.finishJob(id, { status: "failed", error: errorCode(e) }))
       .finally(() => {
@@ -2083,12 +2120,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const voice = typeof args.voice === "string" ? args.voice : undefined;
     const pre = prepared ?? (ready && !(await this.voiceIsOff()) ? await this.prepareSpeech(text, voice) : undefined);
     if (ready) await ready;
+    // a front reply waits for the listen's end (FRONT.deviceFreeMs)
+    const tail = this.traceTail;
+    if (tail && tail.buf.job === args.front_reply) await Promise.race([tail.over, sleep(this.clock, FRONT.deviceFreeMs)]);
     // prepared speech (an opener) goes to the device at once; the "running" write lands meanwhile
     const running = this.setJob(id, { status: "running" });
     if (!prepared) await running;
+    const sp = pre && "pick" in pre ? pre.front : undefined;
+    const fronted = !!sp;
+    const replyOf = typeof args.front_reply === "string" ? args.front_reply : undefined;
     // a lead-in (a draft's opener, first words, the closing) hands the speaker on only once the
-    // device has played all of it (say.done): a say sent before that finds the device busy
-    const r = pre && !("pick" in pre) ? pre : await this.speak(id, text, voice, args.opener === true || args.first_words === true, args.marks as SayMarks | undefined, pre);
+    // device has played all of it (say.done): a say sent before that finds the device busy (the front too)
+    const r = pre && !("pick" in pre) ? pre : await this.speak(id, text, voice, args.opener === true || args.first_words === true || fronted, args.marks as SayMarks | undefined, pre);
     await running;
     const line = this.line?.job === id ? this.line : undefined;
     if (line) {
@@ -2096,25 +2139,30 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       line.stop ??= line.words.length;
       if (r.ok && r.ms > 1500 && line.stop >= 3) this.lineWpm = Math.round((line.stop * 60000) / r.ms);
     }
-    if (!r.ok) return this.finishJob(id, { status: "failed", error: r.error });
-    await this.noteSaid(line ? line.words.slice(0, line.stop).join(" ") : text);
+    if (!r.ok) {
+      await this.finishJob(id, absorbedOr(sp, r.error));
+      if (fronted) this.ft.spoke(replyOf, sp);
+      return;
+    }
+    const said = r.said ?? text;
+    await this.noteSaid(line ? line.words.slice(0, line.stop).join(" ") : said);
     // first words with nothing queued behind them: the agent is on it. Kept to a word: Molty pauses
     // there with a thinking sound (the agent's words follow it); otherwise back to thinking
     if (args.first_words === true && this.handoff?.after !== id && this.screenInFlight === 0 && this.pendingAsks.size === 0) {
       const pause = line?.keep !== undefined && !line.replied ? builtin(OPENER.pause) : undefined;
       const paused = pause && (await this.startJob("quick", { id: pause.id, text: pause.text }, true, undefined, undefined, { takeover: id, lead: RELAY_LEAD })).ok;
-      if (!paused) {
-        void this.sendCmd("mood", { mood: "thinking", hold_s: this.t.thinkHoldS }).then((m) => {
-          if (!m.ok) this.log("auto mood failed", { device: this.deviceId, mood: "thinking", error: m.error });
-        });
-      }
+      if (!paused) this.thinking();
     }
     const timings: JsonObject = { queue: r.start - created, ...r.timings, total: this.clock.now() - created };
     if (isRecord(args.turn)) timings.turn = this.answerTimings(args, r.start + (r.timings.first_audio as number));
     if (isRecord(args.client_timing)) timings.client = args.client_timing;
     this.logTimings(id, "say", timings);
-    await this.finishJob(id, { status: "done", result: { ms: r.ms, text, timings } });
+    await this.finishJob(id, { status: "done", result: { ms: r.ms, text: said, ...(fronted && !replyOf ? voiced(sp, said) : {}), timings } });
     await this.replyTrace(id, "say", args, timings);
+    if (fronted) {
+      if (isRecord(args.turn) && typeof args.turn.id === "string") this.ft.answered(args.turn.id, args.called as number, r.start + ((r.timings.first_audio as number) ?? 0));
+      this.ft.spoke(replyOf, sp, r.start + ((r.timings.first_audio as number) ?? 0));
+    }
   }
 
   private async runListen(id: string, args: JsonObject, created: number) {
@@ -2129,17 +2177,19 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     } finally {
       // a shake's turn ends with its listen, however that ends: drafts settle, the utterance goes
       // out, and agents may speak again (never left human_speaking by a throw)
-      if (trigger === "shake") await this.endTurn(id, r?.ok ? r : undefined);
+      if (trigger === "shake" || trigger === "front") await this.endTurn(id, r?.ok ? r : undefined, trigger);
       else if (r?.ok) await this.noteHeard(r);
+      this.ft.listened(r, trigger === "front", id);
     }
     if (!r.ok) return this.finishJob(id, { status: "failed", error: r.error });
     const timings: JsonObject = { queue: r.start - created, ...r.timings, total: this.clock.now() - created };
     this.logTimings(id, "listen", timings);
     const extra: JsonObject = r.speech_ms !== undefined ? { speech_ms: r.speech_ms } : {};
-    await this.finishJob(id, { status: "done", result: { text: r.text, duration_ms: r.duration_ms, peak: r.peak, rms: r.rms, reason: r.reason, ...extra, timings } });
+    const f = r.front && !trigger ? await this.ft.said(id, r.text) : undefined; // an agent's front listen: what the front said, as a talk's result has it
+    await this.finishJob(id, { status: "done", result: { text: r.text, duration_ms: r.duration_ms, peak: r.peak, rms: r.rms, reason: r.reason, ...extra, ...(f ? { front: f } : {}), timings } });
     // shake to talk: every agent got the utterance; nobody answers in time → Molty fills itself
     // (only when some agent is paired to answer at all; a draft's opener already answered)
-    if (trigger === "shake" && this.opener?.turn !== id && [...(await this.kv.list<TokenRecord>("tok:")).values()].some((t) => t.role !== "voice")) this.armFiller(id, r, seq);
+    if (trigger === "shake" && !r.front && this.opener?.turn !== id && [...(await this.kv.list<TokenRecord>("tok:")).values()].some((t) => t.role !== "voice")) this.armFiller(id, r, seq);
   }
 
   /**
@@ -2188,9 +2238,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   /** say (optional) then listen, one job holding the audio lock across both, so nothing slips in between. `ready`: as runSay. */
-  private async runTalk(id: string, args: TalkArgs, created: number, ready?: Promise<void>) {
+  private async runTalk(id: string, args: TalkArgs, created: number, ready?: Promise<void>, front?: Prepared) {
     const off = await this.voiceIsOff();
-    const pre = ready && args.say !== undefined && !off ? await this.prepareSpeech(args.say, args.voice) : undefined;
+    const pre = front ?? (ready && args.say !== undefined && !off ? await this.prepareSpeech(args.say, args.voice) : undefined);
     if (ready) await ready;
     await this.setJob(id, { status: "running" });
     const reply = args as unknown as JsonObject; // talk() adds {turn, called} when it answers a human turn
@@ -2202,29 +2252,41 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // The device's say.done is required before the mic opens (it must not record its own
       // voice); none within playback + sayDoneGraceMs fails the turn with playback_timeout.
       const s = pre && !("pick" in pre) ? pre : await this.speak(id, args.say, args.voice, true, args.marks, pre);
-      if (!s.ok) return this.finishJob(id, { status: "failed", error: s.error });
-      result.said = args.say;
-      await this.noteSaid(args.say);
+      if (!s.ok) {
+        await this.finishJob(id, absorbedOr(front?.front, s.error));
+        return front && this.ft.spoke(undefined, front.front);
+      }
+      result.said = s.said ?? args.say;
+      if (front) Object.assign(result, voiced(front.front, s.said));
+      await this.noteSaid(s.said ?? args.say);
       ms.tts_first_audio = (s.timings.first_audio as number) ?? 0;
       ms.speech = (s.timings.play as number) ?? 0;
       timings.say = s.timings;
       if (reply.turn) timings.turn = this.answerTimings(reply, s.start + (ms.tts_first_audio as number));
+      if (front && isRecord(reply.turn) && typeof reply.turn.id === "string") this.ft.answered(reply.turn.id, reply.called as number, s.start + (ms.tts_first_audio as number));
     } else if (reply.turn) timings.turn = this.answerTimings(reply);
     if (args.client_timing) timings.client = args.client_timing;
     // the human turn this talk answers, in that turn's trace (an `ev:"reply"` entry), once the say is over
     if (reply.turn) await this.replyTrace(id, "talk", reply, timings);
-    if (args.listen && !off) {
+    // the front listens next
+    if (args.listen && !off && !front) {
       const l = await this.record(id, args.listen_ms, { ...args.vad, ...(args.ring_color !== undefined ? { ring_color: args.ring_color } : {}), ...(args.ack !== undefined ? { ack: args.ack } : {}) });
       if (!l.ok) return this.finishJob(id, { status: "failed", error: l.error });
+      this.ft.listened(l, false, id);
       heard = l;
       Object.assign(result, { heard: l.text, reason: l.reason, duration_ms: l.duration_ms, peak: l.peak, rms: l.rms });
       if (l.speech_ms !== undefined) result.speech_ms = l.speech_ms;
-      const first = await this.firstWords(id, l);
+      // the front answered already: no first words, no filler
+      if (l.front) {
+        const f = await this.ft.said(id, l.text);
+        if (f) result.front = f;
+      }
+      const first = l.front ? undefined : await this.firstWords(id, l);
       if (first) {
         Object.assign(result, { opener: first, opener_wpm: this.lineWpm });
         l.opener = first;
       }
-      const fill = this.fillerIn(l);
+      const fill = l.front ? undefined : this.fillerIn(l);
       if (fill !== undefined) result.filler_in_ms = fill;
       await this.noteHeard(l);
       // the conversation goes on: the next answer is timed from these words, whatever turn id it names
@@ -2247,7 +2309,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (heard?.text.trim()) this.uncollected.add(id);
     await this.finishJob(id, { status: "done", result: { ...result, ms, timings } });
     // the human spoke: the agent now thinks; nothing from it in time → Molty fills itself
-    if (heard) this.armFiller(id, heard, seq);
+    if (heard && !heard.front) this.armFiller(id, heard, seq);
+    if (front) this.ft.spoke(undefined, front.front, undefined, !!args.listen);
     if (this.uncollected.has(id)) {
       const gen = this.roomGen;
       const words = heard!;
@@ -2401,14 +2464,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const line = lineOf();
       for (const c of feed.takeCues()) {
         if (line) line.starts[c[0]] = c[1];
-        if (cuesOn && c[0] < SAY_CUE_WORDS) into.push(c);
+        if (cuesOn && c[0] < SAY_CUE_WORDS && (frontWords === undefined || c[0] < frontWords)) into.push(c);
       }
     };
-    // With the box (first audio ~0.25 s), `cmd say` goes out at once, in parallel with the
-    // synthesis: its round trip to the device no longer sits between the first audio and the
-    // first frame. Elsewhere (the cloud can take a second) it waits for the first audio, so
-    // the device never shows a say whose voice is still far off.
-    const early = pick.box && !ready.cached; // cached audio is all there: cmd say with its exact length
+    // With the box (first audio ~0.25 s) `cmd say` goes out at once, overlapping the synthesis; else
+    // (the cloud, cached audio, the front) it waits for the first audio: no say shows long before its voice.
+    const early = pick.box && !ready.cached && !ready.front;
+    let frontWords: number | undefined;
+    let textWait = 0;
     let sock: DeviceSocket | undefined;
     let cuesOn = false;
     let resumable = false;
@@ -2426,7 +2489,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // Inline [cues] (validated + stripped from `text` in commands.ts): [word, name] marks the
       // device fires as its playback reaches that word's cue. They ride only inside this say:
       // no separate mood/act cmd, no screenRev bump. Firmware without the cap gets none.
-      if (cuesOn && marks?.length && sock!.getMeta()?.caps?.includes(SAY_MARKS_CAP)) deviceArgs.marks = marks;
+      if (cuesOn && marks?.length && sock!.getMeta()?.caps?.includes(SAY_MARKS_CAP) && !ready.front) deviceArgs.marks = marks;
       return this.sendCmd("say", deviceArgs);
     };
     let cmd: Promise<Outcome<JsonObject>> | undefined;
@@ -2450,6 +2513,13 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         throw feed.error ?? new Error("tts returned no audio");
       }
       const tFirst = this.clock.now();
+      const caps = this.liveSocket()?.getMeta()?.caps;
+      if (ready.front) {
+        text = (await frontText(ready.front, this.clock, tFirst, caps)) || text;
+        textWait = this.clock.now() - tFirst;
+        absorb();
+        frontWords = frontFollow(ready.front, caps, text, this.clock, id, this.sayActive, (n, a) => this.sendCmd(n, a)) ? undefined : speechWords(text).length;
+      }
       if (!early) {
         sock = this.liveSocket();
         if (!sock) return { ok: false, error: "device_offline" };
@@ -2481,6 +2551,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       let lastSent = 0;
       let samples = 0;
       let ended = false;
+      let sendFails = 0;
       let tSynth = feed.done ? tFirst : 0;
       // every frame so far: a device coming back gets what it missed, same seq, same cues
       const sentFrames: Array<{ bytes: Uint8Array; ms: number; at: number }> = [];
@@ -2489,6 +2560,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         try {
           live.sendBinary(bytes);
         } catch (e) {
+          sendFails++;
           if (!resumable) throw e; // else it goes again from the device's own count
         }
       };
@@ -2523,6 +2595,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         if (seq > 0) {
           const w = playEnd - lead - this.clock.now();
           if (w > 0) await sleep(this.clock, w);
+          if (feed.error) throw feed.error;
         }
         const live = await liveNow();
         absorbCues(cues);
@@ -2632,8 +2705,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           stream: lastSent - firstSent,
           play: tEnd - firstSent,
           voice: pick.name,
+          ...(sendFails ? { send_fail: sendFails } : {}),
           ...(ready.cached ? { cached: true } : {}),
+          ...(ready.front ? { front: { ...ready.front.boxMs, text_wait: textWait } } : {}),
         },
+        ...(ready.front ? { said: ready.front.said.trim() || text } : {}),
       };
     } catch (e) {
       return { ok: false, error: errorCode(e) };
@@ -2768,6 +2844,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // also calls no_speech. Not when the agent tuned the device VAD itself (vad /
     // end_silence_ms), nor on the cloud path or older firmware: those keep the device VAD.
     const semantic = hold !== true && pick.box && extra.vad === undefined && extra.end_silence_ms === undefined && !!this.liveSocket()?.getMeta()?.caps?.includes("listen_stop");
+    const front = pick.box && (await this.ft.serving());
     // Molty's reflex (core/reflex.ts): only on the box's streaming STT (its words while the human talks)
     if (pick.provider.sttStream && pick.box) buf.reflex = this.reflexFor(buf, pick.cfg);
     // Streaming STT (voice box): opened before the mic, so every chunk goes out the moment it arrives.
@@ -2780,10 +2857,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           onPartial: (text) => this.onPartial(buf, text),
           ...(buf.reflex?.wantsLocal ? { reflex: true, onReflex: (f: Record<string, unknown>) => this.onBoxReflex(buf, f) } : {}),
           ...(semantic ? { noSpeechMs: typeof extra.no_speech_ms === "number" ? extra.no_speech_ms : BOX_NO_SPEECH_MS } : {}),
+          ...(front ? { front: true, hold: buf.hold, textLater: !!this.liveSocket()?.getMeta()?.caps?.includes(SAY_TEXT_CAP), onSpeech: () => void ((buf.speaking = true), this.ft.spoken(id)) } : {}),
         });
         if (semantic && !buf.boxFailed) {
           buf.semantic = true;
           extra = { ...extra, vad: false };
+        }
+        const sid = (buf.stream as { id?: unknown }).id;
+        if (front && typeof sid === "string" && !buf.boxFailed) {
+          buf.front = true;
+          this.ft.listening(sid, id);
         }
       } catch (e) {
         buf.reflex?.close();
@@ -3000,6 +3083,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       pauses: buf.pauses,
       endAt: tEnd,
       fillerMs: buf.fillerMs ?? fillerMs(undefined),
+      ...(buf.front ? { front: true } : {}),
+      ...(buf.yielded ? { yielded: true } : {}),
     };
   }
 
@@ -3013,14 +3098,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // the device acknowledged the turn itself (chirp + thinking): no thinking from here; idle
     // only takes down a thinking the device put up
     if (buf.deviceAck !== undefined && (mood === "thinking" || buf.deviceAck === "off")) return;
-    const args: JsonObject = mood === "thinking" ? { mood, hold_s: this.t.thinkHoldS } : { mood };
-    void this.sendCmd("mood", args).then((r) => {
-      if (!r.ok) this.log("auto mood failed", { device: this.deviceId, mood, error: r.error });
-    });
+    this.thinking(mood);
   }
 
   /** The relay's voice check (core/voiced.ts) on this listen's audio, once it is over: memoized. */
   private heardVoice(buf: ListenBuffer): boolean {
+    if (buf.front && buf.speaking) return true; // the front's model heard the person: its turn end is the truth
     const v = buf.voiced ?? (buf.bytes > 0 && this.voiced(listenPcm(buf)));
     if (buf.ended) buf.voiced = v;
     return v;
@@ -3044,6 +3127,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // no_speech (the box heard nobody, device VAD off; or no voice in the audio, whatever the box
     // made of it): as the device's own no_speech — no STT, transcript "", no chirp
     buf.reason = why === "no_speech" || !this.heardVoice(buf) ? "no_speech" : "turn_end";
+    if (buf.front && buf.reason === "turn_end") this.ft.turnEnded(buf.job, now);
     if (this.liveSocket()?.getMeta()?.caps?.includes("listen_stop")) {
       // the reason rides along so the device ends with it and applies its acknowledgement
       // rules to it: no_speech → no chirp, no thinking (older firmware ignores it: turn_end)
@@ -3132,6 +3216,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (frame.header.reason) buf.reason = frame.header.reason;
       if (frame.header.reason === "error") buf.captureFailed = true;
       if (frame.header.speech_ms !== undefined) buf.speech_ms = frame.header.speech_ms;
+      if (buf.front && buf.bytes > 0) this.ft.turnEnded(buf.job, buf.endAt);
       // End of speech: show thinking right away, while STT runs (only when there was a voice).
       if (buf.bytes > 0 && buf.reason !== "no_speech" && buf.reason !== "error" && this.heardVoice(buf)) {
         buf.thinking = true;
@@ -3253,7 +3338,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * 5. the activity log and the calibration record.
    * Nobody spoke (no_speech, or STT heard nothing): no utterance at all, drafts dropped.
    */
-  private async endTurn(id: string, r: Extract<ListenResult, { ok: true }> | undefined) {
+  private async endTurn(id: string, r: Extract<ListenResult, { ok: true }> | undefined, trigger: "shake" | "front" = "shake") {
     const turn = this.openTurn?.id === id ? this.openTurn : undefined;
     const now = this.clock.now();
     const text = r?.text.trim() ?? "";
@@ -3293,7 +3378,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           winner = undefined;
         }
       }
-      if (r && text && !winner && [...(await this.kv.list<TokenRecord>("tok:")).values()].some((t) => t.role !== "voice")) {
+      if (r && text && !winner && !r.front && [...(await this.kv.list<TokenRecord>("tok:")).values()].some((t) => t.role !== "voice")) {
         const first = await this.firstWords(id, r);
         if (first) r.opener = first;
       }
@@ -3327,29 +3412,35 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         reason: r.reason,
         speech_ms: r.speech_ms ?? r.duration_ms,
         stt_ms: (r.timings.stt as number) ?? 0,
-        trigger: "shake",
-        input: turn?.input ?? "shake",
+        trigger,
+        input: turn?.input ?? (trigger === "front" ? "front" : "shake"),
         caps: this.liveSocket()?.getMeta()?.caps ?? [],
         ack: r.ack,
         voice: await this.voiceName(),
       });
       if (r.opener) Object.assign(data, { opener: r.opener, opener_wpm: this.lineWpm });
+      if (r.front) {
+        const f = await this.ft.said(id, r.text);
+        if (f) data.front = f;
+        this.ft.heard(text); // "bye", "that's all": the front says goodbye, then the conversation ends
+      }
       // an agent's opener is already playing: the turn is taken (others stay quiet)
       if (winner) data.claimed = true;
       // otherwise: when Molty says its own filler unless an agent acts first (core/phrases.ts)
-      else {
+      else if (!r.front) {
         const fill = this.fillerIn(r);
         if (fill !== undefined) data.filler_in_ms = fill;
       }
       // agent-facing, one per turn: not subject to the device event rate cap
       await this.appendEvent(UTTERANCE_EVENT, await this.withDevice(data, r.start), true);
       if (r.trace) r.trace.relay.utterance = this.clock.now() - r.trace.t0;
+      this.ft.uttered(id);
       await this.activity.record({
         ts: this.clock.now(),
         kind: "device",
         ev: "utterance",
         job: id,
-        data: { text: text.slice(0, 500), reason: r.reason, trigger: "shake", words: words(text).length, partials, drafts: drafts.length, ...(winner ? { draft: "used" } : {}) },
+        data: { text: text.slice(0, 500), reason: r.reason, trigger, words: words(text).length, partials, drafts: drafts.length, ...(winner ? { draft: "used" } : {}) },
       });
     }
     // the calibration: this turn's habits and every draft's outcome
@@ -3424,7 +3515,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** Would a say / talk by `hash` be refused the latest turn? Read only: nothing is claimed. */
   private async claimCheck(hash: string, inReplyTo: string | undefined): Promise<Outcome<JsonObject>> {
     const out = claimTurn(await this.kv.get<TurnRecord>(K.turn), hash, inReplyTo, this.clock.now());
-    if (!out.ok) return fail("turn_claimed", `another agent is already answering the human's turn ${out.turn}: stay quiet (or answer the next one)`, { turn_id: out.turn });
+    if (!out.ok) return claimed(out.turn);
     return { ok: true, result: {} };
   }
 
@@ -3442,7 +3533,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const out = claimTurn(cur, hash, inReplyTo, now);
       return out.ok && out.next ? { next: out.next, result: out } : { result: out };
     });
-    if (!c.ok) return fail("turn_claimed", `another agent is already answering the human's turn ${c.turn}: stay quiet (or answer the next one)`, { turn_id: c.turn });
+    if (!c.ok) return claimed(c.turn);
     if (c.turn) await this.kv.put(K.lastAnswerer, hash); // the agent answering the human now: Molty's fillers are its own
     return { ok: true, result: c.turn ? { turn: c.turn as unknown as JsonObject } : {} };
   }
@@ -3754,6 +3845,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       case "stt.trace":
       case "stt.reflex":
       case "opener.result":
+      case "tts.text":
+      case "tts.plan":
+      case "front.reply":
+      case "front.session":
         if (meta.box) this.box.onText(sock, frame);
         return;
       default:
@@ -3764,7 +3859,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async onBoxHello(sock: DeviceSocket, meta: SocketMeta, f: Record<string, unknown>) {
     const str = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
     const voices = Array.isArray(f.voices) ? f.voices.filter((v): v is string => str(v, 200)).slice(0, 64) : [];
-    if (!str(f.name, 64) || (f.version !== undefined && !str(f.version, 32)) || typeof f.stt !== "boolean" || typeof f.tts !== "boolean" || (f.reflex !== undefined && typeof f.reflex !== "boolean")) {
+    if (!str(f.name, 64) || (f.version !== undefined && !str(f.version, 32)) || typeof f.stt !== "boolean" || typeof f.tts !== "boolean" || (f.reflex !== undefined && typeof f.reflex !== "boolean") || (f.engine !== undefined && !str(f.engine, 32))) {
       return sock.close(CLOSE_PROTOCOL, "malformed voice.hello");
     }
     // Unpaired since the upgrade (revoke / unpair / forget close it too, but never trust a stale socket).
@@ -3772,12 +3867,19 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const now = this.clock.now();
     // reflex: the box runs Molty's reflex classifier (stt.reflex; only boxes that say so are asked)
     const reflex = f.reflex === true && f.stt === true;
-    sock.setMeta({ ...meta, box: { stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(f.opener === true ? { opener: true } : {}) } });
-    await this.kv.put<BoxInfo>(K.vbox, { name: f.name as string, version: (f.version as string | undefined) ?? "", voices, stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), since: now });
+    // voice front v1 (core/front.ts): needs both halves
+    const front = typeof f.front === "number" && f.front >= 1 && f.stt === true && f.tts === true;
+    const engine = typeof f.engine === "string" ? f.engine : undefined;
+    const was = meta.box;
+    sock.setMeta({ ...meta, box: { stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(f.opener === true ? { opener: true } : {}), ...(front ? { front } : {}) } });
+    const since = was ? ((await this.kv.get<BoxInfo>(K.vbox))?.since ?? now) : now;
+    await this.kv.put<BoxInfo>(K.vbox, { name: f.name as string, version: (f.version as string | undefined) ?? "", voices, stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(front ? { front } : {}), ...(engine ? { engine } : {}), since });
+    if (was?.front && !front) await this.ft.end("box_unavailable");
+    if (front) void this.ft.boxed();
     const cfg = await this.voiceCfg();
     sock.sendText(JSON.stringify({ t: "voice.welcome", device_id: this.deviceId, mode: cfg.mode, voice: cfg.voice ?? null }));
     this.log("voice box connected", { device: this.deviceId, stt: f.stt, tts: f.tts });
-    await this.activity.record({ ts: now, kind: "voice_box", ev: "connect", data: { name: f.name as string, stt: f.stt, tts: f.tts } });
+    await this.activity.record({ ts: now, kind: "voice_box", ev: was ? "hello" : "connect", data: { name: f.name as string, stt: f.stt, tts: f.tts, ...(front ? { front: true } : {}), ...(engine ? { engine } : {}) } });
     void this.rewarmPhrases(); // auto mode: the box's voice speaks now; quick phrases follow it
   }
 
@@ -3900,13 +4002,23 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         if (req.first_words === "off") delete cfg.first_words;
         else cfg.first_words = req.first_words as FirstWordsMode;
       }
+      if (req.front !== undefined) {
+        if (!FRONT_MODES.includes(req.front as FrontMode)) return fail("invalid_args", `front must be one of ${FRONT_MODES.join(", ")}`);
+        if (req.front === "on") cfg.front = "on";
+        else delete cfg.front;
+      }
       if (req.liveliness !== undefined) {
         if (!isLiveliness(req.liveliness)) return fail("invalid_args", `liveliness must be one of ${LIVELINESS.join(", ")}`);
         if (req.liveliness === DEFAULT_LIVELINESS) delete cfg.liveliness;
         else cfg.liveliness = req.liveliness;
       }
       await this.kv.put<VoiceCfg>(K.voiceCfg, cfg);
-      await this.activity.record({ ts: this.clock.now(), kind: "settings", ev: "voice", data: { mode: cfg.mode, voice: cfg.voice ?? null, ...(req.reflex !== undefined || req.reflex_compare !== undefined ? { reflex: cfg.reflex ?? "off", reflex_compare: !!cfg.reflex_compare } : {}), ...(req.liveliness !== undefined ? { liveliness: cfg.liveliness ?? DEFAULT_LIVELINESS } : {}) } });
+      // kill switch: no front -> the conversation and the box's session end now
+      if (!(await this.ft.serving())) {
+        await this.ft.end("front_off");
+        this.box.frontEnd("front_off");
+      }
+      await this.activity.record({ ts: this.clock.now(), kind: "settings", ev: "voice", data: { mode: cfg.mode, voice: cfg.voice ?? null, ...(req.front !== undefined ? { front: cfg.front ?? "off" } : {}), ...(req.reflex !== undefined || req.reflex_compare !== undefined ? { reflex: cfg.reflex ?? "off", reflex_compare: !!cfg.reflex_compare } : {}), ...(req.liveliness !== undefined ? { liveliness: cfg.liveliness ?? DEFAULT_LIVELINESS } : {}) } });
       void this.rewarmPhrases(); // quick phrases follow Molty's voice (core/phrases.ts)
     }
     return { ok: true, result: await this.voiceView() };
@@ -3997,6 +4109,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       cloud: this.voice.name,
       serving: { tts: await serving("tts"), stt: sttServing },
       first_words: { mode: cfg.first_words ?? "off", available: !!connected?.getMeta()?.box?.opener },
+      front: this.ft.view(cfg.front, cfg.mode, connected?.getMeta()?.box, (connected && info?.engine) || null),
       reflex: {
         mode,
         compare: !!cfg.reflex_compare,
@@ -4506,11 +4619,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // while this job still holds the speaker, so it never lands after the say that comes next.
     const followed = this.handoff?.after === id;
     const toWork = (args.marks as SayMarks | undefined)?.some((m) => m[1] === WORKING_MOOD);
-    if (r.ok && !followed && !toWork && !(filler && args.ack === "off") && rev === this.screenRev && this.screenInFlight === 0 && this.pendingAsks.size === 0) {
-      void this.sendCmd("mood", { mood: "thinking", hold_s: this.t.thinkHoldS }).then((m) => {
-        if (!m.ok) this.log("auto mood failed", { device: this.deviceId, mood: "thinking", error: m.error });
-      });
-    }
+    if (r.ok && !followed && !toWork && !(filler && args.ack === "off") && rev === this.screenRev && this.screenInFlight === 0 && this.pendingAsks.size === 0) this.thinking();
     this.releaseAudio(id); // the queued answer's say goes out now, not after the bookkeeping below
     if (!r.ok) return this.finishJob(id, { status: "failed", error: r.error });
     const cached = "pick" in pre && !pre.fresh;
@@ -4579,6 +4688,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async warmTexts(texts: string[]): Promise<void> {
     const v = await this.voiceNow();
     if (!v.ok) return;
+    // a realtime box bills every line on its owner's key: no warming (made on first play)
+    if (v.pick.box && this.boxSocket()?.getMeta()?.box?.front) return;
     const todo: string[] = [];
     for (const t of new Set(texts)) if (!(await this.phraseCache.has(v.vkey, t))) todo.push(t);
     const work = todo.slice(0, PHRASE_LIMITS.cacheEntries);
@@ -4804,6 +4915,28 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.lastFill = { turn: w.turn, job: started.result.job as string, phrase: id, text: p.text, at: this.clock.now(), seq };
   }
 
+  // =====================================================================
+  // Voice front (core/front.ts FrontTalk, docs/AGENT-LINK.md "Voice front")
+  // =====================================================================
+
+  private jobId() {
+    return `${this.deviceId}.j_${b64urlEncode(randomBytes(12))}`;
+  }
+
+  /** firmware_too_old: an update unlocks `feature`. */
+  private async outdated(feature: Parameters<typeof tooOld>[0], what: string) {
+    const old = tooOld(feature, await this.facts(), await this.releases.latest("wait"));
+    return old ? fail("firmware_too_old", `${what} needs Molty firmware ${old.needed} or newer; this Molty runs ${old.current}`, old) : undefined;
+  }
+
+  /** Auto mood, fire and forget. */
+  private thinking(mood: "thinking" | "idle" = "thinking") {
+    void this.sendCmd("mood", mood === "thinking" ? { mood, hold_s: this.t.thinkHoldS } : { mood }).then((m) => {
+      if (!m.ok) this.log("auto mood failed", { device: this.deviceId, mood, error: m.error });
+    });
+  }
+
+
   // ---------------- waiter plumbing ----------------
 
   private waitOn(map: Map<string, Set<() => void>>, key: string, ms: number, signal?: AbortSignal): Promise<void> {
@@ -4828,6 +4961,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     for (const wake of [...(map.get(key) ?? [])]) wake();
   }
 }
+
+const claimed = (turn: string) => fail("turn_claimed", `another agent is already answering the human's turn ${turn}: stay quiet (or answer the next one)`, { turn_id: turn });
 
 function viewOf(rec: JobRecord): JobView {
   const view: JobView = { job: rec.job, kind: rec.kind, status: rec.status };

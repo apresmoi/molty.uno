@@ -15,6 +15,7 @@
  */
 #include "rhythm.h"
 #include "rhythm_dev.h"
+#include "wave.h"
 #include "link_cmd.h"
 #include "molty_board.h"
 #include "haptic.h"
@@ -73,6 +74,8 @@ uint64_t rhythm_heard(int32_t ahead_us) {
 }
 
 #define BLOCK 256                                /* 16 ms */
+volatile uint32_t rhythm_busy_us;                /* (the blocks' making so far, us: the frame rate lab's w_audio) */
+volatile int rhythm_prio;                        /* (the lab's `aprio`: the task's priority while it plays; 0 as it is) */
 void rhythm_dev_play(bool (*job_waiting)(void)) {
     rhythm_yield(false);                          /* back from a job: the count-in, then on */
     if (!rhythm_sounding()) return;
@@ -87,11 +90,18 @@ void rhythm_dev_play(bool (*job_waiting)(void)) {
     unsigned buzzes = 0;
     const int64_t t0 = esp_timer_get_time();
     int64_t busy = 0;
+#ifdef ESP_PLATFORM
+    const UBaseType_t prio0 = uxTaskPriorityGet(NULL);
+#endif
     for (;;) {
+#ifdef ESP_PLATFORM
+        if (uxTaskPriorityGet(NULL) != (rhythm_prio > 0 ? (UBaseType_t)rhythm_prio : prio0)) vTaskPrioritySet(NULL, rhythm_prio > 0 ? (UBaseType_t)rhythm_prio : prio0);
+#endif
         if (!yielded && job_waiting()) { rhythm_yield(true); yielded = true; }   /* a say, a listen: it fades, then gives way */
         const int64_t f0 = esp_timer_get_time();
         const size_t n = rhythm_fill(buf, BLOCK);
         busy += esp_timer_get_time() - f0;
+        rhythm_busy_us += (uint32_t)(esp_timer_get_time() - f0);
         if (!n) break;
         if ((e = molty_speaker_stream_write(buf, n)) != ESP_OK) break;
         atomic_fetch_add(&s_written, n);
@@ -106,6 +116,9 @@ void rhythm_dev_play(bool (*job_waiting)(void)) {
         }
     }
     if (e == ESP_OK) e = molty_speaker_stream_drain();
+#ifdef ESP_PLATFORM
+    vTaskPrioritySet(NULL, prio0);
+#endif
     atomic_store(&s_streaming, false);
     molty_speaker_stream_end();
     const int64_t took = esp_timer_get_time() - t0;
@@ -138,4 +151,50 @@ esp_err_t rhythm_cmd_stop(const cJSON *args, cJSON **out) {
     (void)args; (void)out;
     if (!molty_board_has(MOLTY_CAP_SPEAKER)) return ESP_ERR_NOT_SUPPORTED;
     return answer(rhythm_stop());
+}
+/* The tone player's tables are made here, off the link task: a task under the screen's and the speaker's (priority 1,
+ * its 4 KB stack in PSRAM: nothing on it touches the flash), about 1 s of a core's idle time all told, a voice's own
+ * cycles first. Done, it waits suspended for the fluid task to delete it (wave_build_reap). On the host: at once. */
+#ifdef ESP_PLATFORM
+#define WAVE_BUILD_STACK 4096
+#define WAVE_BUILD_PRIO  1
+static TaskHandle_t s_build;
+static atomic_bool s_built;
+static void build_task(void *arg) {
+    (void)arg;
+    const int64_t t0 = esp_timer_get_time();
+    wave_build_run();
+    mole_diag_event(false, "wave.tables %ums", (unsigned)((esp_timer_get_time() - t0) / 1000));
+    atomic_store(&s_built, true);
+    vTaskSuspend(NULL);
+}
+void wave_build_reap(void) {
+    if (s_build && atomic_load(&s_built)) { vTaskDeleteWithCaps(s_build); s_build = NULL; }
+}
+void wave_build_spawn(void) {
+    while (s_build && !atomic_load(&s_built)) vTaskDelay(1);   /* (the one before has ended its work: a moment to suspend) */
+    wave_build_reap();
+    atomic_store(&s_built, false);
+    if (xTaskCreatePinnedToCoreWithCaps(build_task, "wave_tab", WAVE_BUILD_STACK, NULL, WAVE_BUILD_PRIO, &s_build, tskNO_AFFINITY, MALLOC_CAP_SPIRAM) != pdPASS) {
+        s_build = NULL;
+        wave_build_run();                             /* no memory for the task: made here, as before */
+    }
+}
+#else
+void wave_build_spawn(void) { wave_build_run(); }
+void wave_build_reap(void) {}
+#endif
+
+esp_err_t wave_cmd_play(const cJSON *args, cJSON **out) {
+    if (!molty_board_has(MOLTY_CAP_SPEAKER)) return ESP_ERR_NOT_SUPPORTED;
+    return answer(wave_play(args, out));
+}
+esp_err_t wave_cmd_set(const cJSON *args, cJSON **out) {
+    if (!molty_board_has(MOLTY_CAP_SPEAKER)) return ESP_ERR_NOT_SUPPORTED;
+    return answer(wave_set(args, out));
+}
+esp_err_t wave_cmd_stop(const cJSON *args, cJSON **out) {
+    (void)args; (void)out;
+    if (!molty_board_has(MOLTY_CAP_SPEAKER)) return ESP_ERR_NOT_SUPPORTED;
+    return answer(wave_stop());
 }

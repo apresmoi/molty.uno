@@ -13,7 +13,8 @@ of them are about. It has no idea what a planet, a zodiac sign or a cat is.
 | Package | What it is | Version | Size | On a new Molty |
 |---|---|---|---|---|
 | Cat | a creature | 2.0.0 | 242 KB | already there |
-| Duck | a creature | 1.0.0 | 31 KB | already there |
+| Duck | a creature | 2.0.0 | 214 KB | already there |
+| Duckling | a creature | 1.1.0 | 196 KB | your agent installs it |
 | Octopus | a creature | 1.0.0 | 33 KB | already there |
 | Astrology | scenes: the moon, the planets, the zodiac chart, eclipses | 1.7.1 | 73 KB | your agent installs it |
 
@@ -111,6 +112,7 @@ A layout is a timeline of items:
 ```jsonc
 { "dur": 6,                                   // seconds; 0 = until replaced or its ttl ends
   "caption_y": 0,                              // optional: where the reading's words show (glass y, -1..1; default -0.56, the bottom)
+  "dust": false,                               // optional: the drawing alone on black, no fine dust round it (default true)
   "params": { "bodies": "list", "title": "text", "lit": "number" },   // what the agent may send, with types
   "items": [ Item, ... ] }
 ```
@@ -133,6 +135,8 @@ and geometry in **glass units**: the round window has radius 1, `x` right, `y` u
 | `beat` | `r`, `size`, `color` | the rhythm the beat player holds, as a clock (below); one a layout |
 | `dial` | `id`, `r`, `r0`, `step`, `by`, `fast`, `min`, `max`, `value`, `face`, `sets`, `labels`, `tick_ms`, `tick` | a wheel round the edge the finger turns (below); one a face |
 | `centre` | `r` | nothing: a tap in the middle plays and stops the beat (below) |
+| `wave` | `r` | the chord the tone player holds, on one circle (below); in a beat's place, one a layout |
+| `atlas` | `r` | the sky atlas `atlas.load` sent (below); in a beat's place, one a layout |
 
 **Spots** make a scene interactive with no round trip: the agent sends each spot's reading with the scene
 (`{ "k": "spot", "each": "$bodies", "polar": ["@a", "@r"], "r": 0.09, "say": "@say", "id": "@id" }`), and a tap on it
@@ -202,6 +206,22 @@ frame, with no round trip.
 - A **`centre`** is a disc of radius `r` round the centre: a tap there plays the beat (after a count-in) or stops it
   at rest, back at the phrase's start (a `rhythm` event, `playing` or `paused`); at the regions it opens the one chosen
   (its mark a ring of dots). A layout with a centre has a beat. A beat's dots take a tap only while it plays.
+
+- A **`wave`** draws the chord Molty's tone player holds (`wave.play`, [AGENT-LINK.md](AGENT-LINK.md#waves)) on one
+  circle of radius `r` (the design's 0.5; everything scales with it), from the speaker's own clock: each voice's hits as
+  dots on the circle joined as its shape (two a line, three a triangle ...), the hand, and the circle's outline pushed
+  out by the sound the hand drew there (each voice's real cycle, fading behind the hand while slow, still once the beats
+  are a note). The dots and the hand give way to the outline from 12 to 32 hits a second. The middle reads hits a
+  second, then hertz and the note with its octave; a chord's name under it, its whole numbers up top (a tap on one mutes
+  its voice). With a wave, `sets: "pitch"` is the tone player's pitch (face 0: fine steps, a detent on each note,
+  [AGENT-LINK.md](AGENT-LINK.md#waves)) and `sets: "pick"` its chord kinds (face 1); a centre plays and stops it. All of it is live
+  shapes, at most what a frame holds with the hold ring; a still outline redraws nothing.
+
+- An **`atlas`** draws the sky atlas `atlas.load` sent ([AGENT-LINK.md](AGENT-LINK.md#atlas), `scene/atlas.h`): the kinds,
+  a kind's objects, each object's card. A card is still once formed: stars as discs and their figure's lines, a picture or
+  a model as dots on the braille lattice (kept dots, as a ball's), a planet as a ball in its tint; a new card is a change
+  of picture, and waits for the glass to catch up with the last. Its dial (no `sets`) steps through the kinds (30
+  degrees) and the objects (15, five fast); a centre opens a kind and turns a card; the kind's name above a card goes up.
 
 The rhythm package's clock is all three: `{ "k": "beat", "r": 0.672 }`, a tempo dial (`step` 12, `by` 2, `fast` 4, 40 to
 220, `sets: "tempo"`), a pick dial on face 1 (`step` 30, `sets: "pick"`), both ticking `$tick_ms` at `$tick`, and a

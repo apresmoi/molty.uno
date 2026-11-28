@@ -197,6 +197,10 @@ void  fluid_sim_floor_track(fluid_sim_t *s, float dt, bool creature);
 /** Stream function for the eddies — once per frame, before the steps. */
 void  fluid_sim_swirl_field(fluid_sim_t *s);
 void  fluid_sim_step(fluid_sim_t *s, float dt);
+/** The water at rest (p.still, no forcing, every h and hp 0: a step changes nothing but its clocks), after first setting
+ *  to rest a hum whose largest |h| is at most snap (Q10; 0 none). fluid_sim_step_rest: such a step, its clocks alone. */
+bool  fluid_sim_rest(fluid_sim_t *s, int snap);
+void  fluid_sim_step_rest(fluid_sim_t *s, float dt);
 /** Advect + relax the carried colour by the current flow over dt (once per frame). */
 void  fluid_sim_color(fluid_sim_t *s, float dt);
 void  fluid_sim_view(fluid_sim_t *s);
@@ -209,6 +213,7 @@ void  fluid_sim_centroid(const fluid_sim_t *s, float *cx, float *cy);
 typedef struct {
     int W, H;
     int16_t *view, *ink, *h;
+    uint16_t *hmax;                    /* H: each row's largest |h| (the sparse pass: rows the water cannot move)  */
     fluid_rgba16_t *col;
     uint8_t *mask;
     uint8_t *stroke;                   /* ASCII streamline: 0 none, 1+dir (- \ | /)    */
@@ -282,7 +287,9 @@ typedef struct {
     const uint8_t *mask;               /* mask: 1-bit rows MSB first; char: 5 x 7 font rows */
     uint8_t tag;                       /* FLUID_TAG_*: what it is to the fine dust          */
 } fluid_shape_t;
-enum { FLUID_TAG_DRAWING, FLUID_TAG_CAPTION };   /* a caption letter forms from the dust (fluid_draw_opts_t.cap_reveal) */
+enum { FLUID_TAG_DRAWING, FLUID_TAG_CAPTION,     /* a caption letter forms from the dust (fluid_draw_opts_t.cap_reveal) */
+       FLUID_TAG_LEAD };                         /* a drawing's mover (a wave's hand): its cells drawn first, never owed for
+                                                  * the rest of a frame, so it moves whole each frame */
 
 /** A shape's own colour in the palette, rgb565 (not byte-swapped); 0: it erases. */
 uint16_t fluid_shape_565(const fluid_shape_t *sh, int palette);
@@ -469,6 +476,9 @@ enum { FLUID_MD_OLD, FLUID_MD_PASS, FLUID_MD_READY, FLUID_MD_DUST, FLUID_MD_PAIR
                                                          * between them nothing moved or the clock stood) */
        FLUID_MD_LIN0, FLUID_MD_LINF,                    /* (the first frame a new line showed, all of them) */
        FLUID_MD_FRAMES, FLUID_MD_N };
+/** A letter as the drawer draws it: its 5 x 7 glyph (or a symbol's mask) in box (x, y, w, h), colour c (rgb565 BE),
+ *  clipped to the px of its cells [cx0, cx1) x [cy0, cy1). */
+typedef struct { const uint8_t *gl, *mask; uint16_t c, mw, mh; int16_t x, y, w, h, cx0, cy0, cx1, cy1; } fluid_glyph_t;
 typedef struct fluid_morph_mem fluid_morph_mem_t;  /* (fluid_draw.c: the two pictures' grains and lines, the pairs) */
 typedef struct {
     bool     on;
@@ -525,6 +535,13 @@ typedef struct {
     int      pace[5];                  /* (fluid_task's alone, for the log "change pace": refreshes lost at its pace while
                                         * a change ran; for the latest, how late it was there, its job's room, the drawer's
                                         * lateness at the handoff before; the drawer's most, us)                        */
+    uint8_t  *wm, *wm2;                /* N: the cells of a say's words drawn live over it (fluid_draw_opts_t.words): the
+                                        * change never writes there; the next frame's (scratch)                       */
+    int      wn;                       /* .. how many (0: none)                                                       */
+    fluid_glyph_t *wg;                 /* .. their letters this frame (FLUID_MAX_LETTERS)                               */
+    uint32_t wsig;                     /* .. the letters as drawn there (a hash)                                       */
+    uint8_t  qrate, qrate_next;        /* its clock's quarter frames a frame when quicker than a scene's (a say's words
+                                        * coming or going: fluid_draw_morph_quick; 0: as approved, 4); the next change's */
     fluid_morph_mem_t *jmm;            /* the change that task reads for (set and cleared at the handoff only)          */
     fluid_morph_mem_t *jfree;          /* changes ended in the drawer's frame while that task had them: freed at the handoff */
 } fluid_morph_t;
@@ -536,6 +553,7 @@ typedef struct { int wait, fly, landed, spare, born, born_landed, old_lines, new
 /* animations the drawer tells apart (fluid_draw_t.anim_*): each frame, which had cells change, and which of those
  * had any change left unsent (none may) */
 enum { FLUID_ANIM_WAVE, FLUID_ANIM_GROW, FLUID_ANIM_WORD, FLUID_ANIM_WATER, FLUID_ANIM_N };
+
 
 typedef struct {
     int W, H;
@@ -586,14 +604,16 @@ typedef struct {
     uint8_t  *owe;                     /* N: over a kept glass, a changed cell whose cache had no room in its frame: drawn
                                         * (and sent) the next (fluid_draw_send2)                                        */
     int      hdc_next, nbuilt, nowed;   /* the cache made ahead from this cell on; cells made, owed this frame (the log) */
+    int      owe_k;                     /* where in its order the cache first ran out last frame: it starts there next */
+    bool     morphed;                   /* the last frame's diff was a change's pass (fluid_draw_cells)            */
     int      ndrawn;                   /* this frame: px of changed cells drawn into the kept glass (the bench)        */
     int      move_us, cache_us, draw_us;   /* this frame: the dust moved alone, the drawing's cache made, the changed cells drawn
                                            * into the glass (the three parts of cmp; the bench) */
     int      nsh0;
-    struct {                           /* this frame's condensed letters, ready to draw   */
-        const uint8_t *gl, *mask; uint16_t c, mw, mh; int16_t x, y, w, h, cx0, cy0, cx1, cy1;
-    } lt[FLUID_MAX_LETTERS];
+    fluid_glyph_t lt[FLUID_MAX_LETTERS];   /* this frame's condensed letters, ready to draw   */
     int nlt;
+    bool words_whole;                  /* this frame's letters (a say's words: fluid_draw_opts_t.words) all on the glass
+                                        * whole (none: false)                                                        */
     void *block;
     bool force;                        /* redraw every cell next frame                    */
     fluid_morph_t m;                   /* the whole picture changing, as dust (fluid_draw_morph_look) */
@@ -617,7 +637,37 @@ typedef struct {
     uint8_t  *sd_hard;                 /* N (kind 3): the hard dots among the cell's dots as drawn, on black only ..  */
     uint16_t *sd_hcol;                 /* N: .. and their colour                                                  */
     int16_t   hold[4];                 /* cells [i0, i1] x [j0, j1] the water never breaks: the caption and its backdrop */
+    int8_t    sparse;                  /* the sparse cells pass (fluid_rows.c; the lab's knob `cells`): 0 every row      */
+    uint16_t  nlook;                   /* .. the cells the last pass looked at                                        */
+    struct fluid_rows *rows;
+    uint64_t *flag;                    /* .. cells 3, 4: a mask a cell row, the cells the drawer's own producers changed
+                                        * since its last look (a stale mark, an overlay's, the halo, the caption's box,
+                                        * a letter's cell); NULL: none kept                                       */
+    /* the frame rate lab's split of the cells pass (ctime on: fluid_rows.c CT), us since the drawer last took them: a
+     * change's pass, the per-frame clears, a scene's shape boxes, its halo field, its dust and caption, its shapes'
+     * diff, the letters, the sparse pass's check, the row loop, what follows it; and the creature's second band on this
+     * core inside them (taken out of each: it preempts the drawer) */
+    bool      ctime;
+    uint32_t  ct[20];                  /* .. then counts: the drawing's cache's cells made, kept, (strokes 2) wrong; its parts
+                                        * (cycles, rec on): row lists, near tests and hashes, preps and spans, pixels, the
+                                        * changed shapes' pixels marked; and the pixels made (a count)               */
+    int8_t    strokes;                 /* the lab's knob `strokes` (fluid_strokes.c): 0 the cache's cells made as ever */
+    int8_t    group;                   /* .. `group`: a changed cell's changed neighbours in its row made with it      */
+    struct fluid_strokes *st;
 } fluid_draw_t;
+enum { FLUID_CT_CHANGE, FLUID_CT_CLEAR, FLUID_CT_SHAPES, FLUID_CT_HALO, FLUID_CT_DUST, FLUID_CT_DIFF, FLUID_CT_LETTERS,
+       FLUID_CT_CHECK, FLUID_CT_LOOP, FLUID_CT_AFTER, FLUID_CT_BAND, FLUID_CT_N,
+       FLUID_CT_SCELLS = FLUID_CT_N, FLUID_CT_SKEPT, FLUID_CT_SMISS,   /* (counts, not times) */
+       FLUID_CT_SINDEX, FLUID_CT_SNEAR, FLUID_CT_SSPAN, FLUID_CT_SPX, FLUID_CT_SMARK, FLUID_CT_SPIX, FLUID_CT_ALL };   /* (cycles; a count) */
+_Static_assert(FLUID_CT_ALL == 20, "fluid_draw_t.ct");
+/** The sparse cells pass's check (sparse 2): the cells it would have passed over that the full look found not settled. */
+uint32_t fluid_draw_misses(const fluid_draw_t *d);
+/** A scene's dots into the drawer's copy (dst, W x H), and the cells whose dots changed ORed into chg (a mask a cell row,
+ *  NULL: none gathered): the sparse pass's cells 3 (fluid_draw_opts_t.changed). */
+void fluid_rows_copy(uint8_t *dst, const uint8_t *src, int W, int H, uint64_t *chg);
+/** The creature's second band's cycles on its core so far (creature_dots.c; 0 off the device), and cycles as us. */
+uint32_t fluid_band_cyc(void);
+uint32_t fluid_band_us(uint32_t cyc);
 
 /** A scene on fine dust: where the water shifts the dots (wave slope x 3.3, in sub-dots: half a dot across, a quarter
  *  down) by this much or more, its drawing breaks into its dots and they ride the water ("lines wobble with water");
@@ -661,6 +711,13 @@ typedef struct {
                                         * wm_haze; never the device): each of its dots reseeded at its own moment ..  */
     float haze_water[2];               /* .. and the water moves its dots, its slope taken these many times across and
                                         * down (wm_haze_water: as far as the page's dust moves; 0: still)          */
+    bool  words;                       /* the letters are a say's words: over a change of picture they are drawn as they
+                                        * are, live, in their cells (the change never writes there), never read into its
+                                        * new picture (fluid_draw_morph_*)                                           */
+    uint64_t *changed;                 /* a mask a cell row: the cells its producer may have changed since the drawer
+                                        * last looked (the sparse pass's cells 3: a rigged creature's, cpk_changed; a
+                                        * scene's dots, fluid_rows_copy), gathered for the drawer, which clears them as
+                                        * it takes them; NULL: not known, any                                     */
 } fluid_draw_opts_t;
 
 /* crisp dots' interlace: frame n of the dots' maker, its water's rows taking turns over m frames (2..9) */
@@ -724,6 +781,10 @@ void fluid_draw_overlay_dirty(fluid_draw_t *d, const fluid_overlay_t *ov);
  *  A look that differs only by FLUID_LOOK_DUST changes nothing while a change runs; gained afterwards, its dust comes.
  *  A new look starts a change; the inputs are the new look's from the same frame. */
 void fluid_draw_morph_look(fluid_draw_t *d, uint32_t look, uint16_t *snap, bool ready);
+/** Before fluid_draw_morph_look, each frame: a change that starts now runs its dissolve in dur_s seconds (its clock that
+ *  much quicker than a scene's 1.12 s: a say's words coming or going); 0: as approved. A change keeps the pace it started
+ *  with. Its first frames, that read its pictures (two or three), come before. */
+void fluid_draw_morph_quick(fluid_draw_t *d, float dur_s);
 /** The glass is empty (snap cleared, black): the next look gathers from it (FLUID_LOOK_EMPTY), on the change's short clock
  *  (from MP_BORN0: ~0.65 s). With the drawer idle; a change running ends. */
 void fluid_draw_morph_empty(fluid_draw_t *d, uint16_t *snap);

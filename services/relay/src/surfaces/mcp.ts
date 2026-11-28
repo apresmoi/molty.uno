@@ -63,6 +63,10 @@ const KEEP: Prop = {
   type: "integer",
   description: "Optional, with an utterance's `opener`: your text is what follows the opener's first `keep` words (instead of starting with them word for word).",
 };
+const EXACT: Prop = {
+  type: "boolean",
+  description: "Only with the voice front on (the utterance has `front`): true = Molty's realtime voice keeps your wording as close as it can. It still decides whether to say it (only for a turn it handed you, or between conversations); [cues] are never spoken.",
+};
 const IN_REPLY_TO: Prop = {
   type: "string",
   description: "The turn_id of the `utterance` you are answering (the human shook Molty and spoke). The first agent to answer a turn claims it; other agents get turn_claimed for 60 s. Adds timings.turn {id, reply, first_audio} (ms after the utterance).",
@@ -231,6 +235,7 @@ export const TOOLS: ToolDef[] = [
         voice: { type: "string", description: "Optional relay TTS voice (provider-specific, e.g. luna for Workers AI Aura)." },
         in_reply_to: IN_REPLY_TO,
         keep: KEEP,
+        exact: EXACT,
         client_timing: CLIENT_TIMING,
         wait: { type: "boolean", description: `true: block until spoken (at most ${TALK_BUDGET_MS / 1000} s, then {job, status:"pending"} for molty_wait).` },
       },
@@ -306,11 +311,25 @@ export const TOOLS: ToolDef[] = [
       voice: { type: "string", description: "Optional relay TTS voice." },
       in_reply_to: IN_REPLY_TO,
       keep: KEEP,
+      exact: EXACT,
       client_timing: CLIENT_TIMING,
       ...VAD_PROPS,
     }),
     auth: true,
     run: (api, t, a) => api.talk(t, a),
+  },
+  {
+    name: "molty_front",
+    description:
+      "The voice front (an utterance with `front` means it is on): a realtime voice model is Molty's only voice and you are its inner voice, not the speaker. It already answered the person ({said, waiting}); send facts or nothing through molty_talk / molty_say: it voices them only for a turn it handed you (waiting: true) or between conversations, else keeps them as background (the result says spoken, how: said | absorbed | queued). Here: context = facts it may use (it says nothing now); with persona: true, context is who you are and how you talk (2 or 3 sentences, at most 1500 characters); with facts: true, your 3 to 5 fresh facts (1500 characters, sent again when they change): both kept for every session, so the front knows who it speaks for; end: true = end the hands-free conversation. Returns {conversation, context?, ended?}, or {skipped:\"front_off\", reason} when the front is not serving.",
+    inputSchema: obj({
+      context: { type: "string", description: "Background for the front, at most 2000 characters, e.g. \"The deploy finished at 14:02, 3 warnings.\"" },
+      persona: { type: "boolean", description: "true: context is your standing persona line, e.g. \"You are Dude, a cat on Juan's desk; dry, warm humour.\"" },
+      facts: { type: "boolean", description: "true: context is your fresh facts, e.g. \"Juan is testing the voice front tonight. He asked me to remember oat milk.\"" },
+      end: { type: "boolean", description: "true: end the conversation now." },
+    }),
+    auth: true,
+    run: (api, t, a) => api.command(t, "front", a),
   },
   {
     name: "molty_ask",

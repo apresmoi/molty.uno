@@ -106,6 +106,7 @@ typedef struct {
 typedef struct {
     uint32_t *sig; uint8_t *why, *vis, *imm, *lv; int8_t *sx, *sy; int16_t *ppx, *ppy; uint16_t *ppc;
     int lvcap, npd; int16_t pbb[4]; float dim[7];
+    uint64_t schg[64]; bool sok;        /* (rows_on) a mask a cell row: the cells whose sig differs from the one out now */
 } fine_back_t;
 
 typedef struct fluid_fine {
@@ -131,6 +132,8 @@ typedef struct fluid_fine {
     int nshp, nsym, pal, phase, row;   /* nsym: its symbols, copied after it (a symbol's surround is fainter) */
     int lq; float lq_t;                 /* the levels' light: quarters of its rows made (FINE_PHASES), at this time */
     uint32_t bkey;                      /* the drawing being built                               */
+    bool bare, bbare;                   /* the dust wanted is none (a layout's dust: false): its sets hold no specks, made
+                                         * at once (set before fluid_fine_want); the build's own   */
     uint16_t *dist, *src;               /* S2 x S2 (2 x 2 px blocks): distance to the drawing (1/100 px), the nearest
                                          * drawn block's colour (rgb444) | 0x8000 a symbol's     */
     uint16_t *rowbuf;                   /* S: a raster row                                       */
@@ -152,6 +155,8 @@ typedef struct fluid_fine {
     uint8_t *imm;                       /* N: the word's own cells this frame (a word forming)    */
     uint8_t *why;                       /* N: what moves its dust this frame (1 << FLUID_ANIM_WORD, _WATER) */
     bool rim;                           /* a ring on the rim (fluid_fine_rim)                    */
+    bool hold;                          /* .. and every frame while it is set (a scene whose own motion wants the drawer's
+                                         * whole frame: a wave): its owner's, never the drawer's                        */
     bool pause;                         /* the light and the specks' shifts hold still this frame (the picture is changing
                                          * whole: the drawer's) */
     uint8_t lrow;                       /* which quarter of the light's grid rows, and of the cell rows' light-dependent
@@ -169,6 +174,8 @@ typedef struct fluid_fine {
     uint32_t prof_prep, prof_cap, prof_light, prof_parts;   /* .. its levels caught up and arrays cleared, the caption and its
                                          * backdrop, the light's grid, the word's breaking specks (us) */
     uint32_t *sig, *sig0;               /* N: what each cell's dust is this frame, and as last drawn */
+    bool rows_on;                       /* the drawer's sparse pass takes schg (its cells 3, 4: fluid_rows.c) ..   */
+    uint64_t schg[64];                  /* .. a mask a cell row: the cells whose sig changed since it last took them */
     uint8_t *lgrid;                     /* the light, its grid                                   */
     int lg;
     /* the caption: the word shown, the one breaking up */

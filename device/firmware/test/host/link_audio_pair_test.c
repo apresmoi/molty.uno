@@ -28,6 +28,7 @@ static esp_err_t send_error;
 static const char *field(const char *key) { cJSON *j=cJSON_GetObjectItem(sdk_sent,key); assert(cJSON_IsString(j)); return j->valuestring; }
 static bool link_up=true;
 bool link_client_connected(void) { return link_up; }
+void link_rx_stats(link_rx_stats_t *out) { *out=(link_rx_stats_t){0}; }
 esp_err_t link_send_json(const cJSON *j) {
     cJSON_Delete(sdk_sent); sdk_sent=cJSON_Duplicate(j,true); sent++; return send_error;
 }
@@ -115,6 +116,14 @@ void mole_fluid_text_cue(int w) {
     assert(w>cue_last && cue_n<64); cue_w[cue_n]=w; cue_at[cue_n++]=molty_speaker_stream_played(); cue_last=w;
 }
 void mole_fluid_text_cue_end(void) { cue_ends++; }
+/* the screen's side of a say's gate (mole_fluid.c): its first word whole on the glass from glass_at (us; < 0: never), the
+ * first sound's report (when, what was revealed before it, its wait) and the words the speaker reached */
+static int64_t glass_at=0; static unsigned shown_ver; static int sound_n, sound_cues=-1, sound_gate=-1, spoken_n=-9; static size_t sound_written;
+static int64_t first_write=-1;
+bool mole_fluid_text_shown(unsigned v, int w) { shown_ver=v; return w==0 && glass_at>=0 && sdk_now>=glass_at; }
+void mole_fluid_say_sound(unsigned v, int gate_ms) { (void)v; sound_n++; sound_cues=cue_n; sound_gate=gate_ms; sound_written=sdk_written; }
+void mole_fluid_say_spoken(unsigned v, int n) { (void)v; spoken_n=n; }
+static void first_write_at(const int16_t *pcm, size_t n) { (void)pcm; (void)n; if (first_write<0) first_write=sdk_now; }
 /* a say's marks (mole_fluid.c): what fired, at which playback position, after which word */
 static int mark_n; static char mark_what[32][16]; static uint32_t mark_at[32]; static int mark_word[32]; static unsigned spoke;
 static void mark_log(const char *w) { assert(mark_n<32); strcpy(mark_what[mark_n],w); mark_at[mark_n]=molty_speaker_stream_played(); mark_word[mark_n++]=cue_last; }
@@ -123,6 +132,14 @@ void mole_fluid_act(int a) { mark_log(cute_act_name(a)); }
  * the version its say set, so a newer text (an update's progress) is never tinted */
 static unsigned text_ver = 7;
 unsigned mole_fluid_text_ver(void) { return text_ver; }
+/* a say's text further (mole_fluid.c): the same version, beginning with what the reader has */
+esp_err_t mole_fluid_say_text(unsigned v, const char *t, int len) {
+    const size_t have=strlen(sdk_text);
+    if (v!=text_ver) return ESP_ERR_INVALID_STATE;
+    if (memcmp(t,sdk_text,(size_t)len<have?(size_t)len:have)) return ESP_ERR_INVALID_ARG;
+    if ((size_t)len>have) memcpy(sdk_text,t,(size_t)len+1);
+    return ESP_OK;
+}
 static unsigned mark_ver;
 void mole_fluid_cue_mood(int m, unsigned v) { mark_ver = v; mark_log(link_mood_name(m)); }
 void mole_fluid_spoke(void) { spoke++; }
@@ -169,6 +186,12 @@ static void receive_pcm(unsigned seq,bool end) {
     int n=link_frame_header((char *)frame,sizeof(frame),&h); assert(n>0);
     memset(frame+n,0x12,10240); /* relay's real 320 ms chunk */
     assert(link_audio_receive(frame,n+10240)==ESP_OK);
+}
+static esp_err_t receive_pcm_raw(unsigned seq,bool end) {
+    uint8_t frame[LINK_MESSAGE_MAX];
+    link_frame_t h={.seq=seq,.end=end}; strcpy(h.stream,s_job);
+    int n=link_frame_header((char *)frame,sizeof(frame),&h); assert(n>0);
+    return link_audio_receive(frame,(size_t)n);
 }
 static void complete(esp_err_t e) { assert(xQueueSend(s_done,&e,0)==pdTRUE); link_audio_tick(); }
 
@@ -632,10 +655,15 @@ static void test_say_cues(void) {
     for (int i=0;i<cue_n;i++) {
         const uint32_t due=at[cue_w[i]];
         if (i==cue_n-1 && cue_w[i]==3) continue;          /* 9000 > the 8800 played before the drain: shown at the end */
-        const uint32_t lead=16*30;
+        const uint32_t lead=16*50;
         assert(cue_at[i]+lead>=due);                       /* never more than the lead ahead of the voice */
         assert(due<=lead || cue_at[i]+lead-due<=240 || (i>0 && cue_at[i-1]+lead<at[cue_w[i]-1]));   /* within one 15 ms write (a cue under the lead: the first one) */
     }
+    /* its per-word log line: each word's cue (ms of the stream), its cue in before the sound (-), and the sound played when
+     * it was shown (the reveal lead ahead of its cue); then how its text came */
+    sdk_event[0]=0; cues_log();
+    assert(strstr(sdk_event,"audio.cues sound=0 w0: 0:-:0 187:-:150 375:-:330 562:-:525\n"));
+    assert(strstr(sdk_event,"audio.text -:4\n"));   /* ...and its text: the say's own four words, before the sound */
     /* a plain say (no cues arg): the reader keeps its own pace, no cue calls */
     cue_n=0; cue_ends=cue_hold=0;
     assert(say_with("")); assert(receive_cued(0,true,"[[0,0]]")==ESP_OK); complete(play());
@@ -646,6 +674,70 @@ static void test_say_cues(void) {
     assert(say_with(",\"cues\":true"));
     assert(receive_cued(0,false,"[[0]]")==ESP_ERR_INVALID_ARG);
     complete(play()); assert(cue_ends==1 && !link_audio_busy());
+}
+
+/* cmd say_text (cap say_text): the running say's text so far, again as it grows: more of it is taken (the same version:
+ * the say goes on), a piece it has (again, older) changes nothing, a text that is not the say's is refused; another job,
+ * a listen, a say whose words left the screen: not taken. The cues of words still to come wait for them. */
+static bool say_text(const char *job, const char *text, esp_err_t *e) {
+    cJSON *a=cJSON_CreateObject(),*r=NULL; cJSON_AddStringToObject(a,"job",job); if (text) cJSON_AddStringToObject(a,"text",text);
+    *e=link_audio_say_text(a,&r); cJSON_Delete(a);
+    const bool taken=r && !strcmp(cJSON_GetObjectItem(r,"job")->valuestring,job) && cJSON_IsTrue(cJSON_GetObjectItem(r,"taken"));
+    cJSON_Delete(r); return taken;
+}
+static void test_say_text(void) {
+    esp_err_t e;
+    cue_n=0; cue_ends=0; cue_last=-9;
+    assert(say_with(",\"cues\":true")); const unsigned v=text_ver;
+    assert(receive_cued(0,false,"[[0,0],[1,500],[2,1000],[3,1500],[4,2000],[5,3000]]")==ESP_OK);   /* 4, 5: cues for words to come */
+    assert(say_text(s_job,"one two three four five six",&e) && e==ESP_OK && !strcmp(sdk_text,"one two three four five six") && text_ver==v);
+    assert(say_text(s_job,"one two three four five six",&e) && say_text(s_job,"one two three",&e) && !strcmp(sdk_text,"one two three four five six"));
+    assert(!say_text(s_job,"one two tree four five six seven",&e) && e==ESP_ERR_INVALID_ARG && !strcmp(sdk_text,"one two three four five six"));
+    assert(!say_text("other","one two three four five six seven",&e) && e==ESP_OK);
+    assert(!say_text(s_job,NULL,&e) && e==ESP_ERR_INVALID_ARG);
+    assert(!say_text(s_job,"",&e) && e==ESP_ERR_INVALID_ARG);
+    assert(receive_cued(1,true,NULL)==ESP_OK);
+    complete(play()); assert(cue_ends==1 && cue_last==5 && !link_audio_busy());
+    assert(!say_text(s_job,"one two three four five six seven",&e) && e==ESP_OK);   /* played out: not taken */
+    assert(say_with(",\"cues\":true")); text_ver++;                                  /* another text over its words */
+    assert(!say_text(s_job,"one two three four five",&e) && e==ESP_OK);
+    link_audio_cancel(); complete(play());
+    audio_job_t job; listen_job(100,&job);
+    assert(!say_text(job.job,"one two",&e) && e==ESP_OK); complete(record(&job));
+}
+
+/* nothing is spoken before the screen can show it: with the first sound in hand the words it starts with are revealed,
+ * and that sound waits for the first of them on the glass, 70 ms at most; a say whose first cue is past the reveal lead
+ * (silence first) reveals nothing early and never waits; a plain say waits for its word 0 too */
+static void test_say_gate(void) {
+    sdk_on_speaker_write=first_write_at;
+    static const int64_t when[3]={0,30000,-1};             /* the glass shows it at once, 30 ms later, never */
+    for (int c=0;c<3;c++) {
+        cue_n=0; cue_ends=cue_hold=0; cue_last=-9; sound_n=0; sdk_written=0; first_write=-1;
+        assert(say_with(",\"cues\":true"));
+        assert(receive_cued(0,true,"[[0,0],[1,3000]]")==ESP_OK);
+        const int64_t t0=sdk_now;
+        glass_at=when[c]<0 ? -1 : t0+when[c];
+        complete(play());
+        const int waited=(int)((first_write-t0)/1000);
+        assert(sound_n==1 && sound_cues==1 && cue_w[0]==0 && sound_written==0);   /* word 0 shown before any sound */
+        assert(shown_ver==text_ver && sound_gate==waited);
+        if (c==0) assert(waited==0);
+        if (c==1) assert(waited>=30 && waited<=31);
+        if (c==2) assert(waited>=60 && waited<=70);            /* never past 70 ms */
+        assert(spoken_n>=1);
+    }
+    /* the first word's cue past the lead (silence first): nothing revealed early, no wait */
+    cue_n=0; cue_last=-9; sound_n=0; sdk_written=0; first_write=-1; glass_at=-1;
+    assert(say_with(",\"cues\":true")); assert(receive_cued(0,true,"[[0,2000],[1,3000]]")==ESP_OK);
+    int64_t t0=sdk_now; complete(play());
+    assert(sound_n==1 && sound_cues==0 && first_write==t0);
+    /* a plain say: no cue, its word 0 (the reader's own) awaited all the same */
+    cue_n=0; sound_n=0; sdk_written=0; first_write=-1; glass_at=-1;
+    assert(say_with("")); assert(receive_cued(0,true,NULL)==ESP_OK);
+    t0=sdk_now; complete(play());
+    assert(sound_n==1 && cue_n==0 && first_write-t0>=60000 && first_write-t0<=70000);
+    glass_at=0; sdk_on_speaker_write=NULL;
 }
 
 /* say marks (cap say_marks): each fires when its word is shown — right after that word's cue,
@@ -661,10 +753,10 @@ static void test_say_marks(void) {
     assert(receive_cued(1,true,"[[2,6000],[3,9000]]")==ESP_OK);
     esp_err_t e=play();
     assert(mark_n==4);
-    assert(!strcmp(mark_what[0],"happy") && mark_word[0]==0 && mark_at[0]+16*30>=at[0]);
+    assert(!strcmp(mark_what[0],"happy") && mark_word[0]==0 && mark_at[0]+16*50>=at[0]);
     assert(mark_ver==say_ver && mark_ver!=text_ver);             /* the say's own words' version: mole_fluid tints nothing newer */
     assert(!strcmp(mark_what[1],"thinking") && !strcmp(mark_what[2],"nod"));
-    assert(mark_word[1]==2 && mark_word[2]==2 && mark_at[1]+16*30>=at[2] && mark_at[1]+16*30-at[2]<=240);   /* with word 2's reveal */
+    assert(mark_word[1]==2 && mark_word[2]==2 && mark_at[1]+16*50>=at[2] && mark_at[1]+16*50-at[2]<=240);   /* with word 2's reveal */
     assert(!strcmp(mark_what[3],"wiggle") && mark_word[3]==3);   /* trailing: at the end */
     complete(e);
     assert(!strcmp(sdk_mood,"thinking") && sdk_hold_s==8 && spoke==1);   /* ends in its last mood, not idle */
@@ -814,9 +906,9 @@ static void test_link_drop(void) {
     begin_say(); link_audio_link_down(); relay_resumes(true); assert(atomic_load(&s_cancel) && !link_audio_held()); complete(play()); link_audio_tick();
     /* the window: past it the job goes, and a second drop does not restart the clock */
     begin_say(); receive_pcm(0,false); link_audio_link_down();
-    sdk_now+=LINK_RESUME_WINDOW_MS*1000ull/2; s_last_frame=sdk_now; link_audio_tick(); assert(!atomic_load(&s_cancel));
+    sdk_now+=LINK_RESUME_WINDOW_MS*1000ull/2; link_audio_tick(); assert(!atomic_load(&s_cancel));
     link_audio_link_down();
-    sdk_now+=LINK_RESUME_WINDOW_MS*1000ull/2+1000; s_last_frame=sdk_now; link_audio_tick();
+    sdk_now+=LINK_RESUME_WINDOW_MS*1000ull/2+1000; link_audio_tick();
     assert(atomic_load(&s_cancel) && !link_audio_held()); complete(play()); link_audio_tick();
     /* a say played out offline: the next hello says so, once */
     begin_say(); strcpy(s_job,"j_off"); link_audio_link_down(); link_up=false; complete(ESP_OK);
@@ -841,6 +933,101 @@ static void test_link_drop(void) {
     relay_resumes(false);
 }
 
+/* the speaker's wait for audio that does not come (link_audio.c say_dry): stopped by the test past a minute */
+static int64_t stall_t0;
+static bool relay_hears;            /* the link task's part: a dry say's ping answered (link_audio_probe, its pong) */
+static unsigned probes;
+static void stall_wait(void) {
+    if (link_audio_probe()) { probes++; if (relay_hears) link_audio_pong(); }
+    if (sdk_now-stall_t0>60000000) link_audio_cancel();
+}
+/* The hang of 2026-11-27 (research/voice-front-live): one say ends, the next begins 30 ms later, its stream stops after
+ * five frames (stalled in the socket, which holds the link task: it never ticks). The speaker gives up by itself
+ * LINK_SAY_DRY_MS after its last audio, the say ends failed (no say.done), back to idle, and the listen after it works.
+ * A drop the relay may resume waits out its window instead, on the speaker's clock too. Before: 30 s, on the link task. */
+static void test_say_stall(void) {
+    begin_say(); receive_pcm(0,false); receive_pcm(1,true); complete(play());
+    assert(!strcmp(field("name"),"say.done") && !link_audio_busy());
+    sdk_now+=30000; unsigned before=sent;
+    begin_say(); for (unsigned i=0;i<5;i++) receive_pcm(i,false);
+    stall_t0=sdk_now; sdk_ring_wait=stall_wait; esp_err_t e=play(); sdk_ring_wait=NULL;
+    const int64_t took=sdk_now-stall_t0;   /* (the host's speaker takes its audio at once: the wait is all dry) */
+    assert(e==ESP_ERR_TIMEOUT && !atomic_load(&s_cancel) && sdk_written>=5*10240);
+    assert(took>=LINK_SAY_DRY_MS*1000ll && took<=(LINK_SAY_DRY_MS+100)*1000ll);
+    complete(e); assert(sent==before && !link_audio_busy() && !strcmp(sdk_mood,"idle"));
+    assert(receive_pcm_raw(5,true)==ESP_ERR_INVALID_STATE && s_late);   /* its end, late: ignored, noted */
+    audio_job_t job; listen_job(1000,&job); complete(record(&job)); assert(bin_ends==1 && !link_audio_busy());
+    /* a slow voice, not a stuck socket: the relay's pong came, the speaker waits LINK_SAY_LIVE_MS (one ping a dry spell) */
+    begin_say(); receive_pcm(0,false);
+    stall_t0=sdk_now; probes=0; relay_hears=true; sdk_ring_wait=stall_wait; e=play(); sdk_ring_wait=NULL; relay_hears=false;
+    assert(e==ESP_ERR_TIMEOUT && probes==1 && sdk_now-stall_t0>=LINK_SAY_LIVE_MS*1000ll && sdk_now-stall_t0<=(LINK_SAY_LIVE_MS+100)*1000ll);
+    complete(e);
+    relay_resumes(true);
+    begin_say(); receive_pcm(0,false); link_audio_link_down(); assert(link_audio_held());
+    stall_t0=sdk_now; sdk_ring_wait=stall_wait; e=play(); sdk_ring_wait=NULL;
+    assert(e==ESP_ERR_TIMEOUT && sdk_now-stall_t0>LINK_RESUME_WINDOW_MS*1000ll && sdk_now-stall_t0<=(LINK_RESUME_WINDOW_MS+100)*1000ll);
+    complete(e); assert(!link_audio_busy() && !link_audio_held());
+    relay_resumes(false);
+}
+
+/* A front say (the voice makes its words as it speaks): its text has 3 words, its cues run to word 15, all its audio (3.84 s) is in
+ * with the end flag. Nothing in the say waits for the screen (the gate waits for word 0 alone, 70 ms at most; a cue past
+ * the text only raises the reader's mark): it plays at the speaker's pace and ends within its audio and a frame; the link
+ * task never ticks meanwhile. (Written against the hypothesis that such cues hold the audio: it holds on the code before
+ * this branch's say_text commits too.) */
+static void advance_by_audio(const int16_t *pcm, size_t n) { (void)pcm; sdk_now+=(int64_t)n*1000/16; }   /* 16 kHz in real time */
+static void test_front_say(void) {
+    char a[256]; snprintf(a,sizeof(a),"{\"job\":\"j_front\",\"text\":\"one two three\",\"ms\":4480,\"rate\":16000,\"cues\":true}");
+    cJSON *args=cJSON_Parse(a),*res=NULL; sdk_text[0]=0; cue_n=0; cue_ends=0; glass_at=0;
+    assert(link_audio_say(args,&res)==ESP_OK); cJSON_Delete(args); cJSON_Delete(res);
+    audio_job_t job; assert(xQueueReceive(s_jobs,&job,0)==pdTRUE);
+    for (unsigned f=0;f<12;f++) {                          /* 12 frames of 320 ms (the ring holds 12.8); word k at k * 240 ms */
+        char w[96] = "["; size_t at=1;
+        for (unsigned k=0;k<16;k++) if (k*3840u>=f*5120u && k*3840u<(f+1)*5120u) at+=(size_t)snprintf(w+at,sizeof(w)-at,"%s[%u,%u]",at>1?",":"",k,k*3840u);
+        snprintf(w+at,sizeof(w)-at,"]");
+        assert(receive_cued(f,f==11,w)==ESP_OK);
+    }
+    const int64_t t0=stall_t0=sdk_now; sdk_on_speaker_write=advance_by_audio; sdk_ring_wait=stall_wait;
+    esp_err_t e=play(); sdk_on_speaker_write=NULL; sdk_ring_wait=NULL;
+    const int64_t took=sdk_now-t0, audio=12ll*320000;
+    assert(e==ESP_OK && took<=audio+320000 && cue_ends==1 && cue_last==15);
+    complete(e); assert(!strcmp(field("name"),"say.done") && !link_audio_busy());
+}
+
+/* A long front say (run7, 2026-11-28): 28 words, 8 s of audio in 25 frames sent at the relay's pace (3 frames ahead),
+ * cues on every frame, 24 say_text updates between them (one a word), the end flag on the last frame. Every frame and
+ * every text is taken as it comes, the say ends on time (its audio and a frame), all 28 words cued, say.done. */
+static const char *const LONG28 = "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27";
+static int64_t relay_t0; static unsigned relay_frames, relay_texts; static bool relay_ok;
+static void relay_pump(void) {
+    for (; relay_frames<25 && sdk_now-relay_t0>=(relay_frames>3 ? (int64_t)(relay_frames-3)*320000 : 0); relay_frames++) {
+        char w[160]="["; size_t at=1;
+        for (unsigned k=0;k<28;k++) { const unsigned smp=k*128000u/28u;
+            if (smp>=relay_frames*5120u && smp<(relay_frames+1)*5120u) at+=(size_t)snprintf(w+at,sizeof(w)-at,"%s[%u,%u]",at>1?",":"",k,smp); }
+        snprintf(w+at,sizeof(w)-at,"]");
+        relay_ok&=receive_cued(relay_frames,relay_frames==24,at>1?w:NULL)==ESP_OK;
+    }
+    for (; relay_texts<24 && sdk_now-relay_t0>=(int64_t)(relay_texts+1)*300000; relay_texts++) {
+        char t[160]; const char *sp=LONG28; for (unsigned k=0;k<5+relay_texts && sp;k++) sp=strchr(sp+1,' ');
+        snprintf(t,sizeof(t),"%.*s",sp?(int)(sp-LONG28):(int)strlen(LONG28),LONG28);
+        esp_err_t e; relay_ok&=say_text(s_job,t,&e) && e==ESP_OK;
+    }
+}
+static void relay_write(const int16_t *pcm, size_t n) { advance_by_audio(pcm,n); relay_pump(); }
+static void test_long_front_say(void) {
+    cJSON *args=cJSON_Parse("{\"job\":\"j_long\",\"text\":\"w0 w1 w2 w3\",\"ms\":8000,\"rate\":16000,\"cues\":true}"),*res=NULL;
+    sdk_text[0]=0; cue_n=0; cue_ends=0; cue_last=-9; glass_at=0;
+    assert(link_audio_say(args,&res)==ESP_OK); cJSON_Delete(args); cJSON_Delete(res);
+    audio_job_t job; assert(xQueueReceive(s_jobs,&job,0)==pdTRUE);
+    relay_t0=stall_t0=sdk_now; relay_frames=relay_texts=0; relay_ok=true; relay_pump();
+    sdk_on_speaker_write=relay_write; sdk_ring_wait=stall_wait;
+    esp_err_t e=play(); sdk_on_speaker_write=NULL; sdk_ring_wait=NULL;
+    const int64_t took=sdk_now-relay_t0;
+    assert(e==ESP_OK && relay_ok && relay_frames==25 && relay_texts==24 && !strcmp(sdk_text,LONG28));
+    assert(took>=8000000 && took<=8000000+320000 && cue_ends==1 && cue_last==27);
+    complete(e); assert(!strcmp(field("name"),"say.done") && !link_audio_busy());
+}
+
 static void test_tap_and_watchdog(void) {
     audio_job_t job; uint32_t age=99;
     listen_job(8000,&job); assert(link_audio_listening(&age)); sdk_rx_chunks=0; sdk_rx_fill=stop_tap_at_chunk_10;
@@ -852,15 +1039,13 @@ static void test_tap_and_watchdog(void) {
     complete(record(&job)); sdk_rx_fill=NULL;
     assert(!strcmp(bin_reason,"tap") && bin_speech_ms>=160);
     assert(!link_audio_busy() && !strcmp(sdk_mood,"thinking"));        /* they spoke: acknowledged, a normal end of turn */
-    /* no audio yet: waiting, gives up after 8 s; the first frame ends the wait */
+    /* no audio yet: waiting, the speaker gives up after 8 s (its own clock: the link task never ticks meanwhile); the
+     * first frame ends the wait; mid-stream: test_say_stall */
     begin_say(); assert(link_audio_say_waiting());
-    sdk_now+=7000000; link_audio_tick(); assert(!atomic_load(&s_cancel));
-    sdk_now+=1100000; link_audio_tick(); assert(atomic_load(&s_cancel));
-    complete(play()); assert(!link_audio_busy() && !strcmp(sdk_mood,"idle"));
-    begin_say(); receive_pcm(0,false); assert(!link_audio_say_waiting());
-    sdk_now+=9000000; link_audio_tick(); assert(!atomic_load(&s_cancel));       /* mid-stream: the 30 s one */
-    sdk_now+=21100000; link_audio_tick(); assert(atomic_load(&s_cancel));
-    complete(play());
+    const int64_t t0=stall_t0=sdk_now; sdk_ring_wait=stall_wait; esp_err_t pe=play(); sdk_ring_wait=NULL;
+    assert(pe==ESP_ERR_TIMEOUT && sdk_now-t0>=8000000 && sdk_now-t0<=8100000 && !atomic_load(&s_cancel));
+    complete(pe); assert(!link_audio_busy() && !strcmp(sdk_mood,"idle"));
+    begin_say(); receive_pcm(0,true); assert(!link_audio_say_waiting()); complete(play());
     /* say_cancel: only that say */
     begin_say(); cJSON *a=cJSON_CreateObject(),*r=NULL; cJSON_AddStringToObject(a,"job","other");
     assert(link_audio_say_cancel(a,&r)==ESP_OK && !cJSON_IsTrue(cJSON_GetObjectItem(r,"cancelling")) && !atomic_load(&s_cancel)); cJSON_Delete(r);
@@ -1151,7 +1336,7 @@ int main(void) {
     sdk_count_cjson();                    /* the soak counts cJSON blocks too */
     assert(link_audio_init()==ESP_OK && link_pair_init()==ESP_OK);
     s_up_inline = true;   /* no sender task on the host: record() sends as it queues */
-    test_say(); test_mood_survives(); test_pair(); test_unsupported(); test_ring(); test_ring_color(); test_ask_cancel(); test_listen_stop(); test_listen_window(); test_say_cues(); test_say_marks(); test_chirp_sound(); test_ack(); test_shake_talk(); test_tap_and_watchdog(); test_link_drop(); test_shake_settle(); test_resend(); test_reactions(); test_soak();
+    test_say(); test_mood_survives(); test_pair(); test_unsupported(); test_ring(); test_ring_color(); test_ask_cancel(); test_listen_stop(); test_listen_window(); test_say_cues(); test_say_text(); test_say_gate(); test_say_marks(); test_chirp_sound(); test_ack(); test_shake_talk(); test_tap_and_watchdog(); test_say_stall(); test_front_say(); test_long_front_say(); test_link_drop(); test_shake_settle(); test_resend(); test_reactions(); test_soak();
     /* activity log: every accepted job (done, failed, cancelled, refused frames, adopted shakes) ended its tag */
     assert(sdk_job_begins>0 && sdk_job_begins==sdk_job_ends);
     cJSON_Delete(sdk_sent); free(s_jobs); free(s_done); free(s_ring);

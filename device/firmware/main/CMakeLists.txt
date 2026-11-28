@@ -139,6 +139,10 @@ idf_component_register(
         "rhythm/rhythm_wire.c"   # rhythm.play's patterns, strictly (plain C, host-tested)
         "rhythm/rhythm_core.c"   # the one player: commands, the screen's acts, events (plain C)
         "rhythm/rhythm_dev.c"    # its lock, the speaker, the buzz, the link's commands
+        "rhythm/wave_player.c"   # the tone player: the drum hit at any rate, its cycles, the trace (plain C, host-tested)
+        "rhythm/wave_core.c"     # the chord on the screen: commands, the levels, events, its share of the speaker
+        "scene/atlas.c"          # the sky atlas: its store, levels and cards (plain C, host-tested)
+        "scene/atlas_cmd.c"      # ... atlas.load and atlas.show
         # sense: device events (IMU shake, taps, buttons) for the agent + the fluid
         "sense/gesture.c"
         "sense/shake_settle.c"   # shake to talk: when the handling noise is over (host-tested)
@@ -157,6 +161,8 @@ idf_component_register(
         "diag/sta_watch.c"      # the station state the diag samples rssi by (host-tested)
         "diag/loop_watch.c"     # abort on a wedged event loop / esp_timer task (host-tested)
         "diag/flash_gate.c"     # the flash's quiet window: writes that can wait hold while the screen animates (host-tested)
+        "diag/fps_lab.c"        # the frame rate lab: knobs, frame records, pose repeats (host-tested, FPS-LAB.md)
+        "diag/fps_lab_dev.c"    # ... its HTTP routes (/api/lab), its task, the creature's glue
     INCLUDE_DIRS
         "."
         "net"
@@ -274,6 +280,9 @@ set_source_files_properties(
     "creature/creature_dots.c"
     "creature/creature_ring.c"
     "scene/scene_player.c"
+    "rhythm/wave_player.c"
+    "rhythm/wave_core.c"
+    "rhythm/rhythm_player.c"
     ${MOLTY_BOARD_FAST_SRCS}
     PROPERTIES COMPILE_OPTIONS "-O2;-fno-math-errno"
 )

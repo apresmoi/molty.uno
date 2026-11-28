@@ -93,6 +93,7 @@ cJSON *link_identity_hello(void)
     if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say";
     if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_cues";   /* say {cues:true}: word-timed text */
     if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_marks";  /* say {marks}: inline [mood]/[action] cues fire on their word */
+    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_text";   /* cmd say_text: a running say's text, further */
     if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen";
     if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen_stop";   /* the relay may end a listen early (turn_end) */
     if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen_window";   /* ms optional (the setting), 0..30000, 0 = unlimited */
@@ -103,6 +104,7 @@ cJSON *link_identity_hello(void)
     if (molty_board_has(MOLTY_CAP_SPEAKER) || molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "resume";   /* keeps a say / listen through a short drop (hello.resume) */
     if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_cancel";   /* the relay may drop a say it gave up on */
     if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "rhythm";   /* rhythm.play / .set / .stop: the beat player (rhythm.h) */
+    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "wave";     /* wave.play / .set / .stop: the tone player (wave.h) */
     if (haptic_available()) caps[n++] = "haptic";   /* cmd buzz: the vibration motor (haptic.h) */
     caps[n++] = "gestures";   /* cmd gestures: tap, double tap and the buttons do what the human chose */
     caps[n++] = "dnd";   /* reports do not disturb (evt dnd); the relay holds back unprompted speech */
@@ -115,6 +117,7 @@ cJSON *link_identity_hello(void)
     if (molty_board_has(MOLTY_CAP_TOUCH)) caps[n++] = "update";   /* self-update, confirmed by a tap */
     if (molty_board_has(MOLTY_CAP_TOUCH)) caps[n++] = "pkg";   /* pkg.install (confirmed by a tap), pkg.remove, pkg.list */
     caps[n++] = "scene";   /* scene.play / scene.queue / scene.clear: an installed package's layouts */
+    caps[n++] = "atlas";   /* atlas.load / atlas.show: the sky atlas's cards (atlas.h) */
     caps[n++] = "creatures";   /* creature.select / creature.list: the built-in and installed creature packages */
     caps[n++] = "log_upload";   /* sends its log lines up ({"t":"log"}) when the relay's welcome asks */
     cJSON_AddItemToObject(j, "caps", cJSON_CreateStringArray(caps, n));

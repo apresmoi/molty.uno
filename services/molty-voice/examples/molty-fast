@@ -1,0 +1,25 @@
+#!/bin/zsh
+# Starts the Molty voice box with the fast voice, reading the provider key from the macOS Keychain.
+# Save or replace the key: molty-fast --save-key   (paste it once, Enter; nothing is shown)
+# No key, no cost, a script's answers: molty-fast --fake [--script PATH] [--fake-agent-code CODE]
+# Is the saved key good? molty-fast --check-key   (ok, or the provider's error; the key is never shown)
+# Install: cp services/molty-voice/examples/molty-fast ~/.local/bin/ && chmod +x ~/.local/bin/molty-fast
+S=molty-realtime-key
+if [[ "$1" == "--save-key" ]]; then
+  # read here, not with security's own prompt: that one cuts a key at 128 characters
+  printf 'paste the key, then Enter: '; read -rs key; echo
+  key=${key//[[:space:]]/}
+  [[ "$key" =~ '^[A-Za-z0-9_-]+$' ]] || { echo "that does not look like a key (letters, digits, - and _ only)"; exit 1; }
+  # through stdin so the key is never in a command line
+  print -r -- "add-generic-password -U -a $USER -s $S -w $key" | security -i >/dev/null || { echo "could not save it"; exit 1; }
+  got=$(security find-generic-password -a "$USER" -s $S -w 2>/dev/null)
+  [[ "$got" == "$key" ]] && echo "saved, ${#key} characters" || { echo "saved key does not match what you pasted"; exit 1; }
+  exit 0
+fi
+# --fake: the fake provider on this machine (molty-voice run --fake): no key read, no cost
+if (( ${@[(Ie)--fake]} )); then exec molty-voice run --engine realtime "$@"; fi
+key=$(security find-generic-password -a "$USER" -s $S -w 2>/dev/null) || { echo 'no key saved yet. Run once: molty-fast --save-key'; exit 1; }
+export MOLTY_REALTIME_KEY="$key"; unset key
+# --check-key: does the provider take the saved key? (a session opened and closed at once: no tokens)
+[[ "$1" == "--check-key" ]] && exec molty-voice check-key
+exec molty-voice run --engine realtime "$@"

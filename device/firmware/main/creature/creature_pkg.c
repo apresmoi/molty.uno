@@ -43,9 +43,15 @@ struct cpk {
     int16_t lay_by[CC_LAYERS_MAX], lay_w[CC_LAYERS_MAX];
     cp_mark_t marks[MARKS_MAX];
     bool moment;                /* the gesture playing is one of its moments (cpk_moment), not an agent's */
+    bool rz_key, rz_skip; int rz_n;   /* the lab's reuse for its dots (cpk_reuse)                         */
+    int life_hz; float pend; int mood_was;   /* the stepped idle life (cpk_life_hz): steps a second, time not yet played */
+    bool rang, rings;                 /* the rings showed in its last frame; in it or the one before (cpk_changed: every cell) */
+    uint32_t draw_cyc[3 + CD_STAGES]; /* the last cd_draw: its cycles on this core, its wait for the band, the band's;
+                                       * its stages (cd_prof); the shapes that moved (cpk_draw_cyc) */
 };
 
 /* the life layers' signals by name (creature.life.layers[i].by and .w), as the player's slots */
+static void settle(cpk_t *k);
 static bool bind_layers(cpk_t *k, const cJSON *cr) {
     const cJSON *L = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cr, "life"), "layers");
     for (int i = 0; i < cc_layers(k->clip); i++) {
@@ -109,7 +115,9 @@ void cpk_sky(cpk_t *k, const struct sky *s) { if (k) k->sky = s; }
 void cpk_weather(cpk_t *k, const struct weather *w) { if (k) k->wx = w; }
 void cpk_weather_dots(const cpk_t *k, int out[4]) { if (k && k->dots) cd_weather_dots(k->dots, out); else for (int q = 0; q < 4; q++) out[q] = 0; }
 bool cpk_gesture(cpk_t *k, const char *name) {
-    if (!k || !k->clip || !cc_free(k->clip) || !cc_act(k->clip, name)) return false;
+    if (!k || !k->clip || !cc_free(k->clip)) return false;
+    settle(k);
+    if (!cc_act(k->clip, name)) return false;
     k->moment = false;
     return true;
 }
@@ -124,48 +132,80 @@ int  cpk_moments(const cpk_t *k, fd_moment_t *out, int max) {
 }
 bool cpk_moment(cpk_t *k, int m, int pick) {
     const char *g = k && k->clip ? cc_moment_name(k->clip, m, pick) : NULL;
-    if (!g || !cc_act(k->clip, g)) return false;
+    if (!g) return false;
+    settle(k);
+    if (!cc_act(k->clip, g)) return false;
     k->moment = true;
     return true;
 }
-void cpk_moment_stop(cpk_t *k) { if (k && k->clip && k->moment) { k->moment = false; cc_stop(k->clip); } }
+void cpk_moment_stop(cpk_t *k) { if (k && k->clip && k->moment) { settle(k); k->moment = false; cc_stop(k->clip); } }
 void cpk_set_share(cpk_t *k, int pct) { if (k && k->dots) cd_set_share(k->dots, pct); }
-void cpk_come(cpk_t *k, const char *first) { if (k && k->clip) { k->moment = false; cc_come(k->clip, first); } }
+void cpk_come(cpk_t *k, const char *first) { if (k && k->clip) { settle(k); k->moment = false; cc_come(k->clip, first); } }
+void cpk_life_hz(cpk_t *k, int hz) { if (k) { if (hz <= 0) settle(k); k->life_hz = hz > 0 ? hz : 0; } }
 const cc_t *cpk_clip(const cpk_t *k) { return k ? k->clip : NULL; }
+int  cpk_floor(cpk_t *k, int floor) { if (!k || !k->clip) return CC_GROUND; if (!cc_floor(k->clip, floor)) cc_floor(k->clip, CC_GROUND); return cc_floor_now(k->clip); }
+bool cpk_floor_home_water(const cpk_t *k) { return k && k->clip && cc_floor_home(k->clip, CC_WATER); }
+void cpk_reuse(cpk_t *k, bool key, bool skip, int n) { if (k) { k->rz_key = key; k->rz_skip = skip; k->rz_n = n; } }
+const uint64_t *cpk_changed(const cpk_t *k) { return k && k->dots && !k->rings ? cd_changed(k->dots) : NULL; }
+const uint32_t *cpk_draw_cyc(const cpk_t *k) { return k && k->dots ? k->draw_cyc : NULL; }
+const cd_reuse_t *cpk_reuse_stats(const cpk_t *k) { return k && k->dots ? cd_reuse_stats(k->dots) : NULL; }
 
 static const char *const MOOD_NAMES[7] = { "idle", "listening", "thinking", "speaking", "happy", "sleepy", "surprised" };
 
 /* a rigged creature's frame: the engine's mood and each new gesture play go to the clip player, which
  * routes and plays; then the dots (cells: braille bytes and one colour each) */
+/* its life and its clips dt on: the device's inputs, its signals, its layers' places, then the clips */
+static void advance(cpk_t *k, float dt) {
+    if (cp_life(k->cp)) {
+        cp_set(k->cp, k->in_free, cc_free(k->clip) ? 1.f : 0.f);
+        cp_set(k->cp, k->in_idle, k->idle_s);
+        cp_set(k->cp, k->in_life, k->life);
+        cp_pose_t p = { .mood = k->eng.mood, .work = k->work };
+        static const cp_walk_t still;
+        cp_pose(k->cp, &p, dt, NULL, NULL, 0.f, &still);
+        for (int i = 0; i < cc_layers(k->clip); i++) cc_layer(k->clip, i, cp_get(k->cp, k->lay_by[i]), k->lay_w[i] < 0 ? 1.f : cp_get(k->cp, k->lay_w[i]));
+    }
+    cc_update(k->clip, dt);
+}
+/* the stepped idle life's time not yet played, played now (before anything starts: a gesture, a call, a mood's way) */
+static void settle(cpk_t *k) { if (k->pend > 0.f) { const float t = k->pend; k->pend = 0.f; advance(k, t); } }
+
 static void clip_frame(cpk_t *k, fluid_sim_t *s, float dt) {
     k->dt = dt;
     FLUID_PROF_BEGIN(c0);
     me_pose_t e;
     me_update(&k->eng, dt, &e);
     const mood_engine_t *g = &k->eng;
+    const bool act = g->act >= 0 && g->act_n != k->act_n && !cc_coming(k->clip);
+    if (act || g->mood != k->mood_was) settle(k);
+    k->mood_was = g->mood;
     if (g->mood >= 0 && g->mood < 7) cc_mood(k->clip, MOOD_NAMES[g->mood]);
-    if (g->act >= 0 && g->act_n != k->act_n && !cc_coming(k->clip)) { cc_act(k->clip, cp_gesture_name(k->cp, g->act)); k->moment = false; }   /* a call first */
+    if (act) { cc_act(k->clip, cp_gesture_name(k->cp, g->act)); k->moment = false; }   /* a call first */
     k->act_n = g->act_n;
-    if (cp_life(k->cp)) {                          /* its life: the device's inputs, its signals, its layers' places */
-        cp_set(k->cp, k->in_free, cc_free(k->clip) ? 1.f : 0.f);
-        cp_set(k->cp, k->in_idle, k->idle_s);
-        cp_set(k->cp, k->in_life, k->life);
-        cp_pose_t p = { .mood = g->mood, .work = k->work };
-        static const cp_walk_t still;
-        cp_pose(k->cp, &p, dt, NULL, NULL, 0.f, &still);
-        for (int i = 0; i < cc_layers(k->clip); i++) cc_layer(k->clip, i, cp_get(k->cp, k->lay_by[i]), k->lay_w[i] < 0 ? 1.f : cp_get(k->cp, k->lay_w[i]));
-    }
-    cc_update(k->clip, dt);
+    /* the idle life stepped (the lab's life_hz): while nothing but its mood plays, its time is played life_hz times a
+     * second, all of it at once, and between the steps the pose is the same to the bit (cd_reuse's skip passes the
+     * raster); anything else plays on every frame, the time held back played first */
+    if (k->life_hz > 0 && cc_free(k->clip)) {
+        k->pend += dt;
+        if (k->pend >= 1.f / (float)k->life_hz) settle(k);
+    } else { settle(k); advance(k, dt); }
     if (!k->dots) k->dots = cd_create(k->clip, s->W, s->H);
     if (!k->dots) { FLUID_PROF_END(FP_K_PLAY, c0); return; }
     FLUID_PROF_END(FP_K_PLAY, c0);
     if (k->sky) cd_sky(k->dots, k->sky->moon_c, k->sky->nmoon_shown, k->sky->star_c, k->sky->nstar);
     else cd_sky(k->dots, NULL, 0, NULL, 0);
     cd_weather(k->dots, k->wx, s->h);
+    cd_floor(k->dots, cc_wet(k->clip));
+    cd_reuse(k->dots, k->rz_key, k->rz_skip, k->rz_n);
+    const uint32_t dc0 = fluid_cycles();
     cd_draw(k->dots, k->clip, k->frame++);
+    k->draw_cyc[0] = fluid_cycles() - dc0;
     {   /* the dots' stages into the fluid's profile (GET /api/creature/state prof_ms.k_*) */
         uint32_t st[CD_STAGES] = { 0 };
         cd_prof(k->dots, st);
+        k->draw_cyc[1] = st[CD_STAGES - 2]; k->draw_cyc[2] = st[CD_STAGES - 1];
+        for (int i = 0; i < CD_STAGES - 2; i++) k->draw_cyc[3 + i] = st[i];
+        k->draw_cyc[3 + CD_STAGES - 2] = (uint32_t)cd_moved(k->dots);
         for (int i = 0; i < CD_STAGES; i++) fluid_prof[FP_K_PROJ + i] += st[i];
     }
     for (int i = 0; i < s->N; i++) s->T[i] = 0;    /* no ink: the dots are the creature */
@@ -191,7 +231,8 @@ void cpk_paint(cpk_t *k, fluid_sim_t *s) {
     /* the rings (a listen's, a question's, the agent's progress: the target's ink at the rim, after the creature's frame
      * cleared it) over them, as dust */
     if (!k->ring) k->ring = cr_create(s);
-    if (k->ring) cr_paint(k->ring, s, k->dt, k->frame, cd_creature(k->dots), k->cells, s->col);
+    const bool rang = k->ring && cr_paint(k->ring, s, k->dt, k->frame, cd_creature(k->dots), k->cells, s->col);
+    k->rings = rang || k->rang; k->rang = rang;
 }
 
 static void impulse(void *ctx, float x, float y, float s, float r) { fluid_sim_impulse(ctx, x, y, s, r); }

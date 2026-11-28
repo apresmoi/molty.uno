@@ -14,6 +14,7 @@
 #include "creature_player.h"
 #include "mood_engine.h"
 #include "fluid_director.h"   /* fd_moment_t */
+#include "creature_dots.h"    /* cd_reuse_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,6 +57,11 @@ struct weather;
 void   cpk_weather(cpk_t *k, const struct weather *w);
 /** Its dots of the weather in the last frame (cd_weather_dots: mirrored, behind, in front, on the glass). */
 void   cpk_weather_dots(const cpk_t *k, int out[4]);
+/** The floor it stands on (0 the ground, 1 the water: creature_clip.h CC_GROUND, CC_WATER; docs/CREATURE.md, "Another
+ *  floor"): its moods, gestures and habits that floor's, the water drawn while it is in it. A creature without that floor's
+ *  tables stays on the ground (the cat). Returns the floor it is on; cpk_floor_home_water: it says it lives on the water. */
+int    cpk_floor(cpk_t *k, int floor);
+bool   cpk_floor_home_water(const cpk_t *k);
 /** A rigged creature plays a gesture of its own by name now, only if nothing but its mood plays (cc_free): true if it
  *  started. */
 bool   cpk_gesture(cpk_t *k, const char *name);
@@ -86,6 +92,22 @@ void   cpk_cells(const cpk_t *k, const uint8_t **dots, const uint32_t **rgb);
 /** Write those colours into the sim's carried colour (after its colour step), so each cell shows its own at once; and the
  *  rings the target holds this frame (listen, question, progress: fluid_target_ring and the rest) over them. */
 void   cpk_paint(cpk_t *k, fluid_sim_t *s);
+/** The frame rate lab's reuse for a rigged creature's dots from its next frame (cd_reuse: the pose key, the same pose's
+ *  cells kept, a cache of n poses); its counters (NULL: none, a channel creature or before its first frame). */
+void   cpk_reuse(cpk_t *k, bool key, bool skip, int n);
+const cd_reuse_t *cpk_reuse_stats(const cpk_t *k);
+/** A rigged creature's last cd_draw, cycles (ESP; 0 on the host): on the calling core, of those its wait for the other
+ *  core's band, and the band's own there; then its stages on the calling core (cd_prof: projection, solid, lines,
+ *  features, halo, cells), then the shapes that moved (a count, cd_moved); NULL: none yet. */
+const uint32_t *cpk_draw_cyc(const cpk_t *k);
+/** The cells its last frame may have changed, after cpk_paint (cd_changed); NULL (every cell) before its first frame,
+ *  while a ring shows and the frame after. */
+const uint64_t *cpk_changed(const cpk_t *k);
+/** The frame rate lab's stepped idle life (`life_hz`): hz > 0, while nothing but its mood plays (no gesture, call,
+ *  moment, way between moods or walk: cc_free) its life layers and its mood's clip play their time hz times a second,
+ *  all of it at once, the pose the same to the bit between; everything else on every frame, the held time played first
+ *  (a gesture starts when it would have). 0: every frame, as ever. */
+void cpk_life_hz(cpk_t *k, int hz);
 
 #ifdef __cplusplus
 }

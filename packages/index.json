@@ -25,6 +25,21 @@
     "size": 74507,
     "sha256": "cb320aaee9e993ccb861eb8ec8abcedebd112832028abdaf227508b9d5f36dd7"
   },
+  "atlas": {
+    "name": "Sky atlas",
+    "version": "1.1.0",
+    "kind": "scenes",
+    "description": "The night sky's best known objects as cards drawn in dots, and where each is now. Turn the rim to browse, tap the middle to open or turn.",
+    "layouts": [
+      "atlas"
+    ],
+    "skills": [
+      "molty-atlas"
+    ],
+    "path": "packages/atlas/atlas.json",
+    "size": 219,
+    "sha256": "8151376a8751cc933c74d1c31509cb5ddb5a96890b1a45520a143a86ccbcf76e"
+  },
   "cat": {
     "name": "Cat",
     "version": "2.3.2",
@@ -36,12 +51,21 @@
   },
   "duck": {
     "name": "Duck",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "kind": "creature",
-    "description": "A round little duck that lives on the screen, with its own moods and gestures. Built into every Molty; install only for a newer version.",
+    "description": "A duck that lives on the screen, on land or on the water, with its own moods and gestures. Built into every Molty; install only for a newer version.",
     "path": "packages/duck/duck.json",
-    "size": 31234,
-    "sha256": "5cd96bc09830bb3a3f168ab0a66b7ec957777518cea00f185ff6dcbf487a7cd4"
+    "size": 219027,
+    "sha256": "8217f832a22acff33ecaf6c561086792f0e53c4f853c975217656fc94055ace7"
+  },
+  "duckling": {
+    "name": "Duckling",
+    "version": "1.1.0",
+    "kind": "creature",
+    "description": "A duckling that lives on the screen, on land or on the water, with its own moods and gestures.",
+    "path": "packages/duckling/duckling.json",
+    "size": 200056,
+    "sha256": "6ed136eef6f23367abc90f677ca98859148b3214099904b4d9e4f3e62c2667f5"
   },
   "octopus": {
     "name": "Octopus",
@@ -66,5 +90,20 @@
     "path": "packages/rhythm/rhythm.json",
     "size": 447,
     "sha256": "07cd6f832b3c023906023848ac15dee65de916d424380c9933611a629eb81d13"
+  },
+  "waves": {
+    "name": "Waves",
+    "version": "1.1.0",
+    "kind": "scenes",
+    "description": "A chord Molty plays with one drum and draws on one circle, its outline the wave. Tap the middle to play or stop; turn the rim to choose or for the pitch.",
+    "layouts": [
+      "scope"
+    ],
+    "skills": [
+      "molty-waves"
+    ],
+    "path": "packages/waves/waves.json",
+    "size": 299,
+    "sha256": "058eeda131c8513cdceaae2085503971285df472ea76654cc106597206ff8945"
   }
 }

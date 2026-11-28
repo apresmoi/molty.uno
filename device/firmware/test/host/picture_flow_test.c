@@ -406,7 +406,9 @@ static void case_close(const char *root) {
 }
 
 /* habits (the cat's moments) are motion inside one picture: sped up to come every half second or so, none ever starts
- * while the picture changes (the start-up, a scene closed by hand and home) or the glass goes dark and wakes */
+ * while the picture changes (the start-up, a scene closed by hand and home) or the glass goes dark and wakes. The
+ * device's speed changes each round (its budgets run on this computer's CPU time, so a slower computer moves the frame
+ * a habit falls on): a habit due the frame the screen is switched off once started on a CI runner, never here */
 static void case_habits(const char *root) {
     char path[1024]; size_t len;
     snprintf(path, sizeof(path), "%s/packages/astrology/astrology.json", root);
@@ -416,7 +418,9 @@ static void case_habits(const char *root) {
     wm_habits_speed(0.01f);
     int started = 0, odd = 0;
     bool was = false;
+    static const double CPU_X[] = { 100., 150., 200., 300. };
     for (int k = 0; k < 12; k++) {
+        wm_device_cpu(CPU_X[k % 4]);
         for (int i = 0; i < 200; i++) {
             if (k && i == 0) mole_fluid_screen(false);
             if (k && i == 40) mole_fluid_screen(true);

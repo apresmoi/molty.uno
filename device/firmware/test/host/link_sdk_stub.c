@@ -1,5 +1,6 @@
 #include "link_sdk_stub.h"
 #include <assert.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -76,8 +77,11 @@ struct sdk_ring { size_t cap, len; unsigned char data[]; };
 RingbufHandle_t xRingbufferCreateWithCaps(size_t size, int type, int caps) {
     (void)type;(void)caps; RingbufHandle_t r=calloc(1,sizeof(*r)+size); assert(r); r->cap=size; return r;
 }
+void (*sdk_ring_wait)(void);
 void *xRingbufferReceiveUpTo(RingbufHandle_t r, size_t *n, unsigned ticks, size_t max) {
-    (void)ticks; if (!r->len) return NULL; *n=r->len>max?max:r->len;
+    if (!r->len && ticks && sdk_ring_wait) { sdk_now+=(int64_t)ticks*1000; sdk_ring_wait(); }
+    if (!r->len) return NULL;
+    *n=r->len>max?max:r->len;
     void *p=malloc(*n); assert(p); memcpy(p,r->data,*n); r->len-=*n; memmove(r->data,r->data+*n,r->len); return p;
 }
 void *xRingbufferReceive(RingbufHandle_t r, size_t *n, unsigned t) { return xRingbufferReceiveUpTo(r,n,t,SIZE_MAX); }
@@ -97,7 +101,13 @@ size_t heap_caps_get_free_size(int caps) { (void)caps; return 100000; }
 int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *name, unsigned stack, void *arg, unsigned prio, void *out, int core, int caps) {
     (void)core; (void)caps; return xTaskCreate(fn, name, stack, arg, prio, out);
 }
-void mole_diag_event(bool important, const char *fmt, ...) { (void)important; (void)fmt; }
+char sdk_event[4096];   /* every diag event, newest last, one per line (the oldest dropped when full) */
+void mole_diag_event(bool important, const char *fmt, ...) {
+    (void)important;
+    char line[256]; va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+    if (strlen(sdk_event) + strlen(line) + 2 > sizeof(sdk_event)) sdk_event[0] = 0;
+    strcat(strcat(sdk_event, line), "\n");
+}
 unsigned sdk_job_begins, sdk_job_ends;
 char sdk_job_last_end[160];
 bool sdk_log_request;

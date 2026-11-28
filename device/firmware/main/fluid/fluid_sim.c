@@ -537,6 +537,25 @@ static inline float bilerp16(const int16_t *a, int W, int k0, float fx, float fy
     return t0 + (t1 - t0) * fy;
 }
 
+bool fluid_sim_rest(fluid_sim_t *s, int snap) {
+    if (!s->p.still || s->osc.amp != 0.f || s->vibe.amp != 0.f || s->sheet.amp != 0.f) return false;
+    int m = 0;
+    for (int k = 0; k < s->N && m <= snap; k++) {
+        const int a = s->h[k] < 0 ? -s->h[k] : s->h[k], b = s->hp[k] < 0 ? -s->hp[k] : s->hp[k];
+        m = a > m ? a : b > m ? b : m;
+    }
+    if (m > snap) return false;
+    if (m) { memset(s->h, 0, sizeof(int16_t) * (size_t)s->N); memset(s->hp, 0, sizeof(int16_t) * (size_t)s->N); }
+    return true;
+}
+void fluid_sim_step_rest(fluid_sim_t *s, float dt) {   /* (fluid_sim_step's clocks: its wave loop makes 0 of 0) */
+    s->t += dt;
+    s->osc.phase += dt * s->osc.freq; s->vibe.phase += dt * s->vibe.freq; s->sheet.phase += dt * s->sheet.freq;
+    if (s->osc.phase > 1e4f) s->osc.phase -= floorf(s->osc.phase);
+    if (s->vibe.phase > 1e4f) s->vibe.phase -= floorf(s->vibe.phase);
+    if (s->sheet.phase > 1e4f) s->sheet.phase -= floorf(s->sheet.phase);
+}
+
 void fluid_sim_step(fluid_sim_t *s, float dt) {
     const int W = s->W, H = s->H, N = s->N;
     const float A = s->A;
@@ -786,12 +805,12 @@ fluid_frame_t *fluid_frame_create(int W, int H) {
     fluid_frame_t *f = FLUID_CALLOC(sizeof(fluid_frame_t));
     if (!f) return NULL;
     size_t N = (size_t)W * H;
-    f->block = FLUID_CALLOC(N * (3 * sizeof(int16_t) + sizeof(fluid_rgba16_t) + 3));
+    f->block = FLUID_CALLOC(N * (3 * sizeof(int16_t) + sizeof(fluid_rgba16_t) + 3) + sizeof(uint16_t) * (size_t)H);
     if (!f->block) { FLUID_FREE(f); return NULL; }
     f->W = W; f->H = H;
     f->col = (fluid_rgba16_t *)f->block;
-    f->view = (int16_t *)(f->col + N); f->ink = f->view + N; f->h = f->ink + N;
-    f->mask = (uint8_t *)(f->h + N); f->stroke = f->mask + N; f->feat = f->stroke + N;
+    f->view = (int16_t *)(f->col + N); f->ink = f->view + N; f->h = f->ink + N; f->hmax = (uint16_t *)(f->h + N);
+    f->mask = (uint8_t *)(f->hmax + H); f->stroke = f->mask + N; f->feat = f->stroke + N;
     return f;
 }
 
@@ -806,6 +825,11 @@ void fluid_sim_snapshot(const fluid_sim_t *s, fluid_frame_t *f, bool strokes) {
     memcpy(f->view, s->view, N * sizeof(int16_t));
     memcpy(f->ink, s->ink, N * sizeof(int16_t));
     memcpy(f->h, s->h, N * sizeof(int16_t));
+    for (int j = 0; j < s->H; j++) {                   /* (each row's largest |h|: the drawer's rows the water leaves calm) */
+        int m = 0;
+        for (const int16_t *h = f->h + j * s->W, *e = h + s->W; h < e; h++) { const int a = *h < 0 ? -*h : *h; m = a > m ? a : m; }
+        f->hmax[j] = (uint16_t)m;
+    }
     memcpy(f->col, s->col, N * sizeof(fluid_rgba16_t));
     memcpy(f->mask, s->mask, N);
     /* render.js: feat = edges · edgeW · hold > 0.5 && TF — solid once the shape has settled */

@@ -7,11 +7,47 @@ audio into words (STT) by the relay, by one of these.
 |---|---|---|
 | **Cloud** | the relay's provider: Cloudflare Workers AI (Deepgram Aura TTS, Whisper STT), or any OpenAI-compatible API | nothing from the owner on the official relay; on a private relay, the Workers AI binding on its account (`VOICE_PROVIDER=workers-ai`, what `wrangler.jsonc` ships) or a key (`VOICE_PROVIDER=openai`, `OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, `TTS_MODEL` / `STT_MODEL` / `TTS_VOICE`) |
 | **Own voice box** | the owner's GPU running Kyutai STT/TTS + `molty-voice`, paired with a tap like an agent | a GPU machine ([services/molty-voice/README](https://github.com/apresmoi/molty.uno/tree/main/services/molty-voice)); streaming STT and semantic end of turn: the fastest turns. See [voice-box.md](voice-box.md) |
+| **Own voice box, realtime engine** | a realtime voice model reached with the owner's own key, through `molty-voice --engine realtime` on any computer: Molty's fast conversational voice, the *voice front* (below) | the owner's provider key and an always-on computer; no GPU |
 | **None** | nothing: `VOICE_PROVIDER=none` on the relay (also what a relay without an AI binding and without the variable falls back to) | no account, key or GPU |
 
 The official relay runs the cloud provider. Which one a private relay runs is its operator's
 choice ([self-hosting.md](self-hosting.md)); the owner picks per Molty whether their voice box
 or the cloud speaks (`voice_mode` on the console's agent page: `auto`, `box`, `cloud`).
+
+## The voice front: you are the inner voice
+
+When the owner turns the voice front on, a realtime voice model is Molty's only voice. It hears
+the person as they speak and answers within a fraction of a second; you are the inner voice, in
+the background. You can tell: the `utterance` carries `front: {said, waiting, role}`.
+
+- **Do not chat: send substance or nothing.** You are not the speaker. Your line is voiced only
+  for a turn the front handed you (`waiting: true`), or when no conversation is going on (you
+  speaking up). Anything else (a turn it answered itself, an older turn, while they talk) is only
+  background it knows: never said (`how: "absorbed"`).
+- **The front already answered.** `said` is what Molty told the person. `waiting: true` means it
+  said a holding line ("checking your emails, one sec") and handed the turn to you: the person
+  waits, and your answer is voiced at once. `waiting: false` means it handled the turn itself:
+  stay quiet unless you have a fact or decision it lacks.
+- **Write facts, short.** No "let me check", no greeting, no quick phrase first. `exact: true`
+  asks it to keep your wording as close as it can (it still decides whether and when). Inline
+  `[cues]` are never spoken.
+- **Read your result:** `spoken: true|false`, `as: "inner"`, `how`: `"said"` (with `said`, what the
+  front actually said), `"absorbed"` (background only, at once), or `"queued"` (`202`: it waits for
+  the device; `molty_wait {job}`). A `talk` does not listen itself: the front listens, and the
+  person's next words come as an `utterance`.
+- **One call per turn, with `in_reply_to`; never retry.** A repeat for the same turn returns the
+  first answer's `job` (`repeated: true`); an answer to a turn over a minute old, or to a
+  conversation that ended after the front answered it, is only kept as context (`reason`).
+- **Tell the front who it speaks for, once:** `molty_front {context: "…", persona: true}`: who you
+  are and how you talk, 2 or 3 sentences (at most 1500 characters). It already knows your name and
+  every line you send; the persona makes it sound like you (`front.role` on every utterance reminds you). **Keep it fresh:**
+  `molty_front {context: "…", facts: true}`: 3 to 5 fresh facts (what you are doing, recent
+  memories; 1500 characters), sent again whenever they change. Both are kept for every session. **Background:**
+  `molty_front {context: "…"}`. **End the conversation:** `molty_front {end: true}`.
+- **You stay the brain.** The front knows nothing about the person's work and is told never to
+  invent a result. If you never answer a waiting turn, it says once that it is still on it.
+
+The model runs on the owner's own computer with the owner's own key; the relay never holds a key.
 
 ## What works without a voice
 
