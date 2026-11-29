@@ -75,6 +75,11 @@ function checkSkill(name) {
       if (!existsSync(dest)) { bad(`${rel(file)}: broken link ${target}`); continue; }
       if (anchor && dest.endsWith('.md') && !lstatSync(dest).isDirectory() && !anchors(readFileSync(dest, 'utf8')).has(anchor)) bad(`${rel(file)}: no heading #${anchor} in ${rel(dest)}`);
     }
+    // TALKER.md: the voice front's card (services/molty-voice/MIND.md 3), for the talker, never the agent: small, unlinked
+    if (file.endsWith('TALKER.md')) {
+      if (file !== join(dir, 'TALKER.md') || [...text[file]].length > 800 || text[file].trim().split('\n').length > 10) bad(`${rel(file)}: a talker card is the skill folder's TALKER.md, at most 10 lines and 800 characters`);
+      continue;
+    }
     if (!file.endsWith('SKILL.md') && !skillMd.includes(`](${relative(dir, file)})`)) bad(`${rel(file)} is not linked from SKILL.md's index`);
   }
   for (const m of skillMd.matchAll(/`([a-z_]+\.(?:sh|py|mjs))\b/g)) if (!existsSync(join(dir, 'scripts', m[1]))) bad(`skills/${name}/SKILL.md names scripts/${m[1]}, which does not exist`);
