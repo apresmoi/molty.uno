@@ -227,8 +227,8 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
   return { got, listens, hello, of: (t: string) => got.filter((m) => m.t === t) };
 }
 
-async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; caps?: string[]; sayText?: () => boolean; sayTextMs?: number; voiced?: () => boolean; timings?: Record<string, number> } = {}) {
-  const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.voiced ? { voiced: o.voiced } : {}), log: process.env.FRONT_DEBUG ? (m, d) => console.log(m, JSON.stringify(d)) : undefined });
+async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; caps?: string[]; sayText?: () => boolean; sayTextMs?: number; voiced?: () => boolean; timings?: Record<string, number>; fetch?: (req: Request) => Promise<Response> } = {}) {
+  const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.voiced ? { voiced: o.voiced } : {}), ...(o.fetch ? { fetch: o.fetch } : {}), log: process.env.FRONT_DEBUG ? (m, d) => console.log(m, JSON.stringify(d)) : undefined });
   const sock = await connect(ctx.room, ctx.host, undefined, LINK, { caps: o.caps ?? CAPS });
   const dev = device(ctx.room, sock, { chunks: o.chunks, sayText: o.sayText, sayTextMs: o.sayTextMs });
   const pair = async (link: string, name: string, role?: "voice") => {
@@ -795,6 +795,25 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     await ctx.box.hello();
     await until(() => ctx.box.of("front.context").filter((m) => m.body).length >= 2);
     expect(ctx.box.of("front.context").filter((m) => m.body).at(-1).text).toBe("duck");
+  });
+
+  it("talker cards: Molty's first at connect, the agent's skills' when it names them, a skill with no card skipped (MIND.md 3)", async () => {
+    const seen: string[] = [];
+    const CARD = { molty: "Molty: the agent's voice and face.", "molty-astro": "Astro: the real sky on the screen." } as Record<string, string>;
+    const fetch = async (req: Request) => {
+      seen.push(req.url);
+      const m = /\/skills\/([a-z0-9-]+)\/TALKER\.md$/.exec(req.url);
+      return m && CARD[m[1]] ? new Response(CARD[m[1]]) : new Response("no", { status: 404 });
+    };
+    const ctx = await setup({ fetch });
+    await until(() => ctx.box.of("front.context").some((m) => m.cards));
+    expect(ctx.box.of("front.context").filter((m) => m.cards).map((m) => m.text)).toEqual([CARD.molty]);
+    const r = (await ctx.room.command(ctx.token, "front", { skills: ["molty-astro", "molty-none"] })) as any;
+    expect(r.result.cards).toBe(true);
+    expect(ctx.box.of("front.context").filter((m) => m.cards).at(-1).text).toBe(`${CARD.molty}\n\n${CARD["molty-astro"]}`);
+    expect(await ctx.kv.get("front:skills")).toEqual(["molty-astro", "molty-none"]);
+    expect(seen.some((u) => u.endsWith("/skills/molty-none/TALKER.md"))).toBe(true);
+    expect(((await ctx.room.command(ctx.token, "front", { skills: ["Not A Skill"] })) as any).ok).toBe(false);
   });
 
   it("manners: the box's rules are kept per device, given to every box, the new one rides the next utterance; the agent may replace them (MIND.md 2)", async () => {

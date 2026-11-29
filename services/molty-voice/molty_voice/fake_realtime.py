@@ -141,6 +141,7 @@ class FakeRealtime:
         self.log: list[dict] = []
         self.port = 0
         self._server = None
+        self._conns: set = set()  # the open sessions (drop() closes them, as a provider that fails)
 
     async def __aenter__(self):
         self._server = await serve(self.handler, "127.0.0.1", 0, max_size=1 << 24, logger=_log).__aenter__()
@@ -150,6 +151,11 @@ class FakeRealtime:
     async def __aexit__(self, *exc):
         await self._server.__aexit__(*exc)
 
+    async def drop(self) -> None:
+        """The provider closes every open session (a crash, a restart on its side)."""
+        for ws in list(self._conns):
+            await ws.close(1011, "provider error")
+
     @property
     def url(self) -> str:
         return f"ws://127.0.0.1:{self.port}/v1/realtime"
@@ -158,6 +164,7 @@ class FakeRealtime:
         sess = {"auth": bool(ws.request.headers.get("authorization")), "path": ws.request.path, "updates": [], "items": [], "creates": [],
                 "appended": 0, "commits": 0, "clears": 0, "closed": False, "cancels": 0}
         self.sessions.append(sess)
+        self._conns.add(ws)
         self.log.append({"t": time.monotonic(), "ev": "open"})
         # vad: the turn detection's settings (None: off, push to talk). Its speech state lives across
         # commits and clears, as a real detector's does: only a new turn_detection resets it.
@@ -352,7 +359,11 @@ class FakeRealtime:
                     sess.setdefault("deleted", []).append(ev.get("item_id"))
                 elif t == "response.cancel":
                     sess["cancels"] += 1
+                    if st["active"] is None:  # as the real one: a cancel with nothing in flight is an error event
+                        await send({"type": "error", "error": {"type": "invalid_request_error", "code": "response_cancel_not_active",
+                                                               "message": "Cancellation failed: no active response found"}})
                     st["active"] = None
         finally:
+            self._conns.discard(ws)
             sess["closed"] = True
             self.log.append({"t": time.monotonic(), "ev": "close", "active": st["active"] is not None})

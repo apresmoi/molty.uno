@@ -225,3 +225,21 @@ def test_an_11_second_30_word_line_is_aligned_word_by_word_not_from_its_envelope
     assert starts is not None and len(starts) == len(truth)
     err = np.abs(np.array(starts) - np.array(truth)) / say.RATE * 1000
     assert np.median(err) < 40 and np.mean(err <= 80) >= 0.9, err.round()
+
+
+def test_a_vowel_word_right_after_a_vowel_is_not_placed_late():
+    # rig 2026-11-29: the composed "Okay, from now on: ... unless you ask." had "on:" +93 ms and "ask." +102 ms (no
+    # consonant at the boundary: the model emits the next word's first letter late); a pause before it ("agree, or") is kept
+    import pytest
+
+    from molty_voice import say
+
+    if not say.available():
+        pytest.skip("macOS speech: lines with known word starts")
+    al, why = ctc.load(local_only=True)
+    if al is None:
+        pytest.skip(f"the forced aligner: {why}")
+    for text, k in (("Okay, from now on: I won't say I'm a cat unless you ask.", (4, 12)), ("Do you agree, or are you only asking?", (3,))):
+        x, truth = say.render(text)
+        err = (np.array(al.starts(x, text.split())) - np.array(truth)) / say.RATE * 1000
+        assert all(abs(err[i]) <= 70 for i in k), (text, err.round())

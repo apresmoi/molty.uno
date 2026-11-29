@@ -154,7 +154,8 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         if drive:
             return await _driven(dev, rest, out, bridge)
         if script:
-            rc = await _scripted(script, dev, rest, device_id, out, fake, model, truth)
+            # synthetic bursts cannot be aligned (no words in them): their timing is shown, never checked
+            rc = await _scripted(script, dev, rest, device_id, out, fake, model, truth, timed=fake is None or voice == "say")
             if record:
                 Path(record).mkdir(parents=True, exist_ok=True)
                 shutil.copy(script_path, Path(record) / "script.yaml")
@@ -248,7 +249,8 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         shutil.rmtree(out / "wrangler", ignore_errors=True)
 
 
-async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None, truth: str = "pauses") -> int:
+async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None, truth: str = "pauses",
+                    timed: bool = True) -> int:
     """The script's turns on the sim device's mic, the fake agent answering every utterance, then the checks."""
     from . import front_script
 
@@ -323,7 +325,10 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
           else f"  all: no word could be timed ({'the fake logged no word starts' if fake is not None else 'no pause onset matched the text'})")
     dry = [(r.underruns, r.underrun_s) for r in dev.says.values() if r.samples]
     print(f"  the speaker ran dry {sum(n for n, _ in dry)} times, {sum(x for _, x in dry) * 1000:.0f} ms in all, over {len(dry)} says")
-    bad += sbad
+    if timed:
+        bad += sbad
+    elif sbad:
+        print(f"  ({len(sbad)} timing misses not checked: the fake's synthetic bursts cannot be aligned; --voice say times real speech)")
     for m in getattr(fake, "misses", []) + getattr(fake, "unplayed", []):
         bad.append(f"replay: {m}")
     (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,

@@ -37,6 +37,7 @@ LEAD = 960  # a word's sound starts this long before the frame of its first lett
 ENV = 80  # 5 ms of envelope, to find the sound's return after a pause
 QUIET = 10 ** (-40 / 20)  # quiet: 40 dB under the line's loud level
 PAUSE = 12  # envelope steps of quiet (60 ms) that make a pause before a word
+GLIDE = 3200  # a vowel word right after a vowel (no pause, at most 200 ms apart: "now on", "you ask"): see word_start
 PARKED = 3200  # a first letter more than 200 ms before the second is not where the word starts
 MIN_CONF = -2.5  # the path's letters' mean log probability under this: the model does not hear the words
 PAD = 3200  # quiet each side of a line (200 ms): the model misheard a short line at the audio's very edge ("see you.")
@@ -176,16 +177,18 @@ class CtcAligner:
         env = envelope(x)
         quiet = np.percentile(env, 99) * QUIET
         got: list[float | None] = []
-        k = 0
-        for ls in letters:
+        k, before = 0, ""
+        for w, ls in zip(words, letters):
             if not ls:
                 got.append(None)
                 continue
             if first[k] < 0:  # past the audio's end
                 break
             f0, f1 = int(first[k]), int(first[k + 1] if len(ls) > 1 and first[k + 1] >= 0 else first[k])
-            got.append(max(0, word_start(env, quiet, f0, f1, int(last[k - 1]) if k else -1) - PAD))
-            k += len(ls)
+            spoken = said(w)
+            glide = before[-1:] in "aeiouwy" and before != "" and spoken[:1] in "aeiou"
+            got.append(max(0, word_start(env, quiet, f0, f1, int(last[k - 1]) if k else -1, glide) - PAD))
+            k, before = k + len(ls), spoken
         if not partial:
             return fill(got, words, n)
         while got and got[-1] is None:  # a token with nothing to say after the last word heard: not placed yet
@@ -200,10 +203,13 @@ def envelope(x: np.ndarray) -> np.ndarray:
     return np.sqrt(np.maximum(c[j + ENV] - c[j], 0) / ENV)
 
 
-def word_start(env: np.ndarray, quiet: float, f0: int, f1: int, prev: int) -> int:
+def word_start(env: np.ndarray, quiet: float, f0: int, f1: int, prev: int, glide: bool = False) -> int:
     """A word's start from its letters' frames: its first letter's (f0), less the model's lead; but where a pause
     lies between the word before (its last letter, `prev`) and this one, the sound's return after it, exactly.
-    A first letter parked far before the second (live audio the model hears as another letter) gives way to it."""
+    A first letter parked far before the second (live audio the model hears as another letter) gives way to it.
+    `glide`: a vowel right after a vowel, no consonant between ("now on:", "you ask."): the model emits its first
+    letter late (+74 to +102 ms on the bench), so with no pause it starts midway from the word before's last letter
+    (the bench: 98.3 to 98.8 % within 80 ms, p95 62 to 58 ms)."""
     f = f0 if (f1 - f0) * STRIDE <= PARKED else f1
     lo = (prev + 1) * STRIDE if prev >= 0 else 0
     hi = (f + 2) * STRIDE + STRIDE // 2
@@ -216,7 +222,12 @@ def word_start(env: np.ndarray, quiet: float, f0: int, f1: int, prev: int) -> in
             if run >= PAUSE:
                 onset = (a + j) * ENV
             run = 0
-    return onset if onset is not None else int(np.clip(f * STRIDE + STRIDE // 2 - LEAD, lo, hi))
+    if onset is not None:
+        return onset
+    at = int(np.clip(f * STRIDE + STRIDE // 2 - LEAD, lo, hi))
+    if glide and prev >= 0 and (f0 - prev - 1) * STRIDE <= GLIDE:
+        at = min(at, (prev + 1 + f0) * STRIDE // 2)
+    return at
 
 
 def fill(got: list[float | None], words: list[str], n: int) -> list[int]:

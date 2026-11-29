@@ -62,6 +62,7 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
             "SELF, RULE, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
             "words (never the question itself, never a verb or a question word first).\n"
             "SELF only for: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), "
+            "a remark about how the assistant itself talks or listens (it was cut off, it repeats, it should be smarter), "
             "or what WHO, FACTS, SAID or CONVERSATION below answer outright.\n"
             "RULE when they set a standing rule for how to talk to or treat them from now on (stop saying something, call them "
             "something, be shorter, you can swear).\n"
@@ -73,6 +74,7 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
             "how is it going? -> SELF\n"
             "who are you? -> SELF\n"
             "stop saying you are a cat unless I ask -> RULE\n"
+            "you should be smarter, my audio cut -> SELF\n"
             "what is on my calendar today? -> AGENT: my calendar\n"
             "thanks, and what was the last thing I asked you to remember? -> AGENT: the last thing\n"
             "it seems that you are speaking twice -> AGENT: speaking twice\n"
@@ -119,6 +121,18 @@ _NOT_FIRST = set("what when where who whom whose which why how is are was were d
 _AGENT_WORDS = re.compile(r"\b(?:remember|remind|reminder|forgot|forget|calendar|e-?mails?|inbox|messages?|texts?|schedule|meetings?|"
                           r"appointments?|agenda|files?|notes?|did i|what was|what were|what did|when is|when's|where is|where's|"
                           r"last time|yesterday|earlier|before)\b")
+
+
+# A remark about Molty's own behaviour (the conversation itself): the talker's, never the agent's data
+_ABOUT_MOLTY = re.compile(r"\b(?:you should (?:be|realize|know|listen|stop|have)|be smarter|you(?:'re| are) (?:repeating|interrupting|not listening|"
+                          r"too (?:slow|long|loud))|you keep (?:repeating|interrupting|cutting)|my audio (?:cut|dropped)|you cut me off|"
+                          r"can you (?:hear|understand) me)\b")
+
+
+def about_molty(heard: str) -> bool:
+    """"You should be smarter, realize my audio cut", "you're repeating yourself": about how Molty talks, answered by
+    the talker in a few words (live 2026-11-29: "my audio" made it the agent's data)."""
+    return bool(_ABOUT_MOLTY.search(heard.lower().replace("\u2019", "'")))
 
 
 def needs_agent(heard: str) -> bool:

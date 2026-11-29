@@ -43,6 +43,18 @@ def is_rule(heard: str) -> bool:
     return bool(_RULE.search(heard)) and len(heard.split()) <= 20
 
 
+# what a rule says, once its trigger and the fillers around it are gone ("Ok, from now on..." says nothing)
+_FILLER = set("ok okay so um uh well and then now please just yeah right alright".split())
+ASK_BODY = "From now on what?"
+
+
+def has_body(heard: str) -> bool:
+    """A rule needs a body, a verb phrase past its trigger: "from now on, be shorter" has one; "Ok, from now on..."
+    (live 2026-11-29: the audio cut) has none, and is asked about instead (ASK_BODY), never saved."""
+    rest = re.sub(r"\bfrom now on\b", " ", heard.lower().replace("\u2019", "'"))
+    return any(w not in _FILLER for w in re.findall(r"[a-z']+", rest))
+
+
 def is_forget(heard: str) -> bool:
     return bool(_FORGET.search(heard))
 

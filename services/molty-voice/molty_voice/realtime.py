@@ -106,6 +106,9 @@ class _Listen:
     committed: bool = False
     ended: bool = False
     replied: bool = False  # its one front response is asked for
+    # the turn's end is the person's (the model heard them stop, or they released the button), never Molty's window
+    # or a tap mid-speech: only then a reply starts before their words are in (live 2026-11-29: a 30 s window cut)
+    speech_end: bool = True
     waiting_before: str | None = None  # the turn the front waited on when the person began this one (a "bye" keeps it)
     heard_text: str = ""  # the person's words (the transcript), once known
     heard: asyncio.Event = field(default_factory=asyncio.Event)  # set once the transcript is in (or there is none)
@@ -387,6 +390,8 @@ class RealtimeFront:
                  self.cfg.realtime_daily_minutes or "unlimited")
         if self.last_error:
             log.warning("realtime: the session ended on the provider's error %s", self.last_error)
+        if reason.startswith("provider_closed"):
+            log.warning("realtime: the voice session broke (%s): a new one opens at the next turn", self.last_error or reason)
         await self._fail_all(why)
         with contextlib.suppress(Exception):
             await self._send_json({"t": "front.session", "state": "closed", "reason": reason, "s": round(secs, 1), "usage": u.to_json(),
@@ -465,6 +470,7 @@ class RealtimeFront:
             await self._send({"type": "input_audio_buffer.clear"})
             await self._send_json({"t": "stt.final", "id": mid, "text": "", "ms": {"final": 0}})
             return
+        lst.speech_end = lst.hold  # Molty ended it (its window, a tap): the reply waits for the words
         await self._commit(lst)
 
     async def _commit_later(self, lst: _Listen) -> None:
@@ -621,7 +627,7 @@ class RealtimeFront:
             return
         lst.replied, self._waiting_for = True, None  # a new turn wins: no earlier answer is awaited any more
         s = _Speech(sid=self._new_id(), kind="reply", listen=lst.mid, t0=time.monotonic(), lst=lst)
-        if self.cfg.realtime_speculate and self._active is None and self._creating is None and not self._queue:
+        if self.cfg.realtime_speculate and lst.speech_end and self._active is None and self._creating is None and not self._queue:
             # the talker starts at once, held: kept if the turn turns out to be chit-chat (its first sound ~0.5 s
             # sooner than asking after the transcript), cancelled unheard otherwise
             s.talk = s.spec = True
@@ -655,7 +661,7 @@ class RealtimeFront:
             s.asked, s.how = manners.forgot(gone), "manners"
             await self._manners_changed(removed=gone)
         elif manners.is_rule(heard):
-            s.asked, s.how = await self._rule(heard), "manners"
+            s.asked, s.how = (await self._rule(heard) if manners.has_body(heard) else manners.ASK_BODY), "manners"
         elif brief.asks_body(heard):
             line = brief.body_line(self._body, self._n)  # what or where it is: the one line with the body
             s.asked, s.how = (line if not manners.cut(self._manners, line, heard, True) else brief.body_line("")), "body"
@@ -667,6 +673,8 @@ class RealtimeFront:
                 self._waiting_for = lst.waiting_before  # "bye" while the agent is still on an answer: it still comes
         elif chat:
             s.talk, s.how = True, "chit-chat"  # "how is it going?" (a word list says so): the talker, no need to ask
+        elif brief.about_molty(heard):
+            s.talk, s.how = True, "about Molty itself"  # "you should be smarter, my audio cut": the talker, in character
         elif self.cfg.realtime_prefilter and brief.needs_agent(heard):
             # memory, the past, the person's data: the agent's, plainly (live, the classifier once said SELF to
             # "what was the last thing I asked you to remember?" and the talker said it did not remember)
@@ -773,7 +781,7 @@ class RealtimeFront:
         log.info("front %s: decided %r -> %s%s in %.0f ms for %r", s.sid, d.said.strip()[:60], how.upper(), f" ({topic})" if topic else "",
                  (time.monotonic() - d.sent) * 1000 if d.sent else 0, heard[:80])
         if how == "rule":
-            s.asked = await self._rule(heard)
+            s.asked = await self._rule(heard) if manners.has_body(heard) else manners.ASK_BODY
         elif how == "self":
             s.talk = True
         else:  # the classifier's topic, else the person's own words by template
@@ -1335,6 +1343,9 @@ class RealtimeFront:
 
     async def _on_error(self, err: dict) -> None:
         code, msg = str(err.get("code") or err.get("type") or "error"), scrub(str(err.get("message") or ""))[:200]
+        if code == "response_cancel_not_active":
+            # a cancel that came after its response was over (live 2026-11-29: it failed the next line, then the session)
+            return log.info("realtime: %s (the response was already over): nothing to do", code)
         s = self._creating
         if s is not None and "active_response" in code:
             # another response (the turn detection's) got there first: ours goes after it

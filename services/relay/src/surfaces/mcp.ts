@@ -326,6 +326,7 @@ export const TOOLS: ToolDef[] = [
       context: { type: "string", description: "Background for the front, at most 2000 characters, e.g. \"The deploy finished at 14:02, 3 warnings.\"" },
       persona: { type: "boolean", description: "true: context is your standing persona line, e.g. \"You are Dude, a cat on Juan's desk; dry, warm humour.\"" },
       facts: { type: "boolean", description: "true: context is your fresh facts, e.g. \"Juan is testing the voice front tonight. He asked me to remember oat milk.\"" },
+      skills: { type: "array", items: { type: "string" }, description: "The skills you use (at most 6), e.g. [\"molty-astro\"]: the front learns what each does from its TALKER.md, to answer \"what can you do?\" itself. Send once after pairing." },
       manners: { type: "array", items: { type: "string" }, description: "The person's standing rules (at most 12, each up to 100 characters), replacing the list the front keeps; each utterance's front.rule says when the person added or removed one, e.g. [\"call me Juan\", \"stop saying you are a cat unless I ask\"]." },
       end: { type: "boolean", description: "true: end the conversation now." },
     }),

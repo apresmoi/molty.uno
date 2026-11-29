@@ -94,6 +94,7 @@ const LAST_ANSWERER = "fillby";
 /** Who the agent is and its fresh facts (`front {context, persona | facts: true}`), kept per device: KV keys. */
 const PERSONA = "front:persona";
 const FACTS = "front:facts";
+const SKILLS = "front:skills"; // the skills the agent named (front {skills}): their talker cards go to the box
 const MANNERS = "front:manners"; // the person's standing rules (MIND.md 2): the box's, kept per device
 const CREATURE = "creature"; // room.ts K.creature: the device's creature, its body (DeviceCreature)
 
@@ -170,6 +171,8 @@ export interface FrontHost {
   /** An agent line to the box's front (tts front:"inner", `turn`: the box's listen id it answers, `working`: the agent's
    * [working] progress, never an answer): speech, or undefined (no box). */
   prepare(text: string, exact: boolean, turn?: string, working?: boolean): Promise<FrontPrepared | undefined>;
+  /** The talker cards (core/cards.ts) of Molty, its packages' skills and `skills`: one text, "" for none. */
+  cards(skills: string[]): Promise<string>;
   /** The relay's latest human turn (KV `turn`). */
   latestTurn(): Promise<{ id: string; at: number } | undefined>;
   jobStatus(job: string): Promise<JobStatus | undefined>;
@@ -538,6 +541,13 @@ export class FrontTalk {
       const t = await this.h.kv.get<string>(k);
       if (t) this.h.box.frontContext(t, as);
     }
+    await this.sendCards();
+  }
+
+  /** What Molty and its skills do, for the talker (MIND.md 3): the cards, at connect and when the agent names skills. */
+  private async sendCards(): Promise<boolean> {
+    const text = await this.h.cards((await this.h.kv.get<string[]>(SKILLS)) ?? []);
+    return !!text && this.h.box.frontContext(text, "cards");
   }
 
   /** The owner's view (GET …/voice `front`): the switch, whether it serves and why not, the conversation, the person's rules. */
@@ -559,6 +569,10 @@ export class FrontTalk {
     const text = args.context as string;
     if (as) await this.h.kv.put(as === "persona" ? PERSONA : FACTS, text);
     if (typeof args.context === "string") out.context = this.h.box.frontContext(text, as);
+    if (Array.isArray(args.skills)) {  // the agent's skills: their talker cards, with Molty's own
+      await this.h.kv.put(SKILLS, args.skills);
+      out.cards = await this.sendCards();
+    }
     if (Array.isArray(args.manners)) {  // the agent replaces the person's standing rules
       await this.h.kv.put(MANNERS, args.manners);
       out.manners = this.h.box.frontManners(args.manners as string[]);

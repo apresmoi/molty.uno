@@ -602,8 +602,14 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
     }
     case "front": {
       // the voice front (core/front.ts): {context?, persona? | facts?, manners?, end?}; relay-only, never forwarded to the device
-      only(args, ["context", "persona", "facts", "manners", "end"]);
+      only(args, ["context", "persona", "facts", "manners", "skills", "end"]);
       const out: JsonObject = {};
+      if (args.skills !== undefined) {
+        if (!Array.isArray(args.skills) || args.skills.length > 6 || !args.skills.every((s) => typeof s === "string" && /^[a-z0-9-]{1,32}$/.test(s))) {
+          throw invalid("skills: the names of the skills you use (at most 6, e.g. [\"molty-astro\"]): the front learns what they do from their TALKER.md");
+        }
+        out.skills = args.skills;
+      }
       if (args.manners !== undefined) {
         const m = mannersOf(args.manners);
         if (!m) throw invalid("manners: the person's standing rules, at most 12, each 1..100 characters (it replaces the list)");
@@ -622,7 +628,7 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       if (out.persona && out.facts) throw invalid("give persona or facts, not both");
       if (args.end !== undefined && typeof args.end !== "boolean") throw invalid("end must be a boolean");
       if (args.end === true) out.end = true;
-      if (!Object.keys(out).length) throw invalid("give context, manners, or end: true");
+      if (!Object.keys(out).length) throw invalid("give context, manners, skills, or end: true");
       return { name: n, args: out, job: false };
     }
     case "act":

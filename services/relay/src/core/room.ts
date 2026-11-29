@@ -165,6 +165,8 @@ export interface SocketHost {
 }
 
 import { DEFAULT_TIMINGS, type RoomTimings } from "./timings.js";
+import { CodedError, errorCode, withTimeout } from "./errors.js";
+import { TalkerCards } from "./cards.js";
 export { DEFAULT_TIMINGS, type RoomTimings };
 
 /** Firmware cap: say {cues:true} and frames with "w" word cues (the text follows the voice). */
@@ -620,6 +622,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly releases: ReleaseSource;
   private readonly catalog: PackageCatalog;
   private readonly skillVersion: SkillVersion;
+  private readonly cards: TalkerCards;
   /** An override of the filler's classifier (RoomDeps.classifier); absent = Molty's reflex (fillerCategory). */
   private readonly classifier: UtteranceClassifier | undefined;
   private readonly voiced: (pcm: Int16Array) => boolean;
@@ -732,6 +735,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.releases = deps.releases ?? NO_RELEASES;
     this.catalog = new PackageCatalog(this.fetcher, this.clock, deps.packagesRef);
     this.skillVersion = new SkillVersion(this.fetcher, this.clock, this.catalog.ref);
+    this.cards = new TalkerCards(this.fetcher, this.clock, this.catalog.ref);
     this.reflexKeys = { ...(deps.reflexKeys?.jev ? { jev: deps.reflexKeys.jev } : {}), ...(deps.reflexKeys?.openai ? { openai: deps.reflexKeys.openai } : {}) };
     this.classifier = deps.classifier;
     this.voiced = deps.voiced ?? ((pcm) => hasVoice(pcm));
@@ -761,6 +765,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         return { pick, feed: sp.feed, at: this.clock.now(), front: sp };
       },
       latestTurn: () => this.kv.get<TurnRecord>(K.turn),
+      cards: async (skills) => {
+        const a = await this.available(); // the skills that play the packages on this Molty, then the agent's
+        return this.cards.text([...(a.ok ? (a.result.packages as JsonObject[]) : []).filter((e) => e.installed).flatMap((e) => (e.skills as string[]) ?? []), ...skills]);
+      },
       jobStatus: async (job) => (await this.kv.get<JobRecord>(K.job(job)))?.status,
       doneJob: async (kind, by, result) => {
         const now = this.clock.now();
@@ -4898,32 +4906,4 @@ function viewOf(rec: JobRecord): JobView {
   if (typeof rec.phase === "string") view.phase = rec.phase;
   if (typeof rec.detail === "string") view.detail = rec.detail;
   return view;
-}
-
-class CodedError extends Error {
-  constructor(readonly code: string) {
-    super(code);
-  }
-}
-
-function errorCode(e: unknown): string {
-  if (e instanceof CodedError) return e.code;
-  const msg = e instanceof Error ? e.message : String(e);
-  return msg.slice(0, 200) || "internal";
-}
-
-function withTimeout<T>(clock: Clock, p: Promise<T>, ms: number, code: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = clock.setTimeout(() => reject(new CodedError(code)), ms);
-    p.then(
-      (v) => {
-        clock.clearTimeout(timer);
-        resolve(v);
-      },
-      (e) => {
-        clock.clearTimeout(timer);
-        reject(e);
-      },
-    );
-  });
 }
