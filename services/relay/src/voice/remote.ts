@@ -30,6 +30,9 @@
 //                to the agent; absorbed: the agent's line is context only; faithful:false: what it read aloud lost facts)
 //                {"t":"front.session","state","reason"?,"s"?,"usage"?,"today_s"?} (the box's session, for the log)
 //                {"t":"front.manners","rules","added"?,"removed"?,"dropped"?} (the person's standing rules; relay -> box: {rules})
+//                {"t":"front.known","text","added"?} (what it learned about the person; relay -> box: {text})
+//                {"t":"front.show","id","cmds"} (a skill's scene commands, scene.play then scene.queue: relay -> box
+//                {"t":"front.shown","id","ok","error"?} once they ran)
 //
 // Every request is bound to the socket it went out on: when that socket closes
 // or is replaced, drop() fails its requests at once (`voice_box_offline`), so
@@ -131,6 +134,9 @@ export class RemoteVoiceProvider implements VoiceProvider {
   onFrontSession: ((frame: Record<string, unknown>) => void) | undefined;
   /** The box's standing rules changed (front.manners): the room keeps them. */
   onFrontManners: ((frame: Record<string, unknown>) => void) | undefined;
+  /** The box learned something about the person (front.known), or starts a skill's scenes (front.show). */
+  onFrontKnown: ((frame: Record<string, unknown>) => void) | undefined;
+  onFrontShow: ((frame: Record<string, unknown>) => void) | undefined;
 
   constructor(
     /** The box's socket now, or undefined when no box is connected (and greeted). */
@@ -264,6 +270,20 @@ export class RemoteVoiceProvider implements VoiceProvider {
     if (!ch) return false;
     this.sendQuiet(ch, { t: "front.manners", rules });
     return true;
+  }
+
+  /** What the box knows about the person (front.known {text}, "" for nothing), kept across its sessions; false: no box. */
+  frontKnown(text: string): boolean {
+    const ch = this.link();
+    if (!ch) return false;
+    this.sendQuiet(ch, { t: "front.known", text });
+    return true;
+  }
+
+  /** The box's front.show `id` ran (`error`: the first command that failed, or why none ran). */
+  frontShown(id: string, error?: string): void {
+    const ch = this.link();
+    if (ch) this.sendQuiet(ch, { t: "front.shown", id, ok: !error, ...(error ? { error } : {}) });
   }
 
   /** The conversation is over: the box closes its session (billing stops). */
@@ -421,6 +441,8 @@ export class RemoteVoiceProvider implements VoiceProvider {
   onText(from: BoxChannel, frame: Record<string, unknown>): void {
     if (frame.t === "front.session") return this.onFrontSession?.(frame);
     if (frame.t === "front.manners") return this.onFrontManners?.(frame);
+    if (frame.t === "front.known") return this.onFrontKnown?.(frame);
+    if (frame.t === "front.show") return this.onFrontShow?.(frame);
     const id = typeof frame.id === "string" ? frame.id : undefined;
     if (!id) return;
     if (frame.t === "opener.result") {

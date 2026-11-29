@@ -97,7 +97,8 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         device_id = new_device_id()
         fw = (stack.ROOT / "VERSION").read_text().strip()
         dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500,
-                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None, creature=script.creature if script else None)
+                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None, creature=script.creature if script else None,
+                        packages=_installed(script.packages) if script and script.packages is not None else None)
         dev_task = asyncio.create_task(dev.run())
         await asyncio.wait_for(dev.welcomed.wait(), 20)
         rest = Rest(relay_http, device_id)
@@ -319,7 +320,12 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     entries = await activity(rest, dev.link_code)
     ended = next((e for e in entries if e.get("ev") == "front.end"), None)
     logs = [p for p in (out / "molty-voice.log", out / "bridge.log") if p.exists()]
-    rows, bad = front_script.check(script, entries, fake.log if fake is not None else None, ended, logs[0].read_text(errors="replace") if logs else None)
+    rows, bad = front_script.check(script, entries, fake.log if fake is not None else None, ended, logs[0].read_text(errors="replace") if logs else None,
+                                   _cards(script))
+    shown = sum(1 for _, name, a in dev.scenes if name == "scene.play")
+    want = sum(1 for t in script.turns if t.shows)
+    if shown != want:
+        bad.append(f"shows: the sim device got {shown} scene.play, the script shows {want}")
     print(f"\nscript {script.name}: conversation ended {json.dumps((ended or {}).get('data'))} after {time.monotonic() - t0:.1f} s\n")
     print(front_script.table(rows))
     from . import sync
@@ -378,6 +384,23 @@ async def _driven(dev: SimDevice, rest: Rest, out: Path, bridge: stack.Proc) -> 
     print(text)
     print(f"\nlogs: {out}\nreport: molty-voice report {out / 'record'} {log}")
     return 0 if ok else 1
+
+
+def _index() -> dict:
+    return json.loads((stack.ROOT / "packages" / "index.json").read_text())
+
+
+def _installed(ids: list[str]) -> dict[str, str]:
+    """The packages on the sim device at the catalog's versions (the worktree's packages/index.json)."""
+    index = _index()
+    return {i: index[i]["version"] for i in ids}
+
+
+def _cards(script) -> str:
+    """The talker cards the relay gives the box, from this worktree: Molty's, its packages' skills', the agent's."""
+    index = _index()
+    names = ["molty", *(sk for p in script.packages or [] for sk in index.get(p, {}).get("skills", [])), *script.skills]
+    return "\n\n".join(f.read_text() for n in dict.fromkeys(names) if (f := stack.ROOT / "skills" / n / "TALKER.md").exists())
 
 
 async def activity(rest: Rest, link: str) -> list[dict]:

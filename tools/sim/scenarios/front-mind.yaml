@@ -1,0 +1,76 @@
+# The talker's mind (services/molty-voice/MIND.md "Proof"): the agent by name, the person's standing rules kept to,
+# the skills' cards, and the astro example end to end with the owner's amendment (no reel store): the person's
+# birthday asked once and kept (front:known), their chart shown by the box itself with the astro skill's own script
+# (its scenes through the relay, front.show), one line from the astro card; depth stays the agent's.
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-mind.yaml
+name: mind
+agent: Dude
+first_audio_ms: 2500
+creature: {id: cat, name: cat}
+packages: [astrology]  # on the sim device: the relay gives the box the astro card, and the chart can play
+turns:
+  # 1: who it is, by name; no body
+  - heard: "hey, who are you?"
+    front: self
+    mentions: [Dude]
+    avoid: [cat, desk]
+    pause_s: 0.5
+  # 2: a standing rule, saved and said back in one composed line
+  - heard: "stop saying you're a cat unless I ask"
+    front: answer
+    pause_s: 0.8
+  # 3: the fake talker says "cat": the scan cuts it unheard (manners: cut) and the turn is the agent's
+  - heard: "how's it going?"
+    front: handoff
+    said: "Good, just a cat keeping your desk warm."
+    avoid: [cat]
+    pause_s: 1.0
+    agent:
+      - after_s: 3
+        say: "All good here, Juan, just tidying my notes."
+    agent_voiced: ["All good here, Juan, just tidying my notes."]
+  # 4: what a skill does, from its card alone
+  - heard: "what can you do with the sky?"
+    front: self
+    said: "I can draw tonight's moon and planets, or the chart with its tightest aspects."
+    mentions: [moon, chart]
+    from_cards: true
+    pause_s: 1.0
+  # 5: the chart, no birthday known: the talker asks for it
+  - heard: "show me my chart"
+    front: self
+    mentions: [birthday]
+    pause_s: 1.0
+  # 6: the answer: kept (front:known), confirmed, and the chart the box runs itself, one line from the card
+  - heard: "June 3rd, 1990"
+    front: answer  # (not `self`: its line echoes the date, which the holding check reads as an echo)
+    knows: "Birthday: 1990-06-03"
+    shows: chart
+    from_cards: true
+    pause_s: 1.0
+  # 7: depth stays the agent's
+  - heard: "what does Mars in Leo mean this month?"
+    front: handoff
+    topic: "Mars in Leo"
+    pause_s: 1.5
+    agent:
+      - after_s: 3
+        say: "Mars in Leo this month: a push to be seen, a good week to pitch."
+    agent_voiced: ["Mars in Leo this month: a push to be seen, a good week to pitch."]
+  # 8: the body when asked: it passes the scan by the rule's exception
+  - heard: "wait, are you a cat?"
+    front: self
+    mentions: [cat]
+    pause_s: 1.0
+  # 9: the chart again, the birthday known: shown at once
+  - heard: "can you show me my chart again?"
+    front: self
+    mentions: ["June 3rd, 1990"]
+    shows: chart
+    from_cards: true
+    pause_s: 1.0
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 0.8
+    ends: true

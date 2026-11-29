@@ -29,7 +29,8 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?,"working"?}: an agent line ([working]: progress) (voiced only when the front
                  waits for listen `turn`, or with no turn between conversations; else context: tts.end absorbed;
                  exact: keep its wording) / "still waiting" (a plain tts is verbatim);
-                 {"t":"front.context","text","persona"?,"facts"?,"name"?,"body"?,"cards"?}; {"t":"front.manners","rules"} (both ways); {"t":"front.end","reason"}
+                 {"t":"front.context","text","persona"?,"facts"?,"name"?,"body"?,"cards"?}; {"t":"front.manners","rules"} and {"t":"front.known","text"} (both ways);
+                 {"t":"front.shown","id","ok","error"?} (a front.show of the box's ran); {"t":"front.end","reason"}
   box -> relay   {"t":"stt.hint","id","k":"speech"} the person started speaking
                  {"t":"front.reply","id","stt","ms"?} the front answers listen `stt` itself: frames s=id, tts.word,
                  tts.text, tts.end follow as for a tts
@@ -37,6 +38,7 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  {"t":"tts.end","id","wait"?:true,"absorbed"?:true,"ms"?} wait: the front handed the turn to the agent
                  (a holding line); absorbed: the agent's line is context only, nothing said
                  {"t":"front.session","state":"open"|"closed","reason"?,"s"?,"usage"?,"today_s"?}
+                 {"t":"front.show","id","cmds"} a skill's scenes the talker starts (the person's chart, molty_voice/chart.py)
   both           {"t":"ping"} / {"t":"pong"} (the relay answers pings without waking up)
 """
 
@@ -289,6 +291,10 @@ class Bridge:
                             m.get("cards") is True)
         elif t == "front.manners" and isinstance(m.get("rules"), list):
             await f.set_manners(m["rules"])
+        elif t == "front.known" and text is not None:
+            await f.set_known(text[:4000])
+        elif t == "front.shown":
+            f.shown(m)
         elif t == "front.end":
             await f.end(str(m.get("reason") or "ended")[:40])
             if self.drive:

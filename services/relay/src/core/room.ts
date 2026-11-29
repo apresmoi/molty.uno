@@ -765,6 +765,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         return { pick, feed: sp.feed, at: this.clock.now(), front: sp };
       },
       latestTurn: () => this.kv.get<TurnRecord>(K.turn),
+      scene: (name, args) => this.runCommand({ agent_name: "voice box", created: 0, role: "voice" }, name, args, "", { who: "voice box", agent: "voice box" }),
+      pkgReady: async (id) => {
+        const a = await this.available(), e = a.ok ? (a.result.packages as JsonObject[]).find((p) => p.id === id) : undefined;
+        return !e?.installed ? "not_installed" : e.update ? "update" : null;
+      },
       cards: async (skills) => {
         const a = await this.available(); // the skills that play the packages on this Molty, then the agent's
         return this.cards.text([...(a.ok ? (a.result.packages as JsonObject[]) : []).filter((e) => e.installed).flatMap((e) => (e.skills as string[]) ?? []), ...skills]);
@@ -785,6 +790,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.box.onFrontReply = (stt, sp) => void this.ft.reply(stt, sp);
     this.box.onFrontSession = (f) => void this.ft.session(f);
     this.box.onFrontManners = (f) => void this.ft.manners(f);
+    this.box.onFrontKnown = (f) => void this.ft.known(f);
+    this.box.onFrontShow = (f) => void this.ft.show(f);
     this.activity = new ActivityLog({ deviceId: this.deviceId, kv: this.kv, clock: this.clock, log: this.log });
     this.audioKeep = new AudioKeep(this.kv, this.clock);
     this.phraseCache = new PhraseCache(this.kv, () => this.clock.now());
@@ -3784,6 +3791,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       case "front.reply":
       case "front.session":
       case "front.manners":
+      case "front.known":
+      case "front.show":
         if (meta.box) this.box.onText(sock, frame);
         return;
       default:

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 
-def talker(name: str, persona: str, facts: str, lines: list[str], body: str = "", cards: str = "") -> str:
+def talker(name: str, persona: str, facts: str, lines: list[str], body: str = "", cards: str = "", known: str = "") -> str:
     """The talker's session instructions: who it speaks for (the relay's pairing record), how that agent talks (its
     own recent lines, as examples), and what it knows: background, never recited. Live (run 9), loose rules gave a
     generic assistant ("I'm here and ready to help ... let's dig in together"): these are hard and concrete."""
@@ -49,6 +49,8 @@ def talker(name: str, persona: str, facts: str, lines: list[str], body: str = ""
                 f"and number in your answer from it; anything deeper is {who}'s):\n{cards}")
     if facts:
         out += f"\nFresh facts: {facts}"
+    if known:
+        out += f"\nWhat you know about the person (theirs: never recite it, use it when it answers them):\n{known}"
     if lines:
         out += f"\nWhat {who} said lately, with what it answered (background, never recite):\n" + "\n".join(f"- {x}" for x in lines)
     return out
@@ -62,14 +64,15 @@ INTERJECTION = re.compile(r"^(?:m+|h?m+|hm+|mm-?hm+|uh+|um+|ah+|oh)[,.!?]*$", re
 
 
 CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
-            "SELF, RULE, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
+            "SELF, RULE, KNOW, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
             "words (never the question itself, never a verb or a question word first).\n"
             "SELF only for: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), "
             "a remark about how the assistant itself talks or listens (it was cut off, it repeats, it should be smarter), "
             "what the assistant or its skills can do and how to use them (CARDS), "
-            "or what WHO, FACTS, CARDS, SAID or CONVERSATION below answer outright.\n"
+            "or what WHO, FACTS, CARDS, KNOWN, SAID or CONVERSATION below answer outright.\n"
             "RULE when they set a standing rule for how to talk to or treat them from now on (stop saying something, call them "
             "something, be shorter, you can swear).\n"
+            "KNOW when they tell you their birthday, a whole date with its year (it is kept).\n"
             "AGENT for everything else, and always for: memory or the past (what they asked, said, told or wanted to remember "
             "before), the person's own data (calendar, mail, messages, files, schedule, accounts), a reminder, a tool, an action, "
             "a judgement that should be the agent's, and anything whose honest SELF answer would be \"I don't know\", \"I don't "
@@ -81,29 +84,33 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
             "you should be smarter, my audio cut -> SELF\n"
             "that was the worst sentence you could have said -> SELF\n"
             "may we try what? (right after Molty said \"maybe try to\") -> SELF\n"
+            "my birthday is June 3rd, 1990 -> KNOW\n"
+            "what does Mars in Leo mean this month? -> AGENT: Mars in Leo\n"
             "what is on my calendar today? -> AGENT: my calendar\n"
             "thanks, and what was the last thing I asked you to remember? -> AGENT: the last thing\n"
             "it seems that you are speaking twice -> AGENT: speaking twice\n"
             "did I get any email from Ana? -> AGENT: email from Ana\n"
             "do you remember what I told you yesterday? -> AGENT: yesterday")
-_DECISION = re.compile(r"^\s*(SELF|RULE|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
+_DECISION = re.compile(r"^\s*(SELF|RULE|KNOW|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
 
 
-def classify_input(name: str, persona: str, facts: str, lines: list[str], turns: list[tuple[str, str]], heard: str, cards: str = "") -> str:
+def classify_input(name: str, persona: str, facts: str, lines: list[str], turns: list[tuple[str, str]], heard: str, cards: str = "",
+                   known: str = "") -> str:
     who = name or "(unknown)"
     convo = "\n".join(f"Person: {h}\nMolty: {s}" for h, s in turns[-4:]) or "(none)"
-    return (f"WHO: {who}. {persona or ''}\nFACTS: {facts or '(none)'}\nCARDS: {cards or '(none)'}\nSAID: {' | '.join(lines[-6:]) or '(none)'}\n"
+    return (f"WHO: {who}. {persona or ''}\nFACTS: {facts or '(none)'}\nCARDS: {cards or '(none)'}\nKNOWN: {known or '(none)'}\n"
+            f"SAID: {' | '.join(lines[-6:]) or '(none)'}\n"
             f"CONVERSATION:\n{convo}\nTHE PERSON NOW: {heard}")
 
 
 def decision(out: str, heard: str) -> tuple[str, str]:
-    """The classifier's line, checked: ("self", "") or ("agent", topic). Anything else, or a topic with a word the
+    """The classifier's line, checked: ("self" | "rule" | "know", "") or ("agent", topic). Anything else, or a topic with a word the
     person did not say, is the agent's turn with no topic (a neutral holding line)."""
     m = _DECISION.match(out.strip().splitlines()[0] if out.strip() else "")
     if not m:
         return "agent", ""
-    if m.group(1) in ("SELF", "RULE"):
-        return m.group(1).lower(), ""  # (a rule is saved in the person's own words: the turn's, never the model's)
+    if m.group(1) in ("SELF", "RULE", "KNOW"):
+        return m.group(1).lower(), ""  # (a rule, a date: saved from the person's own words, the turn's, never the model's)
     said = set(re.findall(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
     # its head before any parenthesis or list ("job positions (BlackForest, PrimeIntelX, ...)" -> "job positions")
     head = re.split(r"[(\[:;,]", m.group(2) or "")[0]

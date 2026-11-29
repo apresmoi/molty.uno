@@ -168,7 +168,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     path = Path(a.config) if a.config else default_path()
     cfg = load(path)
     for k in ("stt_url", "tts_url", "api_key", "default_voice", "name", "engine", "realtime_url", "realtime_model", "realtime_voice", "realtime_turn",
-              "realtime_transcribe", "realtime_reasoning", "realtime_align", "realtime_record"):
+              "realtime_transcribe", "realtime_reasoning", "realtime_align", "realtime_record", "skills"):
         v = getattr(a, k, None)
         if v:
             setattr(cfg, k, v)
@@ -413,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--realtime-align", choices=["ctc", "energy"], help=f"how a line's words are placed on its voice: ctc (a small speech model, needs molty-voice[align]) or energy (default {d.realtime_align})")
     pr.add_argument("--daily-minutes", type=float, help=f"realtime minutes a day at most, 0 = no cap (default {d.realtime_daily_minutes})")
     pr.add_argument("--record", dest="realtime_record", metavar="DIR", help="write every realtime session's events to DIR, one JSONL each, to replay them (molty_voice/record.py; never the key)")
+    pr.add_argument("--skills", metavar="DIR", help="Molty's skills folder (a checkout's skills/): the talker shows the person's chart with the astro skill's script (needs node; default the checkout this runs from)")
     pr.add_argument("--fake", action="store_true", help="the fake provider on this machine instead of the real one: no key, no cost; Molty's turns get a script's answers")
     pr.add_argument("--script", help="--fake: the conversation script (default the talker, molty_voice/talker.yaml)")
     pr.add_argument("--fake-voice", choices=["say", "bursts"], default="say", help="--fake: macOS speech (word sync judged on real words) or word-long bursts (default say)")

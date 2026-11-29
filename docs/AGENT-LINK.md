@@ -2128,6 +2128,8 @@ and then the box is a plain STT / TTS box):
 | box → relay | `tts.end` adds `"wait": true` when the front handed the turn to the agent (a holding line), `"absorbed": true` when an agent line is context only (no audio, no error, sent at once), and `ms: {first_audio, total}` |
 | relay → box | `{"t":"front.context","text","persona"?,"facts"?,"name"?}`: the talker's background, kept across the box's sessions (never a session opened for it): `name` who it speaks for, `persona`, `facts`, else one more line the agent said or knows. `{"t":"front.end","reason"}`: the conversation is over, close the session |
 | box → relay | `{"t":"front.session","state":"open"\|"closed","reason"?,"s"?,"usage"?,"today_s"?}`: for the activity log |
+| both | `{"t":"front.manners","rules","added"?,"removed"?,"dropped"?}` and `{"t":"front.known","text","added"?}`: the person's standing rules, what the front knows about them (relay → box: the whole of each, at connect and on the agent's edit) |
+| box → relay | `{"t":"front.show","id","cmds"}`: a skill's scenes the talker starts (`scene.play`, then `scene.queue`, as the skill's script printed them); relay → box `{"t":"front.shown","id","ok","error"?}` once they ran |
 
 **A turn.** The person shakes Molty (or an agent's `talk` listens). The relay adopts the listen as
 a *front listen*: the device's silence VAD is off (`vad:false`, firmware with `listen_stop`), the
@@ -2225,7 +2227,7 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   The claim rule keeps its meaning: only an answer the relay admits to the speaker queue claims
   the turn (`turn_claimed` for the other agents as before). A say / talk while Molty is offline is
   `device_offline` and opens no box session.
-- `front {context?, persona? | facts?, manners?, skills?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
+- `front {context?, persona? | facts?, manners?, known?, skills?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
   `context` = facts the front may use (nothing is said now; the box keeps it across sessions).
   **Who the front speaks for**, the handshake: with `persona: true` the context is who the agent is
   and how it talks (2 or 3 sentences, at most 1500 characters), with `facts: true` its 3 to 5 fresh
@@ -2255,6 +2257,38 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   `front.rule {added | removed}`; `manners: [...]` replaces the list. The box says each rule back in one
   composed line, has them in the talker's instructions, and cuts any line (the talker's, held whole while a
   rule bans words, or a sentence of the agent's) that says a banned word outside the rule's exception.
+  **Known** (MIND.md 4): what the front knows about the person, one fact a line ("Birthday: 1990-06-03.").
+  The box asks for what a skill's card needs and keeps it (`front.known {text, added?}` box -> relay,
+  `{text}` relay -> box at connect), the relay per device (KV `front:known`, at most 600 characters,
+  the owner's `GET …/voice` `front.known`); every utterance carries it as `front.known`; `known: "…"`
+  replaces it (`""` clears it). Nothing that looks like a key, a token or a password is ever kept: the
+  relay refuses it from the agent and from the box, the box never saves one.
+  **The chart, by the talker** (MIND.md 4, amended: no reel store). When the astro card offers it
+  (`("show me my chart"): <its line>`), the box answers "show me my chart" itself:
+
+  ```
+  person: show me my chart
+    no birthday known
+      -> "Sure, what's your birthday?"
+  person: June 3rd, 1990
+    box: front.known "Birthday: 1990-06-03."
+    box: node astro.mjs chart
+         --date 1990-06-03 --dry-run
+    box: front.show {scene.play chart}
+    relay: package current? scene.play
+           -> front.shown {ok}
+    box: "June 3rd, 1990: saved. Your
+         planets the day you were born."
+  ```
+
+  The scenes are the skill's, computed by its own script on the box's machine (the same command an
+  agent runs, `--dry-run` printing it instead of sending it), never on the relay or Molty; the relay
+  takes only `scene.play` then `scene.queue`, each run as an agent's command, and a package missing
+  or older than the catalog's ends it (`not_installed`, `update`). Not shown, the turn is the agent's
+  (a holding line; its script installs the package with a tap). With the birthday known, "show me my
+  chart" is shown at once, with the card's line. A reading ("what does Mars in Leo mean this month?")
+  is always the agent's. The box needs `node` and Molty's skills folder (`molty-voice run --skills`,
+  config `skills`; default: the checkout it runs from).
   `end: true` ends the conversation.
   `{skipped:"front_off", reason}` when the front is not serving.
 - The agent never answers a `waiting` turn: after 8 s Molty says it is still on it, once, naming

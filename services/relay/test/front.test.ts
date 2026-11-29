@@ -14,7 +14,7 @@ const CAPS = ["say", "say_cues", "say_marks", "listen", "listen_stop", "listen_w
 const NEXT = ["NEWC2345", "NEWD2345", "NEWE2345", "NEWF2345"];
 
 /** A device: answers cmds, streams 100 ms mic chunks every 15 ms for a listen (`chunks`, then its own end), stops on listen_stop, says say.done. */
-function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayText?: () => boolean; sayTextMs?: number } = {}) {
+function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayText?: () => boolean; sayTextMs?: number; packages?: Array<{ id: string; version: string }> } = {}) {
   let tick = 0; // one order for the device's commands and frames
   const cmds: Array<{ name: string; args: any; at: number; n: number }> = [];
   const says: Record<string, number> = {};
@@ -30,7 +30,7 @@ function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayTex
     if (f.t === "pair.request") setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: NEXT[codes++] })), 2);
     if (f.t !== "cmd") return;
     cmds.push({ name: f.name, args: f.args, at: Date.now(), n: tick++ });
-    const result = f.name === "listen" ? { job: f.args.job, ms: 30000, ack: "chirp" } : f.name === "listen_stop" ? { job: f.args.job, stopping: true } : f.name === "say_text" ? { job: f.args.job, taken: o.sayText?.() ?? true } : {};
+    const result = f.name === "listen" ? { job: f.args.job, ms: 30000, ack: "chirp" } : f.name === "listen_stop" ? { job: f.args.job, stopping: true } : f.name === "say_text" ? { job: f.args.job, taken: o.sayText?.() ?? true } : f.name === "pkg.list" ? { packages: o.packages ?? [] } : {};
     setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "res", id: f.id, ok: true, result })), f.name === "say_text" ? (o.sayTextMs ?? 1) : 1);
     if (f.name === "listen") {
       const job = f.args.job;
@@ -227,10 +227,10 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
   return { got, listens, hello, of: (t: string) => got.filter((m) => m.t === t) };
 }
 
-async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; caps?: string[]; sayText?: () => boolean; sayTextMs?: number; voiced?: () => boolean; timings?: Record<string, number>; fetch?: (req: Request) => Promise<Response> } = {}) {
+async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; caps?: string[]; sayText?: () => boolean; sayTextMs?: number; voiced?: () => boolean; timings?: Record<string, number>; fetch?: (req: Request) => Promise<Response>; packages?: Array<{ id: string; version: string }> } = {}) {
   const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.voiced ? { voiced: o.voiced } : {}), ...(o.fetch ? { fetch: o.fetch } : {}), log: process.env.FRONT_DEBUG ? (m, d) => console.log(m, JSON.stringify(d)) : undefined });
   const sock = await connect(ctx.room, ctx.host, undefined, LINK, { caps: o.caps ?? CAPS });
-  const dev = device(ctx.room, sock, { chunks: o.chunks, sayText: o.sayText, sayTextMs: o.sayTextMs });
+  const dev = device(ctx.room, sock, { chunks: o.chunks, sayText: o.sayText, sayTextMs: o.sayTextMs, packages: o.packages });
   const pair = async (link: string, name: string, role?: "voice") => {
     const out = await ctx.room.pair({ device_id: DEVICE, link_code: link, agent_name: name, ...(role ? { role } : {}) });
     if (!out.ok || out.result.status !== "approved") throw new Error(JSON.stringify(out));
@@ -272,7 +272,7 @@ describe("voice front: the owner's switch", () => {
   it("is off by default: the box serves STT / TTS as today, the view says why the front is not serving", async () => {
     const ctx = await setup({ front: "off" });
     let v = ((await ctx.room.voiceSettings(ctx.owner, { action: "get" })) as any).result;
-    expect(v.front).toEqual({ mode: "off", available: true, serving: false, conversation: false, engine: "realtime", manners: [] });
+    expect(v.front).toEqual({ mode: "off", available: true, serving: false, conversation: false, engine: "realtime", manners: [], known: "" });
     await ctx.shake();
     await until(() => ctx.box.of("stt.final").length > 0 || ctx.box.of("stt.start").length > 0);
     await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
@@ -856,6 +856,62 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     expect(ctx.box.of("front.manners").at(-1).rules).toEqual(["be shorter"]);
     expect(((await ctx.room.command(ctx.token, "front", { manners: Array(13).fill("x") })) as any).ok).toBe(false);
     expect(((await ctx.room.command(ctx.token, "front", { manners: ["x".repeat(101)] })) as any).ok).toBe(false);
+  });
+
+  it("known: what the box learned about the person is kept per device, given to every box and on every utterance; the agent edits it; never a secret (MIND.md 4)", async () => {
+    const ctx = await setup();
+    const known = "Birthday: 1990-06-03.";
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.known", text: known, added: known }));
+    await until(async () => (await ctx.kv.get("front:known")) === known);
+    const act = ((await ctx.room.ownerActivity(ctx.owner, { action: "get", query: {} })) as any).result.entries;
+    expect(act.find((e: any) => e.ev === "front.known")?.data).toEqual({ added: known, chars: known.length });
+    expect(((await ctx.room.voiceSettings(ctx.owner, { action: "get" })) as any).result.front.known).toBe(known);
+    // a box that (re)connects gets it
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.known").length > 0);
+    expect(ctx.box.of("front.known").at(-1).text).toBe(known);
+    // every utterance carries it to the agent
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    expect((await ctx.inbox()).find((e) => e.type === "utterance")!.data.front).toMatchObject({ known });
+    // the agent edits it; too long, or anything that looks like a key, a token or a password, is refused, by either side
+    expect(((await ctx.room.command(ctx.token, "front", { known: "Birthday: 1990-06-04." })) as any).ok).toBe(true);
+    expect(ctx.box.of("front.known").at(-1).text).toBe("Birthday: 1990-06-04.");
+    for (const bad of ["x".repeat(601), "Wi-Fi password: hunter22", "key sk-abcdef0123456789", "token ghp_abcdefghijklmnopqrstuvwxyz0123"]) {
+      expect(((await ctx.room.command(ctx.token, "front", { known: bad })) as any).ok).toBe(false);
+      await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.known", text: bad }));
+    }
+    expect(await ctx.kv.get("front:known")).toBe("Birthday: 1990-06-04.");
+    expect(((await ctx.room.command(ctx.token, "front", { known: "" })) as any).ok).toBe(true);
+    expect(await ctx.kv.get("front:known")).toBeUndefined();
+    expect(ctx.box.of("front.known").at(-1).text).toBe("");
+  });
+
+  it("front.show: the box's scenes run as the agent's would, the first failure ends them; a missing or older package is the agent's (MIND.md 4)", async () => {
+    const INDEX = { astrology: { name: "Astrology", version: "1.7.1", kind: "scenes", layouts: ["chart"], skills: ["molty-astro"], path: "packages/astrology/astrology.json", size: 1, sha256: "a".repeat(64) } };
+    const fetch = async (req: Request) => (req.url.endsWith("/packages/index.json") ? new Response(JSON.stringify(INDEX)) : new Response("no", { status: 404 }));
+    const show = { t: "front.show", id: "s1", cmds: [{ name: "scene.play", args: { pkg: "astrology", layout: "chart", params: { bodies: [] }, ttl_s: 60 } }, { name: "scene.queue", args: { pkg: "astrology", layout: "chart", params: {}, ttl_s: 5 } }] };
+    const run = async (packages: Array<{ id: string; version: string }>, frame: Record<string, unknown> = show) => {
+      const ctx = await setup({ fetch, caps: [...CAPS, "pkg", "scene"], packages });
+      await ctx.room.socketMessage(ctx.box.sock, JSON.stringify(frame));
+      await until(() => ctx.box.of("front.shown").length > 0);
+      return ctx;
+    };
+    const ok = await run([{ id: "astrology", version: "1.7.1" }]);
+    expect(ok.box.of("front.shown")).toEqual([{ t: "front.shown", id: "s1", ok: true }]);
+    expect(ok.dev.cmds.filter((c) => c.name.startsWith("scene.")).map((c) => [c.name, c.args.layout])).toEqual([["scene.play", "chart"], ["scene.queue", "chart"]]);
+    const act = ((await ok.room.ownerActivity(ok.owner, { action: "get", query: {} })) as any).result.entries;
+    expect(act.find((e: any) => e.ev === "front.show")?.data).toEqual({ layouts: ["chart", "chart"], ok: true });
+    // not on this Molty, or older than the catalog's: nothing plays, the box hands the turn to the agent
+    for (const [have, error] of [[[], "not_installed"], [[{ id: "astrology", version: "1.0.0" }], "update"]] as const) {
+      const ctx = await run([...have]);
+      expect(ctx.box.of("front.shown")).toEqual([{ t: "front.shown", id: "s1", ok: false, error }]);
+      expect(ctx.dev.cmds.some((c) => c.name.startsWith("scene."))).toBe(false);
+    }
+    // only scene.play then scene.queue, never anything else the box might send
+    const odd = await run([{ id: "astrology", version: "1.7.1" }], { ...show, cmds: [{ name: "pkg.remove", args: { pkg: "astrology", id: "astrology" } }] });
+    expect(odd.box.of("front.shown")).toEqual([{ t: "front.shown", id: "s1", ok: false, error: "invalid_args" }]);
+    expect(odd.dev.cmds.some((c) => c.name === "pkg.remove")).toBe(false);
   });
 
   it("a long read-aloud answer streams to its end: every frame, the end flag within one frame of the last audio, text never holding audio", async () => {

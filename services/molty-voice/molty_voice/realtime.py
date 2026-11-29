@@ -55,7 +55,7 @@ import numpy as np
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
-from . import brief, cues, framing, manners
+from . import brief, chart, cues, framing, known, manners
 from .audio import DEVICE_RATE, Resampler, float_to_pcm16, pcm16_to_float
 from .front import SendBin, SendJson, Usage, UsageBook
 
@@ -82,6 +82,7 @@ VOICED = 6  # the agent's last voiced lines a line speaking up is compared with 
 PERSONA_MAX = FACTS_MAX = 1500
 BODY_MAX = 300
 CARDS_MAX = 4000  # the relay's budget (core/cards.ts CARDS.budget)
+SHOW_WAIT_S = 4.0  # the relay runs a skill's scenes the box started (front.show) and answers (front.shown) within this
 # A held listen has no turn detection: a 100 ms chunk this loud (about -46 dBFS) is the person speaking.
 HOLD_VOICE_RMS = 0.005
 # A held line's forced alignment (molty_voice/ctc.py) takes at most this long, plus this much a second of its audio
@@ -210,6 +211,10 @@ class RealtimeFront:
         self._clips: dict[str, np.ndarray] = {}  # fixed lines' rendered audio (ACK, AGAIN, the identity lines), per voice
         self._cards = ""  # what Molty and its skills do (front {context, cards}: the relay's TALKER.md cards)
         self._manners: list[str] = []  # the person's standing rules (manners.py; the relay keeps them per device)
+        self._known = ""  # what the talker knows about the person (known.py; the relay's front:known)
+        self._asked_birthday = False  # the last turn asked for it (the chart): a date in this one is the answer
+        self._skills = chart.skills_dir(getattr(cfg, "skills", ""))  # Molty's skills: the chart's script (chart.py)
+        self._shows: dict[str, asyncio.Future] = {}  # front.show id -> the relay's front.shown
         self._body = ""  # the device's creature (front {context, body}): said only when asked what or where it is
         self._agent = ""  # the agent's paired name (the relay tells it): the talker speaks as it, persona or not
         self._lines: list[str] = []  # everything the agent said lately (voiced or not), with what it answered: LINES caps
@@ -607,7 +612,8 @@ class RealtimeFront:
         self._lines = (self._lines + [line])[-LINES:]
 
     def _instructions(self) -> str:
-        return (brief.talker(self._agent, self._persona, self._facts, self._lines, self._body, self._cards) + manners.instructions(self._manners)
+        return (brief.talker(self._agent, self._persona, self._facts, self._lines, self._body, self._cards, self._known)
+                + manners.instructions(self._manners)
                 + brief.last_turns(self._turns))
 
     async def _refresh(self) -> None:
@@ -652,6 +658,8 @@ class RealtimeFront:
         while len(self._heard_of) > 16:
             self._heard_of.pop(next(iter(self._heard_of)))
         name = self._agent
+        asked_birthday, self._asked_birthday = self._asked_birthday, False  # (it holds for one turn)
+        card = chart.card_line(self._cards) if self._skills else None  # the talker may start the chart (MIND.md 4)
         chat = self.cfg.realtime_prefilter and brief.answers_alone(heard) and brief.small_talk(heard, self._n, name) is None
         if s.spec and chat and heard and not brief.asks_identity(heard, name) and not brief.asks_body(heard):
             s.spec, s.how = False, "chit-chat"  # the talker already started: its reply goes on as soon as it is vetted
@@ -669,6 +677,10 @@ class RealtimeFront:
             await self._manners_changed(removed=gone)
         elif manners.is_rule(heard) and (manners.is_clean(heard) or not manners.has_body(heard)):
             s.asked, s.how = (await self._rule(heard) if manners.has_body(heard) else manners.ASK_BODY), "manners"
+        elif iso := known.tells_birthday(heard) or (known.date_in(heard) if asked_birthday else None):
+            await self._birthday(s, iso, card if asked_birthday else None)  # "June 3rd, 1990": kept, confirmed, the chart
+        elif card and chart.asks(heard):
+            await self._chart(s, card)  # "show me my chart": the box runs it, or asks the birthday first
         elif brief.refers_back(heard, self._turns):
             s.talk, s.how = True, "about Molty's last line"  # "may we try what?": the talker, from what it just said
         elif brief.asks_body(heard):
@@ -694,7 +706,7 @@ class RealtimeFront:
         else:
             # decided with judgement: one small text-only request (CLASSIFY), checked mechanically (brief.decision)
             d = _Speech(sid=self._new_id(), kind="decide", lst=lst, reply=s)
-            d.asked = brief.classify_input(name, self._persona, self._facts, self._lines, self._turns, heard, self._cards)
+            d.asked = brief.classify_input(name, self._persona, self._facts, self._lines, self._turns, heard, self._cards, self._known)
             self._queue.insert(0, d)
             if self.opener is not None and lst.text_later:
                 # the device takes the line's text when it is known (say_text): the opener covers the decision
@@ -772,6 +784,65 @@ class RealtimeFront:
         await self._send_json({"t": "front.manners", "rules": self._manners, **{k: v for k, v in change.items() if v}})
         await self._refresh()
 
+    async def set_known(self, text: str) -> None:
+        """What the talker knows about the person, as the relay keeps it (at connect, or the agent's edit)."""
+        self._known = "" if known.looks_secret(text) else text.strip()[:known.KNOWN_MAX]
+        log.info("front: knows %d chars about the person", len(self._known))
+        await self._refresh()
+
+    async def _birthday(self, s: _Speech, iso: str, card: str | None) -> None:
+        """The person told their birthday: kept (front:known), confirmed in one composed line ("June 3rd, 1990: saved.");
+        the chart follows when they had asked for it (`card`)."""
+        self._known = known.put(self._known, "Birthday", iso)
+        log.info("front: known birthday %s", iso)
+        await self._send_json({"t": "front.known", "text": self._known, "added": f"Birthday: {iso}."})
+        await self._refresh()
+        s.asked, s.how = known.saved(iso), "known: birthday"
+        if card:
+            await self._chart(s, card, saved=True)
+
+    async def _chart(self, s: _Speech, card: str, saved: bool = False) -> None:
+        """"Show me my chart": with the birthday known, the box runs the skill's chart for it (_show) and says the card's
+        line; without it, asks for it (the answer is the next turn's). Not shown: the agent's turn, with a holding line."""
+        iso = known.birthday(self._known)
+        if iso is None:
+            self._asked_birthday = True
+            s.asked, s.how = known.ASK_BIRTHDAY, "chart: asked the birthday"
+            return
+        if self.opener is not None and s.lst.text_later and not s.opener:
+            s.opener = "planned"  # the device takes the line's text when it is known: the opener covers the run
+            asyncio.get_running_loop().create_task(self._play_opener(s, 0.0))
+        why = await self._show(iso)
+        if why:
+            log.warning("front %s: the chart not shown (%s): handed to the agent", s.sid, why)
+            hold = brief.holding_line(s.lst.heard_text, self._n, None, lead=self.opener is not None and not saved)
+            s.wait, s.how, s.asked = True, "chart not shown", f"{known.saved(iso)} {hold}" if saved else hold
+            return
+        s.asked, s.how = chart.line(known.spoken(iso), card, saved), "chart"
+
+    async def _show(self, iso: str) -> str:
+        """The chart's scenes, from the skill's own script, played through the relay (front.show): "" once they play,
+        else why not."""
+        cmds, why = await chart.scenes(self._skills, iso)
+        if cmds is None:
+            return why
+        sid = self._new_id()
+        got = self._shows[sid] = asyncio.get_running_loop().create_future()
+        try:
+            await self._send_json({"t": "front.show", "id": sid, "cmds": cmds})
+            r = await asyncio.wait_for(got, SHOW_WAIT_S)
+        except asyncio.TimeoutError:
+            return "the relay did not answer"
+        finally:
+            self._shows.pop(sid, None)
+        return "" if r.get("ok") is True else str(r.get("error") or "failed")[:60]
+
+    def shown(self, m: dict) -> None:
+        """The relay ran a front.show (front.shown {id, ok, error?})."""
+        f = self._shows.get(m.get("id") if isinstance(m.get("id"), str) else "")
+        if f is not None and not f.done():
+            f.set_result(m)
+
     async def _drop_interjection(self, s: _Speech, done: bool) -> bool:
         """After the opener, a talker reply that begins with an interjection of its own ("Mm, Mm, okay") loses it: its
         audio up to the next word's start (forced alignment on the reply's audio) and its word. False: that next word
@@ -798,7 +869,9 @@ class RealtimeFront:
                  (time.monotonic() - d.sent) * 1000 if d.sent else 0, heard[:80])
         if how == "rule" and manners.is_clean(heard):
             s.asked = await self._rule(heard)
-        elif how in ("self", "rule"):  # (a RULE that is no clean standing rule is a complaint: the talker answers it)
+        elif how == "know" and (iso := known.date_in(heard)):
+            await self._birthday(s, iso, None)
+        elif how in ("self", "rule", "know"):  # (a RULE that is no clean standing rule is a complaint: the talker answers it)
             s.talk = True
         else:  # the classifier's topic, else the person's own words by template
             s.wait, s.asked = True, brief.holding_line(heard, self._n, topic or None, lead=self.opener is not None)

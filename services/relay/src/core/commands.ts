@@ -23,6 +23,15 @@ export function mannersOf(v: unknown): string[] | undefined {
   if (!Array.isArray(v) || v.length > 12 || !v.every((r) => typeof r === "string" && r.trim() && r.length <= 100)) return undefined;
   return v.map((r) => (r as string).trim());
 }
+/** What the voice front knows about the person (MIND.md 4, KV front:known): plain text, at most 600 characters. */
+export const KNOWN_MAX = 600;
+/** A key, a token or a password, by its words or its shape: never kept in front:known. */
+export const looksSecret = (t: string): boolean => /\b(?:pass(?:word|wd|code|phrase)|api[ _-]?key|secret|token|bearer|pin)\b|\bsk-\w{6,}|[A-Za-z0-9+/_=-]{24,}/i.test(t);
+/** front:known as given ("" clears it); undefined: too long, or it looks like a secret. */
+export function knownOf(v: unknown): string | undefined {
+  if (typeof v !== "string" || v.length > KNOWN_MAX || looksSecret(v)) return undefined;
+  return v.trim();
+}
 /** A say's marks hold its `[working]` cue: progress, never the turn's answer (the voice front is told so). */
 export const isWorking = (marks: ReadonlyArray<readonly [number, string]> | undefined): boolean => !!marks?.some((m) => m[1] === WORKING_MOOD);
 export const COMMANDS = ["status", "state", "mood", "show", "say", "quick", "keep", "listen", "volume", "imu", "diag", "log", "act", "buzz", "progress", "gestures", "pkg.install", "pkg.remove", "pkg.list", "pkg.available", "scene.play", "scene.queue", "scene.clear", "creature.select", "creature.list", "rhythm.play", "rhythm.set", "rhythm.stop", "wave.play", "wave.set", "wave.stop", "atlas.load", "atlas.show", "front"] as const;
@@ -601,8 +610,8 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       return { name: n, args: out, job: false, ...(reply !== undefined ? { in_reply_to: reply } : {}) };
     }
     case "front": {
-      // the voice front (core/front.ts): {context?, persona? | facts?, manners?, end?}; relay-only, never forwarded to the device
-      only(args, ["context", "persona", "facts", "manners", "skills", "end"]);
+      // the voice front (core/front.ts): {context?, persona? | facts?, manners?, known?, skills?, end?}; relay-only, never forwarded to the device
+      only(args, ["context", "persona", "facts", "manners", "known", "skills", "end"]);
       const out: JsonObject = {};
       if (args.skills !== undefined) {
         if (!Array.isArray(args.skills) || args.skills.length > 6 || !args.skills.every((s) => typeof s === "string" && /^[a-z0-9-]{1,32}$/.test(s))) {
@@ -614,6 +623,11 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
         const m = mannersOf(args.manners);
         if (!m) throw invalid("manners: the person's standing rules, at most 12, each 1..100 characters (it replaces the list)");
         out.manners = m;
+      }
+      if (args.known !== undefined) {
+        const k = knownOf(args.known);
+        if (k === undefined) throw invalid(`known: what the front knows about the person, text of at most ${KNOWN_MAX} characters ("" clears it; never a key, token or password)`);
+        out.known = k;
       }
       if (args.context !== undefined) {
         if (typeof args.context !== "string" || !args.context.trim() || args.context.length > MAX_FRONT_CONTEXT) throw invalid(`context must be text of 1..${MAX_FRONT_CONTEXT} characters`);
@@ -628,7 +642,7 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       if (out.persona && out.facts) throw invalid("give persona or facts, not both");
       if (args.end !== undefined && typeof args.end !== "boolean") throw invalid("end must be a boolean");
       if (args.end === true) out.end = true;
-      if (!Object.keys(out).length) throw invalid("give context, manners, skills, or end: true");
+      if (!Object.keys(out).length) throw invalid("give context, manners, known, skills, or end: true");
       return { name: n, args: out, job: false };
     }
     case "act":

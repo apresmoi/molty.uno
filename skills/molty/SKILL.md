@@ -85,7 +85,7 @@ relay unless the message also names a **Relay** (a private one, see
 - **Read `relay.caps`, not versions** (`status`, or `device.caps` on an `utterance`).
 - **This skill is version 2026.11.29.** `device.skill` (utterance) or `relay.skill` (status) newer?
   Read CHANGES.md on GitHub, re-read the files it names, tell your human what's new.
-- **`utterance.front`?** A front speaks: facts or nothing ([voice.md](references/voice.md)).
+- **`utterance.front`?** A front speaks: facts or nothing; `front.known`: what it knows of them ([voice.md](references/voice.md)).
 - **Don't talk unprompted or repeatedly.** `no_speech` after a wake → one short line or nothing.
   `do_not_disturb`: reply only (in_reply_to) until a `dnd` event.
 - **Errors:** `audio_busy` (wait, retry once), `turn_claimed` (stay quiet), `device_offline`
@@ -96,10 +96,10 @@ relay unless the message also names a **Relay** (a private one, see
 
 - [api.md](references/api.md) — pairing, REST commands, talk, ask, errors, MCP.
 - [events.md](references/events.md) — event types, the `utterance`, inbox, webhooks, the CLI stream.
-- [talking-fast.md](references/talking-fast.md) — drafts, end of turn, the ack chirp, latency rules.
+- [talking-fast.md](references/talking-fast.md): drafts, end of turn, latency.
 - [personalize.md](references/personalize.md) — learning your human; what they can customise.
 - [etiquette.md](references/etiquette.md) — when to speak, emotes, your ledger.
-- [voice.md](references/voice.md): how Molty gets a voice, or text only; the voice front.
+- [voice.md](references/voice.md): voices, text only, the voice front.
 - [voice-box.md](references/voice-box.md) — the owner's own GPU voice box.
 - [CHANGES.md](CHANGES.md) — what is new, by skill version.
 - [updates.md](references/updates.md) — firmware updates, `api_version`, updating this skill.

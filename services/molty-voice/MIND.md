@@ -37,7 +37,12 @@ list; know what skills do, without the thinker. Builds on BRIEFING.md; assumes n
 - Use: the cards go into the talker's instructions and the decision's input, so "what can you do?" and "how do I use
   the sky?" are SELF, at once; faithful as for the briefing, every name and number from a card.
 
-## 4. The astro example, end to end
+## 4. The astro example, end to end (built 2026-11-29, amended)
+Amendment by the owner, 2026-11-29: no reel store on the relay. The box runs the astro skill's own chart command
+itself once the birthday is known (`astro.mjs chart --date <birthday> --dry-run`, its scene commands sent through
+the relay as `front.show`, run as an agent's), and says one short line from the astro TALKER.md card. Built that way:
+front:known (relay, 600 characters, never a secret), molty_voice/known.py and chart.py, `front.show` / `front.shown`,
+KNOW in CLASSIFY, sim scenario front-mind.yaml. The original design, kept for the record:
 - Onboarding, once: asked for "my chart" with no birthday known, the talker asks; "June 3rd, 1990" is confirmed in a
   composed line ("June 3rd, 1990: saved.") and kept in a new front:known slot (what the talker learns about the
   person, same store, 600 characters, agent can edit). A date only: no place or time, so no houses or ascendant.
@@ -52,10 +57,10 @@ list; know what skills do, without the thinker. Builds on BRIEFING.md; assumes n
 ## What is new
 | Where | New |
 |---|---|
-| relay | front:manners, front:known, a reel store; front args manners, skills; cards in front.context; console list |
-| box | asks_body; default persona without the body; RULE in CLASSIFY with composed confirms; the manners scan; card loading; SELF that plays a reel |
-| skills | TALKER.md for molty and molty-astro; astro: save a reel after a birthday; molty: "mention the body when asked" |
-| docs | AGENT-LINK.md "Voice front": manners, known, cards, reels; voice.md: when to write manners and reels |
+| relay | front:manners, front:known, front.show (amended: no reel store); front args manners, known, skills; cards in front.context; console list |
+| box | asks_body; default persona without the body; RULE and KNOW in CLASSIFY with composed confirms; the manners scan; card loading; SELF that shows the chart |
+| skills | TALKER.md for molty and molty-astro (its chart line); astro and molty: front.known; molty: "mention the body when asked" |
+| docs | AGENT-LINK.md "Voice front": manners, known, cards, the chart; voice.md: manners and known |
 
 ## Proof, sim scenario front-mind.yaml
 | # | The person | Expected |
@@ -64,6 +69,8 @@ list; know what skills do, without the thinker. Builds on BRIEFING.md; assumes n
 | 2 | stop saying you're a cat unless I ask | RULE saved; composed confirm; front:manners holds it |
 | 3 | how's it going? | SELF; the fake talker is scripted to say "cat": the scan cuts it unheard, manners: cut |
 | 4 | what can you do with the sky? | SELF from the astro card, names only from the card |
-| 5 | show me my chart; my birthday is June 3rd 1990 | birthday confirmed, front:known; agent saves the reel; the reel plays, one line |
+| 5 | show me my chart; June 3rd 1990 | asked, then confirmed, front:known; the box shows the chart (front.show), one line from the card (amended) |
 | 6 | wait, are you a cat? | asks_body; "A cat, on your screen." passes the scan by the exception |
 Checks: never_twice, agent_voiced, a new manners check (no banned word sounds, but in 6), faithful on 4 and 5.
+Built: tools/sim/scenarios/front-mind.yaml, rows 5 as three turns (asked, answered and shown, shown again) and a
+reading handed to the agent; checks manners, known, shows and from_cards (brief.invented against the cards).

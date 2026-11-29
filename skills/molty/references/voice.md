@@ -55,6 +55,12 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   them by voice; the front keeps them, says them back, and keeps to them on every line, yours too. An
   utterance's `front.rule` ({added} or {removed}) tells you one changed: keep to it yourself. To tidy
   the list, replace it: `molty_front {manners: ["…", "…"]}` (at most 12, each up to 100 characters).
+- **What it knows about your human** (`front.known` on every utterance, one fact a line: "Birthday:
+  1990-06-03."): the front asks for what a skill needs (the birthday, for "show me my chart") and keeps
+  it. Use it, never ask again; fix it with `molty_front {known: "…"}` (the whole text, at most 600
+  characters, "" clears it; never a key, token or password).
+- **It may start a skill's screen itself**, when that skill's card offers it: "show me my chart" is the
+  front's (it runs the astro chart for the birthday and says one line). A reading of it stays yours.
 - **You stay the brain.** The front knows nothing about the person's work and is told never to
   invent a result. If you never answer a waiting turn, it says once that it is still on it.
 

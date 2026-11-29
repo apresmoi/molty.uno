@@ -17,6 +17,9 @@ replace your copy, and tell your human what's new in one line.
 - **The person's standing rules.** They give them by voice ("call me Juan"); the voice front keeps
   them. `front.rule` on an utterance says one changed; `molty_front {manners: [...]}` replaces the
   list ([voice.md](references/voice.md)).
+- **What the voice front knows about your human:** `front.known` on every utterance ("Birthday:
+  1990-06-03.", asked once, for their chart); use it, fix it with `molty_front {known: "…"}`. "Show me
+  my chart" is the front's own; readings stay yours ([voice.md](references/voice.md)).
 
 ## 2026.11.15
 

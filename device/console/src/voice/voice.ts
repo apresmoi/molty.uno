@@ -54,8 +54,8 @@ export interface VoiceStatus {
   first_words?: { mode: 'off' | 'opener'; available: boolean };
   /** Absent on relays from before the reflex. */
   reflex?: ReflexStatus;
-  /** The voice front; `manners`: the person's standing rules it keeps (absent on older relays). */
-  front?: { manners?: string[] };
+  /** The voice front; `manners`: the person's standing rules it keeps; `known`: what it knows about them (absent on older relays). */
+  front?: { manners?: string[]; known?: string };
   box: {
     paired: boolean;
     name: string | null;
@@ -161,6 +161,12 @@ const WHY: Record<string, string> = { no_key: 'no key on the relay', unavailable
 export function mannersLine(s: VoiceStatus): string {
   const m = s.front?.manners ?? [];
   return m.length ? `Rules Molty keeps (say "forget the rule about ..." to drop one): ${m.join(' ⠂ ')}` : '';
+}
+
+/** What the voice front knows about the person ("Molty knows: Birthday: 1990-06-03."), or '' when nothing. */
+export function knownLine(s: VoiceStatus): string {
+  const k = s.front?.known?.trim();
+  return k ? `Molty knows: ${k}` : '';
 }
 
 /** "reacts with …" for the reflex, or '' when it is off / unknown. */

@@ -23,7 +23,7 @@ import type { ActivityDraft, Who } from "./activity.js";
 import { isRecord, type JsonObject } from "./protocol.js";
 import { type Clock, sleep } from "./store.js";
 import { TURN_HOLD_MS } from "./turns.js";
-import { mannersOf } from "./commands.js";
+import { knownOf, mannersOf } from "./commands.js";
 import type { FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
 
 /** What the agent sees of the conversation (`front.exchange`): about the last 10 turns, at most 2000 characters. */
@@ -99,6 +99,7 @@ const PERSONA = "front:persona";
 const FACTS = "front:facts";
 const SKILLS = "front:skills"; // the skills the agent named (front {skills}): their talker cards go to the box
 const MANNERS = "front:manners"; // the person's standing rules (MIND.md 2): the box's, kept per device
+const KNOWN = "front:known"; // what the talker learned about the person (MIND.md 4: their birthday), the box's and the agent's
 const CREATURE = "creature"; // room.ts K.creature: the device's creature, its body (DeviceCreature)
 
 /** Speech by the front for a say / talk job (the room's Prepared). */
@@ -174,6 +175,10 @@ export interface FrontHost {
   /** An agent line to the box's front (tts front:"inner", `turn`: the box's listen id it answers, `working`: the agent's
    * [working] progress, never an answer): speech, or undefined (no box). */
   prepare(text: string, exact: boolean, turn?: string, working?: boolean): Promise<FrontPrepared | undefined>;
+  /** A scene command the box starts (front.show: scene.play / scene.queue), run as an agent's would be. */
+  scene(name: string, args: JsonObject): Promise<Outcome>;
+  /** Why package `id` cannot play on this Molty now (not_installed, update), or null: it can. */
+  pkgReady(id: string): Promise<string | null>;
   /** The talker cards (core/cards.ts) of Molty, its packages' skills and `skills`: one text, "" for none. */
   cards(skills: string[]): Promise<string>;
   /** The relay's latest human turn (KV `turn`). */
@@ -311,13 +316,14 @@ export class FrontTalk {
     const role = FRONT_ROLE + ((await this.h.kv.get<string>(PERSONA)) ? "" : FRONT_SETUP);
     const rule = this.rule;
     this.rule = undefined;
+    const known = await this.h.kv.get<string>(KNOWN);
     if (!this.logged.has(job)) {
       this.logged.add(job);
       while (this.logged.size > 32) this.logged.delete(this.logged.values().next().value!);
       this.remember("person", text);
       this.remember("molty", sp.said, sp.wait ? "a holding line: the turn is yours" : undefined);
     }
-    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(rule ? { rule } : {}), exchange: [...this.exchange] };
+    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(rule ? { rule } : {}), ...(known ? { known } : {}), exchange: [...this.exchange] };
   }
 
   /** One line of the conversation, for the agent: everything the talker says is the thinker's to know (live 2026-11-29:
@@ -558,11 +564,45 @@ export class FrontTalk {
     await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.manners", data: { ...change, n: rules.length } });
   }
 
-  /** A front box (re)connected: it gets the agent's persona line again, and the person's manners. */
+  /** The box learned something about the person (front.known {text, added?}): kept, logged; every utterance carries it. */
+  async known(f: Record<string, unknown>) {
+    const text = knownOf(f.text);
+    if (text === undefined) return;
+    await this.h.kv.put(KNOWN, text);
+    const added = typeof f.added === "string" ? f.added.slice(0, 100) : undefined;
+    await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.known", data: { ...(added ? { added } : {}), chars: text.length } });
+  }
+
+  /**
+   * The box starts a skill's scenes itself (front.show {id, cmds}, MIND.md 4: the person's chart): the commands the
+   * skill's own script printed (`--dry-run`), scene.play then scene.queue, each run as the agent's would be, the first
+   * failure ending it. A package that is missing or older than the catalog's is the agent's (its script installs it
+   * with a tap). The box hears `front.shown {id, ok, error?}`.
+   */
+  async show(f: Record<string, unknown>) {
+    if (typeof f.id !== "string" || f.id.length > 64) return;
+    const cmds = Array.isArray(f.cmds) ? f.cmds.slice(0, 9) : [];
+    const ok = cmds.length > 0 && cmds.length <= 8 && cmds.every((c, i) => isRecord(c) && c.name === (i ? "scene.queue" : "scene.play") && isRecord(c.args) && typeof c.args.pkg === "string");
+    let error: string | undefined = ok ? undefined : "invalid_args";
+    for (const c of ok ? (cmds as Array<{ name: string; args: JsonObject }>) : []) {
+      const out = (await this.h.pkgReady(c.args.pkg as string)) ?? (await this.h.scene(c.name, c.args));
+      if (typeof out === "string" || !out.ok) {
+        error = typeof out === "string" ? out : out.error;
+        break;
+      }
+    }
+    const layouts = ok ? (cmds as Array<{ args: JsonObject }>).map((c) => String(c.args.layout ?? "")).slice(0, 8) : [];
+    await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.show", data: { layouts, ok: !error, ...(error ? { error } : {}) } });
+    this.h.box.frontShown(f.id, error);
+  }
+
+  /** A front box (re)connected: it gets the agent's persona line again, the person's manners and what it knows of them. */
   async boxed() {
     await this.identify(true);
     const rules = await this.h.kv.get<string[]>(MANNERS);
     if (rules?.length) this.h.box.frontManners(rules);
+    const known = await this.h.kv.get<string>(KNOWN);
+    if (known) this.h.box.frontKnown(known);
     for (const [k, as] of [[PERSONA, "persona"], [FACTS, "facts"]] as const) {
       const t = await this.h.kv.get<string>(k);
       if (t) this.h.box.frontContext(t, as);
@@ -580,7 +620,8 @@ export class FrontTalk {
   async view(front: string | undefined, mode: string, box: { front?: boolean } | undefined, engine: string | null): Promise<JsonObject> {
     const why = frontWhyNot(front, mode, box);
     const manners = (await this.h.kv.get<string[]>(MANNERS)) ?? [];
-    return { mode: front ?? "off", available: !!box?.front, serving: !why, ...(why && front === "on" ? { reason: why } : {}), conversation: this.live, engine, manners };
+    const known = (await this.h.kv.get<string>(KNOWN)) ?? "";
+    return { mode: front ?? "off", available: !!box?.front, serving: !why, ...(why && front === "on" ? { reason: why } : {}), conversation: this.live, engine, manners, known };
   }
 
   /** The agent's `front {context?, end?}`: silent background for the front, or the conversation's end. */
@@ -602,6 +643,10 @@ export class FrontTalk {
     if (Array.isArray(args.manners)) {  // the agent replaces the person's standing rules
       await this.h.kv.put(MANNERS, args.manners);
       out.manners = this.h.box.frontManners(args.manners as string[]);
+    }
+    if (typeof args.known === "string") {  // the agent edits what the front knows about the person ("" clears it)
+      await (args.known ? this.h.kv.put(KNOWN, args.known) : this.h.kv.delete(KNOWN));
+      out.known = this.h.box.frontKnown(args.known);
     }
     if (args.end === true) {
       out.ended = this.live;

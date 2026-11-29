@@ -30,6 +30,12 @@ device (both live and fake) and, with the fake provider, its own log:
   order          on a handed-off turn the holding line is over before the agent's answer is
   second_item    no reply went on with a second output item (the box's log: it cut one)
   avoid          a turn's `avoid:` words never in the front's lines for it (the persona: no body unless asked, MIND.md 1)
+  manners        no line Molty says breaks a standing rule the person gave before that turn (the box's own rule,
+                 molty_voice.manners.cut: a banned word sounds only when the turn asks about it)
+  known          a turn with `knows:` saved it (a front.known the box sent in that turn, holding those words)
+  shows          a turn with `shows: <layout>` had the talker start that scene (front.show, ok) and the device got it
+  from_cards     a turn with `from_cards: true`: every name and number of Molty's line for it is in the talker cards, the
+                 person's words or what the front knows (molty_voice.brief.invented, the box's own rule)
   agent_voiced   a turn with `agent_voiced:` (the agent lines Molty must say for it, in order): exactly those, nothing else of
                  the agent's (a flood of progress lines, near-duplicate answers and goodbyes: only the first factual one)
 """
@@ -66,6 +72,9 @@ class Turn:
     ends: bool = False  # a stop phrase: the conversation must end after the front's goodbye
     agent_voiced: list[str] | None = None  # the agent lines Molty must say for this turn, in order (None: not checked)
     avoid: list[str] = field(default_factory=list)  # words never in the front's lines for this turn
+    knows: str = ""  # what the box saves to front:known in this turn ("Birthday: 1990-06-03")
+    shows: str = ""  # the scene layout the talker starts in this turn (front.show)
+    from_cards: bool = False  # every name and number of Molty's line from the cards (or the turn, or what is known)
 
 
 @dataclass
@@ -76,6 +85,7 @@ class Script:
     agent: str = "front e2e agent"  # the fake agent's paired name: who the talker speaks for
     creature: dict | None = None  # the creature the sim device reports ({id, name}): the agent's body
     skills: list[str] = field(default_factory=list)  # the skills the fake agent names (front {skills}): their talker cards
+    packages: list[str] | None = None  # the display packages installed on the sim device (caps pkg, scene); None: no such caps
 
 
 def load(path: str | Path) -> Script:
@@ -87,9 +97,11 @@ def load(path: str | Path) -> Script:
                           agent=agent_lines(t), ends=bool(t.get("ends", False)),
                           topic=t.get("topic", ""), mentions=list(t.get("mentions") or []),
                           agent_voiced=list(t["agent_voiced"]) if t.get("agent_voiced") is not None else None,
-                          avoid=list(t.get("avoid") or [])))
+                          avoid=list(t.get("avoid") or []), knows=str(t.get("knows") or ""), shows=str(t.get("shows") or ""),
+                          from_cards=bool(t.get("from_cards", False))))
     return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)),
-                  agent=d.get("agent", "front e2e agent"), creature=d.get("creature"), skills=list(d.get("skills") or []))
+                  agent=d.get("agent", "front e2e agent"), creature=d.get("creature"), skills=list(d.get("skills") or []),
+                  packages=list(d["packages"]) if d.get("packages") is not None else None)
 
 
 def fake_script(s: Script) -> list[dict]:
@@ -151,7 +163,7 @@ def decisions(box_log: str) -> list[tuple[str, str]]:
 
 
 def check(script: Script, entries: list[dict], fake_log: list[dict] | None = None, ended: dict | None = None,
-          box_log: str | None = None) -> tuple[list[dict], list[str]]:
+          box_log: str | None = None, cards: str = "") -> tuple[list[dict], list[str]]:
     """The per-turn rows and the violations, from the relay's activity log (any order) and, with the fake provider, its log."""
     entries = sorted(entries, key=lambda e: e.get("ts", 0))
     turns = [e for e in entries if e.get("kind") == "trace" and e.get("ev") == "front"]
@@ -160,6 +172,7 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
     replies = [e for e in jobs if not e.get("agent") and e.get("ok") and "created" in ((e["data"].get("timings") or {}).get("front") or {})]
     voiced = [e for e in jobs if e.get("agent") and e.get("ok") and e["data"].get("said")]
     calls = [e for e in entries if e.get("kind") == "call" and e.get("op") in ("say", "talk")]
+    box = [e for e in entries if e.get("kind") == "voice_box"]
     bad: list[str] = []
     rows: list[dict] = []
     dec = decisions(box_log or "")
@@ -220,6 +233,29 @@ def check(script: Script, entries: list[dict], fake_log: list[dict] | None = Non
             for r in rs:
                 if re.search(rf"\b{re.escape(w)}\b", r["data"].get("said", ""), re.I):
                     bad.append(f"avoid: turn {i + 1}'s line {r['data'].get('said', '')!r} says {w!r}")
+        heard_i = utter.get(t.get("job"), "")
+        nxt = turns[i + 1]["ts"] if i + 1 < len(turns) else float("inf")
+        in_turn = [e for e in box if t["ts"] <= e["ts"] < nxt]
+        rules: list[str] = []  # the person's standing rules before this turn, as the box told the relay (front.manners)
+        for e in (e for e in box if e.get("ev") == "front.manners" and e["ts"] < t["ts"]):
+            rules = [r for r in rules if r != e["data"].get("removed")] + ([e["data"]["added"]] if e["data"].get("added") else [])
+        from molty_voice import brief as _brief, manners as _manners
+
+        for who, e in lines:
+            if (w := _manners.cut(rules, e["data"].get("said", ""), heard_i, _brief.asks_body(heard_i))):
+                bad.append(f"manners: turn {i + 1}'s {who} line {e['data'].get('said', '')!r} says {w!r}, against a standing rule")
+        if st is not None and st.knows and not any(e.get("ev") == "front.known" and st.knows in (e["data"].get("added") or "") for e in in_turn):
+            bad.append(f"known: turn {i + 1} ({st.heard!r}) did not save {st.knows!r} (no front.known in it)")
+        if st is not None and st.shows and not any(e.get("ev") == "front.show" and e["data"].get("ok") and st.shows in (e["data"].get("layouts") or []) for e in in_turn):
+            bad.append(f"shows: turn {i + 1} ({st.heard!r}) did not show {st.shows!r} (no front.show that played)")
+        if st is not None and st.from_cards:
+            knew = " ".join(e["data"].get("added") or "" for e in box if e.get("ev") == "front.known" and e["ts"] < nxt)
+            from molty_voice.known import spoken
+
+            knew += " " + " ".join(spoken(d) for d in re.findall(r"\d{4}-\d{2}-\d{2}", knew))  # a date as Molty says it
+            for r in rs:
+                if made := _brief.invented(r["data"].get("said", ""), f"{cards} {heard_i} {knew}"):
+                    bad.append(f"from_cards: turn {i + 1}'s line {r['data'].get('said', '')!r} names {made}, which no card holds")
         if st_v is not None and [asked_of(v) or "" for v in agents] != st_v:
             bad.append(f"agent_voiced: turn {i + 1}'s agent lines said {[asked_of(v) for v in agents]}, not {st_v}")
         for v in agents:

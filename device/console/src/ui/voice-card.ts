@@ -5,7 +5,7 @@
 // relay can't be reached, a note when an action fails).
 import type { LinkInfo } from '../api/types';
 import {
-  LIVELINESS, REFLEX_MODES, VOICE_MODES, VoiceApiError, boxLine, getVoice, latencyLine, mannersLine, pairCommand, reflexLine, servingLine, setVoice, unpairBox, voiceChoices, voiceLabel,
+  LIVELINESS, REFLEX_MODES, VOICE_MODES, VoiceApiError, boxLine, getVoice, latencyLine, knownLine, mannersLine, pairCommand, reflexLine, servingLine, setVoice, unpairBox, voiceChoices, voiceLabel,
   type Liveliness, type ReflexMode, type VoiceMode, type VoiceStatus, type VoiceTarget,
 } from '../voice/voice';
 import { linkContext } from './agent-link';
@@ -106,6 +106,7 @@ export function voiceCard(fetchImpl: typeof fetch = (...a) => fetch(...a)): Voic
       h('label', null, 'mode'), modes,
       h('p', { class: 'dim small' }, servingLine(s)),
       mannersLine(s) ? h('p', { class: 'dim small' }, mannersLine(s)) : null,
+      knownLine(s) ? h('p', { class: 'dim small' }, knownLine(s)) : null,
       lat ? h('p', { class: 'dim small' }, lat) : null,
       reflex,
       firstWords,

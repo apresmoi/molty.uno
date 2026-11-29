@@ -133,3 +133,28 @@ def test_an_answer_before_its_holding_line_or_a_second_output_item_fails():
     log = "front f3ab12cd: the reply went on with a second output item (item_9 after item_7): cut\n"
     _, bad = fs.check(SCRIPT, e, None, end, log)
     assert {b.split(":")[0] for b in bad} == {"order", "second_item"}
+
+
+def test_a_broken_rule_an_unsaved_fact_an_unshown_chart_or_a_line_no_card_holds_fails():
+    end = {"ts": 40000, "kind": "voice_box", "ev": "front.end", "data": {"reason": "idle"}}
+    script = fs.Script(name="mind", turns=[
+        fs.Turn(heard="stop saying you are a cat unless I ask"),
+        fs.Turn(heard="how is it going?"),
+        fs.Turn(heard="are you a cat?"),
+        fs.Turn(heard="June 3rd, 1990", knows="Birthday: 1990-06-03", shows="chart", from_cards=True),
+    ])
+    rule = {"ts": 1200, "kind": "voice_box", "ev": "front.manners", "data": {"added": "stop saying you are a cat unless I ask", "n": 1}}
+    base = [trace(1000, "j1"), reply(1100, "Okay, from now on: no cat talk unless you ask."), rule,
+            trace(6000, "j2"), reply(6100, "Good, just a cat on your desk."),  # against the rule
+            trace(11000, "j3"), reply(11100, "A cat, on your screen."),  # asked: the exception
+            trace(16000, "j4"), reply(16100, "June 3rd, 1990: saved. Your planets on Mars Station.")]
+    utter = [{"ts": t, "kind": "device", "ev": "utterance", "job": j, "data": {"text": h}}
+             for t, j, h in ((1000, "j1", script.turns[0].heard), (6000, "j2", script.turns[1].heard), (11000, "j3", script.turns[2].heard), (16000, "j4", script.turns[3].heard))]
+    _, bad = fs.check(script, base + utter + [end], None, end, None, "Astro: your planets the day you were born.")
+    assert {b.split(":")[0] for b in bad} == {"manners", "known", "shows", "from_cards"}
+    assert any("turn 2" in b for b in bad if b.startswith("manners")) and not any("turn 3" in b for b in bad if b.startswith("manners"))
+    assert any("Mars" in b for b in bad if b.startswith("from_cards"))
+    saved = [{"ts": 16050, "kind": "voice_box", "ev": "front.known", "data": {"added": "Birthday: 1990-06-03.", "chars": 21}},
+             {"ts": 16060, "kind": "voice_box", "ev": "front.show", "data": {"layouts": ["chart"], "ok": True}}]
+    _, bad = fs.check(script, base + utter + saved + [end], None, end, None, "Astro: your planets the day you were born. Mars Station")
+    assert {b.split(":")[0] for b in bad} == {"manners"}

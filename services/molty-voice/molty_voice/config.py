@@ -115,6 +115,10 @@ class Config:
     realtime_idle_s: float = 45.0
     realtime_max_session_s: float = 600.0
     realtime_daily_minutes: float = 30.0
+    # Molty's skills folder (a checkout's skills/): the talker starts what their cards offer it, with their own
+    # scripts (MIND.md 4: the person's chart, `node skills/molty-astro/scripts/astro.mjs`). "": the checkout this
+    # package runs from, if it is one.
+    skills: str = ""
     # A folder: every realtime session's events go there, one JSONL each (molty_voice/record.py; `run --record`).
     realtime_record: str = ""
 

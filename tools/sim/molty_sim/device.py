@@ -204,7 +204,7 @@ class SimDevice:
     def __init__(self, relay: str, device_id: str, key: bytes | None = None, *, fw: str = "0.1.0",
                  caps: list[str] | None = None, board: str = BOARD_146, listen_setting_ms: int = 30000,
                  ack_setting: str = "chirp", tap_delay_s: float = 0.3, accept: bool = True, filler_ms: int | None = 2500,
-                 creature: dict | None = None):
+                 creature: dict | None = None, packages: dict[str, str] | None = None):
         if not device_id.startswith(SIM_PREFIX):
             raise ValueError(f"a sim device id starts with {SIM_PREFIX!r} (it must never impersonate a real Molty)")
         self.relay = relay.rstrip("/")
@@ -212,6 +212,11 @@ class SimDevice:
         self.key = key or secrets.token_bytes(32)
         self.fw, self.caps, self.board = fw, list(caps or CAPS_146), board
         self.creature = creature  # the creature it reports on each welcome (evt creature, as the firmware does), or none
+        # the display packages installed ({id: version}): with them, caps pkg and scene, and every scene it is sent
+        self.packages = packages
+        if packages is not None:
+            self.caps += [c for c in ("pkg", "scene") if c not in self.caps]
+        self.scenes: list[tuple[float, str, dict]] = []  # (when, scene.play | scene.queue, its args)
         self.listen_setting_ms, self.ack_setting = listen_setting_ms, ack_setting
         # the owner's auto filler delay (console "filler", NVS), reported in every listen answer like
         # the firmware; None = older firmware (not reported: the relay's default applies)
@@ -357,6 +362,13 @@ class SimDevice:
             return await self._cmd_listen(f, a)
         if name == "listen_stop":
             return await self._cmd_listen_stop(f, a)
+        if name == "pkg.list" and self.packages is not None:
+            return await self._reply(f, True, {"packages": [{"id": k, "version": v} for k, v in self.packages.items()]})
+        if name in ("scene.play", "scene.queue") and self.packages is not None:
+            if a.get("pkg") not in self.packages:
+                return await self._reply(f, False, error="not_installed")
+            self.scenes.append((time.monotonic(), name, a))
+            return await self._reply(f, True, {})
         if name == "ask":  # the human never taps an ask in the sim: it times out on the device
             return await self._reply(f, True, {"job": a.get("job")})
         await self._reply(f, False, error="unknown_command")
