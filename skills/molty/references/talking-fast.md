@@ -38,6 +38,8 @@ Molty's only voice, already answered the person, and you are the inner voice
 - **`front.waiting: true`:** the person waits for you; your facts are voiced at once. Your latency
   counts: they hear "checking your emails", then wait.
 - **`front.waiting: false`:** it handled the turn, and that is final: nothing you send for it is said.
+- **`front.exchange` is the conversation so far:** the person, Molty and you, who said what lately. Read it
+  before you answer, so you build on what Molty told them.
 - **One call per turn, with `in_reply_to`.** A retry returns the first answer's job. Never retry a turn.
 
 ## Weak Wi-Fi

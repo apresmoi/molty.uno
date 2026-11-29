@@ -1,0 +1,32 @@
+# Talker cards (MIND.md 3): the relay gives the box the skills' TALKER.md (Molty's, and the agent's skills, from
+# this worktree in the sim); "what can you do?" is the talker's, at once, every name from the cards; a reply naming
+# what no card holds is cut unheard and handed to the agent. The fake agent names molty-astro (front {skills}).
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-cards.yaml
+name: cards
+agent: Dude
+first_audio_ms: 2500
+skills: [molty-astro]
+turns:
+  - heard: "hey molty, how is it going?"
+    front: answer
+    said: "Hey Juan! All good here."
+    pause_s: 0.5
+  - heard: "what can you do with the sky?"
+    front: self
+    said: "I can draw tonight's moon and planets, or the chart with its tightest aspects."
+    mentions: [moon, chart]
+    pause_s: 1.0
+  - heard: "how do I use the sky?"
+    front: handoff
+    said: "Just say Mars rising at 9, I'll show it."
+    pause_s: 1.0
+    avoid: [Mars]
+    agent:
+      - after_s: 3
+        say: "Ask me for tonight's sky or your chart, and I'll draw it."
+    agent_voiced: ["Ask me for tonight's sky or your chart, and I'll draw it."]
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 0.8
+    ends: true

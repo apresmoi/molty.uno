@@ -610,6 +610,25 @@ describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)
     expect(again.result.repeated).toBe(true);
   });
 
+  it("the agent sees the conversation so far on every turn: the person's words, Molty's lines, its own lines and their fate (live 2026-11-29)", async () => {
+    // live: "Meow, I lost what I offered there": the agent never saw what the front had said before
+    const ctx = await setup({ box: { heard: ["hi molty", "and what can we try?", ""], reply: (h) => ({ said: h.includes("try") ? "Maybe a quick game." : "Hey there!", wait: false }) } });
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const t1 = (await ctx.inbox()).find((e) => e.type === "utterance")!.data.turn_id as string;
+    await ctx.room.talk(ctx.token, { say: "Hey Juan, good to hear you.", in_reply_to: t1 });
+    await until(async () => (await ctx.inbox()).filter((e) => e.type === "utterance").length >= 2, 4000);
+    const u2 = (await ctx.inbox()).filter((e) => e.type === "utterance")[1];
+    expect(u2.data.front.said).toBe("Maybe a quick game."); // the current turn, as before
+    expect(u2.data.front.exchange).toEqual([
+      { who: "person", text: "hi molty" },
+      { who: "molty", text: "Hey there!" },
+      { who: "agent", text: "Hey Juan, good to hear you.", note: "kept as background, not said" },
+      { who: "person", text: "and what can we try?" },
+      { who: "molty", text: "Maybe a quick game." },
+    ]);
+  });
+
   it("one voice: the front answered the turn itself, the agent's lines are only context, nothing more is said", async () => {
     // live 2026-11-27: the front greeted; 11 s later the agent's own greeting for that turn was said as a second answer
     const ctx = await setup({ box: { heard: ["hi molty", ""], reply: () => ({ said: "Hey there!", wait: false }) } });

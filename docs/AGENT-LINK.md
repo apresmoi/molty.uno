@@ -2237,6 +2237,10 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   else the one with a webhook, else the one paired first; the box hears its name at connect and
   whenever it changes (`front.context {name: true}`). Until the agent sets its persona, every
   utterance's `front.role` says how to set it (an agent with an old skill reads it too).
+  **The exchange**: every utterance's and talk / listen result's `front` carries `exchange`, the conversation so
+  far as the relay saw it (`{who: person | molty | agent, text, note?}`, oldest first, at most 30 lines and 2000
+  characters): the person's words, Molty's line for each turn (a holding line noted), its "still waiting" lines,
+  and each agent line with its fate (read aloud, or kept as background).
   **Manners** (MIND.md 2): the person's standing rules, given by voice ("call me Juan", "stop saying you
   are a cat unless I ask"); the box keeps them (`front.manners {rules, added?, removed?}` box -> relay,
   `{rules}` relay -> box at connect), the relay per device (KV `front:manners`, at most 12 of 100

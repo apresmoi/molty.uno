@@ -26,6 +26,9 @@ import { TURN_HOLD_MS } from "./turns.js";
 import { mannersOf } from "./commands.js";
 import type { FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
 
+/** What the agent sees of the conversation (`front.exchange`): about the last 10 turns, at most 2000 characters. */
+export const EXCHANGE = { lines: 30, chars: 2000 } as const;
+
 /** Limits on one conversation (the box has its own cost limits: session length, idle, daily minutes). */
 export const FRONT = {
   /** Human turns in one hands-free conversation, then it ends (the next shake starts another). */
@@ -206,6 +209,9 @@ export class FrontTalk {
   private readonly past = new Map<string, { at: number }>();
   /** Each agent's answer to a turn (`<agent> <turn>` -> its job, once known: a call in flight claims it first). */
   private agentName = "";
+  /** The conversation so far, as the agent reads it (`front.exchange`): who said what, oldest first, capped. */
+  private readonly exchange: JsonObject[] = [];
+  private readonly logged = new Set<string>();
   /** A rule the box just added or removed: it rides the next utterance to the agent (`front.rule`). */
   private rule: JsonObject | undefined;
   private body = "";
@@ -305,7 +311,22 @@ export class FrontTalk {
     const role = FRONT_ROLE + ((await this.h.kv.get<string>(PERSONA)) ? "" : FRONT_SETUP);
     const rule = this.rule;
     this.rule = undefined;
-    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(rule ? { rule } : {}) };
+    if (!this.logged.has(job)) {
+      this.logged.add(job);
+      while (this.logged.size > 32) this.logged.delete(this.logged.values().next().value!);
+      this.remember("person", text);
+      this.remember("molty", sp.said, sp.wait ? "a holding line: the turn is yours" : undefined);
+    }
+    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(rule ? { rule } : {}), exchange: [...this.exchange] };
+  }
+
+  /** One line of the conversation, for the agent: everything the talker says is the thinker's to know (live 2026-11-29:
+   * "I lost what I offered there": the agent never saw the front's earlier lines). */
+  private remember(who: "person" | "molty" | "agent", text: string, note?: string) {
+    const t = text.trim();
+    if (!t) return;
+    this.exchange.push({ who, text: t.slice(0, 300), ...(note ? { note } : {}) });
+    while (this.exchange.length > EXCHANGE.lines || JSON.stringify(this.exchange).length > EXCHANGE.chars) this.exchange.shift();
   }
 
   /** A job the front spoke has ended (`replyOf`: it was the reply to that turn): Molty listens again, or waits for the agent. */
@@ -321,6 +342,7 @@ export class FrontTalk {
     // the turn the front waits on the agent for: a new turn of the person replaces it, a "bye" keeps it; its answer ends it
     if (this.c && replyOf) this.c.awaiting = sp?.wait ? replyOf : this.c.ending ? this.c.awaiting : undefined;
     if (this.c && sp?.mode === "inner" && !replyOf) this.c.awaiting = undefined;
+    if (sp?.mode === "wait") this.remember("molty", sp.said, "still waiting on you");
     if (!this.c && !listen) return;
     const wait = !!replyOf && !!sp?.wait;
     // once the job's audio lock is released: whatever queued behind it goes first
@@ -416,7 +438,11 @@ export class FrontTalk {
     await Promise.race([sp.ended, sleep(this.h.clock, FRONT.verdictMs)]);
     // context only (a progress line, an answer to a turn the front answered): it answers nothing, the claim goes,
     // so the agent's answer after it still reaches the front (live 2026-11-28: it came back a repeat, never said)
-    if (sp.absorbed) return settle?.(), { ok: true, result: { job: await this.h.doneJob(kind, by, innerResult("absorbed")) } };
+    if (sp.absorbed) {
+      this.remember("agent", text, "kept as background, not said");
+      return settle?.(), { ok: true, result: { job: await this.h.doneJob(kind, by, innerResult("absorbed")) } };
+    }
+    this.remember("agent", text, "read aloud by Molty");
     this.agentAnswering();
     return { ok: true, result: innerResult("queued"), prepared };
   }

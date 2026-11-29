@@ -81,6 +81,7 @@ VOICED = 6  # the agent's last voiced lines a line speaking up is compared with 
 # Who the agent is and its fresh facts (the relay keeps both per device): each at most this long.
 PERSONA_MAX = FACTS_MAX = 1500
 BODY_MAX = 300
+CARDS_MAX = 4000  # the relay's budget (core/cards.ts CARDS.budget)
 # A held listen has no turn detection: a 100 ms chunk this loud (about -46 dBFS) is the person speaking.
 HOLD_VOICE_RMS = 0.005
 # A held line's forced alignment (molty_voice/ctc.py) takes at most this long, plus this much a second of its audio
@@ -207,6 +208,7 @@ class RealtimeFront:
         self._persona = ""  # who the agent is (front {context, persona}), in every session's brief: none, a neutral voice
         self._facts = ""  # the agent's fresh facts (front {context, facts}), replaced as they change
         self._clips: dict[str, np.ndarray] = {}  # fixed lines' rendered audio (ACK, AGAIN, the identity lines), per voice
+        self._cards = ""  # what Molty and its skills do (front {context, cards}: the relay's TALKER.md cards)
         self._manners: list[str] = []  # the person's standing rules (manners.py; the relay keeps them per device)
         self._body = ""  # the device's creature (front {context, body}): said only when asked what or where it is
         self._agent = ""  # the agent's paired name (the relay tells it): the talker speaks as it, persona or not
@@ -578,11 +580,13 @@ class RealtimeFront:
                 s.cancelled = True
                 await self._send({"type": "response.cancel"})
 
-    async def context(self, text: str, persona: bool = False, facts: bool = False, name: bool = False, body: bool = False) -> None:
+    async def context(self, text: str, persona: bool = False, facts: bool = False, name: bool = False, body: bool = False,
+                      cards: bool = False) -> None:
         """Who the agent is (persona), its fresh facts, its paired name (the talker speaks as it), its body (the device's
         creature: said only when asked), or one more thing it said or knows: all background for the talker, kept for
         later sessions; never a session opened for it."""
-        log.info("front: %s, %d chars", "persona" if persona else "fresh facts" if facts else "name" if name else "body" if body else "context", len(text))
+        log.info("front: %s, %d chars", "persona" if persona else "fresh facts" if facts else "name" if name else "body" if body
+                 else "cards" if cards else "context", len(text))
         if persona:
             self._persona = text[:PERSONA_MAX]
         elif facts:
@@ -591,6 +595,8 @@ class RealtimeFront:
             self._agent = text[:40]
         elif body:
             self._body = text[:BODY_MAX]
+        elif cards:
+            self._cards = text[:CARDS_MAX]
         else:
             self._remember(text)
         await self._refresh()
@@ -601,7 +607,8 @@ class RealtimeFront:
         self._lines = (self._lines + [line])[-LINES:]
 
     def _instructions(self) -> str:
-        return brief.talker(self._agent, self._persona, self._facts, self._lines, self._body) + manners.instructions(self._manners)
+        return (brief.talker(self._agent, self._persona, self._facts, self._lines, self._body, self._cards) + manners.instructions(self._manners)
+                + brief.last_turns(self._turns))
 
     async def _refresh(self) -> None:
         """The talker's background changed: the open session gets it now (the next ones at their start)."""
@@ -660,8 +667,10 @@ class RealtimeFront:
             self._manners, gone = manners.remove(self._manners, heard)
             s.asked, s.how = manners.forgot(gone), "manners"
             await self._manners_changed(removed=gone)
-        elif manners.is_rule(heard):
+        elif manners.is_rule(heard) and (manners.is_clean(heard) or not manners.has_body(heard)):
             s.asked, s.how = (await self._rule(heard) if manners.has_body(heard) else manners.ASK_BODY), "manners"
+        elif brief.refers_back(heard, self._turns):
+            s.talk, s.how = True, "about Molty's last line"  # "may we try what?": the talker, from what it just said
         elif brief.asks_body(heard):
             line = brief.body_line(self._body, self._n)  # what or where it is: the one line with the body
             s.asked, s.how = (line if not manners.cut(self._manners, line, heard, True) else brief.body_line("")), "body"
@@ -673,6 +682,8 @@ class RealtimeFront:
                 self._waiting_for = lst.waiting_before  # "bye" while the agent is still on an answer: it still comes
         elif chat:
             s.talk, s.how = True, "chit-chat"  # "how is it going?" (a word list says so): the talker, no need to ask
+        elif self._cards and brief.asks_skills(heard):
+            s.talk, s.how = True, "skills"  # "what can you do?", "how do I use the sky?": the talker, from the cards
         elif brief.about_molty(heard):
             s.talk, s.how = True, "about Molty itself"  # "you should be smarter, my audio cut": the talker, in character
         elif self.cfg.realtime_prefilter and brief.needs_agent(heard):
@@ -683,7 +694,7 @@ class RealtimeFront:
         else:
             # decided with judgement: one small text-only request (CLASSIFY), checked mechanically (brief.decision)
             d = _Speech(sid=self._new_id(), kind="decide", lst=lst, reply=s)
-            d.asked = brief.classify_input(name, self._persona, self._facts, self._lines, self._turns, heard)
+            d.asked = brief.classify_input(name, self._persona, self._facts, self._lines, self._turns, heard, self._cards)
             self._queue.insert(0, d)
             if self.opener is not None and lst.text_later:
                 # the device takes the line's text when it is known (say_text): the opener covers the decision
@@ -718,9 +729,14 @@ class RealtimeFront:
         """A talker reply's first words, before any of it sounds: a "don't know" is the agent's turn after all (the
         reply is cancelled unheard and handed off with a holding line); anything else goes on."""
         banned = any(manners.parse(r).banned for r in self._manners)
-        if s.vetted or s.spec or s.replaced or ((banned or len(s.said.split()) < VET_WORDS) and not done):
+        if s.vetted or s.spec or s.replaced or ((banned or s.how == "skills" or len(s.said.split()) < VET_WORDS) and not done):
             return  # (a rule bans words: the reply is held whole, never cut once it sounds)
         heard = s.lst.heard_text if s.lst else ""
+        if s.how == "skills" and (made := brief.invented(s.said, self._instructions() + " " + heard)):
+            log.warning("front %s: %r says %s, which no card holds: handed to the agent", s.sid, s.said.strip()[:60], ", ".join(made))
+            new = await self._replace(s, wait=True, how="not from the cards")
+            new.asked = brief.holding_line(heard, self._n, None)
+            return await self._go(new)
         if banned and (w := manners.cut(self._manners, s.said, heard, brief.asks_body(heard))):
             log.warning("front %s: manners: cut %r (says %r), handed to the agent", s.sid, s.said.strip()[:60], w)
             new = await self._replace(s, wait=True, how="manners: cut")
@@ -780,9 +796,9 @@ class RealtimeFront:
         how, topic = brief.decision(d.said, heard)
         log.info("front %s: decided %r -> %s%s in %.0f ms for %r", s.sid, d.said.strip()[:60], how.upper(), f" ({topic})" if topic else "",
                  (time.monotonic() - d.sent) * 1000 if d.sent else 0, heard[:80])
-        if how == "rule":
-            s.asked = await self._rule(heard) if manners.has_body(heard) else manners.ASK_BODY
-        elif how == "self":
+        if how == "rule" and manners.is_clean(heard):
+            s.asked = await self._rule(heard)
+        elif how in ("self", "rule"):  # (a RULE that is no clean standing rule is a complaint: the talker answers it)
             s.talk = True
         else:  # the classifier's topic, else the person's own words by template
             s.wait, s.asked = True, brief.holding_line(heard, self._n, topic or None, lead=self.opener is not None)
@@ -1199,6 +1215,7 @@ class RealtimeFront:
                               "item": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": s.said.strip()[:4000]}]}})
         if s.kind == "reply" and s.lst is not None and not s.replaced:
             self._turns = (self._turns + [(s.lst.heard_text[:200], s.said.strip()[:200])])[-TURNS:]
+            await self._refresh()  # the talker knows the conversation's last turns, its own last line among them
         while s.opener in ("playing", "late"):  # an opener still going out: the line's tail follows it
             await asyncio.sleep(0.01)
         if s.kind == "reply" and s.wait and not (self._listen and self._listen.mid != s.listen and self._listen.speech):

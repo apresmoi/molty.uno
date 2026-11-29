@@ -90,8 +90,9 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
     voice_cfg = out / "voice.json"
     fake = None
     dev_task = None
+    mirror = stack.RawMirror()  # the worktree's skill cards and catalog, never GitHub's
     try:
-        p, relay_http = await stack.relay(out / "wrangler", out / "relay.log")
+        p, relay_http = await stack.relay(out / "wrangler", out / "relay.log", mirror=mirror.url)
         procs.append(p)
         device_id = new_device_id()
         fw = (stack.ROOT / "VERSION").read_text().strip()
@@ -244,6 +245,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             pr.stop()
         if fake is not None:
             await fake.__aexit__(None, None, None)
+        mirror.stop()
         voice_cfg.unlink(missing_ok=True)  # the voice token
         (out / "fake-agent.json").unlink(missing_ok=True)  # --drive: the agent token
         shutil.rmtree(out / "wrangler", ignore_errors=True)
@@ -270,6 +272,7 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     pump.start()
     lines: list[asyncio.Task] = []
     n = [0]  # utterances so far
+    heard: list[dict] = []  # every utterance the agent got (its front: the exchange so far)
 
     async def line(after_s: float, say: str, turn_id: str) -> None:
         await asyncio.sleep(after_s)
@@ -289,6 +292,7 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
                 continue
             d = e["data"]
             f = d.get("front") or {}
+            heard.append(d)
             print(f"  utterance {d.get('text')!r} (front said {f.get('said')!r}, waiting={f.get('waiting')})", flush=True)
             # the fake provider's transcript is the script's; live, the k-th utterance is the k-th turn
             t = next((t for t in script.turns if t.heard == d.get("text")), None) or (script.turns[n[0]] if n[0] < len(script.turns) else None)
@@ -325,6 +329,11 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
           else f"  all: no word could be timed ({'the fake logged no word starts' if fake is not None else 'no pause onset matched the text'})")
     dry = [(r.underruns, r.underrun_s) for r in dev.says.values() if r.samples]
     print(f"  the speaker ran dry {sum(n for n, _ in dry)} times, {sum(x for _, x in dry) * 1000:.0f} ms in all, over {len(dry)} says")
+    # the thinker sees what the talker said: each utterance's exchange holds Molty's line for the turn before
+    for k in range(1, len(heard)):
+        before = (heard[k - 1].get("front") or {}).get("said")
+        if before and not any(x.get("who") == "molty" and x.get("text") == before.strip() for x in (heard[k].get("front") or {}).get("exchange") or []):
+            bad.append(f"exchange: the agent's utterance for {heard[k].get('text')!r} did not carry Molty's line before it ({before[:40]!r})")
     if timed:
         bad += sbad
     elif sbad:

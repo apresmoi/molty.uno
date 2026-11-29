@@ -29,7 +29,7 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?,"working"?}: an agent line ([working]: progress) (voiced only when the front
                  waits for listen `turn`, or with no turn between conversations; else context: tts.end absorbed;
                  exact: keep its wording) / "still waiting" (a plain tts is verbatim);
-                 {"t":"front.context","text","persona"?,"facts"?,"name"?,"body"?}; {"t":"front.manners","rules"} (both ways); {"t":"front.end","reason"}
+                 {"t":"front.context","text","persona"?,"facts"?,"name"?,"body"?,"cards"?}; {"t":"front.manners","rules"} (both ways); {"t":"front.end","reason"}
   box -> relay   {"t":"stt.hint","id","k":"speech"} the person started speaking
                  {"t":"front.reply","id","stt","ms"?} the front answers listen `stt` itself: frames s=id, tts.word,
                  tts.text, tts.end follow as for a tts
@@ -285,7 +285,8 @@ class Bridge:
         elif t == "tts.cancel" and isinstance(mid, str):
             await f.speak_cancel(mid)
         elif t == "front.context" and text:
-            await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True, m.get("name") is True, m.get("body") is True)
+            await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True, m.get("name") is True, m.get("body") is True,
+                            m.get("cards") is True)
         elif t == "front.manners" and isinstance(m.get("rules"), list):
             await f.set_manners(m["rules"])
         elif t == "front.end":

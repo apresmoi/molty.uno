@@ -16,7 +16,7 @@ def test_a_rule_its_banned_words_its_exception_and_the_line_said_back():
     assert (r.banned, r.unless) == (["cat"], True)
     assert manners.parse("call me Juan").banned == [] and manners.is_rule("call me Juan") and manners.is_rule("from now on be shorter")
     assert not manners.is_rule("what is on my calendar?") and not manners.is_rule("what's up?")
-    assert manners.confirm(CAT) == "Okay, from now on: I won't say I'm a cat unless you ask."
+    assert manners.confirm(CAT) == "Okay, from now on: no cat talk unless you ask."  # the gist, never the sentence
     assert manners.confirm("call me Juan") == "Okay, from now on: I'll call you Juan."
     assert manners.cut([CAT], "I'm a cat on your desk.", "what's up?") == "cat"
     assert manners.cut([CAT], "A cat, on your screen.", "are you a cat?") is None  # they asked: the exception
@@ -41,7 +41,7 @@ def test_a_rule_said_is_kept_told_to_the_relay_confirmed_and_in_every_session():
             return relay, fake
 
     relay, fake = asyncio.run(go())
-    assert said(relay) == ["Okay, from now on: I won't say I'm a cat unless you ask."]
+    assert said(relay) == ["Okay, from now on: no cat talk unless you ask."]
     assert relay.of("front.manners")[-1] == {"t": "front.manners", "rules": [CAT], "added": CAT}
     assert CAT in fake.sessions[-1]["updates"][-1]["instructions"]  # the talker has it from now on
 
@@ -63,3 +63,39 @@ def test_the_talker_is_held_whole_and_cut_when_it_breaks_a_rule_and_an_agent_sen
     assert relay.of("tts.end", id=reply)[0].get("wait") is True  # cut unheard: a holding line, the agent's turn
     assert not any("cat" in t.lower() for t in said(relay))  # never a word of it
     assert "The standup is at ten." in " ".join(said(relay))
+
+
+COMPLAINT = "Um, I'm here and you're coming through is the worst sentence that you could have said. Maybe try to..."
+
+
+def test_a_complaint_the_model_calls_a_rule_is_answered_never_saved():
+    assert not manners.is_clean(COMPLAINT) and manners.is_clean(CAT)
+    assert all(len(manners.confirm(r).split()) <= 12 for r in (CAT, "call me Juan", "never mention my ex at dinner with my parents"))
+
+    async def go():
+        script = [{"heard": COMPLAINT, "said": "Fair, that line was flat.", "handoff": False}]
+        async with FakeRealtime(script=script, classify=lambda h: "RULE") as fake:
+            return await converse(fake, _turn)
+
+    relay = asyncio.run(go())
+    assert said(relay) == ["Fair, that line was flat."] and not relay.of("front.manners")  # SELF, nothing saved
+
+
+def test_a_question_about_the_talkers_own_last_line_is_the_talkers():
+    from molty_voice import brief
+
+    assert brief.refers_back("May we try what?", [("x", "Mm, maybe try to.")]) and not brief.refers_back("what is on my calendar?", [("x", "y")])
+
+    async def two(relay):
+        await _turn(relay, "s1")
+        await _turn(relay, "s2")
+
+    async def go():
+        script = [{"heard": "how is it going?", "said": "Not bad. Maybe try to.", "handoff": False},
+                  {"heard": "May we try what?", "said": "Try asking me something, I'll keep it short.", "handoff": False}]
+        async with FakeRealtime(script=script, classify=lambda h: "AGENT: test calibration") as fake:
+            return await converse(fake, two), fake
+
+    relay, fake = asyncio.run(go())
+    assert said(relay)[-1] == "Try asking me something, I'll keep it short." and not relay.of("tts.end", wait=True)
+    assert any("Molty: Not bad. Maybe try to." in u.get("instructions", "") for s in fake.sessions for u in s["updates"])  # it knows its line

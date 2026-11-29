@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 
-def talker(name: str, persona: str, facts: str, lines: list[str], body: str = "") -> str:
+def talker(name: str, persona: str, facts: str, lines: list[str], body: str = "", cards: str = "") -> str:
     """The talker's session instructions: who it speaks for (the relay's pairing record), how that agent talks (its
     own recent lines, as examples), and what it knows: background, never recited. Live (run 9), loose rules gave a
     generic assistant ("I'm here and ready to help ... let's dig in together"): these are hard and concrete."""
@@ -44,6 +44,9 @@ def talker(name: str, persona: str, facts: str, lines: list[str], body: str = ""
         out += f"\nWho {who} is, in its own words: {persona}"
     if body:
         out += f"\nYour body, only when they ask what or where you are: {body}"
+    if cards:
+        out += ("\nWhat you and your skills do (answer \"what can you do\" or \"how do I use it\" from this alone, every name "
+                f"and number in your answer from it; anything deeper is {who}'s):\n{cards}")
     if facts:
         out += f"\nFresh facts: {facts}"
     if lines:
@@ -63,7 +66,8 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
             "words (never the question itself, never a verb or a question word first).\n"
             "SELF only for: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), "
             "a remark about how the assistant itself talks or listens (it was cut off, it repeats, it should be smarter), "
-            "or what WHO, FACTS, SAID or CONVERSATION below answer outright.\n"
+            "what the assistant or its skills can do and how to use them (CARDS), "
+            "or what WHO, FACTS, CARDS, SAID or CONVERSATION below answer outright.\n"
             "RULE when they set a standing rule for how to talk to or treat them from now on (stop saying something, call them "
             "something, be shorter, you can swear).\n"
             "AGENT for everything else, and always for: memory or the past (what they asked, said, told or wanted to remember "
@@ -75,6 +79,8 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
             "who are you? -> SELF\n"
             "stop saying you are a cat unless I ask -> RULE\n"
             "you should be smarter, my audio cut -> SELF\n"
+            "that was the worst sentence you could have said -> SELF\n"
+            "may we try what? (right after Molty said \"maybe try to\") -> SELF\n"
             "what is on my calendar today? -> AGENT: my calendar\n"
             "thanks, and what was the last thing I asked you to remember? -> AGENT: the last thing\n"
             "it seems that you are speaking twice -> AGENT: speaking twice\n"
@@ -83,10 +89,10 @@ CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. 
 _DECISION = re.compile(r"^\s*(SELF|RULE|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
 
 
-def classify_input(name: str, persona: str, facts: str, lines: list[str], turns: list[tuple[str, str]], heard: str) -> str:
+def classify_input(name: str, persona: str, facts: str, lines: list[str], turns: list[tuple[str, str]], heard: str, cards: str = "") -> str:
     who = name or "(unknown)"
     convo = "\n".join(f"Person: {h}\nMolty: {s}" for h, s in turns[-4:]) or "(none)"
-    return (f"WHO: {who}. {persona or ''}\nFACTS: {facts or '(none)'}\nSAID: {' | '.join(lines[-6:]) or '(none)'}\n"
+    return (f"WHO: {who}. {persona or ''}\nFACTS: {facts or '(none)'}\nCARDS: {cards or '(none)'}\nSAID: {' | '.join(lines[-6:]) or '(none)'}\n"
             f"CONVERSATION:\n{convo}\nTHE PERSON NOW: {heard}")
 
 
@@ -127,6 +133,41 @@ _AGENT_WORDS = re.compile(r"\b(?:remember|remind|reminder|forgot|forget|calendar
 _ABOUT_MOLTY = re.compile(r"\b(?:you should (?:be|realize|know|listen|stop|have)|be smarter|you(?:'re| are) (?:repeating|interrupting|not listening|"
                           r"too (?:slow|long|loud))|you keep (?:repeating|interrupting|cutting)|my audio (?:cut|dropped)|you cut me off|"
                           r"can you (?:hear|understand) me)\b")
+
+
+# What Molty or a skill can do, how to use it (MIND.md 3): the talker's, from the cards
+_SKILLS = re.compile(r"\b(?:what (?:can|do) you do|what are you able to|what (?:skills|tricks)|how do i (?:use|start|get)|"
+                     r"what can i do with|what can (?:the|your) \w+ do|can you show me)\b")
+
+
+def asks_skills(heard: str) -> bool:
+    return bool(_SKILLS.search(heard.lower().replace("\u2019", "'"))) and len(heard.split()) <= 16
+
+
+_NAME_OR_NUMBER = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]+(?:\s[A-Z][a-z]+)*|\b\d+(?:[.:]\d+)?\b")
+
+
+def invented(reply: str, known: str) -> list[str]:
+    """The names and numbers of a reply that nothing it knows holds (its instructions, the turn): never said from the
+    cards (live, the talker made up a skill's feature)."""
+    k = known.lower()
+    return [m for m in _NAME_OR_NUMBER.findall(reply) if m.lower() not in k and m not in ("I", "OK")]
+
+
+# A question about what Molty just said ("may we try what?", "which one?", "say that again", "you said what?")
+_BACK = re.compile(r"\b(?:what\?*$|which one|say (?:that|it) again|what do you mean|like what|you said|meaning what|try what|what was that)\b")
+
+
+def refers_back(heard: str, turns: list[tuple[str, str]]) -> bool:
+    """A short question about Molty's own last line (live 2026-11-29: "May we try what?" after "...Maybe try to." was
+    handed to the agent as "test calibration"): the talker's, answered from that line."""
+    t = heard.lower().replace("\u2019", "'").strip().rstrip(".!")
+    return bool(turns and turns[-1][1] and len(t.split()) <= 8 and _BACK.search(t))
+
+
+def last_turns(turns: list[tuple[str, str]]) -> str:
+    """The conversation's last turns for the talker (a follow-up on its own line is answered from it)."""
+    return ("\nThe conversation so far, last turns (you are Molty):\n" + "\n".join(f"Person: {h}\nMolty: {s}" for h, s in turns[-4:])) if turns else ""
 
 
 def about_molty(heard: str) -> bool:

@@ -8,8 +8,7 @@ first_audio_ms: 2500
 creature: {id: cat, name: cat}
 turns:
   - heard: "stop saying you are a cat unless I ask"
-    front: self
-    mentions: ["won't say", "cat unless you ask"]
+    front: answer  # (its composed confirm, "no cat talk unless you ask", is unit-tested: test_manners.py)
     pause_s: 0.5
     agent_voiced: []
   - heard: "what's up?"

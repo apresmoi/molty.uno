@@ -55,6 +55,19 @@ def has_body(heard: str) -> bool:
     return any(w not in _FILLER for w in re.findall(r"[a-z']+", rest))
 
 
+_CUT = set("to the a an and or of that this my your if but so with for".split())
+
+
+def is_clean(heard: str) -> bool:
+    """A rule worth keeping: an explicit standing instruction (is_rule's triggers) with a body, at most 12 words past
+    its trigger, and not cut off ("... maybe try to"). A complaint or an opinion ("that is the worst sentence you
+    could have said") is never one (live 2026-11-29: saved verbatim and read back for 7 s): the talker answers it."""
+    t = heard.lower().replace("\u2019", "'").strip()
+    words = re.findall(r"[a-z']+", t)
+    return (is_rule(heard) and has_body(heard) and len(words) <= 16 and not t.endswith(("...", "\u2026"))
+            and (words[-1] if words else "") not in _CUT)
+
+
 def is_forget(heard: str) -> bool:
     return bool(_FORGET.search(heard))
 
@@ -83,13 +96,22 @@ def mirror(text: str) -> str:
     return out[:1].lower() + out[1:] if not out.startswith("I") else out
 
 
+def gist(rule: str) -> str:
+    """The rule in at most 8 words, never the sentence echoed: "no cat talk unless you ask", "I'll call you Juan"."""
+    r = parse(rule)
+    if r.banned:
+        return f"no {' '.join(r.banned[:2])} talk" + (" unless you ask" if r.unless else "")
+    said = mirror(rule).split()
+    return " ".join(said) if len(said) <= 8 else "your rule, noted"
+
+
 def confirm(rule: str, dropped: str | None = None) -> str:
-    """The composed confirm line: the rule said back, and the oldest one it pushed out, if any."""
-    return f"Okay, from now on: {mirror(rule)}." + (f" I let go of: {mirror(dropped)}." if dropped else "")
+    """The composed confirm line: the rule's gist, and the oldest one it pushed out, if any."""
+    return f"Okay, from now on: {gist(rule)}." + (f" I let go of: {gist(dropped)}." if dropped else "")
 
 
 def forgot(rule: str | None) -> str:
-    return f"Okay, forgotten: {mirror(rule)}." if rule else "There's no rule to forget."
+    return f"Okay, forgotten: {gist(rule)}." if rule else "There's no rule to forget."
 
 
 def add(rules: list[str], text: str) -> tuple[list[str], str | None]:

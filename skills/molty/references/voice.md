@@ -28,6 +28,10 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   said a holding line ("checking your emails, one sec") and handed the turn to you: the person
   waits, and your answer is voiced at once. `waiting: false` means it handled the turn itself:
   stay quiet unless you have a fact or decision it lacks.
+- **Read `front.exchange` as the conversation so far** (on every utterance and every talk or listen
+  result): about the last 10 turns, oldest first, `{who: person | molty | agent, text, note?}`. It holds
+  everything Molty said, its own answers too, and your lines with what became of them (`note`: read aloud,
+  or kept as background). Answer from it: never ask what was just said, never repeat what Molty already said.
 - **Write facts, short.** No "let me check", no greeting, no quick phrase first. `exact: true`
   asks it to keep your wording as close as it can (it still decides whether and when). Inline
   `[cues]` are never spoken.

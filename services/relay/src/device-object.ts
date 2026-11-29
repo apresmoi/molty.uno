@@ -8,6 +8,7 @@ import { PING_TEXT, PONG_TEXT } from "./core/protocol.js";
 import { type DeviceSocket, DeviceRoom, type SocketMeta } from "./core/room.js";
 import { type KV, realClock } from "./core/store.js";
 import { dohResolver } from "./core/webhook.js";
+import { PACKAGES_RAW } from "./core/catalog.js";
 import { createVoice, type VoiceEnv, type VoiceProvider } from "./voice/index.js";
 import type { LookupMode, ReleaseCache, ReleaseLookup } from "./core/releases.js";
 import { type ReleaseEnv, releaseCache, releaseSource } from "./releases-host.js";
@@ -19,6 +20,8 @@ export interface Env extends VoiceEnv, ReleaseEnv {
   OPENAI_API_KEY?: string;
   /** The branch or tag whose packages/index.json pkg.available lists (core/catalog.ts); default main. */
   PACKAGES_REF?: string;
+  /** Dev only (never set in production): the repo's raw files from here instead of GitHub (the sim serves its worktree). */
+  RAW_MIRROR?: string;
 }
 
 interface Attachment {
@@ -99,7 +102,8 @@ export class MoltyDevice extends DurableObject<Env> {
     if (this.#room && this.#room.deviceId === deviceId) return this.#room;
     // alarm() carries no request, so remember which device this object is.
     void this.ctx.storage.put("room_id", deviceId);
-    const fetcher = (req: Request) => fetch(req);
+    const mirror = this.env.RAW_MIRROR;
+    const fetcher = (req: Request) => fetch(mirror && req.url.startsWith(PACKAGES_RAW) ? new Request(mirror + req.url.slice(PACKAGES_RAW.length), req) : req);
     this.#room = new DeviceRoom({
       deviceId,
       kv: storageKV(this.ctx.storage),
