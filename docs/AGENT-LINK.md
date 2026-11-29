@@ -2225,7 +2225,7 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   The claim rule keeps its meaning: only an answer the relay admits to the speaker queue claims
   the turn (`turn_claimed` for the other agents as before). A say / talk while Molty is offline is
   `device_offline` and opens no box session.
-- `front {context?, persona? | facts?, manners?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
+- `front {context?, persona? | facts?, manners?, skills?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
   `context` = facts the front may use (nothing is said now; the box keeps it across sessions).
   **Who the front speaks for**, the handshake: with `persona: true` the context is who the agent is
   and how it talks (2 or 3 sentences, at most 1500 characters), with `facts: true` its 3 to 5 fresh
@@ -2237,6 +2237,13 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   else the one with a webhook, else the one paired first; the box hears its name at connect and
   whenever it changes (`front.context {name: true}`). Until the agent sets its persona, every
   utterance's `front.role` says how to set it (an agent with an old skill reads it too).
+  **Talker cards** (MIND.md 3): each skill may ship a `TALKER.md` (at most 10 lines, 800 characters: what it does in
+  the person's words; check-skill enforces it). The relay reads them at the packages ref (cached like the catalog;
+  core/cards.ts) and gives the box, in `front.context {cards: true}`, Molty's own, those of the skills its installed
+  packages play, and those of the skills the agent names (`skills: [...]`, KV `front:skills`): at most 6 cards,
+  4000 characters, at connect and when the agent names skills. The box puts them in the talker's instructions and
+  the decision's input; "what can you do?" is the talker's, held whole, and a reply that names what no card holds
+  is cut unheard and handed to the agent. (Dev: `RAW_MIRROR` points the relay's raw reads at a local copy.)
   **The exchange**: every utterance's and talk / listen result's `front` carries `exchange`, the conversation so
   far as the relay saw it (`{who: person | molty | agent, text, note?}`, oldest first, at most 30 lines and 2000
   characters): the person's words, Molty's line for each turn (a holding line noted), its "still waiting" lines,

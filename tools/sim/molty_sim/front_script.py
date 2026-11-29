@@ -75,6 +75,7 @@ class Script:
     first_audio_ms: int = 2500
     agent: str = "front e2e agent"  # the fake agent's paired name: who the talker speaks for
     creature: dict | None = None  # the creature the sim device reports ({id, name}): the agent's body
+    skills: list[str] = field(default_factory=list)  # the skills the fake agent names (front {skills}): their talker cards
 
 
 def load(path: str | Path) -> Script:
@@ -88,7 +89,7 @@ def load(path: str | Path) -> Script:
                           agent_voiced=list(t["agent_voiced"]) if t.get("agent_voiced") is not None else None,
                           avoid=list(t.get("avoid") or [])))
     return Script(name=d.get("name", Path(path).stem), turns=turns, first_audio_ms=int(d.get("first_audio_ms", 2500)),
-                  agent=d.get("agent", "front e2e agent"), creature=d.get("creature"))
+                  agent=d.get("agent", "front e2e agent"), creature=d.get("creature"), skills=list(d.get("skills") or []))
 
 
 def fake_script(s: Script) -> list[dict]:

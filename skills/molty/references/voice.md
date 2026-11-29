@@ -48,6 +48,9 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   `molty_front {context: "…", facts: true}`: 3 to 5 fresh facts (what you are doing, recent
   memories; 1500 characters), sent again whenever they change. Both are kept for every session. **Background:**
   `molty_front {context: "…"}`. **End the conversation:** `molty_front {end: true}`.
+- **Name your skills, once after pairing:** `molty_front {skills: ["molty-astro", ...]}` (at most 6). The
+  front learns what each does from its `TALKER.md` (with Molty's own, and those of the packages on the device),
+  and answers "what can you do?" or "how do I use the sky?" itself, from them alone.
 - **The person's standing rules** ("call me Juan", "stop saying you are a cat unless I ask"): they give
   them by voice; the front keeps them, says them back, and keeps to them on every line, yours too. An
   utterance's `front.rule` ({added} or {removed}) tells you one changed: keep to it yourself. To tidy

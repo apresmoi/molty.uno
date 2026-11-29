@@ -154,6 +154,9 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
 
         if drive:
             return await _driven(dev, rest, out, bridge)
+        if script and script.skills:  # the fake agent names its skills once, as the molty skill says (front {skills})
+            status, res = await rest.call("POST", f"/v1/devices/{device_id}/cmd", {"name": "front", "args": {"skills": script.skills}})
+            print(f"agent: front {{skills: {script.skills}}}: {json.dumps(res.get('result') or res)}", flush=True)
         if script:
             # synthetic bursts cannot be aligned (no words in them): their timing is shown, never checked
             rc = await _scripted(script, dev, rest, device_id, out, fake, model, truth, timed=fake is None or voice == "say")
