@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--relay", help="a DEPLOYED relay origin instead of a local wrangler dev (needs --allow-remote)")
     r.add_argument("--allow-remote", action="store_true", help="yes, use the deployed relay (with the sim's own molty-sim… device)")
     r.add_argument("--no-bridge", action="store_true", help="don't start a molty-voice for the sim device (one is already paired + running)")
+    r.add_argument("--engine", choices=["kyutai", "laptop"], default="kyutai",
+                   help="the bridge's engine: kyutai (the box's STT/TTS through the tunnel) or laptop (Apple's STT and Pocket TTS on this Mac: no box, no tunnel, --align none)")
     r.add_argument("--turn-end", type=float, help="bridge: end-of-turn threshold (molty-voice --turn-end)")
     r.add_argument("--turn-end-hold", type=float, help="bridge: mid-sentence hold seconds (molty-voice --turn-end-hold)")
     r.add_argument("--turn-end-skip", type=int, help="bridge: steps ignored at a listen's start (molty-voice --turn-end-skip)")
@@ -155,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     for flag, v in (("--turn-end", a.turn_end), ("--turn-end-hold", a.turn_end_hold), ("--turn-end-skip", a.turn_end_skip)):
         if v is not None:
             tuning += [flag, str(v)]
+    if a.engine == "laptop":  # nothing on the box: the bridge's ears and mouth are this Mac's, the cue truth (MMS) is skipped
+        tuning += ["--engine", "laptop"]
+        a.no_tunnel, a.align = True, "none"
     o = Options(scenario=scenario.load(a.scenario), box=a.box, tunnel=not a.no_tunnel, tts_port=a.tts_port, stt_port=a.stt_port,
                 relay=a.relay, allow_remote=a.allow_remote, bridge=not a.no_bridge and not a.cloud, tuning=tuning, agent=a.agent,
                 agent_gap_ms=a.agent_gap_ms, filler_ms=None if a.filler_ms < 0 else a.filler_ms, llm_url=a.llm_url, llm_model=a.llm_model, align=a.align, align_python=a.align_python,

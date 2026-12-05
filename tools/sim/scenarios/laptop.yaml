@@ -1,0 +1,20 @@
+# The laptop tier end to end (docs/VOICE-TIERS.md): a person's real turns, recorded live, through the laptop engine's
+# ears (Apple SpeechAnalyzer) and mouth (Pocket TTS) on this Mac; no box, no key.
+#   make sure the recordings are in scenarios/recordings/front/ (gitignored: a person's voice, never commit them),
+#   then: .venv/bin/molty-sim run scenarios/laptop.yaml --engine laptop --filler-ms 0
+# text: hand-checked Whisper large-v3 (services/molty-voice/research/laptop-pilot/reference.json).
+name: laptop
+defaults:
+  lead_s: 0.6
+  level_db: -24
+  noise: {kind: pink, db: -62}
+closing: "Okay, talk soon."
+turns:
+  - {id: hello, say: "Hey, I'm here.", wav: recordings/front/t1.wav, text: "Hey Molty, how is it going?"}
+  - {id: twice, say: "Going well. And you?", wav: recordings/front/t2.wav, text: "It seems that you are speaking twice."}
+  - {id: hum, say: "Oh, am I? Sorry about that.", wav: recordings/front/t3.wav, text: "Hm.", tags: [hum]}
+  - {id: up, say: "Anything else?", wav: recordings/front/t4.wav, text: "What's up?"}
+  - {id: who, say: "Not much, just here with you.", wav: recordings/front/t5.wav, text: "Do you know who you are?"}
+  - {id: calendar, say: "I'm Molty.", wav: recordings/front/t6.wav, text: "What is on my calendar today?"}
+  - {id: remember, say: "Two meetings, one at ten and one at four.", wav: recordings/front/t7.wav, text: "Thanks. And what was the last thing I asked you to remember?"}
+  - {id: bye, say: "To water the plants on Sunday.", wav: recordings/front/t8.wav, text: "Okay, bye."}

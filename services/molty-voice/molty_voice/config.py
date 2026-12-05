@@ -7,14 +7,21 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-DEFAULT_VOICE = "expresso/ex03-ex01_happy_001_channel1_334s.wav"
+# The kyutai engine's voice: Kyutai's "alba" (alba-mackenna/casual.wav), the same speaker as Pocket TTS's "alba", the
+# laptop engine's voice, so both local tiers sound alike (docs/VOICE-TIERS.md). The default until 2026-12 comes next.
+DEFAULT_VOICE = "alba-mackenna/casual.wav"
 # Voices in Kyutai's kyutai/tts-voices repo that the box has cached (the console offers these).
 DEFAULT_VOICES = [
     DEFAULT_VOICE,
+    "expresso/ex03-ex01_happy_001_channel1_334s.wav",
     "expresso/ex04-ex02_happy_001_channel1_118s.wav",
     "expresso/ex03-ex01_calm_001_channel2_1081s.wav",
     "unmute-prod-website/default_voice.wav",
 ]
+
+# The laptop engine's voices: Pocket TTS's English catalog (each a kyutai/tts-voices speaker; "alba" its default).
+LAPTOP_VOICES = ["alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma", "anna", "vera", "charles", "paul",
+                 "george", "mary", "jane", "michael", "eve"]
 
 # The provider's voices (developers.openai.com realtime guide; marin and cedar are its recommended ones).
 REALTIME_VOICES = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
@@ -68,7 +75,8 @@ class Config:
     opener: bool = False
     opener_url: str = "http://127.0.0.1:11434"
     opener_model: str = "gemma3:4b"
-    # The engine behind this box: "kyutai" (the local GPU stack above), "realtime" (a realtime
+    # The engine behind this box (docs/VOICE-TIERS.md): "kyutai" (the local GPU stack above), "laptop" (the same part on a
+    # Mac, no GPU, no key: Apple's on-device speech to text and Pocket TTS on the CPU, molty_voice/laptop.py), "realtime" (a realtime
     # speech-to-speech model reached with the owner's own key: Molty's conversational front,
     # molty_voice/realtime.py; no GPU, none of the kyutai settings are used) or "haru" (the same front, its
     # provider Haru-4B, Kyutai STT and a local model on this box: molty_voice/haru.py; no key).
@@ -177,6 +185,12 @@ class Config:
     # fine-tuned prefill model's own format, molty_voice/prefill.py: the decision and the line in one call, a pause's sound
     # or silence; haru_llm_model one of its builds, e.g. molty-prefill:4b). The early decide, filler and hold are the same.
     haru_brain: str = "prompt"
+    # The laptop engine (molty_voice/laptop.py): its one voice (a Pocket TTS catalog name), the voices it offers, the ears'
+    # language, and the end of turn: this much quiet audio after a word (Apple's model has no pause predictor).
+    laptop_voice: str = "alba"
+    laptop_voices: list[str] = field(default_factory=lambda: list(LAPTOP_VOICES))
+    laptop_locale: str = "en-US"
+    laptop_silence_ms: int = 300
     # Local USB-C WebSocket proxy port (0 = off). When > 0, proxies ws://0.0.0.0:<port>/v1/device... to the relay.
     usb_proxy_port: int = 0
 

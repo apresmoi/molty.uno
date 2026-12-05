@@ -1,0 +1,9 @@
+== network denied for the client process
+"text":"Do you know who you are?"
+"text":"Thanks. And what was the last thing I asked you to remember?"
+== recognition service during a 3-run stream of all turns
+  119   0.0   1472 /System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd_system
+ 4327   0.0  12064 /System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd
+17583   1.9  20016 bin/stt_stream
+17585   4.1  27696 /System/Library/Frameworks/Speech.framework/Versions/A/XPCServices/localspeechrecognition.xpc/Contents/MacOS/localspeechrecognition
+(no lines above this one listing TCP/UDP = no open network sockets)

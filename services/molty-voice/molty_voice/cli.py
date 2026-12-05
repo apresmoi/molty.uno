@@ -44,6 +44,8 @@ def post_json(url: str, body: dict, timeout: float, method: str = "POST", token:
             return e.code, {"ok": False, "error": f"http_{e.code}"}
 
 
+# The box's engines (docs/VOICE-TIERS.md): kyutai and haru on a GPU, laptop on a Mac, realtime with the owner's key.
+ENGINES = ("kyutai", "laptop", "realtime", "haru")
 LIVE_DRIVE_S = 300  # a live drive is stopped after this long, whatever is left of the script (the talker: ~90 s)
 
 
@@ -227,8 +229,15 @@ def cmd_run(a: argparse.Namespace) -> int:
         cfg.haru_early_decide = a.haru_early_decide
     if a.usb_proxy is not None:
         cfg.usb_proxy_port = max(0, a.usb_proxy)
-    if cfg.engine not in ("kyutai", "realtime", "haru"):
-        print("--engine is kyutai, realtime or haru", file=sys.stderr)
+    if a.laptop_voice:
+        cfg.laptop_voice = a.laptop_voice
+    if a.laptop_silence_ms is not None:
+        cfg.laptop_silence_ms = max(0, a.laptop_silence_ms)
+    if cfg.engine not in ENGINES:
+        print(f"--engine is one of {', '.join(ENGINES)}", file=sys.stderr)
+        return 2
+    if cfg.engine == "laptop" and a.drive and not a.fake:
+        print("--drive plays the person to the voice front (the realtime or haru engine); the laptop engine has none", file=sys.stderr)
         return 2
     if a.drive and not a.fake and not a.live_ok and cfg.engine != "haru":
         print("a drive without --fake talks to the real provider with your key, and costs money (about $0.05 for the talker "
@@ -324,12 +333,31 @@ def cmd_check(a: argparse.Namespace) -> int:
     if cfg.engine == "realtime":
         return check_realtime(cfg)
     b = Bridge(cfg)
-    for _ in range(3):  # the TTS now and then clips a line; the check is strict about the words
-        asyncio.run(b._make_prompt())
-        if b.stt_prompt is not None:
-            print(f"ok: STT heard TTS say {cfg.stt_prompt!r}")
+
+    async def go() -> bool:  # one event loop: the laptop's ears are a process of it
+        try:
+            if b.laptop is not None:
+                await b.laptop_warm()
+            for _ in range(3):  # the TTS now and then clips a line; the check is strict about the words
+                await b._make_prompt()
+                if b.stt_prompt is not None:
+                    return True
+            return False
+        finally:
+            if b.laptop is not None:
+                await b.laptop.close()
+
+    try:
+        if asyncio.run(go()):
+            print(f"ok: STT heard TTS say {b.cfg.stt_prompt!r}" + (f" (laptop engine, voice {b.cfg.default_voice})" if b.laptop else ""))
             return 0
-    print(f"failed: is STT at {cfg.stt_url} and TTS at {cfg.tts_url} up? See the logs above.", file=sys.stderr)
+    except Fatal as e:
+        print(f"failed: {e}", file=sys.stderr)
+        return 1
+    if b.laptop is not None:
+        print("failed: the laptop's ears (Apple SpeechAnalyzer) did not hear its mouth (Pocket TTS) say the line. See the logs above.", file=sys.stderr)
+    else:
+        print(f"failed: is STT at {cfg.stt_url} and TTS at {cfg.tts_url} up? See the logs above.", file=sys.stderr)
     return 1
 
 
@@ -410,7 +438,7 @@ def cmd_report(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="molty-voice", description="Your own STT/TTS for molty.UNO: bridges a local Kyutai moshi-server to the relay.")
+    p = argparse.ArgumentParser(prog="molty-voice", description="Your own voice for molty.UNO: bridges a voice engine (Kyutai on a GPU, the laptop's, a realtime model) to the relay. docs/VOICE-TIERS.md")
     p.add_argument("--config", help=f"config file (default {default_path()})")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -437,7 +465,9 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"offer first words: a small Ollama model starts Molty's reply (default {d.opener})")
     pr.add_argument("--reflex", action=argparse.BooleanOptionalAction, default=None,
                     help=f"run Molty's reflex classifier on the CPU (needs molty-voice[reflex]; default {d.reflex})")
-    pr.add_argument("--engine", choices=["kyutai", "realtime", "haru"], help=f"kyutai (local GPU STT + TTS), realtime (a realtime voice model with your own key, no GPU) or haru (the front on this GPU: Haru-4B, Kyutai STT, a local model; no key; default {d.engine})")
+    pr.add_argument("--engine", choices=ENGINES, help=f"kyutai (local GPU STT + TTS), laptop (the same on a Mac: Apple's on-device STT, Pocket TTS on the CPU; no GPU, no key), realtime (a realtime voice model with your own key, no GPU) or haru (the front on this GPU: Haru-4B, Kyutai STT, a local model; no key; default {d.engine}). docs/VOICE-TIERS.md")
+    pr.add_argument("--laptop-voice", help=f"laptop: its voice, a Pocket TTS catalog name (default {d.laptop_voice})")
+    pr.add_argument("--laptop-silence-ms", type=int, help=f"laptop: quiet once the person spoke that ends their turn (default {d.laptop_silence_ms})")
     pr.add_argument("--haru-voice", help="haru: the voice, a mono WAV of the speaker Haru copies")
     pr.add_argument("--haru-voice-name", help=f"haru: the voice's name, for its clips kept next to the config (default {d.haru_voice_name})")
     pr.add_argument("--haru-llm-model", help=f"haru: the decision model on Ollama (default {d.haru_llm_model})")
@@ -491,8 +521,8 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("record_dir", help="the drive's record folder (it prints it at the end)")
     rp.add_argument("device_log", help="the device's log over the drive (curl http://<molty>/api/log > file)")
     sub.add_parser("unpair", help="revoke this box's token and forget it")
-    pc = sub.add_parser("check", help="test STT and TTS with a round trip (realtime: one spoken line), without the relay")
-    pc.add_argument("--engine", choices=["kyutai", "realtime"], help="check this engine (default: the config's)")
+    pc = sub.add_parser("check", help="test the engine's STT and TTS with a round trip (realtime: one spoken line), without the relay")
+    pc.add_argument("--engine", choices=ENGINES, help="check this engine (default: the config's): realtime says one line; the others speak a line through their TTS and hear it back through their STT (haru: its Kyutai STT and TTS)")
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.WARNING)

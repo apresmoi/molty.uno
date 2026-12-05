@@ -176,6 +176,17 @@ Deployed relay (only on purpose): `--relay https://… --allow-remote` uses a se
 `molty-sim…` device (`state/`, 0600) and its own bridge pairing. The sim refuses any device id that
 does not start with `molty-sim`, so it can never impersonate a real Molty.
 
+**Laptop tier** (`--engine laptop`, docs/VOICE-TIERS.md): the sim's bridge runs `molty-voice run --engine laptop`, its
+ears and mouth on this Mac (Apple SpeechAnalyzer, Pocket TTS; `molty-voice[laptop]` in this venv): no box, no tunnel,
+no MMS truth (`--align none`). `scenarios/laptop.yaml` plays 8 turns recorded live (copy them to
+`scenarios/recordings/front/t1.wav`..`t8.wav`, gitignored):
+
+```sh
+cd services/relay && pnpm install --frozen-lockfile && cd ../..
+cd tools/sim && uv venv -q && uv pip install -e '../../services/molty-voice[laptop]' -e '.[test]'
+.venv/bin/molty-sim run scenarios/laptop.yaml --engine laptop --filler-ms 0 --reps 3
+```
+
 ## Metrics (per turn)
 
 | column | meaning |

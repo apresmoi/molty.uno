@@ -1,0 +1,14 @@
+analyzer  tail   0: n=24  text ready p50     7 p90     9 ms   final p50    31 p90    49 ms (finalize->final p50  31 p90  49)   n_files_ok=24/24   WER  2.4% (3/123)
+analyzer  tail 300: n=24  text ready p50   307 p90   312 ms   final p50   330 p90   346 ms (finalize->final p50  30 p90  46)   n_files_ok=24/24   WER  2.4% (3/123)
+dictation tail   0: n=18  text ready p50    11 p90    21 ms   final p50    15 p90    30 ms (finalize->final p50  15 p90  30)   n_files_ok=18/24   WER  2.6% (3/117)
+dictation tail 300: n=24  text ready p50   306 p90   321 ms   final p50   314 p90   321 ms (finalize->final p50  14 p90  21)   n_files_ok=24/24   WER  2.4% (3/123)
+sf        tail   0: no results  ['sf error: Error Domain=kLSRErrorDomain Code=201 "Siri and Dictation are disabled" UserInfo={NSLocalizedDescription=Siri and Dictation are disabled}']
+sf        tail 300: no results  ['sf error: Error Domain=kLSRErrorDomain Code=201 "Siri and Dictation are disabled" UserInfo={NSLocalizedDescription=Siri and Dictation are disabled}']
+t1.wav | Hey Molty, how is it going? | analyzer: Hey, Malty, how is it going? / dictation: Hey emoji how is it going
+t2.wav | It seems that you are speaking twice. | analyzer: It seems that you are speaking twice. / dictation: It seems that you are speaking twice
+t3.wav | Hm. | analyzer: Hum.
+t4.wav | What's up? | analyzer: What's up?
+t5.wav | Do you know who you are? | analyzer: Do you know who you are? / dictation: Do you know who you are
+t6.wav | What is on my calendar today? | analyzer: What is on my calendar today? / dictation: What is on my calendar today
+t7.wav | Thanks. And what was the last thing I asked you to remember? | analyzer: Thanks. And what was the last thing I asked you to remember? / dictation: Thanks and what was the last thing I asked you to remember
+t8.wav | Okay, bye. | analyzer: Okay, bye. / dictation: OK bye

@@ -1,0 +1,17 @@
+{"model": "qwen3:4b-instruct", "turn": "Hey Molty, how is it going?", "first_token_ms": 92, "first_sentence_ms": 137, "reply": "Hello there! I'm doing great, thanks for asking\u2014just buzzing with energy from all the little things you do each day. \ud83c\udf3f"}
+{"model": "qwen3:4b-instruct", "turn": "It seems that you are speaking twice.", "first_token_ms": 83, "first_sentence_ms": 324, "reply": "I'm just Molty, the little one on your desk. I speak only once, gently and clearly."}
+{"model": "qwen3:4b-instruct", "turn": "Hm.", "first_token_ms": 122, "first_sentence_ms": 284, "reply": "I'm right here, cozy as ever."}
+{"model": "qwen3:4b-instruct", "turn": "What's up?", "first_token_ms": 83, "first_sentence_ms": 137, "reply": "Hello there! Just checking in to see how you're doing today. \ud83d\ude0a"}
+{"model": "qwen3:4b-instruct", "turn": "Do you know who you are?", "first_token_ms": 85, "first_sentence_ms": 404, "reply": "I'm here to help you, just as you're here to listen."}
+{"model": "qwen3:4b-instruct", "turn": "What is on my calendar today?", "first_token_ms": 78, "first_sentence_ms": 661, "reply": "Molty\u2019s peeking at your screen\u2014today\u2019s full of meetings, a walk in the park, and a cozy tea time with the cat. \ud83e\uded6"}
+{"model": "qwen3:4b-instruct", "turn": "Thanks. And what was the last thing I asked you to remember?", "first_token_ms": 98, "first_sentence_ms": 401, "reply": "I remember you asked me to keep the garden light on until dawn."}
+{"model": "qwen3:4b-instruct", "turn": "Okay, bye.", "first_token_ms": 78, "first_sentence_ms": 336, "reply": "I'll be right here when you're ready to talk again."}
+{"model": "qwen3:4b-instruct", "turn": "Hey Molty, how is it going?", "first_token_ms": 71, "first_sentence_ms": 118, "reply": "Hi there! I'm doing great, just happy to be sitting right where you can see me. How's your day going?"}
+{"model": "qwen3:4b-instruct", "turn": "It seems that you are speaking twice.", "first_token_ms": 100, "first_sentence_ms": 319, "reply": "I'm just Molty, the little one on your desk. I speak for the AI, not for myself."}
+{"model": "qwen3:4b-instruct", "turn": "Hm.", "first_token_ms": 39, "first_sentence_ms": 245, "reply": "I'm right here, just as you left me."}
+{"model": "qwen3:4b-instruct", "turn": "What's up?", "first_token_ms": 77, "first_sentence_ms": 121, "reply": "Hello there! Just checking in to see how you're doing today."}
+{"model": "qwen3:4b-instruct", "turn": "Do you know who you are?", "first_token_ms": 88, "first_sentence_ms": 443, "reply": "I'm right here with you, tiny and steady, just like the first spark of thought."}
+{"model": "qwen3:4b-instruct", "turn": "What is on my calendar today?", "first_token_ms": 96, "first_sentence_ms": 492, "reply": "Molty checks your desk and whispers, \"Your calendar shows a meeting at 10 a.m. with your team, and a lunch appointment at 12:30 p.m."}
+{"model": "qwen3:4b-instruct", "turn": "Thanks. And what was the last thing I asked you to remember?", "first_token_ms": 93, "first_sentence_ms": 496, "reply": "Molty remembers your favorite tea is chamomile, poured hot, served slow."}
+{"model": "qwen3:4b-instruct", "turn": "Okay, bye.", "first_token_ms": 177, "first_sentence_ms": 424, "reply": "I\u2019ll be right here, waiting for you to come back."}
+SUMMARY ollama qwen3:4b-instruct: first token p50 88 p90 122 ms, first sentence p50 336 p90 496 ms (n=16)

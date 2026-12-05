@@ -10,8 +10,10 @@ Molty ──WSS──▶ relay ◀──WSS── molty-voice ──ws://127.0.0
               agents               no inbound ports, no tunnel)
 ```
 
-- No GPU? The **realtime engine** (below) makes the box a realtime voice model with your own key:
-  Molty's fast conversational voice, on a laptop.
+- **Voice tiers:** silent, cloud, live (realtime), laptop, GPU: what each gives, needs and costs, its default
+  voice and how to install it, in one table: [docs/VOICE-TIERS.md](../../docs/VOICE-TIERS.md).
+- No GPU? The **laptop engine** (below) does the same STT and TTS on a Mac, offline, no key; the **realtime
+  engine** (below) makes the box a realtime voice model with your own key: Molty's fast conversational voice.
 - Molty doesn't change: it talks to the relay as before.
 - The box is one more relay client. It pairs like an agent (same tap on Molty) with the
   role `voice`. Its token opens only the voice socket and is refused on every agent call.
@@ -57,8 +59,32 @@ Update with `git pull && docker compose up -d --build`.
 
 Without Docker, run your own moshi-server (STT at `ws://127.0.0.1:8090/api/asr-streaming`, TTS at
 `ws://127.0.0.1:8089/api/tts_streaming`, header `kyutai-api-key: public_token`; configs in `moshi/`)
-and install the bridge with Python ≥ 3.12: `uv tool install './services/molty-voice[reflex]'`.
+and install the bridge with Python ≥ 3.12: `uv tool install './services/molty-voice[gpu]'`.
 Then use `molty-voice pair`, `check` and `run` directly; `examples/molty-voice.service` keeps it running.
+
+## Laptop engine (no GPU, no key, macOS)
+
+The kyutai engine's part on a Mac: Apple's on-device SpeechAnalyzer hears (offline, a small Swift helper built on the
+first start, `molty_voice/ears.swift`), Kyutai's Pocket TTS speaks on the CPU (`molty_voice/laptop.py`). The relay sees
+a voice box like any other: streaming partials, an end of turn, the final transcript, audio with word cues. Needs Apple
+Silicon, macOS 26 and the Xcode command line tools (`swiftc`). From a clean state:
+
+```sh
+git clone https://github.com/apresmoi/molty.uno && cd molty.uno
+uv tool install --force './services/molty-voice[laptop]'   # Pocket TTS (pulls PyTorch) and the word aligner
+molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
+molty-voice check --engine laptop     # the first start builds the ears and downloads the models; then "ok: STT heard TTS say ..."
+molty-voice run --engine laptop
+```
+
+| setting | default | |
+|---|---|---|
+| `laptop_voice` | `alba` | `--laptop-voice`: a Pocket TTS catalog voice (`laptop_voices`: alba, marius, javert, jean, fantine, ...) |
+| `laptop_silence_ms` | 300 | `--laptop-silence-ms`: quiet after you spoke that ends your turn (no mid-sentence hold: a longer pause ends it too) |
+| `laptop_locale` | `en-US` | the ears' language |
+
+Measured on an M5 Pro through the sim: the turn ends 480 / 618 ms (p50 / p90) after you stop, Molty's first sound
+762 / 884 ms with an agent answering at once ([docs/VOICE-TIERS.md](../../docs/VOICE-TIERS.md)).
 
 ## Realtime engine (the voice front, no GPU)
 
@@ -102,7 +128,7 @@ From a clean state, on the machine that will run it:
 
 ```sh
 git clone https://github.com/apresmoi/molty.uno && cd molty.uno
-uv tool install --force './services/molty-voice[align]'   # [align]: word sync by forced alignment (~200 MB with its model)
+uv tool install --force './services/molty-voice[realtime]'   # word sync by forced alignment (~200 MB with its model)
 molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
 read -rs MOLTY_REALTIME_KEY && export MOLTY_REALTIME_KEY      # paste the key, Enter (not echoed, not in history)
 molty-voice check --engine realtime                           # one spoken line: proves the key, the model and the voice
@@ -240,7 +266,7 @@ Ollama with `qwen3:1.7b`):
 ```sh
 python3.12 -m venv venv && echo 'import site; site.addsitedir("/path/to/haru-venv/lib/python3.12/site-packages")' \
   > venv/lib/python3.12/site-packages/zz_haru.pth      # torch, haru-speech, transformers from Haru's own venv
-venv/bin/pip install -e './services/molty-voice[align]'
+venv/bin/pip install -e './services/molty-voice[gpu]'
 venv/bin/molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
 HF_HOME=/path/to/hf venv/bin/molty-voice run --engine haru --haru-voice /path/to/voice.wav --haru-voice-name ryan
 ```
@@ -299,7 +325,8 @@ and offers no reflex. The owner picks the engine in the console (box = this clas
 - `3`: the relay refused the token (unpaired or replaced). Run `pair` again.
 
 Voices are paths in Kyutai's `kyutai/tts-voices` repository. The default is
-`expresso/ex03-ex01_happy_001_channel1_334s.wav`. An agent's `voice` argument passes
+`alba-mackenna/casual.wav`, the speaker of the laptop engine's `alba` (until 2026-12:
+`expresso/ex03-ex01_happy_001_channel1_334s.wav`, still offered; a config file that names a voice keeps it). An agent's `voice` argument passes
 through when it looks like such a path; otherwise the box uses its default (or the
 default the owner picked in the console).
 
@@ -375,6 +402,9 @@ The tests cover:
   apart, the fake agent answers in reply to the turn, the launcher skips the Keychain for `--fake`;
 - the haru engine without a GPU (`tests/test_haru.py`): the pacing layout, the hold at PAD, the ears, the gate, the
   filler choice, the backchannel cap and menu, barge-in within 2 frames, the early decision, on a fake Haru session;
+- the laptop engine without a microphone or models (`tests/test_laptop.py`): the silence rule, the sentence split and
+  word placement, the ears' protocol against a fake helper (a helper that dies is an error, then restarts), the mouth on
+  a fake Pocket (cues once each, in order; cancel), the bridge end to end;
 - forced alignment (`tests/test_ctc.py`): the words the model is given, cues in order and once, the
   envelope when it does not hear a line, fails or is too slow, a clip aligned once, and the model never
   imported with the option off. Its accuracy is measured in `tools/sim` (`molty-sim align-bench`).
