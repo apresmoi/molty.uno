@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * creature_dots.h: a rigged creature drawn straight onto the braille lattice (docs/CREATURES.md section 12).
+ * creature_dots.h: a rigged creature drawn straight onto the braille lattice (docs/CREATURE-PACKAGES.md section 12).
  * The C port of device/creatures/js/clip-dots.js: the body's rounded primitives projected each frame (a metaball
  * field for the merged body, solid parts for the rest), one outline with inner lines where a nearer part crosses,
  * the features (eyes, nose, inner ears, the chest patch's edge, whiskers, the props), then the world under it: a
@@ -70,7 +70,7 @@ void  cd_set_share(cd_t *d, int pct);
  *  second band; and the second band's own time on the other core (ESP). */
 void  cd_prof(cd_t *d, uint32_t *out);
 
-/* The frame rate lab (diag/fps_lab.h, FPS-LAB.md): the creature's own cells (its dots, its halo's, its colour per cell,
+/* The frame rate lab (diag/fps_lab.h): the creature's own cells (its dots, its halo's, its colour per cell,
  * before the world goes round them) kept for a pose seen before, so the raster is skipped; the world (floor, dust, sky,
  * weather) is made over them every frame as ever. A pose is its key: every input of the raster (each node's world
  * matrix and the camera; the shapes and the palette are the clip's own, fixed). */

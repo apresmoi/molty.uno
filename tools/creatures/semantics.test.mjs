@@ -1,4 +1,4 @@
-// The player's rules (docs/CREATURES.md), each on a tiny package: if one breaks, a creature quietly loses a behaviour.
+// The player's rules (docs/CREATURE-PACKAGES.md), each on a tiny package: if one breaks, a creature quietly loses a behaviour.
 // node --test tools/creatures/semantics.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

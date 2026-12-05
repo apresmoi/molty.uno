@@ -2,7 +2,7 @@
 # ears (Apple SpeechAnalyzer) and mouth (Pocket TTS) on this Mac; no box, no key.
 #   make sure the recordings are in scenarios/recordings/front/ (gitignored: a person's voice, never commit them),
 #   then: .venv/bin/molty-sim run scenarios/laptop.yaml --engine laptop --filler-ms 0
-# text: hand-checked Whisper large-v3 (services/molty-voice/research/laptop-pilot/reference.json).
+# text: hand-checked Whisper large-v3.
 name: laptop
 defaults:
   lead_s: 0.6

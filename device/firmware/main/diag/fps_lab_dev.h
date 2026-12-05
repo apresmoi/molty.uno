@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * fps_lab_dev.h: the frame rate lab on the device (fps_lab.h, FPS-LAB.md).
+ * fps_lab_dev.h: the frame rate lab on the device (fps_lab.h).
  *   GET  /api/lab            the knobs, their defaults, and the summaries of what they turned on
  *   GET  /api/lab?raw=<n>    the newest n frame records as CSV (rec on)
  *   POST /api/lab            {"<knob>": <int>, ...} or {"reset": 1}: set, answered as GET

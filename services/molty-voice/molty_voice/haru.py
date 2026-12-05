@@ -1170,7 +1170,7 @@ class HaruSocket:
             text = brief.spoken(raw)
             async with self._mouth_lock:
                 # forced as a sentence begins (a capital, a short run-in): lines after the opener begin lower case, and
-                # forced so they came out garbled (research: HARU.md); its words as given, for the screen
+                # forced so they came out garbled; its words as given, for the screen
                 ids, pieces = self.h.tokens(text[:1].upper() + text[1:]) if text else ((), ())
                 if not ids:
                     return self._emit({"type": "response.done", "response": {"id": rid, "status": "completed", "metadata": meta, "output": [], "usage": {}}})

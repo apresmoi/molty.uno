@@ -1,4 +1,4 @@
-// The alive rig (docs/alive-proposal.html section 9): a Molty played through the firmware's own web module
+// The alive rig: a Molty played through the firmware's own web module
 // (device/firmware/web/built/molty.wasm, the website's loader) in a few scenes, each a step script in the fidelity
 // script's format with a fixed seed, and scored. Writes a contact sheet a scene (the creature's dots, a frame every
 // half second), the numbers as JSON and as a table. README.md says what each number is.

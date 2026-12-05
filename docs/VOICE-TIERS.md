@@ -43,8 +43,8 @@ only (`laptop_locale`). There is no voice front on this tier yet.
 | 1 cloud voice | not measured | not measured | |
 | 2 live voice | transcript 0.26 to 0.91 s after the turn (live) | not measured | `services/molty-voice/README.md` |
 | 3 laptop voice | 480 / 618 ms | 762 / 884 ms (the agent answering at once) | below |
-| 4 GPU voice box, `kyutai` | 896 / 1056 ms (47 turns replayed offline) | not measured on its own | `services/molty-voice/research/LATENCY-MATRIX.md` |
-| 4 GPU voice box, `haru` | | 1066 / 1134 ms | `services/molty-voice/HARU.md` |
+| 4 GPU voice box, `kyutai` | 896 / 1056 ms (47 turns replayed offline) | not measured on its own | |
+| 4 GPU voice box, `haru` | | 1066 / 1134 ms | |
 
 Laptop tier, 2026-12-05: an M5 Pro under load (load average 10 to 13), `molty-sim run scenarios/laptop.yaml --engine
 laptop --filler-ms 0 --reps 3` (`tools/sim`): a local relay, the sim device, 8 turns recorded live, 3 times.
@@ -58,5 +58,3 @@ laptop --filler-ms 0 --reps 3` (`tools/sim`): a local relay, the sim device, 8 t
 - The pilot's estimate of about 330 ms to first sound assumed a pre-rendered cue played the instant the turn ends; this
   tier has no cue of its own, so its first sound is the agent's line.
 - Pauses of 0.5 and 0.8 s inside a sentence were cut (4 of 4, macOS `say` clips): the cost of a silence rule.
-
-Pilot: `services/molty-voice/research/laptop-pilot/REPORT.md`.

@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * creature_player.h: a creature package (docs/PACKAGES.md section 5, docs/CREATURES.md) played
+ * creature_player.h: a creature package (docs/PACKAGES.md section 5, docs/CREATURE-PACKAGES.md) played
  * on the device. Port of device/creatures/js/creature-player.js, hash and draw order included,
  * so the same package moves the same way on both (test/host/creature_test.c replays the JS
  * player's goldens, tools/creatures/golden.mjs).
@@ -11,14 +11,14 @@
  *
  *   parse     cp_create: the whole file, strictly (any key the format does not name, a wrong
  *             type, an unknown op, source, bone, group or palette name: refused, with the
- *             reason) and bounded (the limits of docs/CREATURES.md section 7).
+ *             reason) and bounded (the limits of docs/CREATURE-PACKAGES.md section 7).
  *   play      cp_pose once a frame with the mood engine's pose, the gesture playing (and the one
  *             fading out) and the walk; then cp_bone (the bone outputs), cp_tints (the palette)
  *             and cp_ambient (particles on the glass, a current in the fluid).
  *   numbers   channel values are float; the clocks (time, mood clocks, block clocks, integrated
  *             phases) are double, and the periodic ops form their argument in double, so a
  *             creature moves the same after a day as after a minute.
- *   life      a rigged creature's `life` (docs/CREATURES.md section 12): its signals, compiled by the build
+ *   life      a rigged creature's `life` (docs/CREATURE-PACKAGES.md section 12): its signals, compiled by the build
  *             tool into channels and events of this same engine, run last in cp_pose, after the device has
  *             set its inputs (cp_set: free, idle_time, life). Its layers are the clip player's (creature_clip.h).
  */
@@ -33,7 +33,7 @@ extern "C" {
 #endif
 
 #define CP_FILE_MAX     (40 * 1024)
-#define CP_RIG_FILE_MAX (256 * 1024)   /* a creature with a rig: its clips (docs/CREATURES.md section 12)   */
+#define CP_RIG_FILE_MAX (256 * 1024)   /* a creature with a rig: its clips (docs/CREATURE-PACKAGES.md section 12)   */
 #define CP_BONES_MAX    96
 #define CP_PARTS_MAX    96
 #define CP_PALETTE_MAX  32
@@ -150,7 +150,7 @@ bool  cp_tinted(const cp_t *c);
 /** The ambient this frame: marks into out (at most max, deepest d last as drawn: the caller
  *  sorts), impulses and currents through env. Returns the number of marks. */
 int   cp_ambient(cp_t *c, const cp_env_t *env, cp_mark_t *out, int max);
-/** Factor evaluations in the last frame (the cost meter of docs/CREATURES.md section 8). */
+/** Factor evaluations in the last frame (the cost meter of docs/CREATURE-PACKAGES.md section 8). */
 int   cp_factors(const cp_t *c);
 /** It has a life block. Its randomness (each draw and each gap) follows seed, so two boots differ and a test repeats. */
 bool  cp_life(const cp_t *c);

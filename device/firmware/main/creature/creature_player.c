@@ -1451,7 +1451,7 @@ static bool has_rig(const char *j, size_t n) {
 
 cp_t *cp_create(const char *json, size_t len, const char **err) {
     const char *e = NULL;
-    /* a rigged creature (its baked clips, docs/CREATURES.md section 12) may be larger */
+    /* a rigged creature (its baked clips, docs/CREATURE-PACKAGES.md section 12) may be larger */
     if (!json || len > (has_rig(json, len) ? CP_RIG_FILE_MAX : CP_FILE_MAX)) { *err = "too_big"; return NULL; }
     pkg_t *pk = pkg_parse(json, len, &e);   /* the header, as the store checks it */
     if (!pk) { *err = e; return NULL; }

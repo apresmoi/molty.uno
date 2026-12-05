@@ -253,7 +253,7 @@ class SttSession:
     ):
         self.url, self.api_key, self.flush_s, self.on_word, self._connect = url, api_key, flush_s, on_word, connect
         # silence sent before the finish marker: the text runs 6 steps (0.48 s) behind the audio, so a turn ended right
-        # after its last word loses that word without it (research/LATENCY-MATRIX.md round 2); 0: none, as before
+        # after its last word loses that word without it; 0: none, as before
         self.flush_pad_s = flush_pad_s
         self.on_turn_end = on_turn_end
         self.pause = PausePredictor(turn_end_threshold, skip_steps=turn_end_skip_steps, hold_s=turn_end_hold_s)

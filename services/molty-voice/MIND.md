@@ -1,7 +1,7 @@
 # Design: the talker's mind (proposed, not built)
 
 The owner, 2026-11-28: be the agent ("I'm Dude"), not a cat on a desk; keep how it is treated in an always-loaded
-list; know what skills do, without the thinker. Builds on BRIEFING.md; assumes no one agent, creature or skill.
+list; know what skills do, without the thinker. Assumes no one agent, creature or skill.
 
 ## 1. Persona: the agent, by name
 - Today brief.talker() opens "You are Dude ... through Molty, a small device on the person's desk": it leads with

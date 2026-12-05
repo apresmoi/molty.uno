@@ -57,7 +57,7 @@ astro.mjs chart        # the zodiac chart; tap a planet, a sign or a line to rea
 
 Under it, a scene is one small command: the package, the drawing and a few values. Molty does the drawing.
 
-To write your own scenes, start at [Draw on Molty](DISPLAY.md). To make a creature, start at [The Molty format](CREATURE.md).
+To write your own scenes, start at [Draw on Molty](DISPLAY.md). To make a creature, start at [The Molty format](MOLTY-FOLDER.md).
 
 ```
 scene.play {"pkg": "astrology", "layout": "sign", "params": {"sign": "leo"}}
@@ -86,7 +86,7 @@ and the `skills` that play it. A check validates every package and the index (si
 
 ```jsonc
 {
-  "v": "molty-pkg/1",             // "molty-pkg/2": a creature whose rig packs its clips (CREATURES.md section 12)
+  "v": "molty-pkg/1",             // "molty-pkg/2": a creature whose rig packs its clips (CREATURE-PACKAGES.md section 12)
   "id": "astrology",              // [a-z0-9-]{1,32}; the file name and the install id
   "name": "Astrology",            // shown in the install prompt and the console
   "version": "1.5.0",             // [0-9A-Za-z.-], at most 15 characters
@@ -353,14 +353,14 @@ the device); the chart carries every spot's reading and is about 4 to 6 KB (the 
 ## 5. Creature packages
 
 `kind: "creature"`: one Molty, its body and all its behaviour as data (moods, gestures, walk, fidgets, ambient effects), in the motion format
-of [Creature packages](CREATURES.md). Duck, cat and octopus ship as packages and are also baked into the firmware image as defaults,
+of [Creature packages](CREATURE-PACKAGES.md). Duck, cat and octopus ship as packages and are also baked into the firmware image as defaults,
 so a new device has them without a download. `POST /api/creature/select?id=` (console) or `creature.select { id }` (agent) swaps the active one.
 
 - The file carries `creature` instead of `assets` and `layouts`: `{ about, body, walk, groups, events, base, gestures, moods, post, tints, ambient }`
-  (`about`: how it looks and a line per gesture and mood, for the agent; [CREATURES.md](CREATURES.md) section 1).
+  (`about`: how it looks and a line per gesture and mood, for the agent; [CREATURE-PACKAGES.md](CREATURE-PACKAGES.md) section 1).
   At most **40 KB** (tighter than the 256 KB of a scenes package), so a device holds the three defaults and a few more in RAM at once.
   A **rigged** creature (`creature.rig`: a skeleton, its body as rounded primitives, baked clips in glTF's animation layout and
-  the routes between its poses; [CREATURES.md](CREATURES.md) section 12) may be up to **256 KB** (the package limit): its clips are the bulk. The
+  the routes between its poses; [CREATURE-PACKAGES.md](CREATURE-PACKAGES.md) section 12) may be up to **256 KB** (the package limit): its clips are the bulk. The
   cat is one. Its `gestures` and `moods` keep declaring what it plays, with empty channel lists.
 - Built by the package's build script with the shared kit; `make packages` rebuilds them all and their index entries.
 - The reference player is in JavaScript (the C port follows it, hash included). `make creatures-test` checks

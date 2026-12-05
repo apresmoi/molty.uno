@@ -808,7 +808,7 @@ static void test_own_rigged(const char *pkgdir) {
     fluid_sim_destroy(s); cpk_destroy(k); free(json);
 }
 
-/* a Molty with no life block plays as it did before the firmware learnt life (docs/alive-proposal.html section 8):
+/* a Molty with no life block plays as it did before the firmware learnt life:
  * the duck (1.0.0) and the cat (2.0.0) as they shipped (kept in fixtures/), and the octopus, through the device's whole creature frame
  * (engine, player, clips or body, dots or target) over moods, a gesture, work and a tap, every frame hashed. The hashes
  * were taken on the firmware before life; a change to them is a change to how today's Moltys look. */
@@ -855,7 +855,7 @@ static void test_pinned(const char *pkgdir) {
     }
 }
 
-/* life (docs/CREATURES.md section 12) on a tiny Molty the Molty tools built (fixtures/life-tiny): a breath that squashes
+/* life (docs/CREATURE-PACKAGES.md section 12) on a tiny Molty the Molty tools built (fixtures/life-tiny): a breath that squashes
  * its body at a rate the mood sets, never the same length twice; blinks (a pose clip) at uneven gaps, sometimes two,
  * rarer when sleepy; a lean that holds a random while, never starting mid-blink, its weight fading out under a gesture.
  * The same seed plays the same frames, another seed others; its layers at weight 0 leave the mood loop exactly as it

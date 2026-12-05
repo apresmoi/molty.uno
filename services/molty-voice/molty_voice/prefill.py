@@ -1,6 +1,6 @@
-"""The prefill brain (config haru_brain "prefill"; research/prefill/README.md): one small fine-tuned model in place of the
-haru engine's decision and talker calls. Its prompt format exactly as it was trained (research/prefill/fmt.py imports
-it from here): a fixed SYSTEM (cached), then the background the box already gives, then MODE and the person's words.
+"""The prefill brain (config haru_brain "prefill"): one small fine-tuned model in place of the
+haru engine's decision and talker calls. Its prompt format exactly as it was trained (its training
+imports it from here): a fixed SYSTEM (cached), then the background the box already gives, then MODE and the person's words.
 
 - MODE: turn  (the turn ended, or the words so far for the early decision)  ->  line 1 the decision in brief.CLASSIFY's
   grammar (SELF, RULE, KNOW, or "AGENT: <topic>"); line 2, for SELF and AGENT, the line to say (inline [cues] allowed).

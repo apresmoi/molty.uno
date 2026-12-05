@@ -210,7 +210,7 @@ alignment self-check aligns the human's clips too (their onsets are known from t
 
 ## Talk baseline: labelled turns, the facts agent, the scoreboard
 
-Stage 0 of `docs/talk-proposal.html` (section 9): today's pipeline on `scenarios/talk-baseline.yaml`,
+The talk baseline: today's pipeline on `scenarios/talk-baseline.yaml`,
 11 labelled turns in one conversation (small talk, a plain question, a mid-sentence pause, "um"
 and "wait, actually the other branch", mumbling in noise, a 2.5 s pause, 12 s of silence, a
 question nobody should guess, a long answer, a tap while Molty reads it, thanks).

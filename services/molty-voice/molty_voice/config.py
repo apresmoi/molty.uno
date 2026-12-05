@@ -157,7 +157,7 @@ class Config:
     haru_voice: str = ""  # the voice: a mono WAV of the speaker (Haru copies it), at least a few seconds
     haru_voice_name: str = "haru"  # its name (the clips rendered in it are kept under it next to the config)
     # Haru's audio guidance (valid 1 to 2; its default 1.5): forced short lines, Whisper WER over 0.3 for 16 of 48 at
-    # 1.5, 8 of 48 at 2.0 (19 at 1.2) on the box (HARU.md)
+    # 1.5, 8 of 48 at 2.0 (19 at 1.2) on the box
     haru_guidance: float = 2.0
     haru_backchannel: str = "mid"  # Haru's card field: low | mid | high (how often it wants to make a listener sound)
     haru_llm_url: str = "http://127.0.0.1:11434"
@@ -170,7 +170,7 @@ class Config:
     haru_turn_p: float = 0.15
     haru_turn_quiet_s: float = 0.25
     haru_turn_hold_s: float = 1.2
-    # Latency-matrix switches (research/LATENCY-MATRIX.md); the defaults are the haru engine as above.
+    # Latency-matrix switches; the defaults are the haru engine as above.
     # The mouth: "haru" (Haru-4B forced text) or "kyutai" (Kyutai TTS streaming at tts_url, default_voice; Haru not loaded).
     haru_mouth: str = "haru"
     # The ears: "stt" (above), "haru" (Haru's wish alone, else the quiet hold: round one), "prs" (the STT rule, and earlier

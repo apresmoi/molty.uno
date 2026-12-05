@@ -42,7 +42,7 @@ const cb_t    *cpk_body(const cpk_t *k);
  *  splashes and currents into s), then s's target. */
 void   cpk_frame(cpk_t *k, fluid_sim_t *s, float dt, float swell);
 int    cpk_tris(const cpk_t *k);
-/** A rigged creature (docs/CREATURES.md section 12): drawn straight on the braille dots, not through the fluid's ink. */
+/** A rigged creature (docs/CREATURE-PACKAGES.md section 12): drawn straight on the braille dots, not through the fluid's ink. */
 bool   cpk_crisp(const cpk_t *k);
 /** A tap or a shake: a rigged creature plays first (a shake: "shaken"), then comes to the front of the frame facing the
  *  viewer, attending (cc_come). */
@@ -57,7 +57,7 @@ struct weather;
 void   cpk_weather(cpk_t *k, const struct weather *w);
 /** Its dots of the weather in the last frame (cd_weather_dots: mirrored, behind, in front, on the glass). */
 void   cpk_weather_dots(const cpk_t *k, int out[4]);
-/** The floor it stands on (0 the ground, 1 the water: creature_clip.h CC_GROUND, CC_WATER; docs/CREATURE.md, "Another
+/** The floor it stands on (0 the ground, 1 the water: creature_clip.h CC_GROUND, CC_WATER; docs/MOLTY-FOLDER.md, "Another
  *  floor"): its moods, gestures and habits that floor's, the water drawn while it is in it. A creature without that floor's
  *  tables stays on the ground (the cat). Returns the floor it is on; cpk_floor_home_water: it says it lives on the water. */
 int    cpk_floor(cpk_t *k, int floor);
@@ -67,7 +67,7 @@ bool   cpk_floor_home_water(const cpk_t *k);
 bool   cpk_gesture(cpk_t *k, const char *name);
 /** It plays nothing but its mood (a channel creature: always). */
 bool   cpk_free(const cpk_t *k);
-/** Its moments (life.moments, docs/CREATURES.md section 12) for the director (fd_set_moments): how many, at most max. */
+/** Its moments (life.moments, docs/CREATURE-PACKAGES.md section 12) for the director (fd_set_moments): how many, at most max. */
 int    cpk_moments(const cpk_t *k, fd_moment_t *out, int max);
 /** Play moment m's pick (the director's fd_take_moment): never a sound, never the motor. False when it has none such. */
 bool   cpk_moment(cpk_t *k, int m, int pick);

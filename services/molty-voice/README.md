@@ -281,7 +281,7 @@ HF_HOME=/path/to/hf venv/bin/molty-voice run --engine haru --haru-voice /path/to
 | `haru_turn_p`, `haru_turn_quiet_s`, `haru_turn_hold_s` | 0.15, 0.25, 1.2 | the ears, above |
 | `haru_guidance` | 2.0 | Haru's audio guidance (1 to 2) |
 
-Measured numbers: `HARU.md`. In the sim (on the GPU box): `molty-sim front --script scenarios/haru.yaml --drive
+In the sim (on the GPU box): `molty-sim front --script scenarios/haru.yaml --drive
 --engine haru --drive-wav DIR --box-arg=--haru-voice=voice.wav`.
 
 ## Pairing

@@ -270,7 +270,7 @@ Compared over the full reels (every scene, mood and gesture) against the approve
 ## 12. Rigged creatures (clips, routes, dots)
 
 A creature package may carry a **rig** instead of channel layers: a skeleton, its body as rounded primitives per bone, baked
-clips, and the route map between its poses. The cat (2.3.2) is the first: modelled, rigged and animated in Blender, every clip baked, with an authored transition between every pair of resting poses. Its source is the folder `moltys/cat/`, and [The Molty format](CREATURE.md) is how one is made. Its channel layers stay empty; `gestures` and `moods` only declare what it plays (and their
+clips, and the route map between its poses. The cat (2.3.2) is the first: modelled, rigged and animated in Blender, every clip baked, with an authored transition between every pair of resting poses. Its source is the folder `moltys/cat/`, and [The Molty format](MOLTY-FOLDER.md) is how one is made. Its channel layers stay empty; `gestures` and `moods` only declare what it plays (and their
 lengths for the mood engine), so agents and the console see the same names as for any creature. It has its own reference player in JavaScript and a
 C port on the device.
 
@@ -387,7 +387,7 @@ The cat's clips, by what they are for:
 
 ### Life
 
-A rigged creature may carry `life` (written as a readable block in its Molty folder, [The Molty format](CREATURE.md),
+A rigged creature may carry `life` (written as a readable block in its Molty folder, [The Molty format](MOLTY-FOLDER.md),
 "Life"; the Molty tools check it and compile it into this). Without it the creature plays exactly as it did before life
 existed (the creature test pins the duck, the octopus and the cat 2.0.0 frame for frame).
 
@@ -549,7 +549,7 @@ is about 2 us a frame on a computer (about 0.2 ms on the device) plus its merge,
 
 ### The water floor
 
-A rigged Molty may have tables for the water (`graph.floors.water`, [CREATURE.md](CREATURE.md#another-floor-water)): its
+A rigged Molty may have tables for the water (`graph.floors.water`, [MOLTY-FOLDER.md](MOLTY-FOLDER.md#another-floor-water)): its
 moods, gestures and habits there. On the device:
 
 - **Choosing it.** An agent tells it (`floor`, RAM), else the owner's setting (`floor_home`: auto, ground, water; NVS),

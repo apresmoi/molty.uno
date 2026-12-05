@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * creature_water.h: the water floor (docs/CREATURE.md, "Another floor"), a part of creature_dots.c's world pass, included
+ * creature_water.h: the water floor (docs/MOLTY-FOLDER.md, "Another floor"), a part of creature_dots.c's world pass, included
  * there (its static helpers and its struct are that file's). In place of the ground's dotted floor: rows of short ripple
  * strokes in the lattice's own dots that thin toward the horizon and drift, each cell row moved on every WATER_EVERY
  * frames (rows staggered: a few rows a frame for the panel to resend, as the dust's twinkle). The creature hides the water

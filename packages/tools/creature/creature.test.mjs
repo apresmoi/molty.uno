@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// node --test packages/tools/creature/: the Molty format (docs/CREATURE.md) breaks nothing and checks what it says.
+// node --test packages/tools/creature/: the Molty format (docs/MOLTY-FOLDER.md) breaks nothing and checks what it says.
 //   golden     the cat's folder (molty.json + cat.glb) builds packages/cat/cat.json byte for byte, with no Blender
 //              to be found; when Blender 5.3 is there, the exporter still writes that cat.glb from cat.blend
 //   surface    a second Molty made by editing only the JSON; one written by hand with no 3D tool
@@ -140,17 +140,17 @@ test('a Molty written by hand, with no 3D tool: it builds what is committed, mov
   assert.notDeepEqual([...calm.cells.dots], [...up.cells.dots], 'mid hop it is somewhere else');
 });
 
-test('docs/CREATURE.md: its first Molty builds as written', () => {
+test('docs/MOLTY-FOLDER.md: its first Molty builds as written', () => {
   const dir = fresh();
   mkdirSync(dir);
-  writeFileSync(join(dir, 'molty.json'), /```json\n([\s\S]*?)```/.exec(readFileSync(join(ROOT, 'docs/CREATURE.md'), 'utf8'))[1]);
+  writeFileSync(join(dir, 'molty.json'), /```json\n([\s\S]*?)```/.exec(readFileSync(join(ROOT, 'docs/MOLTY-FOLDER.md'), 'utf8'))[1]);
   const r = build(dir);
   assert.deepEqual(r.errors, []);
   assert.ok(drawn(r.pkg.creature.rig, 20).dots > 100);
 });
 
-test('docs/CREATURE.md: its life examples build, Blip\'s breath and the cat\'s', () => {
-  const doc = readFileSync(join(ROOT, 'docs/CREATURE.md'), 'utf8'), [blip, cat] = [...doc.slice(doc.indexOf('## Life')).matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]);
+test('docs/MOLTY-FOLDER.md: its life examples build, Blip\'s breath and the cat\'s', () => {
+  const doc = readFileSync(join(ROOT, 'docs/MOLTY-FOLDER.md'), 'utf8'), [blip, cat] = [...doc.slice(doc.indexOf('## Life')).matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]);
   const first = JSON.parse(/```json\n([\s\S]*?)```/.exec(doc)[1]), dir = fresh();
   mkdirSync(dir);
   writeFileSync(join(dir, 'molty.json'), JSON.stringify({ ...first, ...JSON.parse(`{${blip}}`) }));
@@ -373,7 +373,7 @@ test('limits: 80 bones, 128 shapes, 96 actions, 8 poses, 32 gestures, names of 2
   lacks(checked(heavy(12)), 'KB: the device takes 256.0 KB. Its largest actions: a');
 });
 
-// ---- life (docs/CREATURE.md, "Life")
+// ---- life (docs/MOLTY-FOLDER.md, "Life")
 const breathing = (d) => { d.life = { signals: { breath: { wave: { _: 0.3, sleepy: 0.15 } } }, layers: [{ layer: 'breathing', turn: { bones: 'body', squash: ['breath', 0.04] } }] }; };
 
 test('life: one breathing layer compiles to a signal the device runs and a turn of the body', () => {

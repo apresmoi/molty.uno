@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A Molty's body and its actions (docs/CREATURE.md), read into one plain form whatever they were
+// A Molty's body and its actions (docs/MOLTY-FOLDER.md), read into one plain form whatever they were
 // written as: a glTF file (.glb or .gltf: the skeleton as nodes, the actions as animations, the
 // shapes as nodes marked in `extras`), or the same thing written out by hand inside molty.json.
 //   { nodes: [{ name, parent, t, r, s, foot? }],          parent first; y up, facing +z, its left +x

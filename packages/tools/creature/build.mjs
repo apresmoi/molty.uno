@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// molty-creature check and build (docs/CREATURE.md): a Molty folder (molty.json, and the file that
-// holds its body and actions) into the creature package the device plays (docs/CREATURES.md section
+// molty-creature check and build (docs/MOLTY-FOLDER.md): a Molty folder (molty.json, and the file that
+// holds its body and actions) into the creature package the device plays (docs/CREATURE-PACKAGES.md section
 // 12). Names do the wiring: a mood or a gesture plays the action of its name, a pose rests in
 // <pose>_idle, <a>_to_<b> goes from one pose to another, and what is not named is worked out.
 // Needs no 3D tool: whatever made the body file, only the file is read.
@@ -69,7 +69,7 @@ export function check(dir) {
     else if (['capsule', 'cylinder', 'cone'].includes(s.shape) && (!s.to || s.radius === undefined)) bad(here, `${file}: a ${s.shape} on ${nodes[s.node].name} needs to (its other end) and radius`);
   }
   for (const c of new Set(['body', ...shapes.flatMap((s) => PAINTS[s.outline] ?? [])])) if (!(c in doc.colors)) bad(where(doc, 'colors'), `colors needs ${c}: Molty paints ${c === 'body' ? 'every outlined part' : `the ${list(Object.keys(PAINTS).filter((p) => PAINTS[p].includes(c) && shapes.some((s) => s.outline === p)))}`} with it`);
-  if (!shapes.length) bad(here, `${file} has no shapes, so nothing would be drawn: mark what to draw (docs/CREATURE.md, "Shapes")`);
+  if (!shapes.length) bad(here, `${file} has no shapes, so nothing would be drawn: mark what to draw (docs/MOLTY-FOLDER.md, "Shapes")`);
 
   // poses rest in <pose>_idle, or <pose>, and the first in idle; moods and resting actions loop
   const poses = doc.poses ?? ['sit'], rest = {}, moods = {}, gestures = {};

@@ -31,7 +31,7 @@ export const SYNCED_DOCS = [
     description: 'The molty CLI and stdio MCP server, direct over USB/Wi-Fi or through the relay.',
   },
   {
-    source: 'docs/CREATURE.md',
+    source: 'docs/MOLTY-FOLDER.md',
     slug: 'moltys/molty-format',
     title: 'The Molty format',
     description: 'A Molty is one folder: a small molty.json and a body file. How to make one, and how we make the cat.',
@@ -49,7 +49,7 @@ export const SYNCED_DOCS = [
     description: 'Data-only packages that teach a Molty new scenes and creatures: the format, the commands, the limits.',
   },
   {
-    source: 'docs/CREATURES.md',
+    source: 'docs/CREATURE-PACKAGES.md',
     slug: 'moltys/creature-packages',
     title: 'Creature packages',
     description: 'The duck, the cat and the octopus as data: channel creatures, the rigged cat with baked clips, limits.',

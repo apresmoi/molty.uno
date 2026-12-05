@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/apresmoi/molty.uno/main/schema/molty-2.json",
   "title": "A Molty",
-  "description": "molty.json: who a Molty is. Its body and its actions are in a file beside it (a .glb or .gltf from any 3D tool) or written out here by hand. Guide: docs/CREATURE.md. An action is picked up by its name: a mood plays the action of the same name, and so does a gesture.",
+  "description": "molty.json: who a Molty is. Its body and its actions are in a file beside it (a .glb or .gltf from any 3D tool) or written out here by hand. Guide: docs/MOLTY-FOLDER.md. An action is picked up by its name: a mood plays the action of the same name, and so does a gesture.",
   "type": "object",
   "required": ["molty", "id", "name", "version", "about", "look", "body", "colors", "moods"],
   "additionalProperties": false,
@@ -46,7 +46,7 @@
             "pick": { "type": "object", "minProperties": 1, "maxProperties": 16, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 }, "description": "Or one of these gestures, each as likely as its number, never the same one twice running." }
           } } }
       },
-      "description": "How it moves on its own over its mood loops: breathing, blinks, where it looks. Guide: docs/CREATURE.md, Life."
+      "description": "How it moves on its own over its mood loops: breathing, blinks, where it looks. Guide: docs/MOLTY-FOLDER.md, Life."
     }
   },
   "$defs": {

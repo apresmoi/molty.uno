@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A Molty's actions into the clips the device plays (docs/CREATURES.md section 12): each action is read
+// A Molty's actions into the clips the device plays (docs/CREATURE-PACKAGES.md section 12): each action is read
 // once a frame, then every bone's move, turn and scale keeps only the keys it needs to stay within a
 // tolerance of every frame, and the keys are packed as small integers.
 // This is the cat's first exporter step for step (it was Python with numpy), so the same frames give

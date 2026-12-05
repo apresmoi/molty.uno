@@ -1,11 +1,9 @@
-# The talker's remit (LATENCY-MATRIX.md round 3): what Molty answers by itself (who and what it is, its mood, its body,
+# The talker's remit: what Molty answers by itself (who and what it is, its mood, its body,
 # its state, the owner's feedback about it, small talk, thanks) and what still goes to the agent (facts, tools, memory,
 # actions). The first four are from the owner's live tests of 2026-11-30: a turn decided SELF but answered with the
 # agent's days-old doing ("I'm looking up open positions"), its start (where the early drafts said "Got a new job?"),
 # and two turns qwen3:1.7b handed to the agent, the last as Kyutai STT heard it ("wars" for "words"). `remit` is the
-# class (the sim ignores it; research/remit_bench.py reads
-# it and runs the real decision model on every line, each on its own):
-#   cd services/molty-voice && uv run python research/remit_bench.py ../../tools/sim/scenarios/front-remit.yaml
+# class (the sim ignores it; tests/test_remit.py in services/molty-voice reads this file).
 # As a drive: cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-remit.yaml --drive --engine haru ...
 name: remit
 agent: Dude

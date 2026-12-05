@@ -1,5 +1,0 @@
-apple-samantha WER    0%  heard: Okay, your calendar is clear today, so let me check the rest.
-kokoro-mlx   WER    0%  heard: Okay, your calendar is clear today, so let me check the rest.
-kokoro-onnx  WER    0%  heard: Okay, your calendar is clear today, so let me check the rest.
-piper        WER    0%  heard: Okay, your calendar is clear today, so let me check the rest.
-pocket       WER    0%  heard: Okay, your calendar is clear today, so let me check the rest.

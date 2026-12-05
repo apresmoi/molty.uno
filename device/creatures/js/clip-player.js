@@ -1,4 +1,4 @@
-// The clip player (docs/CREATURES.md section 12): plays a creature package that carries a `rig` (a skeleton, its body as
+// The clip player (docs/CREATURE-PACKAGES.md section 12): plays a creature package that carries a `rig` (a skeleton, its body as
 // rounded primitives, baked clips in glTF's animation layout and the route map between pose families). The JS reference for
 // main/creature/creature_clip.c; the C port follows it step for step, so the goldens (tools/creatures/clip-golden.mjs) match.
 //
@@ -180,7 +180,7 @@ export function clipPlayer(rig, { seed = 1 } = {}) {
   const s = { clip: byName[g.rest.sit] ?? 0, t: 0, ox: 0, oz: 0, queue: [], blendT: 1, blendD: g.blend, lockX: 0, lockZ: 0,
     mood: 'idle', gesture: null, gestureT: 0, pending: false, oyaw: 0, chain: null, rng: mixSeed(seed), cam: { x: 0, z: 0, yaw: clips[0].view, snap: true }, hd: 0, hbase: 0, sense: 0, come: 0, comeT: 0, px: 0, pz: 0, tx: 0, tz: 0, cx0: 0, cz0: 0 };
   const clipOf = (name) => byName[name];
-  // each floor's tables (docs/CREATURE.md, "Another floor"; creature_clip.c table_t): the ground's, the water's (a mood it
+  // each floor's tables (docs/MOLTY-FOLDER.md, "Another floor"; creature_clip.c table_t): the ground's, the water's (a mood it
   // does not name as on the ground); T the one it is on. With floors a gesture is only its floor's (no clip by its name)
   const W = g.floors?.water, tabs = [{ moods: g.moods, gestures: g.gestures, chains: g.chains, hold: g.hold },
     W ? { moods: { ...g.moods, ...W.moods }, gestures: W.gestures, chains: W.chains, hold: W.hold } : null];

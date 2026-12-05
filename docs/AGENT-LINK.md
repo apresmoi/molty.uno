@@ -1037,7 +1037,7 @@ idle life of its own.
   line as the recording ring, formed from a wave at the centre, in green (`FLUID_CRISP_PROG_RGB`). A package download shows its bytes
   on the same ring ([PACKAGES.md](PACKAGES.md#2-commands-agent---relay---device)).
 - **A creature's own gestures.** `ACTIONS` are the shared ones every creature plays; a creature
-  package may add gestures of its own by name ([CREATURES.md](CREATURES.md#1-the-package), the cat's
+  package may add gestures of its own by name ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#1-the-package), the cat's
   `eat`). The relay takes any `act` name `[a-z][a-z0-9_]{0,23}` (`GESTURE_RE`) and forwards it; the
   device plays it if its creature has it (`creature_info.gestures`, the `creature` event's
   `gestures`) and refuses one it lacks with `unknown_gesture`. Inline cues stay the shared ones.
@@ -1205,7 +1205,7 @@ held a second, [Closing a screen](#closing-a-screen)) or `end` (a scene ran out:
 | `button` | `{id: "accept"\|"reject"}` | a button was pressed (the board's accept / reject buttons); ≤ 4/s. For agents it means acknowledge / dismiss, never an answer (answers come only from `ask`) |
 | `answer` | `{job, index, label}` · `{job, index: null, reason: "timeout"\|"cancelled"}` | an `ask` ended: tapped (0-based `index`, `label` verbatim), timed out, or cancelled; one per job, never rate-limited |
 | `dnd` | `{on}` | after each welcome and each change (cap `dnd`): the human's do not disturb (the PWR button's double click, `POST /api/power`). Relay-internal: kept per device; while on, `say` / `quick` / `listen` / `talk` / `ask` / `buzz` without `in_reply_to` fail `do_not_disturb`, and agents get a `dnd` event on each change |
-| `creature` | `{id, name, about?, gestures?, moods?}` | after each welcome and whenever the creature on screen changes: a package's `cp_info` (`about` {look, gestures, moods}: its own words, [CREATURES.md](CREATURES.md) section 1; `gestures` it plays that the firmware knows; `moods` idle and its own), `{id: "", name}` for a creature that is not a package. Relay-internal: kept per device (below) |
+| `creature` | `{id, name, about?, gestures?, moods?}` | after each welcome and whenever the creature on screen changes: a package's `cp_info` (`about` {look, gestures, moods}: its own words, [CREATURE-PACKAGES.md](CREATURE-PACKAGES.md) section 1; `gestures` it plays that the firmware knows; `moods` idle and its own), `{id: "", name}` for a creature that is not a package. Relay-internal: kept per device (below) |
 
 Screen off (the PWR button's `screen` binding, `POST /api/power {screen}`): the picture
 dissolves to an empty glass (about 0.9 s), then the fluid stops simulating and drawing and
@@ -1230,14 +1230,14 @@ hand while the creature sleeps starts the time again. The console's settings: Se
 "screen off on battery" / "on USB" (`POST /api/creature/state {screen_off_battery_s,
 screen_off_usb_s}`, GET and `status` report them, kept in NVS once the screen is calm).
 
-Behind the creature the screen shows today's moon and now and then a falling star ([CREATURES.md](CREATURES.md#the-sky)),
+Behind the creature the screen shows today's moon and now and then a falling star ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#the-sky)),
 from the date the device takes by network time on Wi-Fi (`GET /api/diag` reports `time`); none while a question, a
 listen or a say is up. The console's setting: Settings › Molty "sky" (`POST /api/creature/state {sky: false}`, GET
 reports it, kept in NVS once the screen is calm; on out of the box).
 
 The weather on the glass is told the same way, with how long it holds: `POST /api/creature/state {"weather": {"kind":
 "drizzle" | "rain" | "downpour" | "clear", "s": 10..21600}}` (an hour when `s` is not given); it eases there and back to
-clear when the time is up, and the floor stays wet some minutes after ([CREATURES.md](CREATURES.md#the-weather)). GET
+clear when the time is up, and the floor stays wet some minutes after ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#the-weather)). GET
 reports `weather {kind, s_left, level, wet}` and the setting `weather_on` (Settings › Molty "weather", kept in NVS; on
 out of the box). Kept in RAM: a restart is clear. A relay command for agents is to come; it maps onto this body.
 
@@ -1245,10 +1245,10 @@ The floor the creature stands on is told the same way: `POST /api/creature/state
 RAM). A creature with water's tables (the duck, the duckling) walks into the water and floats, with its water's moods,
 gestures and habits, and walks out when told `ground`; one without them (the cat) stays on the ground and GET reports
 `floor: "ground"`. The owner's setting is `floor_home`: `"auto"` (the creature's own, out of the box), `"ground"` or
-`"water"`, kept in NVS once the screen is calm; setting it ends a telling ([CREATURES.md](CREATURES.md#the-water-floor)).
+`"water"`, kept in NVS once the screen is calm; setting it ends a telling ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#the-water-floor)).
 
 The device reacts to a shake by itself (a brief `surprised`), agent or not. A tap or a shake also calls
-the cat to the front of the frame ([CREATURES.md](CREATURES.md#playing)).
+the cat to the front of the frame ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#playing)).
 
 **The recording ring.** While a `listen` records, a ring shows at the rim. It is never shown over a
 pending `ask`. How it looks depends on the creature on screen:
@@ -2113,21 +2113,20 @@ timing (when the turn ends) and the mouth (it voices the box's words, forced tok
 Kyutai STT writes the words; a small local model decides and drafts. The relay sees the same
 wire as for `realtime` (hello `"engine": "haru"`), so nothing changes there.
 
+```mermaid
+flowchart TD
+  accTitle: The haru engine inside the voice box
+  F[Front: a line a turn] -->|realtime events| H[Haru-4B]
+  P[The person's audio] --> H
+  H -->|turn ends: filler| L[Forced line]
+  L --> O[Audio + word cues]
 ```
-box (engine haru)
-  front: one line a turn, composed
-    │ realtime events, in process
-    ▼
-  Haru-4B ◀── the person's audio
-    │ held at PAD while they speak
-    │ their turn ends: a filler at once
-    ▼
-  forced line ──▶ audio + word cues
-```
+
+Haru holds at PAD while the person speaks; when their turn ends it plays a filler at once.
 
 Extra, optional: `{"t":"stt.hint","id","k":"backchannel","text"}` while the person speaks, a
 listener sound Haru chose (Molty is half duplex: the relay may show it, never play it yet; an
-older relay ignores it). Numbers: `services/molty-voice/HARU.md`.
+older relay ignores it).
 
 **Switch.** Owner API `POST …/voice {front: "on" | "off"}` (default off). It serves only when the
 voice mode is `auto` or `box` and the connected box's hello offers it; `GET …/voice` reports

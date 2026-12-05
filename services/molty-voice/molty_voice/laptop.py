@@ -6,7 +6,7 @@ stt.final, tts audio and tts.word), with both halves on this machine:
 - Ears: Apple's on-device SpeechAnalyzer + SpeechTranscriber (macOS 26, offline once its model is installed), in a
   small Swift helper (ears.swift, built once with swiftc like say_marks.swift) that runs every listen of the box.
   `Listen` has SttSession's interface. Apple has no pause predictor, so the turn ends by silence: `SilenceRule`,
-  laptop_silence_ms of quiet audio once the person spoke (research/laptop-pilot/REPORT.md: ~300 ms). A pause that long
+  laptop_silence_ms of quiet audio once the person spoke (~300 ms measured). A pause that long
   inside a sentence ends the turn too: there is no mid-sentence hold (Apple's partials carry no punctuation).
 - Mouth: Kyutai's Pocket TTS on the CPU, streaming (`Mouth.synthesize` has kyutai.synthesize's interface). Pocket
   gives no word timing: each sentence is made on its own and its words are placed on its audio once it is all made

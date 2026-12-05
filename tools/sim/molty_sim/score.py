@@ -1,4 +1,4 @@
-"""The scoreboard (docs/talk-proposal.html section 9) for labelled turns: pure functions over wall-clock facts.
+"""The scoreboard for labelled turns: pure functions over wall-clock facts.
 
 Clock: monotonic seconds, the same in the sim device and the run. Molty's voice is what the
 speaker model plays (device.SayRec), cut into voiced spans by level; the human's voice is the

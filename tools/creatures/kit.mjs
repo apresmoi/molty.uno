@@ -1,4 +1,4 @@
-// Build helpers for creature packages (docs/CREATURES.md). They only write data: a package's build.mjs uses them to lay out
+// Build helpers for creature packages (docs/CREATURE-PACKAGES.md). They only write data: a package's build.mjs uses them to lay out
 // its body and to emit the layers every Molty shares (the living layer, the fidgets, the eyes), so each package carries
 // all of its own behaviour and the player knows none of it.
 import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';

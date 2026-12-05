@@ -1,4 +1,4 @@
-"""The talker's remit (LATENCY-MATRIX.md round 3): what Molty answers by itself, what goes to the agent."""
+"""The talker's remit: what Molty answers by itself, what goes to the agent."""
 
 from pathlib import Path
 

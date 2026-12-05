@@ -16,7 +16,7 @@ const walk = (dir: string): string[] =>
   });
 const FILES = [
   ...new Set([
-    ...walk("docs").filter((f) => !f.endsWith("DOCS-UPDATE-REPORT.md")),
+    ...walk("docs"),
     "README.md",
     "CONTRIBUTING.md",
     "device/creatures/MOLTY-FORMAT.md",
