@@ -28,7 +28,7 @@ help:
 	@echo "  make cli-test       * go build + go test"
 	@echo "  make console-test   * console unit tests + typecheck"
 	@echo "  make display-test   * display v2 (docs/DISPLAY.md): the astrology skill builds its package byte for byte, checks, limits"
-	@echo "  make molty-test     * the Molty format (docs/CREATURE.md): the cat's folder builds cat.json byte for byte, checks, limits"
+	@echo "  make molty-test     * the Molty format (docs/MOLTY-FOLDER.md): the cat's folder builds cat.json byte for byte, checks, limits"
 	@echo "  make creatures-test * creature package player rules + every creature package plays within its limits"
 	@echo "  make web-molty-test * the website's Molty draws the same pixels as a native build of the firmware sources,"
 	@echo "                      and is built from the sources as they are now (no emscripten needed)"
@@ -131,7 +131,7 @@ web-molty:
 web-molty-test:
 	node tools/web-molty/web-molty.mjs test
 
-# How alive a Molty looks (docs/alive-proposal.html section 9): it plays through the module above in fixed scenes and
+# How alive a Molty looks: it plays through the module above in fixed scenes and
 # writes contact sheets and numbers to tools/alive-rig/out/ (not committed). MOLTY=<its file> for another Molty.
 alive-rig:
 	node tools/alive-rig/alive-rig.mjs $(if $(MOLTY),--molty $(MOLTY))

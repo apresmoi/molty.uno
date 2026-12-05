@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * creature_clip.h: a creature package with a rig (docs/CREATURES.md section 12) played from its baked clips.
+ * creature_clip.h: a creature package with a rig (docs/CREATURE-PACKAGES.md section 12) played from its baked clips.
  * The C port of device/creatures/js/clip-player.js, step for step:
  *
  *   rig       nodes (a parent, the rest translation, rotation and scale), the body's rounded primitives
@@ -12,7 +12,7 @@
  *             what each mood and gesture plays, the startle's own way in, the walk's stride for leaving it
  *   play      cc_mood / cc_act, then cc_update once a frame: routing, sampling, crossfades (with a light paw
  *             lock), root motion, the camera
- *   layers    its life's layers (creature.life.layers, docs/CREATURES.md section 12) over that: a pose clip at the
+ *   layers    its life's layers (creature.life.layers, docs/CREATURE-PACKAGES.md section 12) over that: a pose clip at the
  *             place a signal sets, or bones turned by it, added to the pose by a weight; the signals are the
  *             creature player's (cp_life), handed in each frame (cc_layer)
  *
@@ -85,13 +85,13 @@ void cc_seed(cc_t *c, uint32_t seed);
  *  back to its mood. cc_act and cc_play end a call. */
 bool cc_come(cc_t *c, const char *first);
 bool cc_coming(const cc_t *c);
-/** End the gesture playing (a habit cut short: docs/CREATURES.md section 12, "Moments"): it goes home to its mood now,
+/** End the gesture playing (a habit cut short: docs/CREATURE-PACKAGES.md section 12, "Moments"): it goes home to its mood now,
  *  through the authored ways between poses (a crossfade into the way back, as a call does). A call is left alone; false
  *  when nothing was stopped. */
 bool cc_stop(cc_t *c);
 /** Play a clip at once (no route; the preview's player and the tests). */
 void cc_play(cc_t *c, const char *clip);
-/** The floor it is on (CC_GROUND, CC_WATER; docs/CREATURE.md, "Another floor"): its moods, gestures and habits are then
+/** The floor it is on (CC_GROUND, CC_WATER; docs/MOLTY-FOLDER.md, "Another floor"): its moods, gestures and habits are then
  *  that floor's, and it goes there by the authored ways between poses (walking into the water, out of it). False (and
  *  nothing changes) for a floor it has no tables for: the cat stays on the ground. */
 bool cc_floor(cc_t *c, int floor);
@@ -102,7 +102,7 @@ bool cc_floor_home(const cc_t *c, int floor);
 /** In the water now: on the water floor, or still in a clip of the water's (walking out of it). */
 bool cc_wet(const cc_t *c);
 
-/** Its moments (creature.life.moments, docs/CREATURES.md section 12): how many; moment i's wait (seconds, lo..hi) and its
+/** Its moments (creature.life.moments, docs/CREATURE-PACKAGES.md section 12): how many; moment i's wait (seconds, lo..hi) and its
  *  picks' weights into w (CC_PICKS_MAX), returning how many; pick j's gesture by name (cc_act plays it). The clock is the
  *  device's (fluid_director.h). */
 int  cc_moments(const cc_t *c);

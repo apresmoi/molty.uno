@@ -9,6 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
+import numpy as np
 import pytest
 from test_realtime import KEY, TOKEN, DEVICE, Relay, silence, speech
 from websockets.asyncio.server import serve
@@ -320,3 +321,91 @@ def test_progress_lines_are_told_from_answers():
         assert not is_progress(t), t
     assert same_line("Bye!", "bye") and same_line("You have the standup at ten.", "You have the standup at ten!")
     assert not same_line("You have the standup at ten.", "The dentist moved to four.")
+
+
+def test_after_a_front_line_that_answered_nothing_the_agents_answer_is_voiced_once():
+    async def again_then_answer(relay):
+        await relay.send({"t": "stt.start", "id": "s1", "rate": 16000, "front": True})
+        await relay.mic("s1", speech(600) + silence(800))
+        await relay.until(lambda: relay.of("tts.end", id=(relay.of("front.reply") or [{}])[0].get("id")))
+        assert "say that again" in " ".join(said(relay)).lower()  # the front heard no words
+        await relay.send({"t": "tts", "id": "p1", "text": "Checking the open roles.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="p1"))
+        await relay.send({"t": "tts", "id": "a1", "text": "Two roles are open at Fleet, one at Prime Intellect.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="a1"), 10)
+        await relay.send({"t": "tts", "id": "a2", "text": "Fleet has two open roles and Prime Intellect one.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="a2"))
+
+    async def go():
+        async with FakeRealtime(transcript="") as fake:
+            return await converse(fake, again_then_answer)
+
+    relay = asyncio.run(go())
+    assert relay.of("tts.end", id="p1")[0].get("absorbed") is True  # progress is never the answer
+    assert not relay.of("tts.end", id="a1")[0].get("absorbed")  # the answer after "say that again": voiced
+    assert relay.of("tts.end", id="a2")[0].get("absorbed") is True  # and only once
+
+
+def test_a_working_line_never_answers_even_with_names_in_it():
+    async def flood(relay):
+        await relay.send({"t": "stt.start", "id": "s1", "rate": 16000, "front": True})
+        await relay.mic("s1", speech(600) + silence(800))
+        await relay.until(lambda: relay.of("tts.end", wait=True))
+        await relay.send({"t": "tts", "id": "w1", "text": "Got it: Checking open roles at Black Forest Labs, Prime Intellect, Fleet and the others.",
+                          "front": "inner", "turn": "s1", "working": True})
+        await relay.until(lambda: relay.of("tts.end", id="w1"))
+        await relay.send({"t": "tts", "id": "a1", "text": "Fleet has two open roles.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="a1"), 10)
+
+    async def go():
+        async with FakeRealtime(transcript="which positions are open at Fleet?") as fake:
+            return await converse(fake, flood)
+
+    relay = asyncio.run(go())
+    assert relay.of("tts.end", id="w1")[0].get("absorbed") is True
+    assert not relay.of("tts.end", id="a1")[0].get("absorbed") and "Fleet has two open roles" in " ".join(said(relay))
+
+
+def test_a_reply_that_begins_with_its_own_mm_after_the_opener_loses_it_sound_and_word():
+    from molty_voice.config import Config
+    from molty_voice.realtime import RealtimeFront, _Speech
+
+    class Ctc:
+        def prefix(self, x, words):
+            return [0, 8000] + [None] * (len(words) - 2)  # "okay," starts 0.5 s into the reply's audio
+
+    async def go():
+        f = RealtimeFront(Config(realtime_key=KEY, realtime_align="energy"), lambda m: asyncio.sleep(0), lambda b: asyncio.sleep(0))
+        f.ctc = Ctc()
+        s = _Speech(sid="f1", kind="reply", talk=True, said="Mm, Mm, okay, I hear you", opener_end=1.0, prevet=[np.ones(16000, np.float32)])
+        ok = await f._drop_interjection(s, False)
+        plain = _Speech(sid="f2", kind="reply", talk=True, said="Mm, okay, I hear you", opener_end=1.0, prevet=[np.ones(16000, np.float32)])
+        return ok, s, await f._drop_interjection(plain, False), plain
+
+    ok, s, ok2, plain = asyncio.run(go())
+    assert ok and s.said.startswith("Mm, okay, I hear you") and s.prevet[0].size == 8000 and s.dropped_word == "Mm,"
+    assert ok2 and plain.said == "Mm, okay, I hear you" and plain.prevet[0].size == 16000  # no interjection of its own: untouched
+
+
+def test_the_holding_line_is_plain_english_from_the_topics_head():
+    from molty_voice import brief
+
+    heard = "Man the positions about Northwind, Corvel, Bramble, Tessera, Lumen."
+    how, topic = brief.decision("AGENT: job positions (Northwind, Corvel, Bramble, Tessera, Lumen)", heard)
+    assert (how, topic) == ("agent", "the job positions")
+    assert brief.holding_line(heard, 2, topic) == "Checking the job positions."
+    assert brief.holding_line(heard, 2, None) == "Checking the positions."  # never "Checking the positions about."
+    assert brief.decision("AGENT: Elon Musk", "what is up?") == ("agent", "")  # nothing the person said: a neutral line
+    assert brief.holding_line("what is up?", 2, None) == "Let me check on that."
+
+
+def test_only_a_substantive_agent_line_answers_a_turn_the_front_did_not():
+    from molty_voice.brief import no_answer, substantive
+
+    for t in ("Two roles are open at Fleet and one at Prime Intellect.", "You have the standup at ten.",
+              "Your calendar is not connected, so I cannot see it. No invites for today in your email though."):
+        assert substantive(t), t
+    for t in ("Mrrp, I am listening.", "Bye Juan, purr.", "Not much, just lounging on your desk like a proper cat.", "Okay."):
+        assert not substantive(t), t
+    assert no_answer("Sorry, say that again?") and no_answer("Mm-hm?") and no_answer("Mm, okay, I hear you. I can't see other chats, just mine.")
+    assert not no_answer("Hey Juan! All good on the desk.") and not no_answer("Yep, it's Dude.")

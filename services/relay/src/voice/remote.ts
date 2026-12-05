@@ -20,7 +20,7 @@
 // The voice front (docs/AGENT-LINK.md "Voice front"; a box whose hello says "front": 1, core/front.ts):
 //   relay → box  stt.start adds "front": true (answer this listen yourself at the turn's end; "hold": true,
 //                held to talk: the release ends it, never your turn detection)
-//   relay → box  {"t":"tts",…,"front":"inner"|"wait","exact"?,"turn"?} (an agent line, voiced only when the front waits
+//   relay → box  {"t":"tts",…,"front":"inner"|"wait","exact"?,"turn"?,"working"?} (an agent line, voiced only when the front waits
 //                for listen `turn` (or with no turn between conversations), else context: tts.end absorbed /
 //                "still waiting"), {"t":"front.context","text","persona"?,"facts"?}, {"t":"front.end","reason"}
 //   box → relay  {"t":"stt.hint","id","k":"speech"} (the person started speaking)
@@ -29,10 +29,15 @@
 //                {"t":"tts.end","id","wait"?,"absorbed"?,"faithful"?,"ms"?} (as a tts; wait: the front handed the turn
 //                to the agent; absorbed: the agent's line is context only; faithful:false: what it read aloud lost facts)
 //                {"t":"front.session","state","reason"?,"s"?,"usage"?,"today_s"?} (the box's session, for the log)
+//                {"t":"front.manners","rules","added"?,"removed"?,"dropped"?} (the person's standing rules; relay -> box: {rules})
+//                {"t":"front.known","text","added"?} (what it learned about the person; relay -> box: {text})
+//                {"t":"front.show","id","cmds"} (a skill's scene commands, scene.play then scene.queue: relay -> box
+//                {"t":"front.shown","id","ok","error"?} once they ran)
 //
 // Every request is bound to the socket it went out on: when that socket closes
 // or is replaced, drop() fails its requests at once (`voice_box_offline`), so
 // nothing waits on a box that is gone.
+import { ACTIONS, MOODS, WORKING_MOOD } from "../core/commands.js";
 import { b64urlEncode, randomBytes } from "../core/crypto.js";
 import { type AudioHeader, type JsonObject, MAX_AUDIO_PAYLOAD_BYTES, SAMPLE_RATE, encodeAudioFrame, isRecord } from "../core/protocol.js";
 import { bytesToPcm16, pcm16ToBytes } from "../core/audio.js";
@@ -61,6 +66,8 @@ export interface FrontSpeech {
   final: boolean;
   /** The front handed the person's turn to the agent (its reply was a holding line). */
   wait: boolean;
+  /** Keep listening hands-free for normal conversation while the agent works in the background. */
+  chat?: boolean;
   /** inner: the line is context only, nothing said. */
   absorbed?: boolean;
   /** inner: the box found what was said missing the line's facts (tts.end faithful:false). */
@@ -69,6 +76,12 @@ export interface FrontSpeech {
   planned?: string;
   /** Called as the plan comes in, before any later frame is handled (core/front.ts frontFollow: say_text at once). */
   onPlan?: (text: string) => void;
+  /** The box's inline cues on its own lines (tts.marks): [word, name], validated against Molty's moods/actions. */
+  marks?: Array<[number, string]>;
+  /** Called if tts.marks arrives after cmd say already went out (opener-led replies). */
+  onMarks?: (marks: Array<[number, string]>) => void;
+  /** A staged-wait line that asked the person a question (front.say ask:true): listen after it for their context. */
+  ask?: boolean;
   /** The box's timings ({created} on a front.reply, {first_audio, total} at the end). */
   boxMs: JsonObject;
   /** Resolves when the box ended the stream (all of it generated: said and wait are final). */
@@ -96,7 +109,7 @@ interface FrontOp {
   ch: BoxChannel;
   sp: FrontSpeech;
   /** The box ended it (error = failed). */
-  end(error?: Error, wait?: boolean, ms?: JsonObject, absorbed?: boolean, unfaithful?: boolean): void;
+  end(error?: Error, wait?: boolean, ms?: JsonObject, absorbed?: boolean, unfaithful?: boolean, chat?: boolean): void;
   text(said: string, final: boolean): void;
 }
 interface SttOp {
@@ -107,7 +120,7 @@ interface SttOp {
   /** stt.turn_end from the box: once, and only while the audio is still flowing. */
   turnEnd(reason?: "no_speech"): void;
   /** stt.hint from the box, while the audio is still flowing. */
-  hint(k: "pause" | "question"): void;
+  hint(k: "pause" | "question" | "backchannel"): void;
   /** stt.partial from the box: the text so far, only while the audio is still flowing. */
   partial(text: string): void;
   /** stt.reflex from the box, while the audio is still flowing. */
@@ -126,8 +139,15 @@ export class RemoteVoiceProvider implements VoiceProvider {
   private seq = 0;
   /** The box's front answers a listen by itself (front.reply): the room plays it, or cancels it. */
   onFrontReply: ((sttId: string, sp: FrontSpeech) => void) | undefined;
+  /** The box's staged wait speaks a line while waiting on the agent (front.say): played only while waiting and free. */
+  onFrontSay: ((turnId: string, sp: FrontSpeech) => void) | undefined;
   /** The box's front session opened / closed (front.session): the room logs it. */
   onFrontSession: ((frame: Record<string, unknown>) => void) | undefined;
+  /** The box's standing rules changed (front.manners): the room keeps them. */
+  onFrontManners: ((frame: Record<string, unknown>) => void) | undefined;
+  /** The box learned something about the person (front.known), or starts a skill's scenes (front.show). */
+  onFrontKnown: ((frame: Record<string, unknown>) => void) | undefined;
+  onFrontShow: ((frame: Record<string, unknown>) => void) | undefined;
 
   constructor(
     /** The box's socket now, or undefined when no box is connected (and greeted). */
@@ -235,12 +255,12 @@ export class RemoteVoiceProvider implements VoiceProvider {
   // ---------------- the voice front ----------------
 
   /** The agent's thought (or "still waiting") for the box's front: tts {front: mode, exact?}. Throws when no box. */
-  frontSpeak(text: string, mode: "inner" | "wait", exact = false, turn?: string): FrontSpeech {
+  frontSpeak(text: string, mode: "inner" | "wait", exact = false, turn?: string, working = false): FrontSpeech {
     const ch = this.channel();
     const id = this.newId("t");
     const sp = this.frontOp(ch, id, mode);
     try {
-      ch.sendText(JSON.stringify({ t: "tts", id, text, front: mode, ...(exact ? { exact } : {}), ...(turn !== undefined ? { turn } : {}) }));
+      ch.sendText(JSON.stringify({ t: "tts", id, text, front: mode, ...(exact ? { exact } : {}), ...(turn !== undefined ? { turn } : {}), ...(working ? { working } : {}) }));
     } catch {
       this.frontOps.get(id)?.end(new Error(BOX_OFFLINE));
     }
@@ -248,11 +268,33 @@ export class RemoteVoiceProvider implements VoiceProvider {
   }
 
   /** Silent context for the front (kept across its sessions; `as`: who the agent is, or its fresh facts, each replaced); false: no box. */
-  frontContext(text: string, as?: "persona" | "facts" | "name"): boolean {
+  frontContext(text: string, as?: "persona" | "facts" | "name" | "body" | "cards"): boolean {
     const ch = this.link();
     if (!ch) return false;
     this.sendQuiet(ch, { t: "front.context", text, ...(as ? { [as]: true } : {}) });
     return true;
+  }
+
+  /** The person's standing rules (front.manners {rules}), kept by the box across its sessions; false: no box. */
+  frontManners(rules: string[]): boolean {
+    const ch = this.link();
+    if (!ch) return false;
+    this.sendQuiet(ch, { t: "front.manners", rules });
+    return true;
+  }
+
+  /** What the box knows about the person (front.known {text}, "" for nothing), kept across its sessions; false: no box. */
+  frontKnown(text: string): boolean {
+    const ch = this.link();
+    if (!ch) return false;
+    this.sendQuiet(ch, { t: "front.known", text });
+    return true;
+  }
+
+  /** The box's front.show `id` ran (`error`: the first command that failed, or why none ran). */
+  frontShown(id: string, error?: string): void {
+    const ch = this.link();
+    if (ch) this.sendQuiet(ch, { t: "front.shown", id, ok: !error, ...(error ? { error } : {}) });
   }
 
   /** The conversation is over: the box closes its session (billing stops). */
@@ -298,9 +340,10 @@ export class RemoteVoiceProvider implements VoiceProvider {
         sp.final ||= final;
         poke();
       },
-      end: (error, wait, ms, absorbed, unfaithful) => {
+      end: (error, wait, ms, absorbed, unfaithful, chat) => {
         this.frontOps.delete(id);
         sp.wait = !!wait;
+        sp.chat = !!chat;
         sp.absorbed = !!absorbed;
         sp.unfaithful = !!unfaithful;
         sp.final = true;
@@ -409,6 +452,9 @@ export class RemoteVoiceProvider implements VoiceProvider {
   /** A text frame from the box socket `from` (already parsed). */
   onText(from: BoxChannel, frame: Record<string, unknown>): void {
     if (frame.t === "front.session") return this.onFrontSession?.(frame);
+    if (frame.t === "front.manners") return this.onFrontManners?.(frame);
+    if (frame.t === "front.known") return this.onFrontKnown?.(frame);
+    if (frame.t === "front.show") return this.onFrontShow?.(frame);
     const id = typeof frame.id === "string" ? frame.id : undefined;
     if (!id) return;
     if (frame.t === "opener.result") {
@@ -421,6 +467,22 @@ export class RemoteVoiceProvider implements VoiceProvider {
       if (isRecord(frame.ms)) Object.assign(sp.boxMs, cleanMs(frame.ms));
       if (this.onFrontReply) this.onFrontReply(stt, sp);
       else sp.cancel();
+    } else if (frame.t === "front.say") {
+      const turn = frame.turn;
+      if (typeof turn !== "string" || this.frontOps.has(id) || id.length > 128) return;
+      const sp = this.frontOp(from, id, "wait");
+      if (frame.ask === true) sp.ask = true;
+      if (this.onFrontSay) this.onFrontSay(turn, sp);
+      else sp.cancel();
+    } else if (frame.t === "tts.marks") {
+      const op = this.frontOps.get(id);
+      if (op && op.ch.same(from) && Array.isArray(frame.marks)) {
+        const m = cleanMarks(frame.marks);
+        if (m.length) {
+          op.sp.marks = m;
+          op.sp.onMarks?.(m);
+        }
+      }
     } else if (frame.t === "tts.plan") {
       const op = this.frontOps.get(id);
       if (op && op.ch.same(from) && typeof frame.text === "string") {
@@ -433,7 +495,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
     } else if (frame.t === "tts.end") {
       const err = typeof frame.error === "string" && frame.error ? new Error(BOX_ERROR) : undefined;
       const fop = this.frontOps.get(id);
-      if (fop && fop.ch.same(from)) return fop.end(err, frame.wait === true, isRecord(frame.ms) ? cleanMs(frame.ms) : undefined, frame.absorbed === true, frame.faithful === false);
+      if (fop && fop.ch.same(from)) return fop.end(err, frame.wait === true, isRecord(frame.ms) ? cleanMs(frame.ms) : undefined, frame.absorbed === true, frame.faithful === false, frame.chat === true);
       const op = this.ttsOps.get(id);
       if (!op || !op.ch.same(from)) return;
       op.feed.end(err);
@@ -450,7 +512,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
       if (op && op.ch.same(from)) op.turnEnd(frame.reason === "no_speech" ? "no_speech" : undefined);
     } else if (frame.t === "stt.hint") {
       const op = this.sttOps.get(id);
-      if (op && op.ch.same(from) && (frame.k === "pause" || frame.k === "question")) op.hint(frame.k);
+      if (op && op.ch.same(from) && (frame.k === "pause" || frame.k === "question" || frame.k === "backchannel")) op.hint(frame.k);
       else if (op && op.ch.same(from) && frame.k === "speech") op.speech();
     } else if (frame.t === "stt.trace") {
       // kept on the op itself (still reachable once the op settled: the room reads it at the listen's end)
@@ -516,5 +578,19 @@ export class RemoteVoiceProvider implements VoiceProvider {
 function cleanMs(v: Record<string, unknown>): JsonObject {
   const out: JsonObject = {};
   for (const [k, x] of Object.entries(v).slice(0, 8)) if (/^[a-z_]{1,32}$/.test(k) && typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 3600000) out[k] = Math.round(x);
+  return out;
+}
+
+const FRONT_MARKS = new Set<string>([...MOODS.filter((m) => m !== WORKING_MOOD), ...ACTIONS]);
+
+/** Validated [word, name] marks from the box (tts.marks): known moods/actions only, at most 16. */
+function cleanMarks(v: unknown[]): Array<[number, string]> {
+  const out: Array<[number, string]> = [];
+  for (const x of v) {
+    if (out.length >= 16) break;
+    if (Array.isArray(x) && x.length === 2 && typeof x[0] === "number" && Number.isInteger(x[0]) && x[0] >= 0 && x[0] < 4096 && typeof x[1] === "string" && FRONT_MARKS.has(x[1])) {
+      out.push([x[0], x[1]]);
+    }
+  }
   return out;
 }

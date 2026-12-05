@@ -76,12 +76,15 @@ def load_clip(path: str | None) -> Clip:
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
                     model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses",
                     align: str | None = None, voice: str | None = None, speed: float = 7.0, record: str | None = None,
-                    replay: str | None = None, box_fake: bool = False, drive: bool = False, as_live: bool = False) -> int:
+                    replay: str | None = None, box_fake: bool = False, drive: bool = False, as_live: bool = False, engine: str = "realtime",
+                    drive_wav: str | None = None, box_args: list[str] | None = None, ack: str = "chirp") -> int:
     from . import front_script
 
     script_path = script_path or (str(Path(replay) / "script.yaml") if replay else None)
     if (record or replay or box_fake or drive) and not script_path:
         raise SystemExit("--record, --replay, --box-fake and --drive go with --script (a replay finds it in its folder)")
+    if engine == "haru" and not drive:
+        raise SystemExit("--engine haru goes with --drive (the box plays the person into Haru; no fake provider)")
     script = front_script.load(script_path) if script_path else None
     for t, w in zip(script.turns if script else [], wavs):
         t.wav = w  # --live: the recordings, one per turn in order
@@ -90,13 +93,15 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
     voice_cfg = out / "voice.json"
     fake = None
     dev_task = None
+    mirror = stack.RawMirror()  # the worktree's skill cards and catalog, never GitHub's
     try:
-        p, relay_http = await stack.relay(out / "wrangler", out / "relay.log")
+        p, relay_http = await stack.relay(out / "wrangler", out / "relay.log", mirror=mirror.url)
         procs.append(p)
         device_id = new_device_id()
         fw = (stack.ROOT / "VERSION").read_text().strip()
-        dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500,
-                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None)
+        dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500, ack_setting=ack,
+                        caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None, creature=script.creature if script else None,
+                        packages=_installed(script.packages) if script and script.packages is not None else None)
         dev_task = asyncio.create_task(dev.run())
         await asyncio.wait_for(dev.welcomed.wait(), 20)
         rest = Rest(relay_http, device_id)
@@ -104,19 +109,22 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         await asyncio.to_thread(stack.pair_bridge, voice_cfg, relay_http, device_id, dev.link_code, out / "bridge.log")
 
         env: dict[str, str] = {}
-        args = ["run", "--engine", "realtime", "--name", "front e2e", *(["--realtime-model", model] if model else []),
-                *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else [])]
+        args = ["run", "--engine", engine, "--name", "front e2e", *(["--realtime-model", model] if model else []),
+                *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else []), *(box_args or [])]
         if record:
             args += ["--record", str(Path(record).resolve())]
         if drive:  # the box's fake agent is the sim's agent; the front is on before the drive opens its listen
             args += ["--drive", "--record", str((out / "record").resolve()), "--script", str(Path(script_path).resolve()),
-                     "--fake-voice", voice if voice == "say" else "bursts", *(["--live-ok"] if as_live else [])]
+                     "--fake-voice", voice if voice == "say" else "bursts", *(["--live-ok"] if as_live else []),
+                     *(["--wav", str(Path(drive_wav).resolve())] if drive_wav else [])]
             (out / "fake-agent.json").write_text(json.dumps({"device_id": device_id, "token": rest.token}))
             dev.mic_for = lambda job: Mic(None)  # Molty's mic: silence (the box ignores it anyway)
             await rest.voice_set(dev.link_code, front="on")
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
+        elif engine == "haru":  # the box's own provider: Haru on this machine (no fake, no key, no cost)
+            pass
         elif (box_fake or drive) and not as_live:
             args += ["--fake"] + ([] if drive else ["--script", str(Path(script_path).resolve()), "--fake-voice", voice if voice == "say" else "bursts"])
             env = {"MOLTY_REALTIME_KEY": "", "OPENAI_API_KEY": ""}
@@ -145,7 +153,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             env = {"MOLTY_REALTIME_KEY": "fake-local-key", "OPENAI_API_KEY": ""}
         bridge = stack.Proc("molty-voice", stack.bridge_cmd(voice_cfg, *args), out / "bridge.log", env=env)
         procs.append(bridge)
-        await stack.wait_until(lambda: "connected to the relay" in bridge.text(), 30, "the bridge to connect", bridge)
+        await stack.wait_until(lambda: "connected to the relay" in bridge.text(), 240 if engine == "haru" else 30, "the bridge to connect", bridge)  # (haru: the model loads first)
         vs = await rest.voice_set(dev.link_code, front="on")
         print(f"relay {relay_http}, sim device {device_id}, voice front: {json.dumps(vs.get('front'))}", flush=True)
         if not (vs.get("front") or {}).get("serving"):
@@ -153,8 +161,12 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
 
         if drive:
             return await _driven(dev, rest, out, bridge)
+        if script and script.skills:  # the fake agent names its skills once, as the molty skill says (front {skills})
+            status, res = await rest.call("POST", f"/v1/devices/{device_id}/cmd", {"name": "front", "args": {"skills": script.skills}})
+            print(f"agent: front {{skills: {script.skills}}}: {json.dumps(res.get('result') or res)}", flush=True)
         if script:
-            rc = await _scripted(script, dev, rest, device_id, out, fake, model, truth)
+            # synthetic bursts cannot be aligned (no words in them): their timing is shown, never checked
+            rc = await _scripted(script, dev, rest, device_id, out, fake, model, truth, timed=fake is None or voice == "say")
             if record:
                 Path(record).mkdir(parents=True, exist_ok=True)
                 shutil.copy(script_path, Path(record) / "script.yaml")
@@ -243,12 +255,14 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             pr.stop()
         if fake is not None:
             await fake.__aexit__(None, None, None)
+        mirror.stop()
         voice_cfg.unlink(missing_ok=True)  # the voice token
         (out / "fake-agent.json").unlink(missing_ok=True)  # --drive: the agent token
         shutil.rmtree(out / "wrangler", ignore_errors=True)
 
 
-async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None, truth: str = "pauses") -> int:
+async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Path, fake, model: str | None = None, truth: str = "pauses",
+                    timed: bool = True) -> int:
     """The script's turns on the sim device's mic, the fake agent answering every utterance, then the checks."""
     from . import front_script
 
@@ -268,6 +282,7 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     pump.start()
     lines: list[asyncio.Task] = []
     n = [0]  # utterances so far
+    heard: list[dict] = []  # every utterance the agent got (its front: the exchange so far)
 
     async def line(after_s: float, say: str, turn_id: str) -> None:
         await asyncio.sleep(after_s)
@@ -287,6 +302,7 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
                 continue
             d = e["data"]
             f = d.get("front") or {}
+            heard.append(d)
             print(f"  utterance {d.get('text')!r} (front said {f.get('said')!r}, waiting={f.get('waiting')})", flush=True)
             # the fake provider's transcript is the script's; live, the k-th utterance is the k-th turn
             t = next((t for t in script.turns if t.heard == d.get("text")), None) or (script.turns[n[0]] if n[0] < len(script.turns) else None)
@@ -310,7 +326,12 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     entries = await activity(rest, dev.link_code)
     ended = next((e for e in entries if e.get("ev") == "front.end"), None)
     logs = [p for p in (out / "molty-voice.log", out / "bridge.log") if p.exists()]
-    rows, bad = front_script.check(script, entries, fake.log if fake is not None else None, ended, logs[0].read_text(errors="replace") if logs else None)
+    rows, bad = front_script.check(script, entries, fake.log if fake is not None else None, ended, logs[0].read_text(errors="replace") if logs else None,
+                                   _cards(script))
+    shown = sum(1 for _, name, a in dev.scenes if name == "scene.play")
+    want = sum(1 for t in script.turns if t.shows)
+    if shown != want:
+        bad.append(f"shows: the sim device got {shown} scene.play, the script shows {want}")
     print(f"\nscript {script.name}: conversation ended {json.dumps((ended or {}).get('data'))} after {time.monotonic() - t0:.1f} s\n")
     print(front_script.table(rows))
     from . import sync
@@ -323,7 +344,15 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
           else f"  all: no word could be timed ({'the fake logged no word starts' if fake is not None else 'no pause onset matched the text'})")
     dry = [(r.underruns, r.underrun_s) for r in dev.says.values() if r.samples]
     print(f"  the speaker ran dry {sum(n for n, _ in dry)} times, {sum(x for _, x in dry) * 1000:.0f} ms in all, over {len(dry)} says")
-    bad += sbad
+    # the thinker sees what the talker said: each utterance's exchange holds Molty's line for the turn before
+    for k in range(1, len(heard)):
+        before = (heard[k - 1].get("front") or {}).get("said")
+        if before and not any(x.get("who") == "molty" and x.get("text") == before.strip() for x in (heard[k].get("front") or {}).get("exchange") or []):
+            bad.append(f"exchange: the agent's utterance for {heard[k].get('text')!r} did not carry Molty's line before it ({before[:40]!r})")
+    if timed:
+        bad += sbad
+    elif sbad:
+        print(f"  ({len(sbad)} timing misses not checked: the fake's synthetic bursts cannot be aligned; --voice say times real speech)")
     for m in getattr(fake, "misses", []) + getattr(fake, "unplayed", []):
         bad.append(f"replay: {m}")
     (out / "sync.json").write_text(json.dumps([{"text": r.text, "play_start": r.play_start, "cues": r.cues,
@@ -361,6 +390,23 @@ async def _driven(dev: SimDevice, rest: Rest, out: Path, bridge: stack.Proc) -> 
     print(text)
     print(f"\nlogs: {out}\nreport: molty-voice report {out / 'record'} {log}")
     return 0 if ok else 1
+
+
+def _index() -> dict:
+    return json.loads((stack.ROOT / "packages" / "index.json").read_text())
+
+
+def _installed(ids: list[str]) -> dict[str, str]:
+    """The packages on the sim device at the catalog's versions (the worktree's packages/index.json)."""
+    index = _index()
+    return {i: index[i]["version"] for i in ids}
+
+
+def _cards(script) -> str:
+    """The talker cards the relay gives the box, from this worktree: Molty's, its packages' skills', the agent's."""
+    index = _index()
+    names = ["molty", *(sk for p in script.packages or [] for sk in index.get(p, {}).get("skills", [])), *script.skills]
+    return "\n\n".join(f.read_text() for n in dict.fromkeys(names) if (f := stack.ROOT / "skills" / n / "TALKER.md").exists())
 
 
 async def activity(rest: Rest, link: str) -> list[dict]:

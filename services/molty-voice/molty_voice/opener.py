@@ -8,7 +8,7 @@ The line is the real start of the answer (12 to 20 words in short clauses): the 
 and takes over at one of its words (the relay's planReply).
 
 Model: `gemma3:4b` on the box's Ollama, loaded and kept loaded (about 350 ms for a line on the box,
-2026-11-05; OPENER-SAMPLES.md). `python -m molty_voice.opener` writes one line per JSON line
+2026-11-05). `python -m molty_voice.opener` writes one line per JSON line
 `{"text","history"}` on stdin (the eval's way in).
 """
 

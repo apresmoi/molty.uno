@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A clip's channels packed into one string (docs/CREATURES.md section 12, "Packed clips"): the same keys and the same
+// A clip's channels packed into one string (docs/CREATURE-PACKAGES.md section 12, "Packed clips"): the same keys and the same
 // small integers as the plain form ([node, path, S|L|C, bytes, keys, values], each in its own base64), so a packed
 // clip plays exactly as its plain form did; only how they are written changes. Per channel a short header, then each
 // series (the key frames, then each component of the values over the keys) as its first number and the steps from one

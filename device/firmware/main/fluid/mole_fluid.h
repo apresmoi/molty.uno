@@ -151,7 +151,7 @@ unsigned mole_fluid_sky_setting(bool *on);
 /** The weather's setting (on: the weather on the glass, weather.h) and its generation, as mole_fluid_sky_setting. Any
  *  task. */
 unsigned mole_fluid_weather_setting(bool *on);
-/** The floor's setting (home: 0 the creature's own, 1 the ground, 2 the water; docs/CREATURE.md, "Another floor") and its
+/** The floor's setting (home: 0 the creature's own, 1 the ground, 2 the water; docs/MOLTY-FOLDER.md, "Another floor") and its
  *  generation, as mole_fluid_sky_setting (power.c keeps it once the screen is calm). Any task. */
 unsigned mole_fluid_floor_setting(int *home);
 /** The time now, unix s UTC (the network's: net_clock.c; the web page's: wm_time); <= 0: not known (no sky). It runs on

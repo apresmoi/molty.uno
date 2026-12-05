@@ -22,7 +22,7 @@ const sha = (data: Buffer | string) => createHash("sha256").update(data).digest(
 const manifest = JSON.parse(read("device/firmware/web/built/molty.json").toString());
 const wasm = read("device/firmware/web/built/molty.wasm");
 const cat = JSON.parse(read("packages/cat/cat.json").toString()) as CreaturePackage & { creature: { rig: { palette: { body: string } } } };
-const stale = "run `make web-molty` (docs/WEB-MOLTY-REPORT.md)";
+const stale = "run `make web-molty`";
 
 test("the committed module is the one its manifest describes", () => {
   assert.equal(sha(wasm), manifest.wasm.sha256, `built/molty.wasm changed without its manifest: ${stale}`);

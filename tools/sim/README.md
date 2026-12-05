@@ -176,6 +176,17 @@ Deployed relay (only on purpose): `--relay https://… --allow-remote` uses a se
 `molty-sim…` device (`state/`, 0600) and its own bridge pairing. The sim refuses any device id that
 does not start with `molty-sim`, so it can never impersonate a real Molty.
 
+**Laptop tier** (`--engine laptop`, docs/VOICE-TIERS.md): the sim's bridge runs `molty-voice run --engine laptop`, its
+ears and mouth on this Mac (Apple SpeechAnalyzer, Pocket TTS; `molty-voice[laptop]` in this venv): no box, no tunnel,
+no MMS truth (`--align none`). `scenarios/laptop.yaml` plays 8 turns recorded live (copy them to
+`scenarios/recordings/front/t1.wav`..`t8.wav`, gitignored):
+
+```sh
+cd services/relay && pnpm install --frozen-lockfile && cd ../..
+cd tools/sim && uv venv -q && uv pip install -e '../../services/molty-voice[laptop]' -e '.[test]'
+.venv/bin/molty-sim run scenarios/laptop.yaml --engine laptop --filler-ms 0 --reps 3
+```
+
 ## Metrics (per turn)
 
 | column | meaning |
@@ -199,7 +210,7 @@ alignment self-check aligns the human's clips too (their onsets are known from t
 
 ## Talk baseline: labelled turns, the facts agent, the scoreboard
 
-Stage 0 of `docs/talk-proposal.html` (section 9): today's pipeline on `scenarios/talk-baseline.yaml`,
+The talk baseline: today's pipeline on `scenarios/talk-baseline.yaml`,
 11 labelled turns in one conversation (small talk, a plain question, a mid-sentence pause, "um"
 and "wait, actually the other branch", mumbling in noise, a 2.5 s pause, 12 s of silence, a
 question nobody should guess, a long answer, a tap while Molty reads it, thanks).

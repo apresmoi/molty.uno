@@ -249,8 +249,12 @@ class SttSession:
         on_hint: Callable[[str], Awaitable[None]] | None = None,
         prompt: np.ndarray | None = None,
         connect=ws_connect,
+        flush_pad_s: float = 0.0,
     ):
         self.url, self.api_key, self.flush_s, self.on_word, self._connect = url, api_key, flush_s, on_word, connect
+        # silence sent before the finish marker: the text runs 6 steps (0.48 s) behind the audio, so a turn ended right
+        # after its last word loses that word without it; 0: none, as before
+        self.flush_pad_s = flush_pad_s
         self.on_turn_end = on_turn_end
         self.pause = PausePredictor(turn_end_threshold, skip_steps=turn_end_skip_steps, hold_s=turn_end_hold_s)
         # nobody spoke within no_speech_s (None: off): the relay turned the device's VAD off
@@ -404,8 +408,10 @@ class SttSession:
         self._check()
         self._finishing = True
         await self._send_frames(self._rs.flush(), final=True)
-        await self._ws.send(_pack({"type": "Marker", "id": self._marker_id}))
         silence = np.zeros(FRAME, dtype=np.float32).tolist()
+        for _ in range(int(round(self.flush_pad_s / FRAME_S))):
+            await self._ws.send(_pack({"type": "Audio", "pcm": silence}))
+        await self._ws.send(_pack({"type": "Marker", "id": self._marker_id}))
         sent = 0.0
         # Push the marker through the model's delay as fast as the server takes it.
         while not self._ended.is_set() and sent < self.flush_s:

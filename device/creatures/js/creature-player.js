@@ -1,4 +1,4 @@
-// The creature player (docs/CREATURES.md): plays one creature package, data only. It knows channels, terms and a
+// The creature player (docs/CREATURE-PACKAGES.md): plays one creature package, data only. It knows channels, terms and a
 // fixed set of factor ops, never what a duck, a cat or an octopus is. This is the JS reference for the C port.
 //
 //   const c = creaturePlayer(pkg.creature, { actionPose, ACTIONS });

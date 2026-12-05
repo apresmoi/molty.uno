@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// duckling.json is built from the duckling's Molty folder (moltys/duckling: molty.json and duckling.glb; docs/CREATURE.md).
+// duckling.json is built from the duckling's Molty folder (moltys/duckling: molty.json and duckling.glb; docs/MOLTY-FOLDER.md).
 // This runs that build, so `make packages` and tools/scripts/check-packages.mjs rebuild it like every
 // other package. It needs no Blender: duckling.glb is written from duckling.blend by tools/blender/molty_export.py
 // when the duckling changes, and committed.

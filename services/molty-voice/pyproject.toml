@@ -1,7 +1,7 @@
 [project]
 name = "molty-voice"
 version = "0.1.0"
-description = "The owner's voice box for molty.UNO: bridges a local Kyutai moshi-server (STT + TTS) to the Molty relay."
+description = "The owner's voice box for molty.UNO: bridges a voice engine (Kyutai on a GPU, the laptop's, a realtime model) to the Molty relay."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -19,6 +19,15 @@ reflex = ["onnxruntime>=1.18", "tokenizers>=0.19", "huggingface_hub>=0.23"]
 align = ["onnxruntime>=1.18", "huggingface_hub>=0.23"]
 # `molty-voice run --fake`: the fake provider on the real Molty, its script in YAML (molty_voice/talker.yaml).
 fake = ["pyyaml>=6"]
+# The voice tiers (docs/VOICE-TIERS.md), one extra per engine: `uv tool install './services/molty-voice[laptop]'`.
+# Tier 2, live voice (engine realtime, the owner's key): word sync by forced alignment, as [align].
+realtime = ["onnxruntime>=1.18", "huggingface_hub>=0.23"]
+# Tier 3, laptop voice (engine laptop: macOS 26, Apple Silicon): Pocket TTS on the CPU (pulls PyTorch; macOS only, which
+# also keeps uv.lock under the plugin's 256 KiB file limit) and the aligner.
+laptop = ["pocket-tts>=4; sys_platform == 'darwin'", "onnxruntime>=1.18", "huggingface_hub>=0.23"]
+# Tier 4, GPU voice box (engines kyutai, haru): Kyutai's servers run in Docker (compose.yaml); the bridge adds the reflex
+# and word sync, as [reflex] and [align]. Haru itself comes from its own venv (README "Haru engine").
+gpu = ["onnxruntime>=1.18", "tokenizers>=0.19", "huggingface_hub>=0.23"]
 
 [project.scripts]
 molty-voice = "molty_voice.cli:main"

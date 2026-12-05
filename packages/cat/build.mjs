@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// cat.json is built from the cat's Molty folder (moltys/cat: molty.json and cat.glb; docs/CREATURE.md).
+// cat.json is built from the cat's Molty folder (moltys/cat: molty.json and cat.glb; docs/MOLTY-FOLDER.md).
 // This runs that build, so `make packages` and tools/scripts/check-packages.mjs rebuild it like every
 // other package. It needs no Blender: cat.glb is written from cat.blend by tools/blender/molty_export.py
 // when the cat changes, and committed.

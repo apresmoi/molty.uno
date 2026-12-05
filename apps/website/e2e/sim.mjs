@@ -61,7 +61,7 @@ async function run(speed) {
         const at = await page.evaluate(() => [...new Int32Array(window.__sim.core.raw.memory.buffer, window.__sim.core.raw.wm_glass_off_at(), 16)]);
         const say = `${speed} ${name}: ${seen.at(-1)} pixels on the panel stay unlike the firmware's whole draw (${seen.join(' ')}; first at ${at.join(',')})`;
         // a broken model of the drawer's memory leaves whole cells and windows behind; a few dots left after a change
-        // of picture back to the cat were seen in the browser only (docs/WEB-MOLTY-REPORT.md): noted, not failed
+        // of picture back to the cat were seen in the browser only: noted, not failed
         if (seen.at(-1) > MAX_LEFT) fail(say);
         else console.log(`NOTE ${say}`);
       }

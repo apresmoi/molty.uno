@@ -7,6 +7,7 @@ audio into words (STT) by the relay, by one of these.
 |---|---|---|
 | **Cloud** | the relay's provider: Cloudflare Workers AI (Deepgram Aura TTS, Whisper STT), or any OpenAI-compatible API | nothing from the owner on the official relay; on a private relay, the Workers AI binding on its account (`VOICE_PROVIDER=workers-ai`, what `wrangler.jsonc` ships) or a key (`VOICE_PROVIDER=openai`, `OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, `TTS_MODEL` / `STT_MODEL` / `TTS_VOICE`) |
 | **Own voice box** | the owner's GPU running Kyutai STT/TTS + `molty-voice`, paired with a tap like an agent | a GPU machine ([services/molty-voice/README](https://github.com/apresmoi/molty.uno/tree/main/services/molty-voice)); streaming STT and semantic end of turn: the fastest turns. See [voice-box.md](voice-box.md) |
+| **Own voice box, laptop engine** | the same STT and TTS on the owner's Mac, offline: Apple's on-device speech to text and Kyutai's Pocket TTS, through `molty-voice --engine laptop` | an Apple Silicon Mac on macOS 26; no GPU, no key. The tiers side by side: [VOICE-TIERS](https://github.com/apresmoi/molty.uno/blob/main/docs/VOICE-TIERS.md) |
 | **Own voice box, realtime engine** | a realtime voice model reached with the owner's own key, through `molty-voice --engine realtime` on any computer: Molty's fast conversational voice, the *voice front* (below) | the owner's provider key and an always-on computer; no GPU |
 | **None** | nothing: `VOICE_PROVIDER=none` on the relay (also what a relay without an AI binding and without the variable falls back to) | no account, key or GPU |
 
@@ -28,6 +29,10 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   said a holding line ("checking your emails, one sec") and handed the turn to you: the person
   waits, and your answer is voiced at once. `waiting: false` means it handled the turn itself:
   stay quiet unless you have a fact or decision it lacks.
+- **Read `front.exchange` as the conversation so far** (on every utterance and every talk or listen
+  result): about the last 10 turns, oldest first, `{who: person | molty | agent, text, note?}`. It holds
+  everything Molty said, its own answers too, and your lines with what became of them (`note`: read aloud,
+  or kept as background). Answer from it: never ask what was just said, never repeat what Molty already said.
 - **Write facts, short.** No "let me check", no greeting, no quick phrase first. `exact: true`
   asks it to keep your wording as close as it can (it still decides whether and when). Inline
   `[cues]` are never spoken.
@@ -44,6 +49,19 @@ the background. You can tell: the `utterance` carries `front: {said, waiting, ro
   `molty_front {context: "…", facts: true}`: 3 to 5 fresh facts (what you are doing, recent
   memories; 1500 characters), sent again whenever they change. Both are kept for every session. **Background:**
   `molty_front {context: "…"}`. **End the conversation:** `molty_front {end: true}`.
+- **Name your skills, once after pairing:** `molty_front {skills: ["molty-astro", ...]}` (at most 6). The
+  front learns what each does from its `TALKER.md` (with Molty's own, and those of the packages on the device),
+  and answers "what can you do?" or "how do I use the sky?" itself, from them alone.
+- **The person's standing rules** ("call me Juan", "stop saying you are a cat unless I ask"): they give
+  them by voice; the front keeps them, says them back, and keeps to them on every line, yours too. An
+  utterance's `front.rule` ({added} or {removed}) tells you one changed: keep to it yourself. To tidy
+  the list, replace it: `molty_front {manners: ["…", "…"]}` (at most 12, each up to 100 characters).
+- **What it knows about your human** (`front.known` on every utterance, one fact a line: "Birthday:
+  1990-06-03."): the front asks for what a skill needs (the birthday, for "show me my chart") and keeps
+  it. Use it, never ask again; fix it with `molty_front {known: "…"}` (the whole text, at most 600
+  characters, "" clears it; never a key, token or password).
+- **It may start a skill's screen itself**, when that skill's card offers it: "show me my chart" is the
+  front's (it runs the astro chart for the birthday and says one line). A reading of it stays yours.
 - **You stay the brain.** The front knows nothing about the person's work and is told never to
   invent a result. If you never answer a waiting turn, it says once that it is still on it.
 

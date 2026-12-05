@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// A Molty's `life` (docs/CREATURE.md, "Life"): its signals, and the layers they move over its mood loops, checked and
-// compiled into what the device runs (docs/CREATURES.md section 12). The signals become channels and events of the
+// A Molty's `life` (docs/MOLTY-FOLDER.md, "Life"): its signals, and the layers they move over its mood loops, checked and
+// compiled into what the device runs (docs/CREATURE-PACKAGES.md section 12). The signals become channels and events of the
 // creature player's engine (the one the duck's formulas run on), each after what it reads; the layers, the clip
 // player's. The firmware sorts nothing and draws its own randomness: the same seed plays the same frames.
 import { where } from '../display/load.mjs';

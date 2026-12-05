@@ -179,7 +179,7 @@ export const CREATURE_EVENT = "creature";
  */
 export const DND_EVENT = "dnd";
 
-/** Who Molty is right now: the creature package on screen, its look and what it plays (docs/CREATURES.md). */
+/** Who Molty is right now: the creature package on screen, its look and what it plays (docs/CREATURE-PACKAGES.md). */
 export type DeviceCreature = {
   /** The package id ("" for an uploaded .molty). */
   id: string;

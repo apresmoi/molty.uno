@@ -10,8 +10,10 @@ Molty ──WSS──▶ relay ◀──WSS── molty-voice ──ws://127.0.0
               agents               no inbound ports, no tunnel)
 ```
 
-- No GPU? The **realtime engine** (below) makes the box a realtime voice model with your own key:
-  Molty's fast conversational voice, on a laptop.
+- **Voice tiers:** silent, cloud, live (realtime), laptop, GPU: what each gives, needs and costs, its default
+  voice and how to install it, in one table: [docs/VOICE-TIERS.md](../../docs/VOICE-TIERS.md).
+- No GPU? The **laptop engine** (below) does the same STT and TTS on a Mac, offline, no key; the **realtime
+  engine** (below) makes the box a realtime voice model with your own key: Molty's fast conversational voice.
 - Molty doesn't change: it talks to the relay as before.
 - The box is one more relay client. It pairs like an agent (same tap on Molty) with the
   role `voice`. Its token opens only the voice socket and is refused on every agent call.
@@ -57,8 +59,32 @@ Update with `git pull && docker compose up -d --build`.
 
 Without Docker, run your own moshi-server (STT at `ws://127.0.0.1:8090/api/asr-streaming`, TTS at
 `ws://127.0.0.1:8089/api/tts_streaming`, header `kyutai-api-key: public_token`; configs in `moshi/`)
-and install the bridge with Python ≥ 3.12: `uv tool install './services/molty-voice[reflex]'`.
+and install the bridge with Python ≥ 3.12: `uv tool install './services/molty-voice[gpu]'`.
 Then use `molty-voice pair`, `check` and `run` directly; `examples/molty-voice.service` keeps it running.
+
+## Laptop engine (no GPU, no key, macOS)
+
+The kyutai engine's part on a Mac: Apple's on-device SpeechAnalyzer hears (offline, a small Swift helper built on the
+first start, `molty_voice/ears.swift`), Kyutai's Pocket TTS speaks on the CPU (`molty_voice/laptop.py`). The relay sees
+a voice box like any other: streaming partials, an end of turn, the final transcript, audio with word cues. Needs Apple
+Silicon, macOS 26 and the Xcode command line tools (`swiftc`). From a clean state:
+
+```sh
+git clone https://github.com/apresmoi/molty.uno && cd molty.uno
+uv tool install --force './services/molty-voice[laptop]'   # Pocket TTS (pulls PyTorch) and the word aligner
+molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
+molty-voice check --engine laptop     # the first start builds the ears and downloads the models; then "ok: STT heard TTS say ..."
+molty-voice run --engine laptop
+```
+
+| setting | default | |
+|---|---|---|
+| `laptop_voice` | `alba` | `--laptop-voice`: a Pocket TTS catalog voice (`laptop_voices`: alba, marius, javert, jean, fantine, ...) |
+| `laptop_silence_ms` | 300 | `--laptop-silence-ms`: quiet after you spoke that ends your turn (no mid-sentence hold: a longer pause ends it too) |
+| `laptop_locale` | `en-US` | the ears' language |
+
+Measured on an M5 Pro through the sim: the turn ends 480 / 618 ms (p50 / p90) after you stop, Molty's first sound
+762 / 884 ms with an agent answering at once ([docs/VOICE-TIERS.md](../../docs/VOICE-TIERS.md)).
 
 ## Realtime engine (the voice front, no GPU)
 
@@ -102,7 +128,7 @@ From a clean state, on the machine that will run it:
 
 ```sh
 git clone https://github.com/apresmoi/molty.uno && cd molty.uno
-uv tool install --force './services/molty-voice[align]'   # [align]: word sync by forced alignment (~200 MB with its model)
+uv tool install --force './services/molty-voice[realtime]'   # word sync by forced alignment (~200 MB with its model)
 molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
 read -rs MOLTY_REALTIME_KEY && export MOLTY_REALTIME_KEY      # paste the key, Enter (not echoed, not in history)
 molty-voice check --engine realtime                           # one spoken line: proves the key, the model and the voice
@@ -190,6 +216,74 @@ model, Kyutai TTS) can plug in without touching the relay.
 - **Replay** (`molty-sim front --replay DIR` in `tools/sim`): a recording played back as the provider, with its
   original timing, and the sim's checks on top. A request it has no recording for fails the run.
 
+## Haru engine (the voice front on your GPU, no key)
+
+A third engine: the same voice front as the realtime engine (`molty_voice/realtime.py`, every rule of it), its
+provider on this box instead of a paid model (`molty_voice/haru.py`). Nothing leaves the box, nothing is billed.
+
+```
+person audio ──▶ front (realtime.py)
+          │ realtime events, in process
+          ▼
+        haru.py
+          ├─ Haru-4B, full duplex (GPU)
+          │    ears: when the turn ends
+          │    mouth: our words, forced
+          ├─ Kyutai STT (GPU): the words
+          └─ Ollama model (CPU): decide,
+             draft, backchannel words
+```
+
+- **Ears:** the person's turn ends by Kyutai STT, the kyutai engine's own rule (`--turn-end` 0.6, at once after a
+  word that ends a sentence, else after `--turn-end-hold` 1.2 s). Haru hears them frame by frame (133 ms), held at
+  PAD, and may end the turn earlier only when it agrees: the STT's last word ends a sentence, they have been quiet
+  0.25 s (`haru_turn_quiet_s`) and Haru's wish to speak (1 - P(PAD)) peaked at 0.15 or more (`haru_turn_p`). A turn
+  with no word at all (a hum) ends after 1.2 s of quiet (`haru_turn_hold_s`).
+- **First sound:** a one-word filler ("Mm,", "Hm,", "Okay,", "Right,", "Yep,"; `brief.filler` picks it from the
+  words so far, never the same twice in a row, "Yep," only before small talk) plays the instant the turn ends, from
+  its clip (rendered once by forcing it through Haru), and Haru says it in its own stream too.
+- **Words:** the front decides and composes as with the realtime engine. The decision model also decides and drafts
+  on the words so far while the person speaks; at the end a gate takes that early result only when the final words
+  add at most two words and none that turns the meaning ("but", "not", a question word). Each fired gate is checked
+  in the background against the final words and logged (`haru: gate right` / `gate wrong`).
+- **Mouth:** every line is forced as a sentence begins (capitalised, 2 PADs of run-in), one piece per frame, 3 PADs
+  and an EOP after each sentence end inside it, then PAD until Haru has voiced it and gone quiet; audio guidance 2.0
+  (`haru_guidance`). Haru never samples freely: its only choices are when to speak and which of the allowed
+  backchannels to say. A person speaking over a forced line stops it within 2 frames (`haru: barge-in`).
+- **Backchannels:** while the person speaks Haru may make a listener sound at a moment it picks (the card's
+  `backchannel` field), from 3 words the decision model keeps choosing from a menu (`mm`, `right`, `oh no`, ...),
+  never a banned one, at most one each 4 s and none in the first 1.5 s. Molty is half duplex, so for now the box sends
+  it to the relay as `stt.hint {k: "backchannel", text}` (an older relay ignores it) and logs where it landed.
+- **Word cues:** as the realtime engine (forced alignment on the audio, `molty-voice[align]`), every line held whole
+  first (`realtime_hold_ms`, its opener's lines too: Haru makes audio at about 4x real time when nobody listens);
+  between the opener and its line the stream carries quiet at the pace it plays, so Molty's speaker never runs dry.
+  Frame cues were measured and not used: a line's first sound comes 0 to 8 frames after its first piece.
+
+Fits on a 16 GB card beside Kyutai STT (2.9 GB) and nothing else of size: Haru takes 10.5 GB. The decision model then
+runs on the CPU (`haru_llm_gpu` 0). From a clean state on the GPU box (Haru installed in its own venv, Kyutai STT up,
+Ollama with `qwen3:1.7b`):
+
+```sh
+python3.12 -m venv venv && echo 'import site; site.addsitedir("/path/to/haru-venv/lib/python3.12/site-packages")' \
+  > venv/lib/python3.12/site-packages/zz_haru.pth      # torch, haru-speech, transformers from Haru's own venv
+venv/bin/pip install -e './services/molty-voice[gpu]'
+venv/bin/molty-voice pair --relay https://<your relay> --device molty-xxxxxxxxxx --link-code K7M2W9C4
+HF_HOME=/path/to/hf venv/bin/molty-voice run --engine haru --haru-voice /path/to/voice.wav --haru-voice-name ryan
+```
+
+| setting | default | |
+|---|---|---|
+| `haru_voice` | | `--haru-voice`: a mono WAV of the voice Haru copies (a few seconds) |
+| `haru_voice_name` | `haru` | its name: the rendered fillers and fixed lines are kept under it |
+| `haru_llm_model` | `qwen3:1.7b` | `--haru-llm-model`, on Ollama at `haru_llm_url` |
+| `haru_llm_gpu` | 0 | the decision model's layers on the GPU |
+| `haru_backchannel` | `mid` | the card's field: `low`, `mid`, `high` |
+| `haru_turn_p`, `haru_turn_quiet_s`, `haru_turn_hold_s` | 0.15, 0.25, 1.2 | the ears, above |
+| `haru_guidance` | 2.0 | Haru's audio guidance (1 to 2) |
+
+In the sim (on the GPU box): `molty-sim front --script scenarios/haru.yaml --drive
+--engine haru --drive-wav DIR --box-arg=--haru-voice=voice.wav`.
+
 ## Pairing
 
 The console names the request after `--name` (default `voice box`). The token is stored with
@@ -231,7 +325,8 @@ and offers no reflex. The owner picks the engine in the console (box = this clas
 - `3`: the relay refused the token (unpaired or replaced). Run `pair` again.
 
 Voices are paths in Kyutai's `kyutai/tts-voices` repository. The default is
-`expresso/ex03-ex01_happy_001_channel1_334s.wav`. An agent's `voice` argument passes
+`alba-mackenna/casual.wav`, the speaker of the laptop engine's `alba` (until 2026-12:
+`expresso/ex03-ex01_happy_001_channel1_334s.wav`, still offered; a config file that names a voice keeps it). An agent's `voice` argument passes
 through when it looks like such a path; otherwise the box uses its default (or the
 default the owner picked in the console).
 
@@ -305,6 +400,11 @@ The tests cover:
 - fake and replay (`tests/test_fake_replay.py`): a recorded session replays to the same conversation and
   holds no key, a request with no recording fails at once, `run --fake` needs no key and keeps its files
   apart, the fake agent answers in reply to the turn, the launcher skips the Keychain for `--fake`;
+- the haru engine without a GPU (`tests/test_haru.py`): the pacing layout, the hold at PAD, the ears, the gate, the
+  filler choice, the backchannel cap and menu, barge-in within 2 frames, the early decision, on a fake Haru session;
+- the laptop engine without a microphone or models (`tests/test_laptop.py`): the silence rule, the sentence split and
+  word placement, the ears' protocol against a fake helper (a helper that dies is an error, then restarts), the mouth on
+  a fake Pocket (cues once each, in order; cancel), the bridge end to end;
 - forced alignment (`tests/test_ctc.py`): the words the model is given, cues in order and once, the
   envelope when it does not hear a line, fails or is too slow, a clip aligned once, and the model never
   imported with the option off. Its accuracy is measured in `tools/sim` (`molty-sim align-bench`).

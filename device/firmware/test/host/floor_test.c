@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * floor_test.c: the water floor (docs/CREATURE.md, "Another floor") on the firmware's own screen (the web module's
+ * floor_test.c: the water floor (docs/MOLTY-FOLDER.md, "Another floor") on the firmware's own screen (the web module's
  * native build: web_molty.c included whole, its statics are this file's), with packages/duck, duckling and cat.
  *   switch     told "floor": "water", the duckling walks into the water and floats (a clip of its water's); its habits
  *              are the water's; told "ground", it walks out and stands; the cat, told the same, stays on the ground

@@ -32,7 +32,7 @@ export function play(pkg, sec = 120) {
   return { worst, mean: sum / n, wild };
 }
 
-/** The format's limits (docs/CREATURES.md section 7): what a C player sizes its tables for. */
+/** The format's limits (docs/CREATURE-PACKAGES.md section 7): what a C player sizes its tables for. */
 export function limits(cr) {
   const n = { channels: 0, terms: 0, factors: 0, wide: 0, hist: 0 }, walk = (l) => { for (const x of l ?? []) { if (x.each) { walk(x.ch); continue; } n.channels++; if ((x[2]?.hist ?? 0) > 1) n.hist++; for (const t of x[1]) { n.terms++; n.factors += t.length - 1; if (t.length - 1 > 8) n.wide++; } } };
   walk(cr.walk?.ch); walk(cr.base); walk(cr.post); for (const b of [...Object.values(cr.gestures ?? {}), ...Object.values(cr.moods ?? {})]) walk(b.ch);
@@ -43,8 +43,8 @@ export function limits(cr) {
 }
 
 for (const { id, file, pkg } of creatures) test(`creature package ${id}`, () => {
-  assert.equal(pkg.v, pkg.creature.rig ? 'molty-pkg/2' : 'molty-pkg/1'); assert.equal(pkg.id, id);   // 2: a rig's clips packed (docs/CREATURES.md section 12)
-  const max = pkg.creature.rig ? 256 * 1024 : 40 * 1024;   // a rigged creature carries its baked clips (docs/CREATURES.md section 12)
+  assert.equal(pkg.v, pkg.creature.rig ? 'molty-pkg/2' : 'molty-pkg/1'); assert.equal(pkg.id, id);   // 2: a rig's clips packed (docs/CREATURE-PACKAGES.md section 12)
+  const max = pkg.creature.rig ? 256 * 1024 : 40 * 1024;   // a rigged creature carries its baked clips (docs/CREATURE-PACKAGES.md section 12)
   assert.ok(statSync(file).size <= max, `${id} is ${statSync(file).size} bytes, over ${max / 1024} KB`);
   for (const [v, max, what] of limits(pkg.creature)) assert.ok(v <= max, `${id}: ${v} ${what}, limit ${max}`);
   const idx = JSON.parse(readFileSync(new URL('index.json', ROOT)))[id], bytes = readFileSync(file);

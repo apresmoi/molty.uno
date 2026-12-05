@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * weather.h: the weather on the glass behind the creature (docs/CREATURES.md "The weather"): rain falling behind the
+ * weather.h: the weather on the glass behind the creature (docs/CREATURE-PACKAGES.md "The weather"): rain falling behind the
  * cat, each drop that lands a soft bump in the real water with a ring on the floor, drops on the glass itself, and the
  * floor wet afterwards, reflecting the cat and the moon until it dries in patches. Like the sky (sky.h) it is light in
  * the creature's world: cells of braille dots that creature_dots.c merges after its own (cd_weather), so a change of

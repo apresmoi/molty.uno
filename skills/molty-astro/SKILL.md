@@ -52,29 +52,30 @@ background, speak its `SAY` line, and don't talk over a close-up ([interactive.m
 
 The first scene installs the package if Molty lacks it (or has an older one): **Molty asks your
 human on its screen** ("INSTALL ASTROLOGY?": `install` or `not now`) and waits up to a minute for one tap; the
-script waits for the outcome (about 2 min at most). So the first time, say
-so before you run it: `talk {"say":"Molty will ask to install the astrology pack: tap install.","listen":false}`.
+script waits (2 min at most). So the first time, say so first: `talk {"say":"Molty will ask to install the astrology pack: tap install.","listen":false}`.
 Or install up front: `astro.mjs install`. `astro.mjs status` lists what Molty has;
-`astro.mjs uninstall` removes it (Molty frees the space; ask your human first).
+`astro.mjs uninstall` removes it (ask your human first).
 
 ## Speak with it (the molty skill's voice rules hold)
 
-- **Speak first.** Woken by "what's the moon doing?": run the scene (it takes a second), then one
-  `talk` with the `SAY` line, `"listen": false` unless you want their answer. Needs a long
-  search (an event years out)? `talk {"say":"Looking at the sky. [working]"}` first.
+- **Speak first.** Woken by "what's the moon doing?": run the scene, then one
+  `talk` with the `SAY` line, `"listen": false` unless you want their answer. A long
+  search? `talk {"say":"Looking at the sky. [working]"}` first.
 - **Short.** At most 2 sentences, ~25 words a talk. The screen carries the detail: never read out
   every planet. Use `FACTS` to answer follow-ups.
 - **Don't talk over a scene with words on screen**: `show` and a `say`'s words take the screen.
-  Speak once, let the scene play.
+  Speak once; let it play.
 - **Entertainment.** Positions are real (tropical zodiac, geocentric); any reading is a sample for
   fun. No houses or ascendant: those need a birth place and time, which this skill never asks for.
+- **Their birthday**: `front.known` ("Birthday: 1990-06-03."), for `--date`, never ask. "Show me
+  my chart" is the voice front's; readings, yours.
 
 ## Reading the sky
 
 - **Moon**: percent lit and waxing (growing, lit on the right as seen from the north) or waning.
   Its sign is the zodiac sign of its longitude: "Moon in Leo".
 - **Planets**: "Mars, 19 degrees Leo" = 19 degrees into Leo's 30. Mercury and Venus show as thin
-  crescents when they pass between us and the Sun.
+  crescents when nearest us.
 - **Aspects**: angles between two bodies along the zodiac, within 6 degrees (the orb): conjunction
   0, sextile 60, square 90, trine 120, opposition 180. Tightest first.
 - **Events**: the next real ones from the date, Earth-centred; local visibility is not checked.
@@ -91,7 +92,7 @@ Or install up front: `astro.mjs install`. `astro.mjs status` lists what Molty ha
 | `not paired` | pair with the molty skill first |
 | `device_offline` | answer in words |
 
-A wiped store (a factory flash) is handled: the script reinstalls once and plays again.
+A wiped store (a factory flash): it reinstalls once and plays again.
 
 ## Harnesses
 

@@ -82,7 +82,7 @@ function literal(type, v, assets, f, layouts) {
 }
 
 const b64len = (n) => Math.ceil(n / 3) * 4;
-/** A creature's gestures (docs/CREATURES.md section 1): a shared one (actions.js) keeps its length; any other name is the
+/** A creature's gestures (docs/CREATURE-PACKAGES.md section 1): a shared one (actions.js) keeps its length; any other name is the
  *  creature's own and says how long it plays. The firmware's creature_player.c takes the same. */
 export const GESTURE_RE = /^[a-z][a-z0-9_]{0,23}$/;
 export const GESTURE_DUR = [0.2, 10];
@@ -95,7 +95,7 @@ function gestureProblems(cr) {
   }
   return bad;
 }
-/** A creature's `about` (docs/CREATURES.md section 1): its look, and one line for every gesture and mood it plays (idle always). */
+/** A creature's `about` (docs/CREATURE-PACKAGES.md section 1): its look, and one line for every gesture and mood it plays (idle always). */
 export const ABOUT_MAX = { look: 240, line: 100 };
 function aboutProblems(cr) {
   const ab = cr?.about, bad = [], says = (v, max) => typeof v === 'string' && /^[\x20-\x7e]+$/.test(v) && v.length <= max;
@@ -118,7 +118,7 @@ export function checkPackage(pkg, id) {
   const bad = [];
   const top = ['v', 'id', 'name', 'version', 'kind', 'assets', 'layouts', 'creature'];
   for (const k of Object.keys(pkg)) if (!top.includes(k)) bad.push(`unknown top-level field ${k}`);
-  // molty-pkg/2: a creature whose rig packs its clips (docs/CREATURES.md section 12); firmware before it refuses the file
+  // molty-pkg/2: a creature whose rig packs its clips (docs/CREATURE-PACKAGES.md section 12); firmware before it refuses the file
   if (pkg.v !== 'molty-pkg/1' && !(pkg.v === 'molty-pkg/2' && pkg.creature?.rig)) bad.push('v must be "molty-pkg/1" ("molty-pkg/2" for a creature with a rig)');
   if (!ID_RE.test(pkg.id ?? '') || (id && pkg.id !== id)) bad.push(`id must be ${id ?? '[a-z0-9-]{1,32}'}`);
   if (typeof pkg.name !== 'string' || !pkg.name || pkg.name.length > 32) bad.push('name must be 1..32 characters');

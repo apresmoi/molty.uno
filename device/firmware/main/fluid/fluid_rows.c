@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  *
  * fluid_rows.c: a part of fluid_draw.c, included there whole (its statics are that file's; the build lists only
- * fluid_draw.c): the sparse cells pass (fluid_draw_t.sparse, the frame rate lab's knob `cells`, FPS-LAB.md). Split out
+ * fluid_draw.c): the sparse cells pass (fluid_draw_t.sparse, the frame rate lab's knob `cells`). Split out
  * for size alone, as scene_wheel.c is.
  *
  * The cells pass looks at every cell every frame, and most of them, calm, only find they are as they were. A cell is

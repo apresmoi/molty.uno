@@ -1,4 +1,4 @@
-"""The Blender exporter: a .blend into a Molty's body file (docs/CREATURE.md, "How we make ours").
+"""The Blender exporter: a .blend into a Molty's body file (docs/MOLTY-FOLDER.md, "How we make ours").
 
 Run:  blender -b <file>.blend -P tools/blender/molty_export.py -- --out <Molty folder>/<name>.glb [--actions idle,blink]
 Out:  one .glb: the skeleton, the shapes that are drawn, and every action sampled once a frame.

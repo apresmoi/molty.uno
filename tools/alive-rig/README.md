@@ -1,6 +1,6 @@
 # The alive rig
 
-Scores how alive a Molty looks, so each change to its life (docs/alive-proposal.html, sections 9 and 10) is
+Scores how alive a Molty looks, so each change to its life is
 measured against the one before. It plays the Molty through the firmware's own drawing code (the web module,
 `device/firmware/web/built/molty.wasm`, through the website's loader), in fixed scenes with a fixed seed, and
 writes pictures and numbers.

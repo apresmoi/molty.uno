@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// molty-creature: the tools for a Molty folder (docs/CREATURE.md): molty.json and its body file.
+// molty-creature: the tools for a Molty folder (docs/MOLTY-FOLDER.md): molty.json and its body file.
 //   molty-creature check <folder>                  the file, the names, what the device can hold
 //   molty-creature build <folder> [--out <file>]   the package Molty installs, and what it holds
 //   molty-creature preview <folder> [--port 4174]  a local page: the Molty moving, every mood, gesture and action

@@ -1,5 +1,5 @@
 /*
- * lab_test.c: the frame rate lab (main/diag/fps_lab.c, FPS-LAB.md): its knobs; the frame records' summary (percentiles,
+ * lab_test.c: the frame rate lab (main/diag/fps_lab.c): its knobs; the frame records' summary (percentiles,
  * the intervals in pulses, the tracked item's moves, completed positions and longest hold) on frames made up to know the
  * answer; the poses' summary (repeats, distinct, the most seen, a simulated cache); and the creature's reuse
  * (creature_dots.c cd_reuse) on the cat: the same cells, colours and creature mask as the raster every frame, over its

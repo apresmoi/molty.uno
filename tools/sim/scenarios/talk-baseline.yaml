@@ -1,4 +1,4 @@
-# Stage 0 of docs/talk-proposal.html: today's pipeline on labelled turns, scored by molty_sim/score.py.
+# The talk baseline: today's pipeline on labelled turns, scored by molty_sim/score.py.
 # One conversation of 11 turns. The facts agent (`--agent facts`) answers only from `facts` below,
 # with seeded think times; `label` says who may answer a turn once a talker exists (today every
 # turn goes to the agent), `truth` is the fact that answers it. See tools/sim/README.md "Talk baseline".

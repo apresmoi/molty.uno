@@ -21,7 +21,7 @@
  *                (sleepy); a touch, button, shake or command wakes it. A say that played
  *                to its end, the creature back and idle within 8 s: one happy flash (at
  *                most one a minute). "off": none of it (it still dozes off, unyawning).
- *   moments      a creature whose package lists moments (its habits, docs/CREATURES.md section 12) lives
+ *   moments      a creature whose package lists moments (its habits, docs/CREATURE-PACKAGES.md section 12) lives
  *                its own idle life instead of the library: each moment waits a random time from its
  *                range (calm: twice as long; off: never), counted only while the library could play
  *                and the creature plays nothing else, then plays one of its gestures (weighted, never
@@ -204,7 +204,7 @@ void  fd_agent_act(fluid_director_t *d, int act, float dur);
  *  beyond work_ttl_s: work_ttl_s. Asking again restarts the clock. Counts as agent activity. */
 void  fd_agent_work(fluid_director_t *d, float hold_s);
 bool  fd_working(const fluid_director_t *d);
-/** The creature on screen lives its own working life (a creature package: its `work` input, docs/CREATURES.md):
+/** The creature on screen lives its own working life (a creature package: its `work` input, docs/CREATURE-PACKAGES.md):
  *  working hands out no work actions, the creature does it its own, calmer way. */
 void  fd_set_own_work(fluid_director_t *d, bool own);
 /** A say played to its end: a happy flash if the creature is back, idle, within

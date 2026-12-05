@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * sky.h: the sky behind the creature (docs/CREATURES.md "The sky"): today's moon, small, up and to the right of the
+ * sky.h: the sky behind the creature (docs/CREATURE-PACKAGES.md "The sky"): today's moon, small, up and to the right of the
  * cat, lit to its real phase and sized by its real distance; and now and then a falling star. Both are light in the
  * creature's world: braille dots on its cells (creature_dots.c cd_sky merges them), so the creature is always in front
  * (a cell with its dots keeps only them, its halo keeps the sky off it), the touch's wave moves them as it moves the

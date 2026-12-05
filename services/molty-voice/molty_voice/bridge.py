@@ -22,14 +22,16 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  on a box that offers it (voice.hello "opener": true; molty_voice/opener.py); no "text": no line
 
   The conversational front (engine "realtime", molty_voice/front.py, docs/AGENT-LINK.md "Voice front"):
-  box -> relay   voice.hello adds "front": 1 (the front protocol's version) and "engine": "realtime"
+  box -> relay   voice.hello adds "front": 1 (the front protocol's version; 2: the box fills a wait itself, config
+                 realtime_stall "staged", and the relay answers voice.welcome "stall": true) and "engine": "realtime" | "haru"
   relay -> box   stt.start adds "front": true: answer this listen yourself when the person's turn ends
                  ("hold": true: held to talk, the release ends it, never the model's turn detection;
                   "text_later": true: the device takes a say's text as it grows, cap say_text)
-                 {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?}: an agent line (voiced only when the front
+                 {"t":"tts",...,"front":"inner"|"wait","exact"?,"turn"?,"working"?}: an agent line ([working]: progress) (voiced only when the front
                  waits for listen `turn`, or with no turn between conversations; else context: tts.end absorbed;
                  exact: keep its wording) / "still waiting" (a plain tts is verbatim);
-                 {"t":"front.context","text","persona"?,"facts"?}; {"t":"front.end","reason"}
+                 {"t":"front.context","text","persona"?,"facts"?,"name"?,"body"?,"cards"?}; {"t":"front.manners","rules"} and {"t":"front.known","text"} (both ways);
+                 {"t":"front.shown","id","ok","error"?} (a front.show of the box's ran); {"t":"front.end","reason"}
   box -> relay   {"t":"stt.hint","id","k":"speech"} the person started speaking
                  {"t":"front.reply","id","stt","ms"?} the front answers listen `stt` itself: frames s=id, tts.word,
                  tts.text, tts.end follow as for a tts
@@ -37,6 +39,10 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  {"t":"tts.end","id","wait"?:true,"absorbed"?:true,"ms"?} wait: the front handed the turn to the agent
                  (a holding line); absorbed: the agent's line is context only, nothing said
                  {"t":"front.session","state":"open"|"closed","reason"?,"s"?,"usage"?,"today_s"?}
+                 {"t":"front.show","id","cmds"} a skill's scenes the talker starts (the person's chart, molty_voice/chart.py)
+                 {"t":"front.say","id","turn","ask"?} a line of the box's own while the front waits on the agent (the staged
+                 wait: frames s=id as a tts; ask: it asked a question, Molty listens after it)
+                 {"t":"tts.marks","id","marks":[[word, name]...]} a line's inline cues (the front's own lines), before its audio
   both           {"t":"ping"} / {"t":"pong"} (the relay answers pings without waking up)
 """
 
@@ -84,10 +90,26 @@ def voice_url(relay: str, device_id: str) -> str:
 class Bridge:
     def __init__(self, cfg: Config, *, connect=ws_connect, kyutai_connect=ws_connect, reflex_model=None, realtime_connect=ws_connect,
                  usage_path=None):
+        # engine "haru": the same front, its provider Haru-4B, Kyutai STT and a local model on this box (molty_voice/haru.py)
+        self.haru = None
+        if cfg.engine == "haru":
+            from .haru import Haru, adapt
+
+            cfg = adapt(cfg)
+            self.haru = Haru(cfg)
+            realtime_connect = self.haru.connect
+        # engine "laptop": the kyutai engine's part (ears and mouth for the relay) on a Mac: Apple's on-device speech to
+        # text and Pocket TTS on the CPU (molty_voice/laptop.py); everything below is the same
+        self.laptop = None
+        if cfg.engine == "laptop":
+            from .laptop import Laptop, adapt
+
+            cfg = adapt(cfg)
+            self.laptop = Laptop(cfg)
         self.cfg = cfg
         # engine "realtime": the conversational front serves this box's STT and TTS (no Kyutai at all)
         self.front = (RealtimeFront(cfg, self._send_json, self._send, connect=realtime_connect, book=UsageBook.load(usage_path),
-                                    on_available=self._hello) if cfg.engine == "realtime" else None)
+                                    on_available=self._hello) if cfg.engine in ("realtime", "haru") else None)
         # the reflex classifier (molty_voice/reflex.py), loaded on the first connect when cfg.reflex; tests inject one
         self.reflex = reflex_model
         self._reflex_tried = reflex_model is not None
@@ -118,19 +140,24 @@ class Bridge:
 
     async def run_forever(self) -> None:
         """Connects, serves, reconnects with backoff (1 s .. 60 s, jittered). Raises Fatal on 401/403."""
-        delay = 1.0
-        while True:
-            try:
-                await self.serve_once()
-                delay = 1.0  # a session that got going resets the backoff
-            except Fatal:
-                raise
-            except (OSError, ConnectionClosed, InvalidStatus, TimeoutError) as e:
-                log.warning("relay connection lost: %s", _why(e))
-            wait = delay * (0.5 + random.random())
-            log.info("reconnecting in %.1f s", wait)
-            await asyncio.sleep(wait)
-            delay = min(delay * 2, 60.0)
+        async with contextlib.AsyncExitStack() as stack:
+            if self.cfg.usb_proxy_port > 0:
+                from .usb_proxy import run_usb_proxy
+
+                await stack.enter_async_context(run_usb_proxy(self.cfg.relay, self.cfg.usb_proxy_port))
+            delay = 1.0
+            while True:
+                try:
+                    await self.serve_once()
+                    delay = 1.0  # a session that got going resets the backoff
+                except Fatal:
+                    raise
+                except (OSError, ConnectionClosed, InvalidStatus, TimeoutError) as e:
+                    log.warning("relay connection lost: %s", _why(e))
+                wait = delay * (0.5 + random.random())
+                log.info("reconnecting in %.1f s", wait)
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, 60.0)
 
     async def serve_once(self) -> None:
         url = voice_url(self.cfg.relay, self.cfg.device_id)
@@ -141,6 +168,10 @@ class Bridge:
                 raise Fatal(f"the relay refused this voice box (HTTP {e.response.status_code}): it was unpaired or the token is wrong — run `molty-voice pair` again") from e
             raise
         self._ws = ws
+        if self.haru is not None:
+            await self.haru.warm()  # Haru-4B on the GPU and the decision model, once
+        if self.laptop is not None:
+            await self.laptop_warm()
         if self.front is not None:
             await self.front.warm()  # no reflex, no first words, no STT anchor: the realtime model is the whole voice
         elif self.cfg.reflex and self.cfg.stt and not self._reflex_tried:
@@ -178,7 +209,7 @@ class Bridge:
         if self.front is not None:
             up = self.front.available()
             hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.realtime_voices, "stt": up, "tts": up,
-                     "engine": "realtime", **({"front": 1} if up else {})}
+                     "engine": self.cfg.engine, **({"front": 2 if self.cfg.realtime_stall == "staged" else 1} if up else {})}
         else:
             hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.voices, "stt": self.cfg.stt, "tts": self.cfg.tts}
             if self.reflex is not None and self.cfg.stt:
@@ -186,6 +217,27 @@ class Bridge:
             if self.opener_ready:
                 hello["opener"] = True
         await self._send_json(hello)
+
+    async def laptop_warm(self) -> None:
+        """The laptop engine's ears and mouth, up before the box offers them (idempotent); one that cannot start is fatal."""
+        from .laptop import LaptopError
+
+        try:
+            await self.laptop.warm()
+        except LaptopError as e:
+            raise Fatal(str(e)) from e
+
+    def _synthesize(self, text: str, voice: str, on_audio, on_word=None):
+        """Speech for `text` (kyutai.synthesize's interface): Kyutai TTS, or the laptop's mouth."""
+        if self.laptop is not None:
+            return self.laptop.synthesize(text, voice, on_audio, on_word=on_word)
+        return synthesize(self.cfg.tts_url, self.cfg.api_key, text, voice, on_audio, on_word=on_word, connect=self._kconnect)
+
+    def _listen(self, **kw):
+        """One streaming transcription (SttSession's interface): Kyutai STT, or the laptop's ears."""
+        if self.laptop is not None:
+            return self.laptop.listen(**kw)
+        return SttSession(self.cfg.stt_url, self.cfg.api_key, flush_s=self.cfg.stt_flush_s, connect=self._kconnect, **kw)
 
     async def _keepalive(self, last_rx) -> None:
         while True:
@@ -228,6 +280,8 @@ class Bridge:
             self.note("in", m)
         if t == "voice.welcome":
             log.info("connected to the relay for %s (mode %s)", m.get("device_id"), m.get("mode"))
+            if self.front is not None:  # a relay that plays the box's own lines in a wait (front.say): the staged wait
+                self.front.stall_ok = m.get("stall") is True
             self.connected.set()
         elif self.front is not None:
             await self._on_front_text(t, mid, m)
@@ -281,11 +335,18 @@ class Bridge:
             await f.listen_cancel(mid)
         elif t == "tts" and isinstance(mid, str) and text is not None:
             await f.speak(mid, text[:4000], m.get("front") if isinstance(m.get("front"), str) else "plain", m.get("exact") is True,
-                          m.get("turn")[:64] if isinstance(m.get("turn"), str) else None)
+                          m.get("turn")[:64] if isinstance(m.get("turn"), str) else None, m.get("working") is True)
         elif t == "tts.cancel" and isinstance(mid, str):
             await f.speak_cancel(mid)
         elif t == "front.context" and text:
-            await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True, m.get("name") is True)
+            await f.context(text[:4000], m.get("persona") is True, m.get("facts") is True, m.get("name") is True, m.get("body") is True,
+                            m.get("cards") is True)
+        elif t == "front.manners" and isinstance(m.get("rules"), list):
+            await f.set_manners(m["rules"])
+        elif t == "front.known" and text is not None:
+            await f.set_known(text[:4000])
+        elif t == "front.shown":
+            f.shown(m)
         elif t == "front.end":
             await f.end(str(m.get("reason") or "ended")[:40])
             if self.drive:
@@ -314,7 +375,7 @@ class Bridge:
     def _ensure_prompt(self) -> None:
         """Starts making the STT language anchor when it is wanted, missing and not being made
         (again at most every PROMPT_RETRY_S: Kyutai TTS may come up after the bridge)."""
-        if self.front is not None:
+        if self.front is not None or self.laptop is not None:  # the anchor is Kyutai STT's (the laptop's ears need none)
             return
         if not (self.cfg.stt and self.cfg.stt_prompt.strip()) or self.stt_prompt is not None:
             return
@@ -330,8 +391,7 @@ class Bridge:
             chunks.append(pcm)
 
         try:
-            await asyncio.wait_for(synthesize(self.cfg.tts_url, self.cfg.api_key, self.cfg.stt_prompt, self.cfg.default_voice, keep,
-                                              connect=self._kconnect), 20)
+            await asyncio.wait_for(self._synthesize(self.cfg.stt_prompt, self.cfg.default_voice, keep), 20)
             x = np.concatenate(chunks).astype(np.float32)
             x = x[quiet_lead(x, MODEL_RATE):]  # the TTS's breath before and after the line: model time for nothing
             x = x[: len(x) - quiet_lead(x[::-1], MODEL_RATE)]
@@ -350,7 +410,7 @@ class Bridge:
             log.warning("stt language anchor not made (listens go without it for now): %s: %s", type(e).__name__, e)
 
     async def _transcribe(self, x: np.ndarray) -> str:
-        s = SttSession(self.cfg.stt_url, self.cfg.api_key, flush_s=self.cfg.stt_flush_s, turn_end_threshold=0, connect=self._kconnect)
+        s = self._listen(turn_end_threshold=0)
         try:
             await s.open()
             # 1 s of silence after the line, like Kyutai's reference client: the last word is only
@@ -382,6 +442,8 @@ class Bridge:
     # ---------------- TTS ----------------
 
     def pick_voice(self, asked) -> str:
+        if self.laptop is not None:  # Pocket TTS's catalog names
+            return asked if asked in self.cfg.voices else self.cfg.default_voice
         if isinstance(asked, str) and VOICE_RE.match(asked) and ".." not in asked and asked.endswith((".wav", ".safetensors")):
             return asked
         return self.cfg.default_voice
@@ -435,7 +497,7 @@ class Bridge:
             nword += 1
 
         try:
-            await synthesize(self.cfg.tts_url, self.cfg.api_key, text, self.pick_voice(voice), out, on_word=word, connect=self._kconnect)
+            await self._synthesize(text, self.pick_voice(voice), out, on_word=word)
             await out(np.zeros(0, np.float32), flush=True)
             await self._send_json({"t": "tts.end", "id": mid})
             log.info("tts %s: %d chars, first audio %.0f ms (lead trimmed %.0f ms), total %.0f ms", mid, len(text), (first or 0) * 1000, (trim_s or 0) * 1000, (time.monotonic() - t0) * 1000)
@@ -501,11 +563,9 @@ class Bridge:
             except Exception as e:  # noqa: BLE001 - best effort, like the trace
                 log.warning("stt %s: hint failed: %s: %s", mid, type(e).__name__, e)
 
-        s = SttSession(self.cfg.stt_url, self.cfg.api_key, flush_s=self.cfg.stt_flush_s, on_word=partial,
-                       on_turn_end=turn_end, turn_end_threshold=self.cfg.turn_end,
-                       turn_end_skip_steps=self.cfg.turn_end_skip_steps, turn_end_hold_s=self.cfg.turn_end_hold_s,
-                       on_no_speech=no_speech, no_speech_s=no_speech_s, observer=trace, on_hint=hint,
-                       prompt=self.stt_prompt, connect=self._kconnect)
+        s = self._listen(on_word=partial, on_turn_end=turn_end, turn_end_threshold=self.cfg.turn_end,
+                         turn_end_skip_steps=self.cfg.turn_end_skip_steps, turn_end_hold_s=self.cfg.turn_end_hold_s,
+                         on_no_speech=no_speech, no_speech_s=no_speech_s, observer=trace, on_hint=hint, prompt=self.stt_prompt)
         t_end = None
         try:
             await s.open()

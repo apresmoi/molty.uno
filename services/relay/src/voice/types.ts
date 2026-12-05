@@ -58,7 +58,7 @@ export interface SttStreamOptions {
    * A listener hint from the backend while the human talks (voice box `stt.hint`): `pause` (a
    * mid-turn pause began) or `question` (a word ending in "?"). Only while the stream is open.
    */
-  onHint?: (k: "pause" | "question") => void;
+  onHint?: (k: "pause" | "question" | "backchannel") => void;
   /**
    * The transcript so far, while the human is still talking (the voice box: every word). Only
    * while the stream is open; informational — the final text from end() is what counts.

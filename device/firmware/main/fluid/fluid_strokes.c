@@ -2,7 +2,7 @@
  *
  * fluid_strokes.c: a part of fluid_draw.c, included there whole (its statics are that file's; the build lists only
  * fluid_draw.c): the shapes' pixels (their coverage, a pixel row of them, a cell of the drawing's cache: hdc_cell) and
- * the frame rate lab's knob `strokes` (fluid_draw_t.strokes, FPS-LAB.md round 6). Split out for size alone, as
+ * the frame rate lab's knob `strokes` (fluid_draw_t.strokes). Split out for size alone, as
  * fluid_rows.c is.
  */
 

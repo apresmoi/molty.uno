@@ -100,7 +100,7 @@ runtime from the board's display (412×412 on the 1.46: 52×32 cells; 466×466 o
 | **crisp** drawing on the water | sharp dots or panel pixels, with the water moving under and through them | the cat, a package's scene in high definition, a question, the recording ring over the cat |
 
 - **Creatures are data.** The duck, the cat and the octopus are creature packages baked into the
-  firmware ([CREATURES.md](CREATURES.md)); `creature.select` swaps them, no reflash.
+  firmware ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md)); `creature.select` swaps them, no reflash.
 - **Scenes are data too.** An installed scenes package (astrology) draws its layouts from a few
   params the agent sends ([PACKAGES.md](PACKAGES.md)). Left alone, a scene stands in high definition:
   its lines at the panel's own pixels on fine dust that gathers round every stroke. A touch sends a

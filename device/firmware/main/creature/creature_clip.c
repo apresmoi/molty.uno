@@ -47,7 +47,7 @@ typedef struct {
 } layer_t;
 /* a moment (life.moments): its wait, lo..hi s, and the gestures it picks among, by weight */
 typedef struct { float lo, hi; int n; int16_t gest[CC_PICKS_MAX]; float w[CC_PICKS_MAX]; } moment_t;
-/* what it plays on a floor (docs/CREATURE.md, "Another floor"): its moods' loops, its gestures, chains and habits. The
+/* what it plays on a floor (docs/MOLTY-FOLDER.md, "Another floor"): its moods' loops, its gestures, chains and habits. The
  * ground's from graph.moods, .gestures, .chains and life.moments; the water's from graph.floors.water */
 typedef struct {
     int16_t mood_clip[7];
@@ -132,7 +132,7 @@ static void quat_mat(const float *q, float *m) {
     m[6] = 2 * (x * z - y * w); m[7] = 2 * (y * z + x * w); m[8] = 1 - 2 * (x * x + y * y);
 }
 
-/* a packed clip (clip-pack.js, docs/CREATURES.md section 12 "Packed clips"): the same keys and integers as the plain
+/* a packed clip (clip-pack.js, docs/CREATURE-PACKAGES.md section 12 "Packed clips"): the same keys and integers as the plain
  * form, each series as its first number and its steps in the fewest bits that hold the largest */
 typedef struct { const uint8_t *b; size_t n, pos; bool bad; } bits_t;
 static uint32_t get_bits(bits_t *r, int n) {

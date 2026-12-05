@@ -43,14 +43,13 @@ jobs_for() {
 
     # ── markdown a job reads ──────────────────────────────────────────────────────
     # the website syncs some docs (sync-docs.mjs) and its diagrams test reads every .md under
-    # docs/ (but the docs update report) and skills/, README, CONTRIBUTING and MOLTY-FORMAT
+    # docs/ and skills/, README, CONTRIBUTING and MOLTY-FORMAT
     README.md|CONTRIBUTING.md|device/creatures/MOLTY-FORMAT.md) echo website ;;
     docs/AGENT-LINK.md) echo website relay ;;   # relay events.test.ts
-    docs/DOCS-UPDATE-REPORT.md) echo none ;;
     docs/*.md) echo website ;;
     skills/molty/SKILL.md) echo website relay ;; # relay skill.test.ts
     skills/*.md) echo website ;;
-    # proposals, README pictures, examples: hygiene's package tests read docs/examples
+    # README pictures, examples: hygiene's package tests read docs/examples
     docs/*) echo none ;;
 
     # ── pictures a build bakes ────────────────────────────────────────────────────

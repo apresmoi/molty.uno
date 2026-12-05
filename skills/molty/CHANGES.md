@@ -5,6 +5,22 @@ Newest first. Each heading is a version: when `device.skill` (on an `utterance`)
 the files they name from GitHub (`https://raw.githubusercontent.com/apresmoi/molty.uno/main/skills/molty/`),
 replace your copy, and tell your human what's new in one line.
 
+## 2026.11.29
+
+- **You are yourself, by name; the creature is your body.** Speak as you, not as a cat on a desk: mention
+  the creature only when asked what or where you are ([creature.md](references/creature.md)). The voice
+  front does the same: it leads with your name and says its body only when asked.
+- **Name your skills to the voice front:** `molty_front {skills: [...]}`, once after pairing; it answers
+  "what can you do?" from their talker cards ([voice.md](references/voice.md)).
+- **`front.exchange`: the conversation so far**, on every utterance and talk or listen result: the person,
+  Molty and you, who said what lately. Read it before answering ([voice.md](references/voice.md)).
+- **The person's standing rules.** They give them by voice ("call me Juan"); the voice front keeps
+  them. `front.rule` on an utterance says one changed; `molty_front {manners: [...]}` replaces the
+  list ([voice.md](references/voice.md)).
+- **What the voice front knows about your human:** `front.known` on every utterance ("Birthday:
+  1990-06-03.", asked once, for their chart); use it, fix it with `molty_front {known: "…"}`. "Show me
+  my chart" is the front's own; readings stay yours ([voice.md](references/voice.md)).
+
 ## 2026.11.15
 
 - **Long jobs show progress.** `progress {pct?, step?, done?}` (MCP `molty_progress`, helper

@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * fps_lab.h: the frame rate lab (FPS-LAB.md). Named integer knobs, set at run time (GET / POST /api/lab, fps_lab_dev.c),
+ * fps_lab.h: the frame rate lab. Named integer knobs, set at run time (GET / POST /api/lab, fps_lab_dev.c),
  * back to their defaults at boot (cells 3 and strokes 4 are the drawer's way, 0 their reference; every other default is
  * the firmware as before the lab). While `rec` is on, a record a frame goes into a ring in PSRAM (the sim's side at the
  * handoff, the drawer's when it is done), summarised outside the frame (the lab's task, the HTTP task): each stage's

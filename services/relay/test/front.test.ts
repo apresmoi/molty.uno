@@ -14,7 +14,7 @@ const CAPS = ["say", "say_cues", "say_marks", "listen", "listen_stop", "listen_w
 const NEXT = ["NEWC2345", "NEWD2345", "NEWE2345", "NEWF2345"];
 
 /** A device: answers cmds, streams 100 ms mic chunks every 15 ms for a listen (`chunks`, then its own end), stops on listen_stop, says say.done. */
-function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayText?: () => boolean; sayTextMs?: number } = {}) {
+function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayText?: () => boolean; sayTextMs?: number; packages?: Array<{ id: string; version: string }> } = {}) {
   let tick = 0; // one order for the device's commands and frames
   const cmds: Array<{ name: string; args: any; at: number; n: number }> = [];
   const says: Record<string, number> = {};
@@ -30,7 +30,7 @@ function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; sayTex
     if (f.t === "pair.request") setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: NEXT[codes++] })), 2);
     if (f.t !== "cmd") return;
     cmds.push({ name: f.name, args: f.args, at: Date.now(), n: tick++ });
-    const result = f.name === "listen" ? { job: f.args.job, ms: 30000, ack: "chirp" } : f.name === "listen_stop" ? { job: f.args.job, stopping: true } : f.name === "say_text" ? { job: f.args.job, taken: o.sayText?.() ?? true } : {};
+    const result = f.name === "listen" ? { job: f.args.job, ms: 30000, ack: "chirp" } : f.name === "listen_stop" ? { job: f.args.job, stopping: true } : f.name === "say_text" ? { job: f.args.job, taken: o.sayText?.() ?? true } : f.name === "pkg.list" ? { packages: o.packages ?? [] } : {};
     setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "res", id: f.id, ok: true, result })), f.name === "say_text" ? (o.sayTextMs ?? 1) : 1);
     if (f.name === "listen") {
       const job = f.args.job;
@@ -70,6 +70,8 @@ interface BoxOpts {
   turnEndAfter?: number;
   /** the opener sounds before its line is known (a device with say_text): "Mm," and its audio, the line 150 ms later */
   openerFirst?: boolean;
+  /** ...and its line is generated (the talker's: no plan, its text grows word by word), this long after the opener */
+  generatedAfterMs?: number;
   /** pieces: the box places each word again once the next one is in (its phrase measured: moved 50 ms later) */
   recue?: boolean;
   /** the box knows the whole line before its first sound (a composed line, read aloud): tts.plan first */
@@ -101,6 +103,21 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
         say({ t: "tts.word", id, i: 0, text: "Mm,", start_s: 0 });
         frame(0);
       }, delay);
+      if (o.generatedAfterMs !== undefined) {
+        ws.slice(1).forEach((_, i) =>
+          setTimeout(() => {
+            if (sock.closed) return;
+            say({ t: "tts.text", id, text: ws.slice(0, i + 2).join(" ") });
+            say({ t: "tts.word", id, i: i + 1, text: ws[i + 1], start_s: 0.2 * (i + 1) });
+            frame(i + 1);
+          }, delay + o.generatedAfterMs! + 40 * i));
+        setTimeout(() => {
+          if (sock.closed) return;
+          say({ t: "tts.text", id, text: words, final: true });
+          say({ t: "tts.end", id, ms: { first_audio: 300 }, ...end });
+        }, delay + o.generatedAfterMs + 40 * ws.length);
+        return;
+      }
       setTimeout(() => {
         if (sock.closed) return;
         say({ t: "tts.plan", id, text: words });
@@ -210,10 +227,10 @@ function frontBox(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
   return { got, listens, hello, of: (t: string) => got.filter((m) => m.t === t) };
 }
 
-async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; caps?: string[]; sayText?: () => boolean; sayTextMs?: number; voiced?: () => boolean; timings?: Record<string, number> } = {}) {
-  const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.voiced ? { voiced: o.voiced } : {}), log: process.env.FRONT_DEBUG ? (m, d) => console.log(m, JSON.stringify(d)) : undefined });
+async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; caps?: string[]; sayText?: () => boolean; sayTextMs?: number; voiced?: () => boolean; timings?: Record<string, number>; fetch?: (req: Request) => Promise<Response>; packages?: Array<{ id: string; version: string }> } = {}) {
+  const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.voiced ? { voiced: o.voiced } : {}), ...(o.fetch ? { fetch: o.fetch } : {}), log: process.env.FRONT_DEBUG ? (m, d) => console.log(m, JSON.stringify(d)) : undefined });
   const sock = await connect(ctx.room, ctx.host, undefined, LINK, { caps: o.caps ?? CAPS });
-  const dev = device(ctx.room, sock, { chunks: o.chunks, sayText: o.sayText, sayTextMs: o.sayTextMs });
+  const dev = device(ctx.room, sock, { chunks: o.chunks, sayText: o.sayText, sayTextMs: o.sayTextMs, packages: o.packages });
   const pair = async (link: string, name: string, role?: "voice") => {
     const out = await ctx.room.pair({ device_id: DEVICE, link_code: link, agent_name: name, ...(role ? { role } : {}) });
     if (!out.ok || out.result.status !== "approved") throw new Error(JSON.stringify(out));
@@ -255,7 +272,7 @@ describe("voice front: the owner's switch", () => {
   it("is off by default: the box serves STT / TTS as today, the view says why the front is not serving", async () => {
     const ctx = await setup({ front: "off" });
     let v = ((await ctx.room.voiceSettings(ctx.owner, { action: "get" })) as any).result;
-    expect(v.front).toEqual({ mode: "off", available: true, serving: false, conversation: false, engine: "realtime" });
+    expect(v.front).toEqual({ mode: "off", available: true, serving: false, conversation: false, engine: "realtime", manners: [], known: "" });
     await ctx.shake();
     await until(() => ctx.box.of("stt.final").length > 0 || ctx.box.of("stt.start").length > 0);
     await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
@@ -560,6 +577,22 @@ describe("voice front: every way out", () => {
 });
 
 describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)", () => {
+  it("a [working] line reaches the box flagged (working: true), from a talk and from a say; a plain line carries no flag", async () => {
+    // live 2026-11-28: "Got it: Checking open roles at Black Forest Labs, ... [working]" was read aloud as THE answer
+    const ctx = await setup({ box: { absorb: (t: string) => t.startsWith("Checking") || t.startsWith("Still") } });
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const t1 = (await ctx.inbox()).find((e) => e.type === "utterance")!.data.turn_id as string;
+    await ctx.room.talk(ctx.token, { say: "Checking open roles at Black Forest Labs, Prime Intellect and Fleet. [working]", in_reply_to: t1 });
+    await ctx.room.command(ctx.token, "say", { text: "Still looking at Fleet. [working]", in_reply_to: t1 });
+    await ctx.room.talk(ctx.token, { say: "Two roles are open at Fleet.", listen: false, in_reply_to: t1 });
+    expect(ctx.box.of("tts").map((t) => [t.text, t.working])).toEqual([
+      ["Checking open roles at Black Forest Labs, Prime Intellect and Fleet.", true],
+      ["Still looking at Fleet.", true],
+      ["Two roles are open at Fleet.", undefined],
+    ]);
+  });
+
   it("a line the front only kept as context never answers the turn: the same agent's answer after it still reaches the front (live 2026-11-28)", async () => {
     // live: the agent's progress line ("Checking your calendar.") was absorbed by the box, then its answer for that turn came back a repeat
     const ctx = await setup({ box: { absorb: (t: string) => t.startsWith("Checking") } });
@@ -575,6 +608,25 @@ describe("voice front: an agent's answer belongs to the moment (live 2026-11-27)
     // a voiced answer still claims the turn: the same agent's next line for it is a repeat
     const again = (await ctx.room.talk(ctx.token, { say: "Standup at 10 and a dentist at 3.", listen: false, in_reply_to: t1 })) as any;
     expect(again.result.repeated).toBe(true);
+  });
+
+  it("the agent sees the conversation so far on every turn: the person's words, Molty's lines, its own lines and their fate (live 2026-11-29)", async () => {
+    // live: "Meow, I lost what I offered there": the agent never saw what the front had said before
+    const ctx = await setup({ box: { heard: ["hi molty", "and what can we try?", ""], reply: (h) => ({ said: h.includes("try") ? "Maybe a quick game." : "Hey there!", wait: false }) } });
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const t1 = (await ctx.inbox()).find((e) => e.type === "utterance")!.data.turn_id as string;
+    await ctx.room.talk(ctx.token, { say: "Hey Juan, good to hear you.", in_reply_to: t1 });
+    await until(async () => (await ctx.inbox()).filter((e) => e.type === "utterance").length >= 2, 4000);
+    const u2 = (await ctx.inbox()).filter((e) => e.type === "utterance")[1];
+    expect(u2.data.front.said).toBe("Maybe a quick game."); // the current turn, as before
+    expect(u2.data.front.exchange).toEqual([
+      { who: "person", text: "hi molty" },
+      { who: "molty", text: "Hey there!" },
+      { who: "agent", text: "Hey Juan, good to hear you.", note: "kept as background, not said" },
+      { who: "person", text: "and what can we try?" },
+      { who: "molty", text: "Maybe a quick game." },
+    ]);
   });
 
   it("one voice: the front answered the turn itself, the agent's lines are only context, nothing more is said", async () => {
@@ -751,6 +803,117 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     expect(ctx.box.of("front.context").filter((m) => m.name).at(-1).text).toBe("agent");
   });
 
+  it("the box knows the agent's body, the device's creature: at connect, and anew when it changed (MIND.md 1)", async () => {
+    const ctx = await setup();
+    expect(ctx.box.of("front.context").filter((m) => m.body)).toEqual([]); // no creature reported yet: nothing
+    await ctx.kv.put("creature", { id: "cat", name: "cat", about: { look: "an orange tabby", gestures: {}, moods: {} } });
+    await ctx.box.hello(); // a box that (re)connects is told
+    await until(() => ctx.box.of("front.context").some((m) => m.body));
+    expect(ctx.box.of("front.context").filter((m) => m.body).map((m) => m.text)).toEqual(["cat: an orange tabby"]);
+    await ctx.kv.put("creature", { id: "duck", name: "duck" });
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.context").filter((m) => m.body).length >= 2);
+    expect(ctx.box.of("front.context").filter((m) => m.body).at(-1).text).toBe("duck");
+  });
+
+  it("talker cards: Molty's first at connect, the agent's skills' when it names them, a skill with no card skipped (MIND.md 3)", async () => {
+    const seen: string[] = [];
+    const CARD = { molty: "Molty: the agent's voice and face.", "molty-astro": "Astro: the real sky on the screen." } as Record<string, string>;
+    const fetch = async (req: Request) => {
+      seen.push(req.url);
+      const m = /\/skills\/([a-z0-9-]+)\/TALKER\.md$/.exec(req.url);
+      return m && CARD[m[1]] ? new Response(CARD[m[1]]) : new Response("no", { status: 404 });
+    };
+    const ctx = await setup({ fetch });
+    await until(() => ctx.box.of("front.context").some((m) => m.cards));
+    expect(ctx.box.of("front.context").filter((m) => m.cards).map((m) => m.text)).toEqual([CARD.molty]);
+    const r = (await ctx.room.command(ctx.token, "front", { skills: ["molty-astro", "molty-none"] })) as any;
+    expect(r.result.cards).toBe(true);
+    expect(ctx.box.of("front.context").filter((m) => m.cards).at(-1).text).toBe(`${CARD.molty}\n\n${CARD["molty-astro"]}`);
+    expect(await ctx.kv.get("front:skills")).toEqual(["molty-astro", "molty-none"]);
+    expect(seen.some((u) => u.endsWith("/skills/molty-none/TALKER.md"))).toBe(true);
+    expect(((await ctx.room.command(ctx.token, "front", { skills: ["Not A Skill"] })) as any).ok).toBe(false);
+  });
+
+  it("manners: the box's rules are kept per device, given to every box, the new one rides the next utterance; the agent may replace them (MIND.md 2)", async () => {
+    const ctx = await setup();
+    const rules = ["call me Juan", "stop saying you are a cat unless I ask"];
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.manners", rules, added: rules[1] }));
+    await until(async () => JSON.stringify(await ctx.kv.get("front:manners")) === JSON.stringify(rules));
+    const act = ((await ctx.room.ownerActivity(ctx.owner, { action: "get", query: {} })) as any).result.entries;
+    expect(act.find((e: any) => e.ev === "front.manners")?.data).toMatchObject({ added: rules[1], n: 2 });
+    // a box that (re)connects gets them
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.manners").length > 0);
+    expect(ctx.box.of("front.manners").at(-1).rules).toEqual(rules);
+    // the new rule rides the next utterance to the agent
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    expect((await ctx.inbox()).find((e) => e.type === "utterance")!.data.front).toMatchObject({ rule: { added: rules[1] } });
+    // the agent replaces the list; too many or too long is refused
+    expect(((await ctx.room.command(ctx.token, "front", { manners: ["be shorter"] })) as any).ok).toBe(true);
+    expect(await ctx.kv.get("front:manners")).toEqual(["be shorter"]);
+    expect(ctx.box.of("front.manners").at(-1).rules).toEqual(["be shorter"]);
+    expect(((await ctx.room.command(ctx.token, "front", { manners: Array(13).fill("x") })) as any).ok).toBe(false);
+    expect(((await ctx.room.command(ctx.token, "front", { manners: ["x".repeat(101)] })) as any).ok).toBe(false);
+  });
+
+  it("known: what the box learned about the person is kept per device, given to every box and on every utterance; the agent edits it; never a secret (MIND.md 4)", async () => {
+    const ctx = await setup();
+    const known = "Birthday: 1990-06-03.";
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.known", text: known, added: known }));
+    await until(async () => (await ctx.kv.get("front:known")) === known);
+    const act = ((await ctx.room.ownerActivity(ctx.owner, { action: "get", query: {} })) as any).result.entries;
+    expect(act.find((e: any) => e.ev === "front.known")?.data).toEqual({ added: known, chars: known.length });
+    expect(((await ctx.room.voiceSettings(ctx.owner, { action: "get" })) as any).result.front.known).toBe(known);
+    // a box that (re)connects gets it
+    await ctx.box.hello();
+    await until(() => ctx.box.of("front.known").length > 0);
+    expect(ctx.box.of("front.known").at(-1).text).toBe(known);
+    // every utterance carries it to the agent
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    expect((await ctx.inbox()).find((e) => e.type === "utterance")!.data.front).toMatchObject({ known });
+    // the agent edits it; too long, or anything that looks like a key, a token or a password, is refused, by either side
+    expect(((await ctx.room.command(ctx.token, "front", { known: "Birthday: 1990-06-04." })) as any).ok).toBe(true);
+    expect(ctx.box.of("front.known").at(-1).text).toBe("Birthday: 1990-06-04.");
+    for (const bad of ["x".repeat(601), "Wi-Fi password: hunter22", "key sk-abcdef0123456789", "token ghp_abcdefghijklmnopqrstuvwxyz0123"]) {
+      expect(((await ctx.room.command(ctx.token, "front", { known: bad })) as any).ok).toBe(false);
+      await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.known", text: bad }));
+    }
+    expect(await ctx.kv.get("front:known")).toBe("Birthday: 1990-06-04.");
+    expect(((await ctx.room.command(ctx.token, "front", { known: "" })) as any).ok).toBe(true);
+    expect(await ctx.kv.get("front:known")).toBeUndefined();
+    expect(ctx.box.of("front.known").at(-1).text).toBe("");
+  });
+
+  it("front.show: the box's scenes run as the agent's would, the first failure ends them; a missing or older package is the agent's (MIND.md 4)", async () => {
+    const INDEX = { astrology: { name: "Astrology", version: "1.7.1", kind: "scenes", layouts: ["chart"], skills: ["molty-astro"], path: "packages/astrology/astrology.json", size: 1, sha256: "a".repeat(64) } };
+    const fetch = async (req: Request) => (req.url.endsWith("/packages/index.json") ? new Response(JSON.stringify(INDEX)) : new Response("no", { status: 404 }));
+    const show = { t: "front.show", id: "s1", cmds: [{ name: "scene.play", args: { pkg: "astrology", layout: "chart", params: { bodies: [] }, ttl_s: 60 } }, { name: "scene.queue", args: { pkg: "astrology", layout: "chart", params: {}, ttl_s: 5 } }] };
+    const run = async (packages: Array<{ id: string; version: string }>, frame: Record<string, unknown> = show) => {
+      const ctx = await setup({ fetch, caps: [...CAPS, "pkg", "scene"], packages });
+      await ctx.room.socketMessage(ctx.box.sock, JSON.stringify(frame));
+      await until(() => ctx.box.of("front.shown").length > 0);
+      return ctx;
+    };
+    const ok = await run([{ id: "astrology", version: "1.7.1" }]);
+    expect(ok.box.of("front.shown")).toEqual([{ t: "front.shown", id: "s1", ok: true }]);
+    expect(ok.dev.cmds.filter((c) => c.name.startsWith("scene.")).map((c) => [c.name, c.args.layout])).toEqual([["scene.play", "chart"], ["scene.queue", "chart"]]);
+    const act = ((await ok.room.ownerActivity(ok.owner, { action: "get", query: {} })) as any).result.entries;
+    expect(act.find((e: any) => e.ev === "front.show")?.data).toEqual({ layouts: ["chart", "chart"], ok: true });
+    // not on this Molty, or older than the catalog's: nothing plays, the box hands the turn to the agent
+    for (const [have, error] of [[[], "not_installed"], [[{ id: "astrology", version: "1.0.0" }], "update"]] as const) {
+      const ctx = await run([...have]);
+      expect(ctx.box.of("front.shown")).toEqual([{ t: "front.shown", id: "s1", ok: false, error }]);
+      expect(ctx.dev.cmds.some((c) => c.name.startsWith("scene."))).toBe(false);
+    }
+    // only scene.play then scene.queue, never anything else the box might send
+    const odd = await run([{ id: "astrology", version: "1.7.1" }], { ...show, cmds: [{ name: "pkg.remove", args: { pkg: "astrology", id: "astrology" } }] });
+    expect(odd.box.of("front.shown")).toEqual([{ t: "front.shown", id: "s1", ok: false, error: "invalid_args" }]);
+    expect(odd.dev.cmds.some((c) => c.name === "pkg.remove")).toBe(false);
+  });
+
   it("a long read-aloud answer streams to its end: every frame, the end flag within one frame of the last audio, text never holding audio", async () => {
     // live 2026-11-28 (run 7, the real device): two 23 to 28 word answers stalled at their end (the device never got the end)
     const LONG = "Got it, give the quick voice a short who is Dude prompt plus a few fresh memories, good idea, I will note it for the setup tonight and tell you when it is done.";
@@ -810,6 +973,21 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
       const cued = ctx.sock.bins.map(head).filter((h) => h.s === say.args.job).flatMap((h) => h.w ?? []).map((c: number[]) => c[0]);
       expect(cued).toEqual(LINE2.split(" ").map((_, i) => i));
     }
+  });
+
+  it("with say_text, a talker's line that comes well after the opener still grows on the device from Mm, to its end (live 2026-11-28)", async () => {
+    // live and in the rig: the line's words came 0.5 s after "Mm,", the text pump took "" (Mm, less its last word) for a
+    // diverging text and stopped: the device showed "Mm," through a 6.6 s reply
+    const LINE = "Mm, okay, I hear you. I can't see other chats, just mine.";
+    const ctx = await setup({ caps: [...CAPS, "say_text"], box: { heard: ["what is on my calendar today?", ""], reply: () => ({ said: LINE, wait: false }), openerFirst: true, generatedAfterMs: 500 } });
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const say = ctx.dev.named("say")[0];
+    await until(() => ctx.dev.ends[say.args.job] !== undefined, 4000);
+    expect(say.args.text).toBe("Mm,");
+    const st = ctx.dev.named("say_text").filter((c) => c.args.job === say.args.job).map((c) => c.args.text);
+    expect(st.at(-1)).toBe(LINE);
+    for (let i = 1; i < st.length; i++) expect(st[i].startsWith(st[i - 1])).toBe(true); // each continues the one before
   });
 
   it("with say_text, an opener's say shows Mm, and the line's text goes before the line's audio", async () => {
@@ -895,5 +1073,93 @@ describe("voice front: helpers", () => {
     expect(s.line).toBe("front turn: Molty answered 0.48 s after the person stopped (model 0.21 s), utterance 0.60 s, handed to the agent, agent answered 4.00 s, spoken 4.40 s");
     // live: a turn with no utterance (a talk's listen) printed "utterance -"
     expect(frontTurnSummary({ endAt: 1000, replyAt: 1001, replyOut: 2059 }).line).toBe("front turn: Molty answered 1.06 s after the person stopped");
+  });
+});
+
+describe("voice front: staged wait and talker gestures", () => {
+  it("forwards validated tts.marks on the front's own lines and drops unknown or working cues", async () => {
+    const ctx = await setup({ box: { heard: ["hi molty", ""], reply: () => ({ said: "Doing great!", wait: false }) } });
+    // Intercept front.reply from box and inject tts.marks before audio
+    const orig = ctx.room.socketMessage.bind(ctx.room);
+    ctx.room.socketMessage = (sock, msg) => {
+      if (typeof msg === "string") {
+        const f = JSON.parse(msg);
+        if (f.t === "front.reply") {
+          const r = orig(sock, msg);
+          void orig(sock, JSON.stringify({ t: "tts.marks", id: f.id, marks: [[0, "nod"], [1, "bogus"], [1, "working"], [1, "inspect"], [1, "happy"]] }));
+          return r;
+        }
+      }
+      return orig(sock, msg);
+    };
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const say = ctx.dev.named("say")[0];
+    // CAPS lacks "working" cap so "inspect" is dropped; "bogus" and "working" are always dropped
+    expect(say.args.marks).toEqual([[0, "nod"], [1, "happy"]]);
+  });
+
+  it("front v2 gets stall:true, plays front.say with ask:true, and tags the person's answer with front.adds_to", async () => {
+    const ctx = await setup({ box: { heard: ["check my calendar", "the work one", ""], reply: (h) => ({ said: h.includes("work") ? "Got it, thanks." : "Checking your calendar.", wait: true }) } });
+    // Re-hello as front: 2
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "voice.hello", name: "box", stt: true, tts: true, front: 2, engine: "haru" }));
+    const welcomes = ctx.box.got.filter((m: any) => m.t === "voice.welcome");
+    expect(welcomes.at(-1).stall).toBe(true);
+
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const firstUtt = (await ctx.inbox()).find((e) => e.type === "utterance")!;
+    const firstTurnId = firstUtt.data.turn_id as string;
+    const firstSid = ctx.box.got.find((m: any) => m.t === "stt.start")!.id as string;
+
+    // Wait for holding line to finish playing; relay's own 150ms frontWaitMs must NOT fire a tts wait
+    await until(() => ctx.dev.named("say").length === 1);
+    await until(() => ctx.dev.ends[ctx.dev.named("say")[0].args.job] !== undefined);
+    await new Promise((r) => setTimeout(r, 220));
+    expect(ctx.box.got.filter((m: any) => m.t === "tts" && m.front === "wait")).toEqual([]);
+
+    // Box sends a staged-wait question (front.say ask:true) with a gesture mark
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.say", id: "fs1", turn: firstSid, ask: true }));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.marks", id: "fs1", marks: [[0, "glance_left"]] }));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.text", id: "fs1", text: "Work or personal?", final: true }));
+    await ctx.room.socketMessage(ctx.box.sock, encodeAudioFrame({ s: "fs1", seq: 0, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.end", id: "fs1" }));
+
+    // Relay plays the stall question with its gesture, then opens a listen for the answer
+    await until(() => ctx.dev.named("say").length >= 2);
+    expect(ctx.dev.named("say")[1].args.marks).toEqual([[0, "glance_left"]]);
+    await until(async () => (await ctx.inbox()).filter((e) => e.type === "utterance").length >= 2, 3000);
+    const secondUtt = (await ctx.inbox()).filter((e) => e.type === "utterance")[1];
+    expect((secondUtt.data.front as any)?.adds_to).toBe(firstTurnId);
+  });
+
+  it("non-ask front.say stays waiting (survives DO hibernation via socket meta) and backchannel hint nods", async () => {
+    const ctx = await setup({ box: { heard: ["check my calendar", ""], reply: () => ({ said: "Checking your calendar.", wait: true }) } });
+    // Simulate DO hibernation: socket meta already has stall:true without boxed() running again
+    const m = ctx.box.sock.getMeta()!;
+    ctx.box.sock.setMeta({ ...m, box: { ...m.box!, stall: true } });
+
+    await ctx.shake();
+    await until(() => ctx.box.got.some((x: any) => x.t === "stt.start"));
+    const sid = ctx.box.got.find((x: any) => x.t === "stt.start")!.id as string;
+    // Backchannel hint while listening fires a silent nod gesture
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "stt.hint", id: sid, k: "backchannel", text: "mhm" }));
+    await until(() => ctx.dev.named("act").some((c) => c.args.action === "nod"));
+
+    await until(() => ctx.dev.named("say").length === 1);
+    await until(() => ctx.dev.ends[ctx.dev.named("say")[0].args.job] !== undefined);
+    await new Promise((r) => setTimeout(r, 30)); // let say.done clear the audio lock
+    const listensBefore = ctx.dev.named("listen").length;
+
+    // Non-ask staged-wait remark plays, then MUST stay waiting (no extra listen opened)
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.say", id: "fs2", turn: sid }));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.text", id: "fs2", text: "Still thinking about that.", final: true }));
+    await ctx.room.socketMessage(ctx.box.sock, encodeAudioFrame({ s: "fs2", seq: 0, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.end", id: "fs2" }));
+
+    await until(() => ctx.dev.named("say").length >= 2);
+    await until(() => ctx.dev.ends[ctx.dev.named("say")[1].args.job] !== undefined);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ctx.dev.named("listen").length).toBe(listensBefore);
   });
 });

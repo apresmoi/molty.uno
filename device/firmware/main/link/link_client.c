@@ -25,16 +25,25 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/select.h>
+#include <unistd.h>
 
 #include "sdkconfig.h"
 #include "power.h"
 #define LINK_DEFAULT_URL CONFIG_MOLTY_DEFAULT_RELAY   /* main/Kconfig.projbuild */
+#define LINK_USB_PROXY_HOST "10.13.37.2"
+#define LINK_USB_PROXY_PORT 8788
 static const char *TAG = "agent_link";
 static char s_url[LINK_URL_MAX] = LINK_DEFAULT_URL;
 static SemaphoreHandle_t s_config, s_send;
 static esp_websocket_client_handle_t s_ws;
 static QueueHandle_t s_rxq;
-static atomic_bool s_reconnect, s_forget, s_lost, s_auth, s_connected;
+static atomic_bool s_reconnect, s_forget, s_lost, s_auth, s_connected, s_via_usb;
 static atomic_uint s_close_code;
 static bool s_ready;
 /* Owned exclusively by the websocket callback; freed only after stop joins it. */
@@ -217,12 +226,41 @@ void link_client_health(bool *wifi, bool *relay, bool *auth_failed)
     *auth_failed = atomic_load(&s_auth);
 }
 
+static bool usb_proxy_probe(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+    if (fd < 0) return false;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    struct sockaddr_in dst = {
+        .sin_family = AF_INET,
+        .sin_port = htons(LINK_USB_PROXY_PORT),
+    };
+    dst.sin_addr.s_addr = inet_addr(LINK_USB_PROXY_HOST);
+    int r = connect(fd, (struct sockaddr *)&dst, sizeof(dst));
+    bool ok = (r == 0);
+    if (!ok && errno == EINPROGRESS) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval tv = {.tv_sec = 0, .tv_usec = 150000};
+        if (select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
+            int err = 0;
+            socklen_t len = sizeof(err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) ok = true;
+        }
+    }
+    close(fd);
+    return ok;
+}
+
 static void disconnect(const char *why)
 {
     mole_diag_event(true, "link.disconnect why=%s close=%u int_free=%u", why, atomic_load(&s_close_code),
                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     link_audio_link_down();   /* before it reads as down: a flushing listen must not take it for the end */
     atomic_store(&s_connected, false);
+    atomic_store(&s_via_usb, false);
     xSemaphoreTake(s_send, portMAX_DELAY);
     esp_websocket_client_handle_t ws = s_ws; s_ws = NULL;
     xSemaphoreGive(s_send);
@@ -234,15 +272,18 @@ static void disconnect(const char *why)
     link_pair_cancel(); link_ask_cancel();   /* link down: no event */
 }
 
-static esp_err_t connect_session(void)
+static esp_err_t connect_session(bool via_usb)
 {
     char uri[LINK_URL_MAX + 64];
     xSemaphoreTake(s_config, portMAX_DELAY);
-    snprintf(uri, sizeof(uri), "%s/v1/device?id=%s", s_url, link_identity_id());
+    if (via_usb)
+        snprintf(uri, sizeof(uri), "ws://%s:%d/v1/device?id=%s", LINK_USB_PROXY_HOST, LINK_USB_PROXY_PORT, link_identity_id());
+    else
+        snprintf(uri, sizeof(uri), "%s/v1/device?id=%s", s_url, link_identity_id());
     xSemaphoreGive(s_config);
     esp_websocket_client_config_t cfg = {
         .uri = uri, .disable_auto_reconnect = true,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .crt_bundle_attach = via_usb ? NULL : esp_crt_bundle_attach,
         .task_stack = 6144, .buffer_size = 4096,
         /* below the fluid (2): a TLS handshake is ~1 s of pure CPU, and at the
          * component's default prio 5 it froze sim + panel for 1050 ms on every
@@ -257,7 +298,8 @@ static esp_err_t connect_session(void)
     xSemaphoreTake(s_send, portMAX_DELAY); s_ws = ws; xSemaphoreGive(s_send);
     atomic_store(&s_lost, false);
     atomic_store(&s_close_code, 0);
-    mole_diag_event(false, "link.connect int_free=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    mole_diag_event(false, "link.connect via=%s int_free=%u", via_usb ? "usb" : "wifi",
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return esp_websocket_client_start(ws);
 }
 
@@ -299,7 +341,7 @@ static void command(const cJSON *j)
 static void link_task(void *arg)
 {
     (void)arg;
-    bool session = false, forgetting = false;
+    bool session = false, via_usb = false, forgetting = false;
     unsigned backoff = 1;
     int64_t next = 0, started = 0, last_ping = 0, last_pong = 0, forget_deadline = 0;
     char announced[9] = "";
@@ -322,7 +364,7 @@ static void link_task(void *arg)
         if (forgetting && (atomic_load(&s_close_code) == LINK_CLOSE_FORGOTTEN ||
                            esp_timer_get_time() >= forget_deadline)) {
             if (session) disconnect("forget");
-            session = false;
+            session = false; via_usb = false;
             xSemaphoreTake(s_config, portMAX_DELAY);
             esp_err_t e = link_identity_forget();
             if (e == ESP_OK) strcpy(s_url, LINK_DEFAULT_URL);
@@ -342,7 +384,7 @@ static void link_task(void *arg)
         }
         if (reset) {
             if (session) disconnect("reset");
-            session = false; next = now; backoff = 1; atomic_store(&s_auth, false);
+            session = false; via_usb = false; next = now; backoff = 1; atomic_store(&s_auth, false);
             atomic_store(&s_close_code, 0);
         }
         xSemaphoreTake(s_config, portMAX_DELAY);
@@ -375,20 +417,24 @@ static void link_task(void *arg)
                 cJSON_Delete(df);
             }
         }
-        bool online = wifi_ready();
+        bool online = via_usb || wifi_ready();
         if (session && (!online || atomic_load(&s_lost) ||
             (!link_client_connected() && now - started > 15000000) ||
             (link_client_connected() && now - last_pong > 45000000))) {
             disconnect(!online ? "wifi" : atomic_load(&s_lost) ? "lost" :
                        !link_client_connected() ? "no_welcome_15s" : "pong_timeout_45s");
-            session = false;
+            session = false; via_usb = false;
             next = esp_timer_get_time() + (int64_t)link_retry_seconds(
                 atomic_load(&s_auth) ? LINK_CLOSE_AUTH_FAILED : atomic_load(&s_close_code), backoff) * 1000000;
             backoff = backoff < 32 ? backoff * 2 : 60;
         }
-        if (!session && online && now >= next) {
-            session = true; started = now;
-            if (connect_session() != ESP_OK) atomic_store(&s_lost, true);
+        if (!session && now >= next) {
+            bool use_usb = usb_proxy_probe();
+            if (use_usb || wifi_ready()) {
+                session = true; via_usb = use_usb; started = now;
+                atomic_store(&s_via_usb, use_usb);
+                if (connect_session(use_usb) != ESP_OK) atomic_store(&s_lost, true);
+            }
         }
         rx_msg_t m;
         const int64_t w0 = esp_timer_get_time();
@@ -470,6 +516,7 @@ static esp_err_t http_get(httpd_req_t *r)
     link_pair_status(j);
     xSemaphoreGive(s_config);
     cJSON_AddBoolToObject(j, "connected", link_client_connected());
+    if (link_client_connected()) cJSON_AddStringToObject(j, "via", atomic_load(&s_via_usb) ? "usb" : "wifi");
     cJSON_AddBoolToObject(j, "auth_failed", atomic_load(&s_auth));
     cJSON_AddNumberToObject(j, "close_code", atomic_load(&s_close_code));
     return reply(r, j);

@@ -1,0 +1,40 @@
+# Manners memory (MIND.md 2): a standing rule given by voice is kept, confirmed in one composed line and kept to:
+# the talker's reply that breaks it is cut unheard and the turn handed to the agent; the rule's exception (they ask
+# about it) lets it through; "forget the rule" drops it, and the word is allowed again.
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-manners.yaml
+name: manners
+agent: Dude
+first_audio_ms: 2500
+creature: {id: cat, name: cat}
+turns:
+  - heard: "stop saying you are a cat unless I ask"
+    front: answer  # (its composed confirm, "no cat talk unless you ask", is unit-tested: test_manners.py)
+    pause_s: 0.5
+    agent_voiced: []
+  - heard: "what's up?"
+    front: handoff
+    said: "Not much, just a cat on your desk."
+    pause_s: 1.0
+    avoid: [cat]
+    agent_voiced: ["Not much here, Juan, just tidying my notes."]
+    agent:
+      - after_s: 3
+        say: "Not much here, Juan, just tidying my notes."
+  - heard: "are you a cat?"
+    front: self
+    mentions: [cat]
+    pause_s: 1.0
+  - heard: "forget the rule about the cat"
+    front: self
+    mentions: [forgotten]
+    pause_s: 1.0
+  - heard: "and how is it going now?"
+    front: self
+    said: "Good, just a cat keeping your desk warm."
+    mentions: [cat]
+    pause_s: 1.0
+  - heard: "okay, bye."
+    front: answer
+    said: "Bye Juan!"
+    pause_s: 0.8
+    ends: true

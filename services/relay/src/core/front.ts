@@ -23,7 +23,11 @@ import type { ActivityDraft, Who } from "./activity.js";
 import { isRecord, type JsonObject } from "./protocol.js";
 import { type Clock, sleep } from "./store.js";
 import { TURN_HOLD_MS } from "./turns.js";
+import { ACTIONS, WORKING_ACTIONS, WORKING_CAP, knownOf, mannersOf } from "./commands.js";
 import type { FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
+
+/** What the agent sees of the conversation (`front.exchange`): about the last 10 turns, at most 2000 characters. */
+export const EXCHANGE = { lines: 30, chars: 2000 } as const;
 
 /** Limits on one conversation (the box has its own cost limits: session length, idle, daily minutes). */
 export const FRONT = {
@@ -93,6 +97,10 @@ const LAST_ANSWERER = "fillby";
 /** Who the agent is and its fresh facts (`front {context, persona | facts: true}`), kept per device: KV keys. */
 const PERSONA = "front:persona";
 const FACTS = "front:facts";
+const SKILLS = "front:skills"; // the skills the agent named (front {skills}): their talker cards go to the box
+const MANNERS = "front:manners"; // the person's standing rules (MIND.md 2): the box's, kept per device
+const KNOWN = "front:known"; // what the talker learned about the person (MIND.md 4: their birthday), the box's and the agent's
+const CREATURE = "creature"; // room.ts K.creature: the device's creature, its body (DeviceCreature)
 
 /** Speech by the front for a say / talk job (the room's Prepared). */
 export interface FrontPrepared {
@@ -164,8 +172,15 @@ export interface FrontHost {
   readonly kv: KV;
   /** A relay-owned hands-free listen. */
   listen(): Promise<Outcome>;
-  /** An agent line to the box's front (tts front:"inner", `turn`: the box's listen id it answers): speech, or undefined (no box). */
-  prepare(text: string, exact: boolean, turn?: string): Promise<FrontPrepared | undefined>;
+  /** An agent line to the box's front (tts front:"inner", `turn`: the box's listen id it answers, `working`: the agent's
+   * [working] progress, never an answer): speech, or undefined (no box). */
+  prepare(text: string, exact: boolean, turn?: string, working?: boolean): Promise<FrontPrepared | undefined>;
+  /** A scene command the box starts (front.show: scene.play / scene.queue), run as an agent's would be. */
+  scene(name: string, args: JsonObject): Promise<Outcome>;
+  /** Why package `id` cannot play on this Molty now (not_installed, update), or null: it can. */
+  pkgReady(id: string): Promise<string | null>;
+  /** The talker cards (core/cards.ts) of Molty, its packages' skills and `skills`: one text, "" for none. */
+  cards(skills: string[]): Promise<string>;
   /** The relay's latest human turn (KV `turn`). */
   latestTurn(): Promise<{ id: string; at: number } | undefined>;
   jobStatus(job: string): Promise<JobStatus | undefined>;
@@ -180,6 +195,8 @@ export interface FrontHost {
   agentSeq(): number;
   /** Molty thinks while the agent does. */
   thinking(): void;
+  /** The connected box runs its own staged wait (voice.hello front >= 2; persisted on the socket across hibernation). */
+  boxStall(): boolean;
 }
 
 /**
@@ -199,6 +216,14 @@ export class FrontTalk {
   private readonly past = new Map<string, { at: number }>();
   /** Each agent's answer to a turn (`<agent> <turn>` -> its job, once known: a call in flight claims it first). */
   private agentName = "";
+  /** The conversation so far, as the agent reads it (`front.exchange`): who said what, oldest first, capped. */
+  private readonly exchange: JsonObject[] = [];
+  private readonly logged = new Set<string>();
+  /** A rule the box just added or removed: it rides the next utterance to the agent (`front.rule`). */
+  private rule: JsonObject | undefined;
+  private body = "";
+  private asked: string | undefined;
+  private readonly addsTo = new Map<string, string>();
   private readonly answers = new Map<string, { job: Promise<string | undefined>; settle: (job?: string) => void }>();
 
   constructor(private readonly h: FrontHost) {}
@@ -221,6 +246,11 @@ export class FrontTalk {
       void this.h.record({ ts: now, kind: "voice_box", ev: "front.start", data: {} });
     }
     this.agentAnswering();
+    if (this.asked && this.c.awaiting === this.asked) {
+      this.addsTo.set(job, this.asked);
+      this.asked = undefined;
+      while (this.addsTo.size > 16) this.addsTo.delete(this.addsTo.keys().next().value!);
+    }
     this.c.turns++;
     for (const j of [...this.turns.keys()]) this.flush(j);
   }
@@ -252,6 +282,8 @@ export class FrontTalk {
     if (job && !(r?.ok && r.text.trim())) this.past.delete(job); // no words: not a turn after all
     // the front answers that turn (REPLYING): never an idle end under it
     if (job && this.replies.has(job)) return;
+    // still waiting on the agent for a handed-off turn: an empty wait-question listen must not end the conversation
+    if (this.c?.awaiting) return;
     if (r?.ok ? r.front && !r.text.trim() && !r.yielded : this.live && handsFree) void this.end(r?.ok ? "idle" : "listen_failed");
   }
 
@@ -276,6 +308,14 @@ export class FrontTalk {
     }
   }
 
+  /** The box's staged wait speaks a line while waiting on the agent (front.say): played only while waiting and free. */
+  async say(turnSid: string, sp: FrontSpeech) {
+    const turn = this.listens.get(turnSid);
+    if (!turn || !this.c || this.c.awaiting !== turn || this.h.busy() || (await this.h.whyNot()) !== null) return sp.cancel();
+    const started = await this.h.play(sp, { front_wait: true });
+    if (!started.ok) sp.cancel();
+  }
+
   /** What the front answered the turn `job` (for its utterance / talk result): waits frontSaidWaitMs at most. */
   async said(job: string, text: string): Promise<JsonObject | undefined> {
     if (!text.trim()) return undefined;
@@ -293,7 +333,26 @@ export class FrontTalk {
     const left = deadline - this.h.clock.now();
     if (!sp.final && left > 0) await Promise.race([sp.ended, sleep(this.h.clock, left)]);
     const role = FRONT_ROLE + ((await this.h.kv.get<string>(PERSONA)) ? "" : FRONT_SETUP);
-    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }) };
+    const rule = this.rule;
+    this.rule = undefined;
+    const known = await this.h.kv.get<string>(KNOWN);
+    const addsTo = this.addsTo.get(job);
+    if (!this.logged.has(job)) {
+      this.logged.add(job);
+      while (this.logged.size > 32) this.logged.delete(this.logged.values().next().value!);
+      this.remember("person", text, addsTo ? "answered Molty's question" : undefined);
+      this.remember("molty", sp.said, sp.wait ? "a holding line: the turn is yours" : undefined);
+    }
+    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(addsTo ? { adds_to: addsTo } : {}), ...(rule ? { rule } : {}), ...(known ? { known } : {}), exchange: [...this.exchange] };
+  }
+
+  /** One line of the conversation, for the agent: everything the talker says is the thinker's to know (live 2026-11-29:
+   * "I lost what I offered there": the agent never saw the front's earlier lines). */
+  private remember(who: "person" | "molty" | "agent", text: string, note?: string) {
+    const t = text.trim();
+    if (!t) return;
+    this.exchange.push({ who, text: t.slice(0, 300), ...(note ? { note } : {}) });
+    while (this.exchange.length > EXCHANGE.lines || JSON.stringify(this.exchange).length > EXCHANGE.chars) this.exchange.shift();
   }
 
   /** A job the front spoke has ended (`replyOf`: it was the reply to that turn): Molty listens again, or waits for the agent. */
@@ -306,11 +365,15 @@ export class FrontTalk {
       const b = sp?.boxMs ?? {};
       if (typeof b.created === "number" || typeof b.first_audio === "number") t.boxMs = ((b.created as number) ?? 0) + ((b.first_audio as number) ?? 0);
     }
-    // the turn the front waits on the agent for: a new turn of the person replaces it, a "bye" keeps it; its answer ends it
-    if (this.c && replyOf) this.c.awaiting = sp?.wait ? replyOf : this.c.ending ? this.c.awaiting : undefined;
+    // the turn the front waits on the agent for: a new hand-off replaces it, a SELF chat turn or "bye" keeps it; its answer ends it
+    if (this.c && replyOf) this.c.awaiting = sp?.wait ? (this.addsTo.get(replyOf) ?? replyOf) : (this.c.awaiting ?? undefined);
     if (this.c && sp?.mode === "inner" && !replyOf) this.c.awaiting = undefined;
+    if (sp?.mode === "wait") {
+      this.remember("molty", sp.said, sp.ask ? "asked while waiting on you" : "still waiting on you");
+      if (sp.ask && this.c?.awaiting) this.asked = this.c.awaiting;
+    }
     if (!this.c && !listen) return;
-    const wait = !!replyOf && !!sp?.wait;
+    const wait = (!!replyOf && !!sp?.wait && !sp?.chat) || (sp?.mode === "wait" && !sp.ask && this.h.boxStall() && !!this.c?.awaiting);
     // once the job's audio lock is released: whatever queued behind it goes first
     this.h.clock.setTimeout(() => void this.next(wait, listen), 0);
   }
@@ -330,11 +393,13 @@ export class FrontTalk {
     if (!this.h.online()) return this.end("device_offline");
     if ((await this.h.whyNot()) !== null) return this.end("front_off");
     if (wait && c) {
-      // the front handed the turn to the agent: Molty thinks until its answer; none in time -> "still waiting", once
+      // the front handed the turn to the agent: Molty thinks until its answer; none in time -> "still waiting", once (unless the box runs its own staged wait)
       this.h.thinking();
       this.agentAnswering();
-      c.waitSeq = this.h.agentSeq();
-      c.waitTimer = this.h.clock.setTimeout(() => void this.stillWaiting(c), this.h.timings().frontWaitMs);
+      if (!this.h.boxStall()) {
+        c.waitSeq = this.h.agentSeq();
+        c.waitTimer = this.h.clock.setTimeout(() => void this.stillWaiting(c), this.h.timings().frontWaitMs);
+      }
       return;
     }
     // hands-free: listen again (an agent's answer queues behind it, and it yields while nobody speaks)
@@ -371,7 +436,7 @@ export class FrontTalk {
    * queued for the speaker; voiced comes back as `prepared` speech for the say / talk job. Undefined:
    * not the front's (off, no box: the room's own path).
    */
-  async lateAnswer(kind: "say" | "talk", hash: string, by: Who | undefined, turn: string | undefined, text: string | undefined, exact = false): Promise<{ ok: true; result: JsonObject; prepared?: FrontPrepared } | undefined> {
+  async lateAnswer(kind: "say" | "talk", hash: string, by: Who | undefined, turn: string | undefined, text: string | undefined, exact = false, working = false): Promise<{ ok: true; result: JsonObject; prepared?: FrontPrepared } | undefined> {
     if (text === undefined || !(await this.serving())) return undefined;
     const done = async (result: JsonObject) => {
       const job = await this.h.doneJob(kind, by, result);
@@ -397,14 +462,18 @@ export class FrontTalk {
     void this.identify();
     // the box's listen id of that turn ("-": not one the front heard: the box keeps it as context)
     const sid = turn === undefined ? undefined : ([...this.listens].find(([, j]) => j === turn)?.[0] ?? "-");
-    const prepared = await this.h.prepare(text, exact, sid).catch(() => undefined);
+    const prepared = await this.h.prepare(text, exact, sid, working).catch(() => undefined);
     if (!prepared?.front) return settle?.(), undefined;
     const sp = prepared.front;
     void sp.ended.then(() => sp.feed.error !== undefined && settle?.()); // cancelled (the job was refused): the claim comes to nothing
     await Promise.race([sp.ended, sleep(this.h.clock, FRONT.verdictMs)]);
     // context only (a progress line, an answer to a turn the front answered): it answers nothing, the claim goes,
     // so the agent's answer after it still reaches the front (live 2026-11-28: it came back a repeat, never said)
-    if (sp.absorbed) return settle?.(), { ok: true, result: { job: await this.h.doneJob(kind, by, innerResult("absorbed")) } };
+    if (sp.absorbed) {
+      this.remember("agent", text, "kept as background, not said");
+      return settle?.(), { ok: true, result: { job: await this.h.doneJob(kind, by, innerResult("absorbed")) } };
+    }
+    this.remember("agent", text, "read aloud by Molty");
     this.agentAnswering();
     return { ok: true, result: innerResult("queued"), prepared };
   }
@@ -419,9 +488,17 @@ export class FrontTalk {
     const last = await this.h.kv.get<string>(LAST_ANSWERER);
     const pick = agents.find(([k]) => k === TOKENS + last) ?? agents.find(([, t]) => t.webhook) ?? agents.sort((a, b) => a[1].created - b[1].created)[0];
     const name = pick?.[1].agent_name;
-    if (!name || (name === this.agentName && !force)) return;
-    this.agentName = name;
-    this.h.box.frontContext(name, "name");
+    if (name && (name !== this.agentName || force)) {
+      this.agentName = name;
+      this.h.box.frontContext(name, "name");
+    }
+    // its body, background the talker says only when asked what or where it is (MIND.md 1)
+    const c = await this.h.kv.get<{ name?: string; about?: { look?: string } }>(CREATURE);
+    const body = c?.name ? `${c.name}${c.about?.look ? `: ${c.about.look}` : ""}` : "";
+    if (body && (body !== this.body || force)) {
+      this.body = body;
+      this.h.box.frontContext(body, "body");
+    }
   }
 
   /** The answer of agent `hash` to `turn` (its job, maybe still in flight), or records `job` as it (a retry of a failed one replaces it). */
@@ -465,6 +542,7 @@ export class FrontTalk {
     const c = this.c;
     if (!c) return;
     this.c = undefined;
+    this.asked = undefined;
     this.agentAnswering(c);
     if (c.byeTimer !== undefined) this.h.clock.clearTimeout(c.byeTimer);
     for (const j of [...this.turns.keys()]) this.flush(j);
@@ -501,19 +579,75 @@ export class FrontTalk {
     if (f.state === "closed" && typeof f.reason === "string" && ["daily_cap", "max_session"].includes(f.reason)) await this.end(`box_${f.reason}`);
   }
 
-  /** A front box (re)connected: it gets the agent's persona line again. */
+  /** The box's manners changed (front.manners {rules, added?, removed?}): kept, logged, the change told to the agent. */
+  async manners(f: Record<string, unknown>) {
+    const rules = mannersOf(f.rules);
+    if (!rules) return;
+    await this.h.kv.put(MANNERS, rules);
+    const change: JsonObject = {};
+    for (const k of ["added", "removed", "dropped"] as const) if (typeof f[k] === "string") change[k] = (f[k] as string).slice(0, 100);
+    if (change.added || change.removed) this.rule = change;
+    await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.manners", data: { ...change, n: rules.length } });
+  }
+
+  /** The box learned something about the person (front.known {text, added?}): kept, logged; every utterance carries it. */
+  async known(f: Record<string, unknown>) {
+    const text = knownOf(f.text);
+    if (text === undefined) return;
+    await this.h.kv.put(KNOWN, text);
+    const added = typeof f.added === "string" ? f.added.slice(0, 100) : undefined;
+    await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.known", data: { ...(added ? { added } : {}), chars: text.length } });
+  }
+
+  /**
+   * The box starts a skill's scenes itself (front.show {id, cmds}, MIND.md 4: the person's chart): the commands the
+   * skill's own script printed (`--dry-run`), scene.play then scene.queue, each run as the agent's would be, the first
+   * failure ending it. A package that is missing or older than the catalog's is the agent's (its script installs it
+   * with a tap). The box hears `front.shown {id, ok, error?}`.
+   */
+  async show(f: Record<string, unknown>) {
+    if (typeof f.id !== "string" || f.id.length > 64) return;
+    const cmds = Array.isArray(f.cmds) ? f.cmds.slice(0, 9) : [];
+    const ok = cmds.length > 0 && cmds.length <= 8 && cmds.every((c, i) => isRecord(c) && c.name === (i ? "scene.queue" : "scene.play") && isRecord(c.args) && typeof c.args.pkg === "string");
+    let error: string | undefined = ok ? undefined : "invalid_args";
+    for (const c of ok ? (cmds as Array<{ name: string; args: JsonObject }>) : []) {
+      const out = (await this.h.pkgReady(c.args.pkg as string)) ?? (await this.h.scene(c.name, c.args));
+      if (typeof out === "string" || !out.ok) {
+        error = typeof out === "string" ? out : out.error;
+        break;
+      }
+    }
+    const layouts = ok ? (cmds as Array<{ args: JsonObject }>).map((c) => String(c.args.layout ?? "")).slice(0, 8) : [];
+    await this.h.record({ ts: this.h.clock.now(), kind: "voice_box", ev: "front.show", data: { layouts, ok: !error, ...(error ? { error } : {}) } });
+    this.h.box.frontShown(f.id, error);
+  }
+
+  /** A front box (re)connected: it gets the agent's persona line again, the person's manners and what it knows of them. */
   async boxed() {
     await this.identify(true);
+    const rules = await this.h.kv.get<string[]>(MANNERS);
+    if (rules?.length) this.h.box.frontManners(rules);
+    const known = await this.h.kv.get<string>(KNOWN);
+    if (known) this.h.box.frontKnown(known);
     for (const [k, as] of [[PERSONA, "persona"], [FACTS, "facts"]] as const) {
       const t = await this.h.kv.get<string>(k);
       if (t) this.h.box.frontContext(t, as);
     }
+    await this.sendCards();
   }
 
-  /** The owner's view (GET …/voice `front`): the switch, whether it serves and why not, the conversation. */
-  view(front: string | undefined, mode: string, box: { front?: boolean } | undefined, engine: string | null): JsonObject {
+  /** What Molty and its skills do, for the talker (MIND.md 3): the cards, at connect and when the agent names skills. */
+  private async sendCards(): Promise<boolean> {
+    const text = await this.h.cards((await this.h.kv.get<string[]>(SKILLS)) ?? []);
+    return !!text && this.h.box.frontContext(text, "cards");
+  }
+
+  /** The owner's view (GET …/voice `front`): the switch, whether it serves and why not, the conversation, the person's rules. */
+  async view(front: string | undefined, mode: string, box: { front?: boolean } | undefined, engine: string | null): Promise<JsonObject> {
     const why = frontWhyNot(front, mode, box);
-    return { mode: front ?? "off", available: !!box?.front, serving: !why, ...(why && front === "on" ? { reason: why } : {}), conversation: this.live, engine };
+    const manners = (await this.h.kv.get<string[]>(MANNERS)) ?? [];
+    const known = (await this.h.kv.get<string>(KNOWN)) ?? "";
+    return { mode: front ?? "off", available: !!box?.front, serving: !why, ...(why && front === "on" ? { reason: why } : {}), conversation: this.live, engine, manners, known };
   }
 
   /** The agent's `front {context?, end?}`: silent background for the front, or the conversation's end. */
@@ -528,6 +662,18 @@ export class FrontTalk {
     const text = args.context as string;
     if (as) await this.h.kv.put(as === "persona" ? PERSONA : FACTS, text);
     if (typeof args.context === "string") out.context = this.h.box.frontContext(text, as);
+    if (Array.isArray(args.skills)) {  // the agent's skills: their talker cards, with Molty's own
+      await this.h.kv.put(SKILLS, args.skills);
+      out.cards = await this.sendCards();
+    }
+    if (Array.isArray(args.manners)) {  // the agent replaces the person's standing rules
+      await this.h.kv.put(MANNERS, args.manners);
+      out.manners = this.h.box.frontManners(args.manners as string[]);
+    }
+    if (typeof args.known === "string") {  // the agent edits what the front knows about the person ("" clears it)
+      await (args.known ? this.h.kv.put(KNOWN, args.known) : this.h.kv.delete(KNOWN));
+      out.known = this.h.box.frontKnown(args.known);
+    }
     if (args.end === true) {
       out.ended = this.live;
       await this.end("agent");
@@ -577,7 +723,7 @@ export function frontFollow(sp: FrontSpeech, caps: string[] | undefined, first: 
   const dev = { taken: true }; // the device's last answer: taken:false stops the text
   /** The say's text, grown by whole words (false: it did not continue the last one: the text stops here). */
   const give = (text: string): boolean => {
-    if (text === sent) return true;
+    if (sent.startsWith(text)) return true; // nothing new yet ("Mm," less its unfinished last word is "": no divergence)
     if (!text.startsWith(sent) || !/\s/.test(text[sent.length] ?? "") || new TextEncoder().encode(text).length > TEXT_MAX_BYTES) return false;
     // never awaited: the next text never waits for the device's answer to this one (only taken:false stops it)
     void cmd("say_text", { job, text }).then((r) => (dev.taken = r.ok && r.result.taken !== false));
@@ -588,6 +734,16 @@ export function frontFollow(sp: FrontSpeech, caps: string[] | undefined, first: 
   // have started the say before the line was known)
   sp.onPlan = (text) => void (saying.has(job) && dev.taken && give(text));
   if (sp.planned) sp.onPlan(sp.planned);
+  // late marks on an opener-led reply (tts.marks arrived after cmd say): fire the first valid gesture/mood now
+  let marked = false;
+  sp.onMarks = (marks) => {
+    if (marked || !saying.has(job)) return;
+    const hit = marks.find(([, n]) => caps?.includes(WORKING_CAP) || !WORKING_ACTIONS.includes(n));
+    if (!hit) return;
+    marked = true;
+    const name = hit[1];
+    void ((ACTIONS as readonly string[]).includes(name) ? cmd("act", { action: name }) : cmd("mood", { mood: name, hold_s: 0, react: true }));
+  };
   void (async () => {
     // after the cmd say, the latest text of the window
     const pause = async () => {

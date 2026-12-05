@@ -90,8 +90,6 @@ docs/HARDWARE.md                                                 | website
 docs/PORTING.md                                                  | website
 docs/examples/molty-dial/SKILL.md                                | website
 docs/AGENT-LINK.md                                               | website relay
-docs/DOCS-UPDATE-REPORT.md                                       |
-docs/calls-proposal.html                                         |
 docs/examples/molty-pip/molty.json                               |
 skills/molty/SKILL.md                                            | website relay
 skills/molty/references/updates.md                               | website

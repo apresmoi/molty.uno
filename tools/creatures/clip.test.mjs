@@ -1,4 +1,4 @@
-// Rigged creature packages (docs/CREATURES.md section 12): every route between pose families is authored, every mood and
+// Rigged creature packages (docs/CREATURE-PACKAGES.md section 12): every route between pose families is authored, every mood and
 // gesture name plays, the planted paws never slide (through clips, routes and crossfades), and the dots draw.
 // node --test tools/creatures/clip.test.mjs
 import { test } from 'node:test';

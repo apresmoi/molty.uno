@@ -1,4 +1,4 @@
-// The clip creature's look on the braille lattice (docs/CREATURES.md section 12): the JS reference for
+// The clip creature's look on the braille lattice (docs/CREATURE-PACKAGES.md section 12): the JS reference for
 // main/creature/creature_dots.c. Every frame, straight from the posed rig, with no meshes:
 //
 //   body      each rounded primitive projected orthographically to a 2D ellipse or capsule. The merged body's

@@ -488,6 +488,8 @@ class Aligner:
         dur = np.array(syl) / sum(syl) * (f1 - f0)
         share = np.cumsum(np.concatenate([[0.0], dur[:-1]])) + f0
         env = self.env[f0:f1] / max(self.peak, 1e-6)
+        if env.size == 0:  # a span with no audio under it (live 2026-11-29: a line failed with only its opener): by syllables
+            return [int(x) * HOP for x in share[1:]]
         gap = max(1, int(MIN_WORD_S * RATE / HOP) // 2)
         prev_pos, prev_cost = np.array([f0]), np.array([0.0])
         back = []

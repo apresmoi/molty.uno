@@ -48,10 +48,14 @@ def turn_audio(heard: str, n: int, wav_dir: str | None, voice: str) -> np.ndarra
 
 
 class Driver:
-    def __init__(self, front, turns: list[dict], *, wav_dir: str | None = None, voice: str = "say", note=None, start=None):
+    def __init__(self, front, turns: list[dict], *, wav_dir: str | None = None, voice: str = "say", note=None, start=None,
+                 release_ms: int | None = None):
         self.front, self.turns, self.wav_dir, self.voice = front, turns, wav_dir, voice
         self.note = note or (lambda k, v: None)
         self.start = start  # async () -> None: opens the conversation (an agent listen)
+        # the person ends each turn themselves (a button release, a tap) this long after their speech: the box hears
+        # Molty's end (stt.end) then, whatever its own ears say; None: the box's ears end every turn
+        self.release_ms = release_ms
         self.next = 0  # the script's next turn
         self.failed = ""  # why the drive stopped early (the provider refused it), "" when it ran
         self.done = asyncio.Event()
@@ -109,3 +113,17 @@ class Driver:
                 # (loop time is time.monotonic: the box log's clock)
                 self.note("drive", {"turn": k + 1, "listen": mid, "speech_end": round(t0 + end / DEVICE_RATE, 4)})
                 log.info("drive: turn %d said (%r)", k + 1, turn["heard"])
+                if self.release_ms is not None:
+                    asyncio.get_running_loop().create_task(self._release(mid, k + 1))
+
+    async def _release(self, mid: str, n: int) -> None:
+        """Molty's explicit end, as a release or tap ends the listen: the relay is told the turn is over (the device stops
+        listening) and the front gets its stt.end at once."""
+        await asyncio.sleep(self.release_ms / 1000)
+        lst = getattr(self.front, "_listen", None)
+        if lst is None or lst.mid != mid or lst.turned or lst.ended:
+            return
+        self.note("drive", {"turn": n, "listen": mid, "release": round(asyncio.get_running_loop().time(), 4)})
+        log.info("drive: turn %d released (the explicit end)", n)
+        await self.front._send_json({"t": "stt.turn_end", "id": mid})
+        await self.front.listen_end(mid)

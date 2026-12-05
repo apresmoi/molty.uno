@@ -107,14 +107,47 @@ def cloud_config(dst: Path) -> Path:
     return dst
 
 
-async def relay(state: Path, log: Path, port: int | None = None, cloud: Path | None = None) -> tuple[Proc, str]:
+class RawMirror:
+    """The repo's raw files as GitHub serves them (`/<ref>/<path>`), from this worktree: the local relay reads its
+    catalog, skill version and talker cards here (RAW_MIRROR), so a run uses the files it tests, offline."""
+
+    def __init__(self):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                rel = self.path.split("?")[0].lstrip("/").partition("/")[2]  # (any ref: this worktree)
+                f = (ROOT / rel).resolve()
+                if not f.is_relative_to(ROOT) or not f.is_file():
+                    return self.send_error(404)
+                data = f.read_bytes()
+                self.send_response(200)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}/"
+
+    def stop(self) -> None:
+        self.server.shutdown()
+
+
+async def relay(state: Path, log: Path, port: int | None = None, cloud: Path | None = None, mirror: str | None = None) -> tuple[Proc, str]:
     """`wrangler dev --local` (workerd + local DO storage), VOICE_PROVIDER=none: only the box speaks.
-    `cloud`: a run dir to put cloud_config() in; Workers AI speaks (remote binding, the owner's account)."""
+    `cloud`: a run dir to put cloud_config() in; Workers AI speaks (remote binding, the owner's account).
+    `mirror`: the repo's raw files from there (RawMirror), not GitHub."""
     wr = RELAY_DIR / "node_modules" / ".bin" / "wrangler"
     if not wr.exists():
         raise RuntimeError("relay deps missing: run `cd services/relay && pnpm install --frozen-lockfile` first")
     port = port or free_port()
     voice = ["--var", "VOICE_PROVIDER:none"] if cloud is None else ["-c", str(cloud_config(cloud / "wrangler.cloud.json"))]
+    voice += ["--var", f"RAW_MIRROR:{mirror}"] if mirror else []
     p = Proc("wrangler dev", [str(wr), "dev", "--local", "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(state),
                               *voice, "--log-level", "info"], log, cwd=RELAY_DIR,
              env={"CI": "1", "WRANGLER_SEND_METRICS": "false", **(CF_ACCOUNT_ENV if cloud is not None else {})})

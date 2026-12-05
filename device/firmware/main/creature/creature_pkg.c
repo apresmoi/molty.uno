@@ -29,7 +29,7 @@
 struct cpk {
     cp_t *cp;
     cb_t *body;                 /* the channel creatures' body (NULL for a rigged one)                 */
-    cc_t *clip;                 /* a rigged creature (docs/CREATURES.md section 12): its clips ...        */
+    cc_t *clip;                 /* a rigged creature (docs/CREATURE-PACKAGES.md section 12): its clips ...        */
     cd_t *dots;                 /* ... drawn straight on the braille dots (made at the first frame)      */
     uint8_t *cells;             /* ... and the rings over them (cpk_paint): the cells the drawer shows   */
     cr_t *ring; float dt;      /* the rings as dust (creature_ring.h); the last frame's dt                */

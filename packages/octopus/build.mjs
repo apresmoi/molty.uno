@@ -142,7 +142,7 @@ const ambient = {
   current: { ch: ['_cx', '_cy', '_cvx', '_cvy'], r: 0.4 } };
 
 const fid = alive(ID), live = living(body, { gait: { type: 'float', height: 0.03, amp: 1.2, rate: 0.9 }, motions: [breathe('head', 'sy', 0.025, 0.5), blinkBurst(4)] });
-// about: what a person sees on the round screen, for the agent that speaks as this Molty (docs/CREATURES.md section 1)
+// about: what a person sees on the round screen, for the agent that speaks as this Molty (docs/CREATURE-PACKAGES.md section 1)
 const about = {
   look: 'A soft pink octopus with a big round head, darker pink spots, pink cheeks and a pale belly. Eight curly arms spread out below it, and bubbles drift up around it as if under water.',
   gestures: {

@@ -84,6 +84,24 @@ describe('reflex setting', () => {
   });
 });
 
+describe('the rules the voice front keeps', () => {
+  it('one line, or nothing on an older relay or with none', async () => {
+    const { mannersLine } = await import('./voice');
+    const base = { mode: 'auto', voice: null, cloud: 'x', serving: { tts: 'box', stt: 'box' } } as any;
+    expect(mannersLine(base)).toBe('');
+    expect(mannersLine({ ...base, front: { manners: [] } })).toBe('');
+    expect(mannersLine({ ...base, front: { manners: ['call me Juan', 'be shorter'] } })).toBe('Rules Molty keeps (say "forget the rule about ..." to drop one): call me Juan ⠂ be shorter');
+  });
+
+  it('what it knows about the person: one line, or nothing', async () => {
+    const { knownLine } = await import('./voice');
+    const base = { mode: 'auto', voice: null, cloud: 'x', serving: { tts: 'box', stt: 'box' } } as any;
+    expect(knownLine(base)).toBe('');
+    expect(knownLine({ ...base, front: { known: '' } })).toBe('');
+    expect(knownLine({ ...base, front: { known: 'Birthday: 1990-06-03.' } })).toBe('Molty knows: Birthday: 1990-06-03.');
+  });
+});
+
 describe('setup hides what the owner\'s tools can\'t do', () => {
   const ids = (o: Array<{ id: string }>) => o.map((x) => x.id);
   const engines = { local: false, jev: false, openai: false, keywords: true };

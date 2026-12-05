@@ -1037,7 +1037,7 @@ idle life of its own.
   line as the recording ring, formed from a wave at the centre, in green (`FLUID_CRISP_PROG_RGB`). A package download shows its bytes
   on the same ring ([PACKAGES.md](PACKAGES.md#2-commands-agent---relay---device)).
 - **A creature's own gestures.** `ACTIONS` are the shared ones every creature plays; a creature
-  package may add gestures of its own by name ([CREATURES.md](CREATURES.md#1-the-package), the cat's
+  package may add gestures of its own by name ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#1-the-package), the cat's
   `eat`). The relay takes any `act` name `[a-z][a-z0-9_]{0,23}` (`GESTURE_RE`) and forwards it; the
   device plays it if its creature has it (`creature_info.gestures`, the `creature` event's
   `gestures`) and refuses one it lacks with `unknown_gesture`. Inline cues stay the shared ones.
@@ -1205,7 +1205,7 @@ held a second, [Closing a screen](#closing-a-screen)) or `end` (a scene ran out:
 | `button` | `{id: "accept"\|"reject"}` | a button was pressed (the board's accept / reject buttons); ≤ 4/s. For agents it means acknowledge / dismiss, never an answer (answers come only from `ask`) |
 | `answer` | `{job, index, label}` · `{job, index: null, reason: "timeout"\|"cancelled"}` | an `ask` ended: tapped (0-based `index`, `label` verbatim), timed out, or cancelled; one per job, never rate-limited |
 | `dnd` | `{on}` | after each welcome and each change (cap `dnd`): the human's do not disturb (the PWR button's double click, `POST /api/power`). Relay-internal: kept per device; while on, `say` / `quick` / `listen` / `talk` / `ask` / `buzz` without `in_reply_to` fail `do_not_disturb`, and agents get a `dnd` event on each change |
-| `creature` | `{id, name, about?, gestures?, moods?}` | after each welcome and whenever the creature on screen changes: a package's `cp_info` (`about` {look, gestures, moods}: its own words, [CREATURES.md](CREATURES.md) section 1; `gestures` it plays that the firmware knows; `moods` idle and its own), `{id: "", name}` for a creature that is not a package. Relay-internal: kept per device (below) |
+| `creature` | `{id, name, about?, gestures?, moods?}` | after each welcome and whenever the creature on screen changes: a package's `cp_info` (`about` {look, gestures, moods}: its own words, [CREATURE-PACKAGES.md](CREATURE-PACKAGES.md) section 1; `gestures` it plays that the firmware knows; `moods` idle and its own), `{id: "", name}` for a creature that is not a package. Relay-internal: kept per device (below) |
 
 Screen off (the PWR button's `screen` binding, `POST /api/power {screen}`): the picture
 dissolves to an empty glass (about 0.9 s), then the fluid stops simulating and drawing and
@@ -1230,14 +1230,14 @@ hand while the creature sleeps starts the time again. The console's settings: Se
 "screen off on battery" / "on USB" (`POST /api/creature/state {screen_off_battery_s,
 screen_off_usb_s}`, GET and `status` report them, kept in NVS once the screen is calm).
 
-Behind the creature the screen shows today's moon and now and then a falling star ([CREATURES.md](CREATURES.md#the-sky)),
+Behind the creature the screen shows today's moon and now and then a falling star ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#the-sky)),
 from the date the device takes by network time on Wi-Fi (`GET /api/diag` reports `time`); none while a question, a
 listen or a say is up. The console's setting: Settings › Molty "sky" (`POST /api/creature/state {sky: false}`, GET
 reports it, kept in NVS once the screen is calm; on out of the box).
 
 The weather on the glass is told the same way, with how long it holds: `POST /api/creature/state {"weather": {"kind":
 "drizzle" | "rain" | "downpour" | "clear", "s": 10..21600}}` (an hour when `s` is not given); it eases there and back to
-clear when the time is up, and the floor stays wet some minutes after ([CREATURES.md](CREATURES.md#the-weather)). GET
+clear when the time is up, and the floor stays wet some minutes after ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#the-weather)). GET
 reports `weather {kind, s_left, level, wet}` and the setting `weather_on` (Settings › Molty "weather", kept in NVS; on
 out of the box). Kept in RAM: a restart is clear. A relay command for agents is to come; it maps onto this body.
 
@@ -1245,10 +1245,10 @@ The floor the creature stands on is told the same way: `POST /api/creature/state
 RAM). A creature with water's tables (the duck, the duckling) walks into the water and floats, with its water's moods,
 gestures and habits, and walks out when told `ground`; one without them (the cat) stays on the ground and GET reports
 `floor: "ground"`. The owner's setting is `floor_home`: `"auto"` (the creature's own, out of the box), `"ground"` or
-`"water"`, kept in NVS once the screen is calm; setting it ends a telling ([CREATURES.md](CREATURES.md#the-water-floor)).
+`"water"`, kept in NVS once the screen is calm; setting it ends a telling ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#the-water-floor)).
 
 The device reacts to a shake by itself (a brief `surprised`), agent or not. A tap or a shake also calls
-the cat to the front of the frame ([CREATURES.md](CREATURES.md#playing)).
+the cat to the front of the frame ([CREATURE-PACKAGES.md](CREATURE-PACKAGES.md#playing)).
 
 **The recording ring.** While a `listen` records, a ring shows at the rim. It is never shown over a
 pending `ask`. How it looks depends on the creature on screen:
@@ -1947,6 +1947,9 @@ How the paths work:
 
 Providers without `sttStream` (Workers AI, OpenAI, none) keep the batch path unchanged.
 
+A box may also run the [voice front](#voice-front) itself: engine `realtime` (a realtime model with
+the owner's key) or `haru` (Haru-4B, Kyutai STT and a local model on the box's GPU, no key).
+
 ### Owner API (console)
 
 `GET|POST|DELETE /v1/devices/<id>/voice` with the header
@@ -2104,6 +2107,27 @@ model provider; it never accepts, stores or forwards a key from anyone: no endpo
 pairing step or setting takes one. A box serves only the device it was paired to with a tap
 (`Voice box` above), so a key pays only for its owner's conversations.
 
+**Engine `haru`: the front with no key.** The same box code, its provider on the owner's GPU
+(`services/molty-voice/molty_voice/haru.py`): Haru-4B, a full duplex speech model, is the ears'
+timing (when the turn ends) and the mouth (it voices the box's words, forced token by token);
+Kyutai STT writes the words; a small local model decides and drafts. The relay sees the same
+wire as for `realtime` (hello `"engine": "haru"`), so nothing changes there.
+
+```mermaid
+flowchart TD
+  accTitle: The haru engine inside the voice box
+  F[Front: a line a turn] -->|realtime events| H[Haru-4B]
+  P[The person's audio] --> H
+  H -->|turn ends: filler| L[Forced line]
+  L --> O[Audio + word cues]
+```
+
+Haru holds at PAD while the person speaks; when their turn ends it plays a filler at once.
+
+Extra, optional: `{"t":"stt.hint","id","k":"backchannel","text"}` while the person speaks, a
+listener sound Haru chose (Molty is half duplex: the relay may show it, never play it yet; an
+older relay ignores it).
+
 **Switch.** Owner API `POST …/voice {front: "on" | "off"}` (default off). It serves only when the
 voice mode is `auto` or `box` and the connected box's hello offers it; `GET …/voice` reports
 `front: {mode, available, serving, reason?, conversation, engine}` (`reason`: why not, in plain
@@ -2116,7 +2140,7 @@ and then the box is a plain STT / TTS box):
 
 | Direction | Message |
 |---|---|
-| box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"`. A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
+| box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"` (or `"haru"`). A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
 | relay → box | `stt.start` adds `"front": true`: a front listen; answer it yourself at the turn's end, whoever ends it (your model, or Molty: `stt.end` first) |
 | relay → box | `stt.start` adds `"hold": true` on a front listen held to talk (the button): the release ends it, never your turn detection |
 | relay → box | `stt.start` adds `"text_later": true` on a front listen when the device takes a say's text as it grows (cap `say_text`): an opener may sound before its line is known |
@@ -2128,6 +2152,8 @@ and then the box is a plain STT / TTS box):
 | box → relay | `tts.end` adds `"wait": true` when the front handed the turn to the agent (a holding line), `"absorbed": true` when an agent line is context only (no audio, no error, sent at once), and `ms: {first_audio, total}` |
 | relay → box | `{"t":"front.context","text","persona"?,"facts"?,"name"?}`: the talker's background, kept across the box's sessions (never a session opened for it): `name` who it speaks for, `persona`, `facts`, else one more line the agent said or knows. `{"t":"front.end","reason"}`: the conversation is over, close the session |
 | box → relay | `{"t":"front.session","state":"open"\|"closed","reason"?,"s"?,"usage"?,"today_s"?}`: for the activity log |
+| both | `{"t":"front.manners","rules","added"?,"removed"?,"dropped"?}` and `{"t":"front.known","text","added"?}`: the person's standing rules, what the front knows about them (relay → box: the whole of each, at connect and on the agent's edit) |
+| box → relay | `{"t":"front.show","id","cmds"}`: a skill's scenes the talker starts (`scene.play`, then `scene.queue`, as the skill's script printed them); relay → box `{"t":"front.shown","id","ok","error"?}` once they ran |
 
 **A turn.** The person shakes Molty (or an agent's `talk` listens). The relay adopts the listen as
 a *front listen*: the device's silence VAD is off (`vad:false`, firmware with `listen_stop`), the
@@ -2225,7 +2251,7 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   The claim rule keeps its meaning: only an answer the relay admits to the speaker queue claims
   the turn (`turn_claimed` for the other agents as before). A say / talk while Molty is offline is
   `device_offline` and opens no box session.
-- `front {context?, persona? | facts?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
+- `front {context?, persona? | facts?, manners?, known?, skills?, end?}` (relay command, `POST …/cmd`, MCP `molty_front`):
   `context` = facts the front may use (nothing is said now; the box keeps it across sessions).
   **Who the front speaks for**, the handshake: with `persona: true` the context is who the agent is
   and how it talks (2 or 3 sentences, at most 1500 characters), with `facts: true` its 3 to 5 fresh
@@ -2237,6 +2263,56 @@ a burst with its true start) every word shows within 49 ms of its sound, 12 ms o
   else the one with a webhook, else the one paired first; the box hears its name at connect and
   whenever it changes (`front.context {name: true}`). Until the agent sets its persona, every
   utterance's `front.role` says how to set it (an agent with an old skill reads it too).
+  **Talker cards** (MIND.md 3): each skill may ship a `TALKER.md` (at most 10 lines, 800 characters: what it does in
+  the person's words; check-skill enforces it). The relay reads them at the packages ref (cached like the catalog;
+  core/cards.ts) and gives the box, in `front.context {cards: true}`, Molty's own, those of the skills its installed
+  packages play, and those of the skills the agent names (`skills: [...]`, KV `front:skills`): at most 6 cards,
+  4000 characters, at connect and when the agent names skills. The box puts them in the talker's instructions and
+  the decision's input; "what can you do?" is the talker's, held whole, and a reply that names what no card holds
+  is cut unheard and handed to the agent. (Dev: `RAW_MIRROR` points the relay's raw reads at a local copy.)
+  **The exchange**: every utterance's and talk / listen result's `front` carries `exchange`, the conversation so
+  far as the relay saw it (`{who: person | molty | agent, text, note?}`, oldest first, at most 30 lines and 2000
+  characters): the person's words, Molty's line for each turn (a holding line noted), its "still waiting" lines,
+  and each agent line with its fate (read aloud, or kept as background).
+  **Manners** (MIND.md 2): the person's standing rules, given by voice ("call me Juan", "stop saying you
+  are a cat unless I ask"); the box keeps them (`front.manners {rules, added?, removed?}` box -> relay,
+  `{rules}` relay -> box at connect), the relay per device (KV `front:manners`, at most 12 of 100
+  characters, the owner's `GET …/voice` `front.manners`); a change rides the next utterance as
+  `front.rule {added | removed}`; `manners: [...]` replaces the list. The box says each rule back in one
+  composed line, has them in the talker's instructions, and cuts any line (the talker's, held whole while a
+  rule bans words, or a sentence of the agent's) that says a banned word outside the rule's exception.
+  **Known** (MIND.md 4): what the front knows about the person, one fact a line ("Birthday: 1990-06-03.").
+  The box asks for what a skill's card needs and keeps it (`front.known {text, added?}` box -> relay,
+  `{text}` relay -> box at connect), the relay per device (KV `front:known`, at most 600 characters,
+  the owner's `GET …/voice` `front.known`); every utterance carries it as `front.known`; `known: "…"`
+  replaces it (`""` clears it). Nothing that looks like a key, a token or a password is ever kept: the
+  relay refuses it from the agent and from the box, the box never saves one.
+  **The chart, by the talker** (MIND.md 4, amended: no reel store). When the astro card offers it
+  (`("show me my chart"): <its line>`), the box answers "show me my chart" itself:
+
+  ```
+  person: show me my chart
+    no birthday known
+      -> "Sure, what's your birthday?"
+  person: June 3rd, 1990
+    box: front.known "Birthday: 1990-06-03."
+    box: node astro.mjs chart
+         --date 1990-06-03 --dry-run
+    box: front.show {scene.play chart}
+    relay: package current? scene.play
+           -> front.shown {ok}
+    box: "June 3rd, 1990: saved. Your
+         planets the day you were born."
+  ```
+
+  The scenes are the skill's, computed by its own script on the box's machine (the same command an
+  agent runs, `--dry-run` printing it instead of sending it), never on the relay or Molty; the relay
+  takes only `scene.play` then `scene.queue`, each run as an agent's command, and a package missing
+  or older than the catalog's ends it (`not_installed`, `update`). Not shown, the turn is the agent's
+  (a holding line; its script installs the package with a tap). With the birthday known, "show me my
+  chart" is shown at once, with the card's line. A reading ("what does Mars in Leo mean this month?")
+  is always the agent's. The box needs `node` and Molty's skills folder (`molty-voice run --skills`,
+  config `skills`; default: the checkout it runs from).
   `end: true` ends the conversation.
   `{skipped:"front_off", reason}` when the front is not serving.
 - The agent never answers a `waiting` turn: after 8 s Molty says it is still on it, once, naming

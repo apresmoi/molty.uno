@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT, see mole_fluid.h
  *
  * fluid_lab.c: a part of mole_fluid.c, included there whole (its statics are that file's; the build lists only
- * mole_fluid.c): the frame rate lab's glue on the drawer's side (FPS-LAB.md): a frame's record as drawn, and the cells
+ * mole_fluid.c): the frame rate lab's glue on the drawer's side: a frame's record as drawn, and the cells
  * the sim's producers changed, gathered for the sparse pass's cells 3. Split out for size alone, as scene_wheel.c is. */
 
 /* the drawer's frame to the lab (t0 its start, tc fluid_draw_cells', t1 its end, t2 the send's end; nc the cells drawn,

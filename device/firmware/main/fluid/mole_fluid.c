@@ -75,7 +75,7 @@
 #include "atlas.h"        /* the sky atlas */
 #include "ring_input.h"   /* a scene's wheel turned by the finger */
 #include "weather.h"      /* the weather on the glass behind the creature */
-#include "fps_lab.h"      /* the frame rate lab's records (FPS-LAB.md) */
+#include "fps_lab.h"      /* the frame rate lab's records */
 
 static const char *TAG = "mole_fluid";
 
@@ -236,7 +236,7 @@ static weather_t *s_wx;
 static bool     s_twx_on = true;                /* (the task's) copy of the setting */
 static int64_t  s_wx_t;                         /* (the task's) its last frame, uptime us (0: none yet) */
 static void     wx_setting_load(void);
-/* the floor the creature stands on (docs/CREATURE.md, "Another floor"): the owner's setting (floor_home: 0 the creature's
+/* the floor the creature stands on (docs/MOLTY-FOLDER.md, "Another floor"): the owner's setting (floor_home: 0 the creature's
  * own, 1 the ground, 2 the water; NVS "fluid"/"floor", written by power.c: mole_fluid_floor_setting), an agent's telling
  * (floor: -1 none, else CC_GROUND / CC_WATER; RAM only), under s_mutex; what it is on now (s_floor_rep, for GET) */
 static int      s_floor_home, s_floor_told = -1, s_floor_rep;

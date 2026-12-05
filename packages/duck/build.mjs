@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// duck.json is built from the duck's Molty folder (moltys/duck: molty.json and duck.glb; docs/CREATURE.md).
+// duck.json is built from the duck's Molty folder (moltys/duck: molty.json and duck.glb; docs/MOLTY-FOLDER.md).
 // This runs that build, so `make packages` and tools/scripts/check-packages.mjs rebuild it like every
 // other package. It needs no Blender: duck.glb is written from duck.blend by tools/blender/molty_export.py
 // when the duck changes, and committed.

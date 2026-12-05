@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// molty-creature preview (docs/CREATURE.md): a page on this computer that shows a Molty moving as the
+// molty-creature preview (docs/MOLTY-FOLDER.md): a page on this computer that shows a Molty moving as the
 // device draws it: the built package through the device's reference player and dots
 // (device/creatures/js/clip-player.js, clip-pack.js, clip-dots.js). Ask for a mood or a gesture, or play one action.
 // Local only: it listens on 127.0.0.1.

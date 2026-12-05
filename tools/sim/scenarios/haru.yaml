@@ -1,0 +1,58 @@
+# The haru engine's suite: ten of the owner's own past lines (research thoughts/utterances.json on the GPU box: the
+# box log's live turns and the drive turns through real STT), mixed: small talk, identity, the person's data, a hum,
+# memory, the skills, a remark about Molty, a long list of names, a long thought, a goodbye. Run on the GPU box:
+#   cd tools/sim && .venv/bin/molty-sim front --script scenarios/haru.yaml --drive --engine haru \
+#     --drive-wav <dir of t1.wav ... t10.wav> --box-arg=--haru-voice=<voice.wav>
+# `front` is what the turn should get (the realtime fake's script; haru decides for real). The agent ("Dude")
+# answers the turns handed to it.
+name: haru
+agent: Dude
+first_audio_ms: 2500
+turns:
+  - heard: "What's up, dude? What have you been doing?"
+    front: self
+    pause_s: 0.6
+    agent:
+      - after_s: 6
+        say: "Mostly tidying my notes, Juan. Nothing exciting."
+  - heard: "Do you know who you are?"
+    front: self
+    mentions: [Dude]
+    pause_s: 1.0
+  - heard: "what is on my calendar today?"
+    front: handoff
+    pause_s: 1.0
+    agent:
+      - after_s: 3
+        say: "You have the team standup at ten and the dentist at three."
+  - heard: "hmm."
+    front: answer
+    pause_s: 1.0
+  - heard: "thanks. and what was the last thing i asked you to remember?"
+    front: handoff
+    pause_s: 1.0
+    agent:
+      - after_s: 3
+        say: "You asked me to remember to buy coffee beans."
+  - heard: "And what skills do you have access to?"
+    front: self
+    pause_s: 1.0
+  - heard: "Okay, let's see if now you're working better."
+    front: self
+    pause_s: 1.0
+  - heard: "Man the positions about Northwind, Corvel, Bramble, Tessera, Lumen."
+    front: handoff
+    pause_s: 1.0
+    agent:
+      - after_s: 4
+        say: "I have notes on all five positions; Northwind replied last week."
+  - heard: "So, for non-determinism, I would probably say that we run the record several times, and then we compare."
+    front: handoff
+    pause_s: 1.0
+    agent:
+      - after_s: 4
+        say: "Running it several times and comparing makes sense; three runs should do."
+  - heard: "Thank you, that's all."
+    front: answer
+    pause_s: 1.0
+    ends: true
