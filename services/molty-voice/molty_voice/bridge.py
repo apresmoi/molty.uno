@@ -22,7 +22,8 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  on a box that offers it (voice.hello "opener": true; molty_voice/opener.py); no "text": no line
 
   The conversational front (engine "realtime", molty_voice/front.py, docs/AGENT-LINK.md "Voice front"):
-  box -> relay   voice.hello adds "front": 1 (the front protocol's version) and "engine": "realtime"
+  box -> relay   voice.hello adds "front": 1 (the front protocol's version; 2: the box fills a wait itself, config
+                 realtime_stall "staged", and the relay answers voice.welcome "stall": true) and "engine": "realtime" | "haru"
   relay -> box   stt.start adds "front": true: answer this listen yourself when the person's turn ends
                  ("hold": true: held to talk, the release ends it, never the model's turn detection;
                   "text_later": true: the device takes a say's text as it grows, cap say_text)
@@ -39,6 +40,9 @@ Wire (docs/AGENT-LINK.md "Voice box"): JSON text control messages + binary audio
                  (a holding line); absorbed: the agent's line is context only, nothing said
                  {"t":"front.session","state":"open"|"closed","reason"?,"s"?,"usage"?,"today_s"?}
                  {"t":"front.show","id","cmds"} a skill's scenes the talker starts (the person's chart, molty_voice/chart.py)
+                 {"t":"front.say","id","turn","ask"?} a line of the box's own while the front waits on the agent (the staged
+                 wait: frames s=id as a tts; ask: it asked a question, Molty listens after it)
+                 {"t":"tts.marks","id","marks":[[word, name]...]} a line's inline cues (the front's own lines), before its audio
   both           {"t":"ping"} / {"t":"pong"} (the relay answers pings without waking up)
 """
 
@@ -86,10 +90,18 @@ def voice_url(relay: str, device_id: str) -> str:
 class Bridge:
     def __init__(self, cfg: Config, *, connect=ws_connect, kyutai_connect=ws_connect, reflex_model=None, realtime_connect=ws_connect,
                  usage_path=None):
+        # engine "haru": the same front, its provider Haru-4B, Kyutai STT and a local model on this box (molty_voice/haru.py)
+        self.haru = None
+        if cfg.engine == "haru":
+            from .haru import Haru, adapt
+
+            cfg = adapt(cfg)
+            self.haru = Haru(cfg)
+            realtime_connect = self.haru.connect
         self.cfg = cfg
         # engine "realtime": the conversational front serves this box's STT and TTS (no Kyutai at all)
         self.front = (RealtimeFront(cfg, self._send_json, self._send, connect=realtime_connect, book=UsageBook.load(usage_path),
-                                    on_available=self._hello) if cfg.engine == "realtime" else None)
+                                    on_available=self._hello) if cfg.engine in ("realtime", "haru") else None)
         # the reflex classifier (molty_voice/reflex.py), loaded on the first connect when cfg.reflex; tests inject one
         self.reflex = reflex_model
         self._reflex_tried = reflex_model is not None
@@ -120,19 +132,24 @@ class Bridge:
 
     async def run_forever(self) -> None:
         """Connects, serves, reconnects with backoff (1 s .. 60 s, jittered). Raises Fatal on 401/403."""
-        delay = 1.0
-        while True:
-            try:
-                await self.serve_once()
-                delay = 1.0  # a session that got going resets the backoff
-            except Fatal:
-                raise
-            except (OSError, ConnectionClosed, InvalidStatus, TimeoutError) as e:
-                log.warning("relay connection lost: %s", _why(e))
-            wait = delay * (0.5 + random.random())
-            log.info("reconnecting in %.1f s", wait)
-            await asyncio.sleep(wait)
-            delay = min(delay * 2, 60.0)
+        async with contextlib.AsyncExitStack() as stack:
+            if self.cfg.usb_proxy_port > 0:
+                from .usb_proxy import run_usb_proxy
+
+                await stack.enter_async_context(run_usb_proxy(self.cfg.relay, self.cfg.usb_proxy_port))
+            delay = 1.0
+            while True:
+                try:
+                    await self.serve_once()
+                    delay = 1.0  # a session that got going resets the backoff
+                except Fatal:
+                    raise
+                except (OSError, ConnectionClosed, InvalidStatus, TimeoutError) as e:
+                    log.warning("relay connection lost: %s", _why(e))
+                wait = delay * (0.5 + random.random())
+                log.info("reconnecting in %.1f s", wait)
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, 60.0)
 
     async def serve_once(self) -> None:
         url = voice_url(self.cfg.relay, self.cfg.device_id)
@@ -143,6 +160,8 @@ class Bridge:
                 raise Fatal(f"the relay refused this voice box (HTTP {e.response.status_code}): it was unpaired or the token is wrong — run `molty-voice pair` again") from e
             raise
         self._ws = ws
+        if self.haru is not None:
+            await self.haru.warm()  # Haru-4B on the GPU and the decision model, once
         if self.front is not None:
             await self.front.warm()  # no reflex, no first words, no STT anchor: the realtime model is the whole voice
         elif self.cfg.reflex and self.cfg.stt and not self._reflex_tried:
@@ -180,7 +199,7 @@ class Bridge:
         if self.front is not None:
             up = self.front.available()
             hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.realtime_voices, "stt": up, "tts": up,
-                     "engine": "realtime", **({"front": 1} if up else {})}
+                     "engine": self.cfg.engine, **({"front": 2 if self.cfg.realtime_stall == "staged" else 1} if up else {})}
         else:
             hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.voices, "stt": self.cfg.stt, "tts": self.cfg.tts}
             if self.reflex is not None and self.cfg.stt:
@@ -230,6 +249,8 @@ class Bridge:
             self.note("in", m)
         if t == "voice.welcome":
             log.info("connected to the relay for %s (mode %s)", m.get("device_id"), m.get("mode"))
+            if self.front is not None:  # a relay that plays the box's own lines in a wait (front.say): the staged wait
+                self.front.stall_ok = m.get("stall") is True
             self.connected.set()
         elif self.front is not None:
             await self._on_front_text(t, mid, m)

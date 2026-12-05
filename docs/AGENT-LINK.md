@@ -1947,6 +1947,9 @@ How the paths work:
 
 Providers without `sttStream` (Workers AI, OpenAI, none) keep the batch path unchanged.
 
+A box may also run the [voice front](#voice-front) itself: engine `realtime` (a realtime model with
+the owner's key) or `haru` (Haru-4B, Kyutai STT and a local model on the box's GPU, no key).
+
 ### Owner API (console)
 
 `GET|POST|DELETE /v1/devices/<id>/voice` with the header
@@ -2104,6 +2107,28 @@ model provider; it never accepts, stores or forwards a key from anyone: no endpo
 pairing step or setting takes one. A box serves only the device it was paired to with a tap
 (`Voice box` above), so a key pays only for its owner's conversations.
 
+**Engine `haru`: the front with no key.** The same box code, its provider on the owner's GPU
+(`services/molty-voice/molty_voice/haru.py`): Haru-4B, a full duplex speech model, is the ears'
+timing (when the turn ends) and the mouth (it voices the box's words, forced token by token);
+Kyutai STT writes the words; a small local model decides and drafts. The relay sees the same
+wire as for `realtime` (hello `"engine": "haru"`), so nothing changes there.
+
+```
+box (engine haru)
+  front: one line a turn, composed
+    │ realtime events, in process
+    ▼
+  Haru-4B ◀── the person's audio
+    │ held at PAD while they speak
+    │ their turn ends: a filler at once
+    ▼
+  forced line ──▶ audio + word cues
+```
+
+Extra, optional: `{"t":"stt.hint","id","k":"backchannel","text"}` while the person speaks, a
+listener sound Haru chose (Molty is half duplex: the relay may show it, never play it yet; an
+older relay ignores it). Numbers: `services/molty-voice/HARU.md`.
+
 **Switch.** Owner API `POST …/voice {front: "on" | "off"}` (default off). It serves only when the
 voice mode is `auto` or `box` and the connected box's hello offers it; `GET …/voice` reports
 `front: {mode, available, serving, reason?, conversation, engine}` (`reason`: why not, in plain
@@ -2116,7 +2141,7 @@ and then the box is a plain STT / TTS box):
 
 | Direction | Message |
 |---|---|
-| box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"`. A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
+| box → relay | `voice.hello` adds `"front": 1` (the version) and `"engine": "realtime"` (or `"haru"`). A box that stops offering it (its daily limit) sends a new hello without it (`stt`/`tts` false): the relay falls back |
 | relay → box | `stt.start` adds `"front": true`: a front listen; answer it yourself at the turn's end, whoever ends it (your model, or Molty: `stt.end` first) |
 | relay → box | `stt.start` adds `"hold": true` on a front listen held to talk (the button): the release ends it, never your turn detection |
 | relay → box | `stt.start` adds `"text_later": true` on a front listen when the device takes a say's text as it grows (cap `say_text`): an opener may sound before its line is known |

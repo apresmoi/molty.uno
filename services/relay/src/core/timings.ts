@@ -62,8 +62,8 @@ export const DEFAULT_TIMINGS: RoomTimings = {
   sttTimeoutMs: 30000,
   listenGraceMs: 5000,
   jobTtlMs: 15 * 60 * 1000,
-  sayChunkSamples: 5120, // 320 ms, 10240 B
-  sayLeadFrames: 1, // <= 2 frames (20 KB) in flight
+  sayChunkSamples: 1600, // 100 ms, 3200 B (fits in one 4 KB device WS RX buffer)
+  sayLeadFrames: 1, // <= 2 frames in flight
   sayDoneGraceMs: 2500,
   resumeWindowMs: 20000, // the device gives up at LINK_RESUME_WINDOW_MS (15 s), and the relay may notice later
   resumeMaxAgeMs: 20000,

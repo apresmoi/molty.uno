@@ -76,12 +76,15 @@ def load_clip(path: str | None) -> Clip:
 async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answer: str, fake_first_audio_ms: int, script_path: str | None = None,
                     model: str | None = None, transcribe: str | None = None, old_device: bool = False, truth: str = "pauses",
                     align: str | None = None, voice: str | None = None, speed: float = 7.0, record: str | None = None,
-                    replay: str | None = None, box_fake: bool = False, drive: bool = False, as_live: bool = False) -> int:
+                    replay: str | None = None, box_fake: bool = False, drive: bool = False, as_live: bool = False, engine: str = "realtime",
+                    drive_wav: str | None = None, box_args: list[str] | None = None, ack: str = "chirp") -> int:
     from . import front_script
 
     script_path = script_path or (str(Path(replay) / "script.yaml") if replay else None)
     if (record or replay or box_fake or drive) and not script_path:
         raise SystemExit("--record, --replay, --box-fake and --drive go with --script (a replay finds it in its folder)")
+    if engine == "haru" and not drive:
+        raise SystemExit("--engine haru goes with --drive (the box plays the person into Haru; no fake provider)")
     script = front_script.load(script_path) if script_path else None
     for t, w in zip(script.turns if script else [], wavs):
         t.wav = w  # --live: the recordings, one per turn in order
@@ -96,7 +99,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         procs.append(p)
         device_id = new_device_id()
         fw = (stack.ROOT / "VERSION").read_text().strip()
-        dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500,
+        dev = SimDevice(relay_http.replace("http", "ws", 1), device_id, fw=fw, filler_ms=2500, ack_setting=ack,
                         caps=[c for c in CAPS_146 if c != "say_text"] if old_device else None, creature=script.creature if script else None,
                         packages=_installed(script.packages) if script and script.packages is not None else None)
         dev_task = asyncio.create_task(dev.run())
@@ -106,19 +109,22 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         await asyncio.to_thread(stack.pair_bridge, voice_cfg, relay_http, device_id, dev.link_code, out / "bridge.log")
 
         env: dict[str, str] = {}
-        args = ["run", "--engine", "realtime", "--name", "front e2e", *(["--realtime-model", model] if model else []),
-                *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else [])]
+        args = ["run", "--engine", engine, "--name", "front e2e", *(["--realtime-model", model] if model else []),
+                *(["--realtime-transcribe", transcribe] if transcribe else []), *(["--realtime-align", align] if align else []), *(box_args or [])]
         if record:
             args += ["--record", str(Path(record).resolve())]
         if drive:  # the box's fake agent is the sim's agent; the front is on before the drive opens its listen
             args += ["--drive", "--record", str((out / "record").resolve()), "--script", str(Path(script_path).resolve()),
-                     "--fake-voice", voice if voice == "say" else "bursts", *(["--live-ok"] if as_live else [])]
+                     "--fake-voice", voice if voice == "say" else "bursts", *(["--live-ok"] if as_live else []),
+                     *(["--wav", str(Path(drive_wav).resolve())] if drive_wav else [])]
             (out / "fake-agent.json").write_text(json.dumps({"device_id": device_id, "token": rest.token}))
             dev.mic_for = lambda job: Mic(None)  # Molty's mic: silence (the box ignores it anyway)
             await rest.voice_set(dev.link_code, front="on")
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
+        elif engine == "haru":  # the box's own provider: Haru on this machine (no fake, no key, no cost)
+            pass
         elif (box_fake or drive) and not as_live:
             args += ["--fake"] + ([] if drive else ["--script", str(Path(script_path).resolve()), "--fake-voice", voice if voice == "say" else "bursts"])
             env = {"MOLTY_REALTIME_KEY": "", "OPENAI_API_KEY": ""}
@@ -147,7 +153,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
             env = {"MOLTY_REALTIME_KEY": "fake-local-key", "OPENAI_API_KEY": ""}
         bridge = stack.Proc("molty-voice", stack.bridge_cmd(voice_cfg, *args), out / "bridge.log", env=env)
         procs.append(bridge)
-        await stack.wait_until(lambda: "connected to the relay" in bridge.text(), 30, "the bridge to connect", bridge)
+        await stack.wait_until(lambda: "connected to the relay" in bridge.text(), 240 if engine == "haru" else 30, "the bridge to connect", bridge)  # (haru: the model loads first)
         vs = await rest.voice_set(dev.link_code, front="on")
         print(f"relay {relay_http}, sim device {device_id}, voice front: {json.dumps(vs.get('front'))}", flush=True)
         if not (vs.get("front") or {}).get("serving"):

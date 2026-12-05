@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 #include "driver/i2s_std.h"
 #include "esp_codec_dev_defaults.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -257,27 +258,30 @@ static void rx_mix(const int16_t *st, int16_t *out, size_t n, int32_t gain)
     }
 }
 
-/* the 1.46's clip capture: 8× gain, read in 4 KB DMA-capable chunks, PCM in PSRAM */
+/* Fixed 1 KB internal DMA scratch buffer for I2S RX (256 stereo frames = 16 ms at 16 kHz).
+ * Allocated once in static DMA-capable DRAM so listen start/stop never calls heap_caps_malloc
+ * and can never fail with ESP_ERR_NO_MEM when internal DMA heap fragments over long uptimes. */
+#define RX_DMA_FRAMES 256
+static DMA_ATTR int16_t s_rx_dma[RX_DMA_FRAMES * 2];
+
+/* the 1.46's clip capture: 8x gain, read in fixed DMA-capable chunks, PCM in PSRAM */
 static esp_err_t record_raw(uint32_t ms, int16_t **out, size_t *n_out)
 {
     if (ms > 10000) ms = 10000;
-    const size_t n = (size_t)((uint64_t)s_rate * ms / 1000), chunk = 1024;
-    int16_t *st = heap_caps_malloc(chunk * 4, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!st) return ESP_ERR_NO_MEM;
+    const size_t n = (size_t)((uint64_t)s_rate * ms / 1000);
     int16_t *mono = heap_caps_malloc(n * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!mono) mono = malloc(n * sizeof(int16_t));
-    if (!mono) { heap_caps_free(st); return ESP_ERR_NO_MEM; }
+    if (!mono) return ESP_ERR_NO_MEM;
     size_t got = 0;
     while (got < n) {
-        const size_t want = n - got > chunk ? chunk : n - got;
+        const size_t want = n - got > RX_DMA_FRAMES ? RX_DMA_FRAMES : n - got;
         size_t bytes = 0;
-        esp_err_t e = i2s_channel_read(s_rx, st, want * 4, &bytes, pdMS_TO_TICKS(1000));
-        if (e != ESP_OK) { heap_caps_free(st); free(mono); return e; }
+        esp_err_t e = i2s_channel_read(s_rx, s_rx_dma, want * 4, &bytes, pdMS_TO_TICKS(1000));
+        if (e != ESP_OK) { free(mono); return e; }
         if (bytes < 4) break;
-        rx_mix(st, mono + got, bytes / 4, 8);
+        rx_mix(s_rx_dma, mono + got, bytes / 4, 8);
         got += bytes / 4;
     }
-    heap_caps_free(st);
     *out = mono;
     *n_out = got;
     return ESP_OK;
@@ -292,7 +296,6 @@ esp_err_t es_audio_record_raw(uint32_t rate, uint32_t ms, int16_t **out, size_t 
     return e;
 }
 
-static int16_t *s_stream_buf;          /* one chunk of stereo frames, DMA-capable */
 static size_t s_stream_frames;
 static uint32_t s_stream_ms, s_stream_gain;
 static volatile bool s_stream_active;
@@ -304,11 +307,8 @@ esp_err_t es_audio_rx_start_stream(uint32_t rate, uint32_t chunk_ms, uint8_t gai
     chunk_ms = chunk_ms < 50 ? 50 : chunk_ms > 500 ? 500 : chunk_ms;
     gain = gain < 1 ? 1 : gain > 32 ? 32 : gain;
     esp_err_t e = clock_to(rate, &s_tx_owned);
-    const size_t frames = (size_t)((uint64_t)rate * chunk_ms / 1000);
-    if (e == ESP_OK && !(s_stream_buf = heap_caps_malloc(frames * 4, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)))
-        e = ESP_ERR_NO_MEM;
     if (e != ESP_OK) { release(&s_rx_owned); return e; }
-    s_stream_frames = frames;
+    s_stream_frames = (size_t)((uint64_t)rate * chunk_ms / 1000);
     s_stream_ms = chunk_ms;
     s_stream_gain = gain;
     s_stream_active = true;
@@ -321,14 +321,21 @@ esp_err_t es_audio_rx_read_chunk(int16_t *buf, size_t chunk_samples, size_t *got
 {
     *got = 0;
     if (!s_stream_active) return ESP_ERR_INVALID_STATE;
-    size_t bytes = 0;
-    esp_err_t e = i2s_channel_read(s_rx, s_stream_buf, s_stream_frames * 4, &bytes,
-                                   pdMS_TO_TICKS(s_stream_ms * 3 + 500));
-    if (e != ESP_OK) return e;
-    size_t n = bytes / 4;
-    if (n > chunk_samples) n = chunk_samples;
-    rx_mix(s_stream_buf, buf, n, (int32_t)s_stream_gain);
-    *got = n;
+    const size_t target = s_stream_frames < chunk_samples ? s_stream_frames : chunk_samples;
+    const TickType_t wait_ticks = pdMS_TO_TICKS(s_stream_ms * 3 + 500);
+    size_t done = 0;
+    while (done < target && s_stream_active) {
+        const size_t want = target - done > RX_DMA_FRAMES ? RX_DMA_FRAMES : target - done;
+        size_t bytes = 0;
+        esp_err_t e = i2s_channel_read(s_rx, s_rx_dma, want * 4, &bytes, wait_ticks);
+        if (e != ESP_OK) return done > 0 ? (*got = done, ESP_OK) : e;
+        size_t n = bytes / 4;
+        if (n == 0) break;
+        if (n > target - done) n = target - done;
+        rx_mix(s_rx_dma, buf + done, n, (int32_t)s_stream_gain);
+        done += n;
+    }
+    *got = done;
     return ESP_OK;
 }
 
@@ -336,8 +343,6 @@ void es_audio_rx_stop_stream(void)
 {
     if (!s_stream_active) return;
     s_stream_active = false;
-    heap_caps_free(s_stream_buf);
-    s_stream_buf = NULL;
     ESP_LOGI(TAG, "mic stream stopped");
     release(&s_rx_owned);
 }

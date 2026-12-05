@@ -34,21 +34,32 @@ def talker(name: str, persona: str, facts: str, lines: list[str], body: str = ""
            f"you are its quick voice.\n"
            f"Rules, without exception: ONE short sentence, at most 12 words. Never offer help, never ask what they want "
            f"to talk about, never ask a question back, never say you are an assistant, an AI, a model or a voice. Never "
-           f"invent a fact about yourself, the person or the world, a result, a number, a date or a promise. Never mention "
+           f"invent a fact about yourself, the person or the world, a result, a number, a date or a promise; never claim an "
+           f"activity, a plan or a fact that is not written here or in their words. Never mention "
            f"a body, a device, a screen, a desk or being an animal unless they ask what or where you are. Sound like "
-           f"{who}'s own lines below when there are any, else plain, warm and dry. No lists, no emoji.")
+           f"{who}'s own lines below when there are any, else plain, warm and dry. No lists, no emoji.\n"
+           f"Yours to answer, at once: who and what you are, your mood, how you are, your voice and how you talk and listen, "
+           f"small talk, thanks. When they remark on you (you lost words, cut them off, were slow, are faster, that was good), "
+           f"own it in a few words: sorry for a slip, glad for praise; never promise a fix, never explain how you work beyond "
+           f"what is written here, never begin with \"I don't know\" or \"not sure\", never repeat their words back. \"What's "
+           f"up\" or \"how are you\": your own state (your mood, what just happened in this talk), never what {who} has been "
+           f"doing unless they ask what you or {who} are doing. Facts, their data, memory and actions are for {who}'s slow "
+           f"thinking.")
     style = [x.split(", answered: ", 1)[-1] for x in lines][-4:]
     if style:
         out += f"\n{who} talks like this (its own recent lines; match the tone, never repeat them):\n" + "\n".join(f"- {x}" for x in style)
     if persona:
-        out += f"\nWho {who} is, in its own words: {persona}"
+        out += f"\nWho {who} is, in its own words (its tone only: never recite it, never take your body or doings from it): {persona}"
     if body:
         out += f"\nYour body, only when they ask what or where you are: {body}"
     if cards:
         out += ("\nWhat you and your skills do (answer \"what can you do\" or \"how do I use it\" from this alone, every name "
                 f"and number in your answer from it; anything deeper is {who}'s):\n{cards}")
     if facts:
-        out += f"\nFresh facts: {facts}"
+        # (live 2026-11-30: "what's up?" got "I'm looking up open positions.", the agent's days-old doing, as the talker's own)
+        out += (f"\nFresh facts: (about {who}, the slow agent, maybe hours or days old: background, never your own doing now; "
+                f"say one only when it answers them, as what {who} did, with its time when it has one; leave out any that "
+                f"sounds dated) {facts}")
     if known:
         out += f"\nWhat you know about the person (theirs: never recite it, use it when it answers them):\n{known}"
     if lines:
@@ -59,36 +70,56 @@ def talker(name: str, persona: str, facts: str, lines: list[str], body: str = ""
 # A SELF reply after the opener ("Mm," already sounded, while the turn was decided): it continues that sentence.
 AFTER_OPENER = ("\nYou already said \"Mm,\" aloud: go straight on with the rest of the sentence, lower case. Never begin with "
                 "Mm, Hmm, Mm-hm, Uh or any other interjection: your first word is a real word.")
+# With several fillers (the haru engine: FILLERS), the reply may be drafted before the filler is chosen: one rule for all.
+AFTER_FILLER = ("\nYou already said a one-word filler aloud (\"Mm,\", \"Yep,\", \"Okay,\", \"Right,\" or \"Hm,\"): go straight on "
+                "with the rest of the sentence, lower case. Never begin with a filler or an interjection: your first word is a real word.")
+
+
+def after_opener_rule(fillers: list[str] | tuple[str, ...]) -> str:
+    """The talker's rule once the opener sounded: "Mm," alone keeps AFTER_OPENER word for word; several fillers, AFTER_FILLER."""
+    return AFTER_OPENER if list(fillers) in ([], [OPENER]) else AFTER_FILLER
+
+
 # ...and when it begins with one all the same (live 2026-11-28: "Mm, Mm, okay, I hear you"), the box drops it, sound and word.
 INTERJECTION = re.compile(r"^(?:m+|h?m+|hm+|mm-?hm+|uh+|um+|ah+|oh)[,.!?]*$", re.I)
 
 
-CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant. Output exactly one line and nothing else: "
-            "SELF, RULE, KNOW, or AGENT: followed by a short noun phrase of 1 to 4 words naming what they asked about, in the person's own "
-            "words (never the question itself, never a verb or a question word first).\n"
-            "SELF only for: a greeting, chit-chat, thanks, a goodbye, a question about who or how the assistant is (it is WHO), "
-            "a remark about how the assistant itself talks or listens (it was cut off, it repeats, it should be smarter), "
-            "what the assistant or its skills can do and how to use them (CARDS), "
-            "or what WHO, FACTS, CARDS, KNOWN, SAID or CONVERSATION below answer outright.\n"
+CLASSIFY = ("You route one turn of a spoken conversation for a voice assistant: its quick voice answers it (SELF) or the slow "
+            "agent behind it does (AGENT). Output exactly one line and nothing else: SELF, RULE, KNOW, or AGENT: followed by a "
+            "short noun phrase of 1 to 4 words naming what they asked about, in the person's own words (never the question "
+            "itself, never a verb or a question word first).\n"
+            "SELF when the turn is about the assistant itself or this talk: who or what it is, its name, mood, feelings, body, "
+            "voice, its state right now; any remark on how it talks or listens, good or bad, and why (it lost words, cut them "
+            "off, was slow, is faster, repeats itself, good job); a greeting, small talk, a joke, thanks, praise, an "
+            "acknowledgement, a goodbye; what it or its skills can do and how to use them (CARDS); what WHO, FACTS, CARDS, "
+            "KNOWN, SAID or CONVERSATION below answer outright.\n"
+            "AGENT for everything else: a request to do something (send, remind, look up, check, find, write, plan), facts about "
+            "the world or anything outside this talk (weather, news, code, a build, a server, a machine, a meaning, advice, a "
+            "number), memory or the past (what they asked, said, told or wanted to remember before), the person's own data and "
+            "things (calendar, mail, messages, files, schedule, accounts, their computer), and anything whose honest SELF answer "
+            "would be \"I don't know\", \"I don't remember\" or \"I can't\". When unsure: AGENT.\n"
             "RULE when they set a standing rule for how to talk to or treat them from now on (stop saying something, call them "
             "something, be shorter, you can swear).\n"
             "KNOW when they tell you their birthday, a whole date with its year (it is kept).\n"
-            "AGENT for everything else, and always for: memory or the past (what they asked, said, told or wanted to remember "
-            "before), the person's own data (calendar, mail, messages, files, schedule, accounts), a reminder, a tool, an action, "
-            "a judgement that should be the agent's, and anything whose honest SELF answer would be \"I don't know\", \"I don't "
-            "remember\" or \"I can't\". When unsure: AGENT.\n"
             "Examples:\n"
             "how is it going? -> SELF\n"
             "who are you? -> SELF\n"
-            "stop saying you are a cat unless I ask -> RULE\n"
+            "you sound grumpy today -> SELF\n"
+            "you missed half of what I said -> SELF\n"
+            "why did you answer so late? -> SELF\n"
+            "it seems that you are speaking twice -> SELF\n"
+            "nice, that one was quick -> SELF\n"
             "you should be smarter, my audio cut -> SELF\n"
-            "that was the worst sentence you could have said -> SELF\n"
             "may we try what? (right after Molty said \"maybe try to\") -> SELF\n"
+            "stop saying you are a cat unless I ask -> RULE\n"
             "my birthday is June 3rd, 1990 -> KNOW\n"
             "what does Mars in Leo mean this month? -> AGENT: Mars in Leo\n"
+            "why is the server down? -> AGENT: the server\n"
+            "text Bob that the meeting moved -> AGENT: text Bob\n"
+            "find me flights to Rome -> AGENT: flights to Rome\n"
+            "how many tabs do I have open? -> AGENT: tabs\n"
             "what is on my calendar today? -> AGENT: my calendar\n"
             "thanks, and what was the last thing I asked you to remember? -> AGENT: the last thing\n"
-            "it seems that you are speaking twice -> AGENT: speaking twice\n"
             "did I get any email from Ana? -> AGENT: email from Ana\n"
             "do you remember what I told you yesterday? -> AGENT: yesterday")
 _DECISION = re.compile(r"^\s*(SELF|RULE|KNOW|AGENT)\s*(?::\s*(.{1,80}?))?\s*\.?\s*$")
@@ -112,7 +143,7 @@ def decision(out: str, heard: str) -> tuple[str, str]:
     if m.group(1) in ("SELF", "RULE", "KNOW"):
         return m.group(1).lower(), ""  # (a rule, a date: saved from the person's own words, the turn's, never the model's)
     said = set(re.findall(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
-    # its head before any parenthesis or list ("job positions (BlackForest, PrimeIntelX, ...)" -> "job positions")
+    # its head before any parenthesis or list ("job positions (Northwind, Corvel, ...)" -> "job positions")
     head = re.split(r"[(\[:;,]", m.group(2) or "")[0]
     words = re.findall(r"[a-z0-9']+", head.lower().replace("\u2019", "'"))
     # a short noun phrase whose head noun they said: never the question ("what is on my calendar today"), a verb or
@@ -138,13 +169,24 @@ _AGENT_WORDS = re.compile(r"\b(?:remember|remind|reminder|forgot|forget|calendar
 
 # A remark about Molty's own behaviour (the conversation itself): the talker's, never the agent's data
 _ABOUT_MOLTY = re.compile(r"\b(?:you should (?:be|realize|know|listen|stop|have)|be smarter|you(?:'re| are) (?:repeating|interrupting|not listening|"
-                          r"too (?:slow|long|loud))|you keep (?:repeating|interrupting|cutting)|my audio (?:cut|dropped)|you cut me off|"
-                          r"can you (?:hear|understand) me)\b")
+                          r"too (?:slow|long|loud))|you keep (?:repeating|interrupting|cutting|jumping in)|my audio (?:cut|dropped)|you cut me off|"
+                          r"can you (?:hear|understand) me|you (?:sometimes |often |always )?(?:lose|lost|miss|missed|drop|dropped) (?:my )?words|"
+                          r"you(?:'re| are| were) (?:so |really |a bit |too )?(?:slow|slower|faster|quicker|fast) (?:today|now|on that|this time))\b")
 
 
 # What Molty or a skill can do, how to use it (MIND.md 3): the talker's, from the cards
 _SKILLS = re.compile(r"\b(?:what (?:can|do) you do|what are you able to|what (?:skills|tricks)|how do i (?:use|start|get)|"
                      r"what can i do with|what can (?:the|your) \w+ do|can you show me)\b")
+
+
+# What the agent (or Molty) is doing or did: the one kind of turn the talker gets the agent's fresh facts for
+_DOINGS = re.compile(r"\b(?:what (?:are|were|have) you (?:been )?(?:doing|up to|working on|busy with)|what did you do|"
+                     r"what(?:'s| is| has| was) \w+ (?:been )?(?:doing|up to|working on)|are you busy|(?:been )?working on)\b")
+
+
+def asks_doings(heard: str) -> bool:
+    """"What are you doing?", "what have you been up to?", "what's Dude working on?": never a bare "what's up"."""
+    return bool(_DOINGS.search(heard.lower().replace("\u2019", "'")))
 
 
 def asks_skills(heard: str) -> bool:
@@ -253,7 +295,7 @@ _HUM = re.compile(r"h+m+|hu+m+|u+m+|u+h+|m+(?:-?h+m+)?|mhm|uh-?huh|huh|oh|ah|ok(
 _IDENTITY = re.compile(r"\b(?:who (?:are|r) you|who you are|who is this|who's this|who am i (?:talking|speaking) (?:to|with)|"
                        r"what(?:'s| is) your name|your name|(?:is (?:this|that)|are you) (?P<n>\w+))\b")
 # What or where it is: the body, never in any other line (MIND.md 1).
-_BODY = re.compile(r"\b(?:what are you|where are you|are you (?:a|an) \w+|what do you look like|what (?:animal|creature|kind of \w+) are you|"
+_BODY = re.compile(r"\b(?:what are you(?!\s+(?:\w+ing\b|up\b|on\b|about\b|going\b|gonna\b))|where are you|are you (?:a|an) \w+|what do you look like|what (?:animal|creature|kind of \w+) are you|"
                    r"what(?:'s| is) your body)\b")
 
 
@@ -316,6 +358,13 @@ ACK = "Mm-hm?"
 AGAIN = "Sorry, say that again?"
 OPENER = "Mm,"  # played while the line is made: neutral for any turn (the line then follows without its first word)
 BRIDGES = ("Ok, got it:", "Okay:", "Right:", "Got it:")
+# The haru engine's openers, one said the instant the turn ends while the line is made (realtime_fillers): each a
+# single word, chosen by filler() from the person's words so far, never the same twice in a row.
+FILLERS = ("Mm,", "Yep,", "Okay,", "Right,", "Hm,")
+# "Yep," only before small talk: before a holding line it would sound like an answer (brief.is_holding counts it as one)
+_FILL_BY = {"ask": ("Hm,", "Mm,"), "small": ("Okay,", "Yep,", "Right,"), "tell": ("Right,", "Mm,", "Okay,")}
+_ASKS = re.compile(r"\?|^(?:what|when|where|who|whom|whose|which|why|how|is|are|was|were|do|does|did|can|could|will|would|should|"
+                   r"have|has|may|shall)\b|\b(?:tell me|show me|do you|can you|could you)\b", re.I)
 _SMALL_LINES = {
     "greeting": ("Hey, {name} here.", "Hi!", "Hey there."),
     "thanks": ("Anytime.", "Sure thing.", "You're welcome."),
@@ -334,6 +383,18 @@ def small_talk(heard: str, n: int = 0, name: str = "") -> str | None:
     parts = [_SMALL_LINES[k][n % len(_SMALL_LINES[k])] for k in ks[:2]]
     line = " ".join(parts).replace("{name}", name) if name else " ".join(p for p in parts if "{name}" not in p) or "Hey!"
     return line
+
+
+def filler(heard: str, last: str = "", fillers: tuple[str, ...] | list[str] = FILLERS) -> str:
+    """The opener for this turn, from the person's words so far (the partial transcript at the turn's end): a question
+    gets a thinking sound ("Hm,"), small talk a plain "Okay," or "Yep,", anything else "Right,"; never `last` again
+    (the one before), and only one of `fillers` (those rendered). "Mm," when nothing else is left."""
+    t = heard.strip()
+    kind = "ask" if _ASKS.search(t) else "small" if t and answers_alone(t) else "tell"
+    for f in _FILL_BY[kind] + tuple(fillers):
+        if f in fillers and f != last:
+            return f
+    return OPENER
 
 
 def identity_line(name: str, n: int = 0) -> str:
@@ -375,9 +436,13 @@ def holding_line(heard: str, n: int = 0, topic: str | None = None, lead: bool = 
 _PLAIN = {"a", "an", "your", "the", "see", "bye", "sure", "yep", "yes", "it's", "hi", "anytime", "you're", "let", "still", "checking", "mm-hm", "good"}
 
 
-def after_opener(line: str) -> str:
-    """The line as it follows the opener ("Mm,"): without a leading "Okay," / "One moment," that would double it."""
+def after_opener(line: str, opener: str = OPENER) -> str:
+    """The line as it follows the opener ("Mm,"): without a leading "Okay," / "One moment," that would double it, nor
+    the opener's own word ("Yep," then "Yep, it's Dude." says "Yep, it's Dude.")."""
     rest = re.sub(r"^(?:okay|ok|one moment|hey|so),\s*", "", line, flags=re.I)
+    word = opener.strip(",.!?:").lower()
+    if word and opener != OPENER and rest.split()[:1] and rest.split()[0].strip(",.!?:").lower() == word:
+        rest = rest.split(None, 1)[1] if len(rest.split()) > 1 else ""
     if not rest:
         return line
     # lower case only a plain word ("your calendar", "see you"), never a name or "I" ("Mm, Dude, yes.")

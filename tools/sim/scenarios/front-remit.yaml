@@ -1,0 +1,99 @@
+# The talker's remit (LATENCY-MATRIX.md round 3): what Molty answers by itself (who and what it is, its mood, its body,
+# its state, the owner's feedback about it, small talk, thanks) and what still goes to the agent (facts, tools, memory,
+# actions). The first four are from the owner's live tests of 2026-11-30: a turn decided SELF but answered with the
+# agent's days-old doing ("I'm looking up open positions"), its start (where the early drafts said "Got a new job?"),
+# and two turns qwen3:1.7b handed to the agent, the last as Kyutai STT heard it ("wars" for "words"). `remit` is the
+# class (the sim ignores it; research/remit_bench.py reads
+# it and runs the real decision model on every line, each on its own):
+#   cd services/molty-voice && uv run python research/remit_bench.py ../../tools/sim/scenarios/front-remit.yaml
+# As a drive: cd tools/sim && .venv/bin/molty-sim front --script scenarios/front-remit.yaml --drive --engine haru ...
+name: remit
+agent: Dude
+first_audio_ms: 2500
+turns:
+  - heard: "What's up, Molty? Can you speak correctly or are you going to call your agent immediately?"
+    remit: small talk
+    front: self
+  - heard: "What's up, Molty?"
+    remit: small talk
+    front: self
+  - heard: "Do you know why you are faster?"
+    remit: state
+    front: self
+  - heard: "Yeah, it seems that you sometimes lose wars, like for example, you are detecting that I stopped speaking when I didn't."
+    remit: feedback
+    front: self
+  - heard: "You were really slow on that last one."
+    remit: feedback
+    front: self
+  - heard: "That was good, that answer was perfect."
+    remit: feedback
+    front: self
+  - heard: "You keep jumping in before I finish my sentence."
+    remit: feedback
+    front: self
+  - heard: "Your voice sounds a bit robotic today."
+    remit: feedback
+    front: self
+  - heard: "How are you feeling today?"
+    remit: mood
+    front: self
+  - heard: "Are you in a good mood?"
+    remit: mood
+    front: self
+  - heard: "Are you tired?"
+    remit: state
+    front: self
+  - heard: "Are you listening to me right now?"
+    remit: state
+    front: self
+  - heard: "Do you like the voice you have now?"
+    remit: who
+    front: self
+  - heard: "What exactly are you, some kind of robot?"
+    remit: who
+    front: self
+  - heard: "Do you like living on my desk?"
+    remit: body
+    front: self
+  - heard: "Haha, you're funny."
+    remit: small talk
+    front: self
+  - heard: "Thanks, that really helps."
+    remit: thanks
+    front: self
+  - heard: "Okay cool, good job."
+    remit: thanks
+    front: self
+  - heard: "What's the weather going to be like in Berlin tomorrow?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 3, say: "Berlin tomorrow: 4 degrees and rain after noon."}]
+  - heard: "Can you send Ana a message saying I'll be late?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 3, say: "Sent Ana: you will be late."}]
+  - heard: "What did I tell you about the dentist last week?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 3, say: "You said the dentist moved to Thursday at four."}]
+  - heard: "How many commits did we push today?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 3, say: "Seven commits today, all on the voice box."}]
+  - heard: "Why is the build failing on main?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 4, say: "The sim tests fail on a missing scenario file."}]
+  - heard: "Remind me to call my mom at six."
+    remit: agent
+    front: handoff
+    agent: [{after_s: 3, say: "I will remind you at six to call your mom."}]
+  - heard: "Do you know why my laptop fan is so loud?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 4, say: "The GPU box is running the voice models at full load."}]
+  - heard: "Can you look up a good recipe for lentil soup?"
+    remit: agent
+    front: handoff
+    agent: [{after_s: 4, say: "Lentils, carrots, cumin and lemon: forty minutes in all."}]

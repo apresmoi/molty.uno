@@ -390,8 +390,8 @@ def test_a_reply_that_begins_with_its_own_mm_after_the_opener_loses_it_sound_and
 def test_the_holding_line_is_plain_english_from_the_topics_head():
     from molty_voice import brief
 
-    heard = "Man the positions about BlackForest, PrimeIntelX, Hemile, FleetAI, Hued."
-    how, topic = brief.decision("AGENT: job positions (BlackForest, PrimeIntelX, Hemile, FleetAI, Hued)", heard)
+    heard = "Man the positions about Northwind, Corvel, Bramble, Tessera, Lumen."
+    how, topic = brief.decision("AGENT: job positions (Northwind, Corvel, Bramble, Tessera, Lumen)", heard)
     assert (how, topic) == ("agent", "the job positions")
     assert brief.holding_line(heard, 2, topic) == "Checking the job positions."
     assert brief.holding_line(heard, 2, None) == "Checking the positions."  # never "Checking the positions about."

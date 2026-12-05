@@ -1075,3 +1075,91 @@ describe("voice front: helpers", () => {
     expect(frontTurnSummary({ endAt: 1000, replyAt: 1001, replyOut: 2059 }).line).toBe("front turn: Molty answered 1.06 s after the person stopped");
   });
 });
+
+describe("voice front: staged wait and talker gestures", () => {
+  it("forwards validated tts.marks on the front's own lines and drops unknown or working cues", async () => {
+    const ctx = await setup({ box: { heard: ["hi molty", ""], reply: () => ({ said: "Doing great!", wait: false }) } });
+    // Intercept front.reply from box and inject tts.marks before audio
+    const orig = ctx.room.socketMessage.bind(ctx.room);
+    ctx.room.socketMessage = (sock, msg) => {
+      if (typeof msg === "string") {
+        const f = JSON.parse(msg);
+        if (f.t === "front.reply") {
+          const r = orig(sock, msg);
+          void orig(sock, JSON.stringify({ t: "tts.marks", id: f.id, marks: [[0, "nod"], [1, "bogus"], [1, "working"], [1, "inspect"], [1, "happy"]] }));
+          return r;
+        }
+      }
+      return orig(sock, msg);
+    };
+    await ctx.shake();
+    await until(() => ctx.dev.named("say").length > 0);
+    const say = ctx.dev.named("say")[0];
+    // CAPS lacks "working" cap so "inspect" is dropped; "bogus" and "working" are always dropped
+    expect(say.args.marks).toEqual([[0, "nod"], [1, "happy"]]);
+  });
+
+  it("front v2 gets stall:true, plays front.say with ask:true, and tags the person's answer with front.adds_to", async () => {
+    const ctx = await setup({ box: { heard: ["check my calendar", "the work one", ""], reply: (h) => ({ said: h.includes("work") ? "Got it, thanks." : "Checking your calendar.", wait: true }) } });
+    // Re-hello as front: 2
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "voice.hello", name: "box", stt: true, tts: true, front: 2, engine: "haru" }));
+    const welcomes = ctx.box.got.filter((m: any) => m.t === "voice.welcome");
+    expect(welcomes.at(-1).stall).toBe(true);
+
+    await ctx.shake();
+    await until(async () => (await ctx.inbox()).some((e) => e.type === "utterance"));
+    const firstUtt = (await ctx.inbox()).find((e) => e.type === "utterance")!;
+    const firstTurnId = firstUtt.data.turn_id as string;
+    const firstSid = ctx.box.got.find((m: any) => m.t === "stt.start")!.id as string;
+
+    // Wait for holding line to finish playing; relay's own 150ms frontWaitMs must NOT fire a tts wait
+    await until(() => ctx.dev.named("say").length === 1);
+    await until(() => ctx.dev.ends[ctx.dev.named("say")[0].args.job] !== undefined);
+    await new Promise((r) => setTimeout(r, 220));
+    expect(ctx.box.got.filter((m: any) => m.t === "tts" && m.front === "wait")).toEqual([]);
+
+    // Box sends a staged-wait question (front.say ask:true) with a gesture mark
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.say", id: "fs1", turn: firstSid, ask: true }));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.marks", id: "fs1", marks: [[0, "glance_left"]] }));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.text", id: "fs1", text: "Work or personal?", final: true }));
+    await ctx.room.socketMessage(ctx.box.sock, encodeAudioFrame({ s: "fs1", seq: 0, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.end", id: "fs1" }));
+
+    // Relay plays the stall question with its gesture, then opens a listen for the answer
+    await until(() => ctx.dev.named("say").length >= 2);
+    expect(ctx.dev.named("say")[1].args.marks).toEqual([[0, "glance_left"]]);
+    await until(async () => (await ctx.inbox()).filter((e) => e.type === "utterance").length >= 2, 3000);
+    const secondUtt = (await ctx.inbox()).filter((e) => e.type === "utterance")[1];
+    expect((secondUtt.data.front as any)?.adds_to).toBe(firstTurnId);
+  });
+
+  it("non-ask front.say stays waiting (survives DO hibernation via socket meta) and backchannel hint nods", async () => {
+    const ctx = await setup({ box: { heard: ["check my calendar", ""], reply: () => ({ said: "Checking your calendar.", wait: true }) } });
+    // Simulate DO hibernation: socket meta already has stall:true without boxed() running again
+    const m = ctx.box.sock.getMeta()!;
+    ctx.box.sock.setMeta({ ...m, box: { ...m.box!, stall: true } });
+
+    await ctx.shake();
+    await until(() => ctx.box.got.some((x: any) => x.t === "stt.start"));
+    const sid = ctx.box.got.find((x: any) => x.t === "stt.start")!.id as string;
+    // Backchannel hint while listening fires a silent nod gesture
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "stt.hint", id: sid, k: "backchannel", text: "mhm" }));
+    await until(() => ctx.dev.named("act").some((c) => c.args.action === "nod"));
+
+    await until(() => ctx.dev.named("say").length === 1);
+    await until(() => ctx.dev.ends[ctx.dev.named("say")[0].args.job] !== undefined);
+    await new Promise((r) => setTimeout(r, 30)); // let say.done clear the audio lock
+    const listensBefore = ctx.dev.named("listen").length;
+
+    // Non-ask staged-wait remark plays, then MUST stay waiting (no extra listen opened)
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "front.say", id: "fs2", turn: sid }));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.text", id: "fs2", text: "Still thinking about that.", final: true }));
+    await ctx.room.socketMessage(ctx.box.sock, encodeAudioFrame({ s: "fs2", seq: 0, kind: "pcm16", rate: 16000, end: false }, new Uint8Array(new Int16Array(3200).fill(700).buffer)));
+    await ctx.room.socketMessage(ctx.box.sock, JSON.stringify({ t: "tts.end", id: "fs2" }));
+
+    await until(() => ctx.dev.named("say").length >= 2);
+    await until(() => ctx.dev.ends[ctx.dev.named("say")[1].args.job] !== undefined);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ctx.dev.named("listen").length).toBe(listensBefore);
+  });
+});

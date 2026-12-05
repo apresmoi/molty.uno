@@ -142,7 +142,7 @@ export interface SocketMeta {
   /** voice: the box token's hash (revocation closes the socket). */
   tok?: string;
   /** voice: what the box offers, set by its voice.hello (absent = not greeted yet: not used). */
-  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean; front?: boolean };
+  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean; front?: boolean; stall?: boolean };
   /**
    * voice: replaced / revoked / unpaired. Set BEFORE the socket is closed, in its own
    * serialized metadata (survives hibernation): the host may keep listing a closing socket
@@ -786,8 +786,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       online: () => !!this.liveSocket(),
       agentSeq: () => this.agentSeq,
       thinking: () => this.thinking(),
+      boxStall: () => !!this.boxSocket()?.getMeta()?.box?.stall,
     });
     this.box.onFrontReply = (stt, sp) => void this.ft.reply(stt, sp);
+    this.box.onFrontSay = (t, sp) => void this.ft.say(t, sp);
     this.box.onFrontSession = (f) => void this.ft.session(f);
     this.box.onFrontManners = (f) => void this.ft.manners(f);
     this.box.onFrontKnown = (f) => void this.ft.known(f);
@@ -2430,7 +2432,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // Inline [cues] (validated + stripped from `text` in commands.ts): [word, name] marks the
       // device fires as its playback reaches that word's cue. They ride only inside this say:
       // no separate mood/act cmd, no screenRev bump. Firmware without the cap gets none.
-      if (cuesOn && marks?.length && sock!.getMeta()?.caps?.includes(SAY_MARKS_CAP) && !ready.front) deviceArgs.marks = marks;
+      const useMarks = ready.front ? ready.front.marks?.filter((m) => sock!.getMeta()?.caps?.includes(WORKING_CAP) || !WORKING_ACTIONS.includes(m[1])) : marks;
+      if (cuesOn && useMarks?.length && sock!.getMeta()?.caps?.includes(SAY_MARKS_CAP)) deviceArgs.marks = useMarks;
       return this.sendCmd("say", deviceArgs);
     };
     let cmd: Promise<Outcome<JsonObject>> | undefined;
@@ -2894,8 +2897,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   /** A listener hint from the voice box (stt.hint) → Molty (cap `hints`), while that listen is open. */
-  private onHint(buf: ListenBuffer, k: "pause" | "question") {
+  private onHint(buf: ListenBuffer, k: "pause" | "question" | "backchannel") {
     if (buf.ended || this.listenBuf !== buf) return;
+    if (k === "backchannel") {
+      const now = this.clock.now();
+      if (now - this.lastReactAt >= REACT_MIN_GAP_MS) {
+        this.lastReactAt = now;
+        void this.sendCmd("act", { action: "nod" });
+      }
+      return;
+    }
     const sock = this.liveSocket();
     if (!sock?.getMeta()?.caps?.includes("hints")) return;
     if (buf.trace.hints.length >= TRACE_LIMITS.hints) return;
@@ -3788,7 +3799,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       case "opener.result":
       case "tts.text":
       case "tts.plan":
+      case "tts.marks":
       case "front.reply":
+      case "front.say":
       case "front.session":
       case "front.manners":
       case "front.known":
@@ -3813,15 +3826,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const reflex = f.reflex === true && f.stt === true;
     // voice front v1 (core/front.ts): needs both halves
     const front = typeof f.front === "number" && f.front >= 1 && f.stt === true && f.tts === true;
+    const stall = typeof f.front === "number" && f.front >= 2 && f.stt === true && f.tts === true;
     const engine = typeof f.engine === "string" ? f.engine : undefined;
     const was = meta.box;
-    sock.setMeta({ ...meta, box: { stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(f.opener === true ? { opener: true } : {}), ...(front ? { front } : {}) } });
+    sock.setMeta({ ...meta, box: { stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(f.opener === true ? { opener: true } : {}), ...(front ? { front } : {}), ...(stall ? { stall } : {}) } });
     const since = was ? ((await this.kv.get<BoxInfo>(K.vbox))?.since ?? now) : now;
     await this.kv.put<BoxInfo>(K.vbox, { name: f.name as string, version: (f.version as string | undefined) ?? "", voices, stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(front ? { front } : {}), ...(engine ? { engine } : {}), since });
     if (was?.front && !front) await this.ft.end("box_unavailable");
     if (front) void this.ft.boxed();
     const cfg = await this.voiceCfg();
-    sock.sendText(JSON.stringify({ t: "voice.welcome", device_id: this.deviceId, mode: cfg.mode, voice: cfg.voice ?? null }));
+    sock.sendText(JSON.stringify({ t: "voice.welcome", device_id: this.deviceId, mode: cfg.mode, voice: cfg.voice ?? null, ...(stall ? { stall: true } : {}) }));
     this.log("voice box connected", { device: this.deviceId, stt: f.stt, tts: f.tts });
     await this.activity.record({ ts: now, kind: "voice_box", ev: was ? "hello" : "connect", data: { name: f.name as string, stt: f.stt, tts: f.tts, ...(front ? { front: true } : {}), ...(engine ? { engine } : {}) } });
     void this.rewarmPhrases(); // auto mode: the box's voice speaks now; quick phrases follow it

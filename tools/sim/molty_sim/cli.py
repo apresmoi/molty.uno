@@ -101,6 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--as-live", action="store_true", help="with --drive: the box in its live mode (--live-ok, no --fake), its provider the sim's fake: the live path, no cost")
     fr.add_argument("--box-fake", action="store_true", help="with --script: the bridge runs its own fake provider (molty-voice run --fake, no key), as on the real Molty")
     fr.add_argument("--replay", metavar="DIR", help="a --record DIR played back as the provider, its script with it, and the same checks (plus: nothing asked that was not recorded)")
+    fr.add_argument("--engine", choices=["realtime", "haru"], default="realtime", help="with --drive: the box's engine; haru: Haru-4B, Kyutai STT and a local model on this machine's GPU (no fake, no key)")
+    fr.add_argument("--drive-wav", metavar="DIR", help="with --drive: the person's turns as DIR/t1.wav, t2.wav, ... (molty-voice run --wav)")
+    fr.add_argument("--ack", choices=["chirp", "thinking", "off"], default="chirp", help="the sim device's turn acknowledgement setting (thinking: no chirp; default chirp)")
+    fr.add_argument("--box-arg", action="append", default=[], help="with --drive: one more argument for the box's `molty-voice run` (repeat it), e.g. --box-arg=--haru-voice=/path/voice.wav")
 
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if getattr(a, "verbose", False) else logging.WARNING, format="%(asctime)s %(name)s %(message)s")
@@ -141,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
 
         out = (Path(a.runs_dir) if a.runs_dir else _SIM / "runs") / f"front-{_time.strftime('%Y%m%d-%H%M%S')}"
         return asyncio.run(front_run(a.wav, a.live, out, a.agent_ms, a.answer or ANSWER, a.fake_first_audio_ms, a.script, a.model, a.transcribe, a.old_device, a.truth, a.align, a.voice, a.fake_speed,
-                                     a.record, a.replay, a.box_fake, a.drive, a.as_live))
+                                     a.record, a.replay, a.box_fake, a.drive, a.as_live, a.engine, a.drive_wav, a.box_arg, ack=a.ack))
     if a.cmd == "show":
         d = json.loads((Path(a.run_dir) / "report.json").read_text())
         print(report.shake_table(d["turns"], d["summary"]) if d["turns"] and "arm" in d["turns"][0] else report.table(d["turns"], d["summary"]))

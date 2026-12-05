@@ -195,10 +195,42 @@ def cmd_run(a: argparse.Namespace) -> int:
         return 2
     if a.daily_minutes is not None:
         cfg.realtime_daily_minutes = max(0.0, a.daily_minutes)
-    if cfg.engine not in ("kyutai", "realtime"):
-        print("--engine is kyutai or realtime", file=sys.stderr)
+    for k in ("haru_voice", "haru_voice_name", "haru_llm_model", "haru_llm_url", "haru_backchannel"):
+        if getattr(a, k, None):
+            setattr(cfg, k, getattr(a, k))
+    if a.stt_flush_pad is not None:
+        cfg.stt_flush_pad_s = max(0.0, a.stt_flush_pad)
+    if a.realtime_hold_answer_ms is not None:
+        cfg.realtime_hold_answer_ms = max(0, a.realtime_hold_answer_ms)
+    for k in ("haru_mouth", "haru_ears", "haru_filler", "haru_early_guard", "haru_brain"):
+        if getattr(a, k, None):
+            setattr(cfg, k, getattr(a, k))
+    if a.haru_early_th is not None:
+        cfg.haru_early_th = a.haru_early_th
+    if a.haru_turn_p is not None:
+        cfg.haru_turn_p = a.haru_turn_p
+    if a.haru_llm_gpu is not None:
+        cfg.haru_llm_gpu = a.haru_llm_gpu
+    if a.stall:
+        cfg.realtime_stall = a.stall
+    if a.stall_moves:
+        cfg.realtime_stall_moves_s = sorted(max(0.0, float(x)) for x in a.stall_moves.split(",") if x.strip())
+    if a.stall_honest is not None:
+        cfg.realtime_stall_honest_s = max(0.0, a.stall_honest)
+    if a.stall_gap is not None:
+        cfg.realtime_stall_gap_s = max(0.0, a.stall_gap)
+    if a.stall_ask is not None:
+        cfg.realtime_stall_ask = a.stall_ask
+    if a.realtime_hold_ms is not None:
+        cfg.realtime_hold_ms = max(0, a.realtime_hold_ms)
+    if a.haru_early_decide is not None:
+        cfg.haru_early_decide = a.haru_early_decide
+    if a.usb_proxy is not None:
+        cfg.usb_proxy_port = max(0, a.usb_proxy)
+    if cfg.engine not in ("kyutai", "realtime", "haru"):
+        print("--engine is kyutai, realtime or haru", file=sys.stderr)
         return 2
-    if a.drive and not a.fake and not a.live_ok:
+    if a.drive and not a.fake and not a.live_ok and cfg.engine != "haru":
         print("a drive without --fake talks to the real provider with your key, and costs money (about $0.05 for the talker "
               "script): add --live-ok to run it", file=sys.stderr)
         return 2
@@ -259,7 +291,9 @@ async def run_rig(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
             cfg.realtime_url = fake.url
             lg.info("fake provider at %s: %d scripted turns (%s), voice %s; past them, a short default line", fake.url, len(turns), a.script or "talker.yaml", a.fake_voice)
         else:
-            lg.info("live drive: the real provider (%s, %s): %d scripted turns, then its session closes", cfg.realtime_model, cfg.realtime_url, len(turns))
+            lg.info("live drive: the %s (%s): %d scripted turns, then its session closes",
+                    "haru engine on this box" if cfg.engine == "haru" else "real provider", cfg.haru_llm_model if cfg.engine == "haru" else
+                    f"{cfg.realtime_model}, {cfg.realtime_url}", len(turns))
         agent = fake_agent.FakeAgent(cfg.relay, cfg.device_id, tok, turns, note) if tok else None
         jobs = [asyncio.ensure_future(bridge.run_forever())] + ([asyncio.ensure_future(agent.run())] if agent else [])
         if not a.drive:
@@ -269,9 +303,9 @@ async def run_rig(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
             await bridge.connected.wait()
             await agent.open()
 
-        bridge.drive = Driver(bridge.front, turns, wav_dir=a.wav, voice=a.fake_voice, note=note, start=start)
+        bridge.drive = Driver(bridge.front, turns, wav_dir=a.wav, voice=a.fake_voice, note=note, start=start, release_ms=a.drive_release_ms)
         try:
-            await bridge.drive.run(timeout_s=600 if a.fake else LIVE_DRIVE_S)
+            await bridge.drive.run(timeout_s=600 if a.fake or cfg.engine == "haru" else LIVE_DRIVE_S)
             await asyncio.sleep(3)  # the conversation's last lines (an agent's goodbye) settle
         finally:
             await bridge.front.end("drive_done")  # the provider session closes now, never on its idle timer
@@ -403,7 +437,29 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"offer first words: a small Ollama model starts Molty's reply (default {d.opener})")
     pr.add_argument("--reflex", action=argparse.BooleanOptionalAction, default=None,
                     help=f"run Molty's reflex classifier on the CPU (needs molty-voice[reflex]; default {d.reflex})")
-    pr.add_argument("--engine", choices=["kyutai", "realtime"], help=f"kyutai (local GPU STT + TTS) or realtime (a realtime voice model with your own key, no GPU; default {d.engine})")
+    pr.add_argument("--engine", choices=["kyutai", "realtime", "haru"], help=f"kyutai (local GPU STT + TTS), realtime (a realtime voice model with your own key, no GPU) or haru (the front on this GPU: Haru-4B, Kyutai STT, a local model; no key; default {d.engine})")
+    pr.add_argument("--haru-voice", help="haru: the voice, a mono WAV of the speaker Haru copies")
+    pr.add_argument("--haru-voice-name", help=f"haru: the voice's name, for its clips kept next to the config (default {d.haru_voice_name})")
+    pr.add_argument("--haru-llm-model", help=f"haru: the decision model on Ollama (default {d.haru_llm_model})")
+    pr.add_argument("--haru-llm-url", help=f"haru: Ollama (default {d.haru_llm_url})")
+    pr.add_argument("--haru-backchannel", choices=["low", "mid", "high"], help=f"haru: the card's backchannel field (default {d.haru_backchannel})")
+    pr.add_argument("--haru-mouth", choices=["haru", "kyutai"], help=f"haru: the mouth, Haru-4B or Kyutai TTS (default {d.haru_mouth})")
+    pr.add_argument("--haru-brain", choices=["prompt", "prefill"], help=f"haru: the decision and the talker's line, today's prompts or the fine-tuned prefill model's format (molty_voice/prefill.py; default {d.haru_brain})")
+    pr.add_argument("--haru-ears", choices=["stt", "haru", "prs", "gate"], help=f"haru: who ends the person's turn (config.py; default {d.haru_ears})")
+    pr.add_argument("--haru-early-th", type=float, help=f"haru: the STT early signal's threshold on prs[2] (default {d.haru_early_th})")
+    pr.add_argument("--haru-turn-p", type=float, help=f"haru: Haru's wish to speak that ends a turn (default {d.haru_turn_p})")
+    pr.add_argument("--haru-early-decide", action=argparse.BooleanOptionalAction, default=None,
+                    help=f"haru: decide on the words so far while they speak (default {d.haru_early_decide})")
+    pr.add_argument("--haru-llm-gpu", type=int, help=f"haru: the decision model's layers on the GPU, 0 all on the CPU (default {d.haru_llm_gpu})")
+    pr.add_argument("--realtime-hold-ms", type=int, help=f"a line's audio held this long at most to be cued whole, 0 cued as it comes (default {d.realtime_hold_ms})")
+    pr.add_argument("--haru-early-guard", choices=["none", "sent3"], help=f"haru: when the early signal may end a turn (config.py; default {d.haru_early_guard})")
+    pr.add_argument("--realtime-hold-answer-ms", type=int, help=f"an agent's answer held this long at most to be cued whole (default {d.realtime_hold_answer_ms})")
+    pr.add_argument("--haru-filler", choices=["end", "none"], help=f"haru: the opener at the turn's end, or none (default {d.haru_filler})")
+    pr.add_argument("--stall", choices=["off", "staged", "chat"], help=f"the wait on a turn handed to the agent: off (the relay's one \"still checking\"), staged (the box fills it: molty_voice/stall.py), or chat (keep listening hands-free for normal conversation while the agent works; default {d.realtime_stall})")
+    pr.add_argument("--stall-moves", metavar="S,S", help=f"--stall staged: a move at each of these seconds after the person's turn ended (default {','.join(map(str, d.realtime_stall_moves_s))})")
+    pr.add_argument("--stall-honest", type=float, metavar="S", help=f"--stall staged: the one honest \"still waiting on the agent\" this long after the turn ended, then quiet (default {d.realtime_stall_honest_s})")
+    pr.add_argument("--stall-gap", type=float, metavar="S", help=f"--stall staged: at least this long after the line before it ended (default {d.realtime_stall_gap_s})")
+    pr.add_argument("--stall-ask", action=argparse.BooleanOptionalAction, default=None, help=f"--stall staged: a move may ask one question about what they said (default {d.realtime_stall_ask})")
     pr.add_argument("--realtime-model", help=f"realtime model (default {d.realtime_model})")
     pr.add_argument("--realtime-voice", help=f"realtime voice (default {d.realtime_voice})")
     pr.add_argument("--realtime-transcribe", help=f"the input transcription model (default {d.realtime_transcribe})")
@@ -422,8 +478,12 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--live-ok", action="store_true", help="--drive without --fake: yes, talk to the real provider with your key (it costs money)")
     pr.add_argument("--drive", action="store_true", help="the person's side too (with --fake, or live with --live-ok): each turn's audio fed to the front at the script's timing (Molty's mic ignored), recorded for `molty-voice report`; exits when the talk is over")
     pr.add_argument("--wav", metavar="DIR", help="--drive: the person's turns as DIR/t1.wav, t2.wav, ... (missing ones: macOS speech of the words)")
+    pr.add_argument("--stt-flush-pad", type=float, help=f"seconds of silence before the STT's finish marker (default {d.stt_flush_pad_s})")
+    pr.add_argument("--drive-release-ms", type=int, help="--drive: the person ends each turn themselves (a release, a tap) this long after their speech (default: never, the box's ears end it)")
     pr.add_argument("--no-stt", action="store_true", help="serve TTS only")
     pr.add_argument("--no-tts", action="store_true", help="serve STT only")
+    pr.add_argument("--usb-proxy", nargs="?", const=8788, type=int, metavar="PORT",
+                    help="listen on ws://0.0.0.0:PORT and proxy Molty's USB-C link to the relay (default port 8788)")
 
     ck = sub.add_parser("check-key", help="the realtime key: open a session, close it at once (no tokens); ok or the provider's error")
     ck.add_argument("--realtime-url", help="realtime websocket (default the provider's)")

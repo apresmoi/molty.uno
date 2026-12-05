@@ -23,7 +23,7 @@ import type { ActivityDraft, Who } from "./activity.js";
 import { isRecord, type JsonObject } from "./protocol.js";
 import { type Clock, sleep } from "./store.js";
 import { TURN_HOLD_MS } from "./turns.js";
-import { knownOf, mannersOf } from "./commands.js";
+import { ACTIONS, WORKING_ACTIONS, WORKING_CAP, knownOf, mannersOf } from "./commands.js";
 import type { FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
 
 /** What the agent sees of the conversation (`front.exchange`): about the last 10 turns, at most 2000 characters. */
@@ -195,6 +195,8 @@ export interface FrontHost {
   agentSeq(): number;
   /** Molty thinks while the agent does. */
   thinking(): void;
+  /** The connected box runs its own staged wait (voice.hello front >= 2; persisted on the socket across hibernation). */
+  boxStall(): boolean;
 }
 
 /**
@@ -220,6 +222,8 @@ export class FrontTalk {
   /** A rule the box just added or removed: it rides the next utterance to the agent (`front.rule`). */
   private rule: JsonObject | undefined;
   private body = "";
+  private asked: string | undefined;
+  private readonly addsTo = new Map<string, string>();
   private readonly answers = new Map<string, { job: Promise<string | undefined>; settle: (job?: string) => void }>();
 
   constructor(private readonly h: FrontHost) {}
@@ -242,6 +246,11 @@ export class FrontTalk {
       void this.h.record({ ts: now, kind: "voice_box", ev: "front.start", data: {} });
     }
     this.agentAnswering();
+    if (this.asked && this.c.awaiting === this.asked) {
+      this.addsTo.set(job, this.asked);
+      this.asked = undefined;
+      while (this.addsTo.size > 16) this.addsTo.delete(this.addsTo.keys().next().value!);
+    }
     this.c.turns++;
     for (const j of [...this.turns.keys()]) this.flush(j);
   }
@@ -273,6 +282,8 @@ export class FrontTalk {
     if (job && !(r?.ok && r.text.trim())) this.past.delete(job); // no words: not a turn after all
     // the front answers that turn (REPLYING): never an idle end under it
     if (job && this.replies.has(job)) return;
+    // still waiting on the agent for a handed-off turn: an empty wait-question listen must not end the conversation
+    if (this.c?.awaiting) return;
     if (r?.ok ? r.front && !r.text.trim() && !r.yielded : this.live && handsFree) void this.end(r?.ok ? "idle" : "listen_failed");
   }
 
@@ -297,6 +308,14 @@ export class FrontTalk {
     }
   }
 
+  /** The box's staged wait speaks a line while waiting on the agent (front.say): played only while waiting and free. */
+  async say(turnSid: string, sp: FrontSpeech) {
+    const turn = this.listens.get(turnSid);
+    if (!turn || !this.c || this.c.awaiting !== turn || this.h.busy() || (await this.h.whyNot()) !== null) return sp.cancel();
+    const started = await this.h.play(sp, { front_wait: true });
+    if (!started.ok) sp.cancel();
+  }
+
   /** What the front answered the turn `job` (for its utterance / talk result): waits frontSaidWaitMs at most. */
   async said(job: string, text: string): Promise<JsonObject | undefined> {
     if (!text.trim()) return undefined;
@@ -317,13 +336,14 @@ export class FrontTalk {
     const rule = this.rule;
     this.rule = undefined;
     const known = await this.h.kv.get<string>(KNOWN);
+    const addsTo = this.addsTo.get(job);
     if (!this.logged.has(job)) {
       this.logged.add(job);
       while (this.logged.size > 32) this.logged.delete(this.logged.values().next().value!);
-      this.remember("person", text);
+      this.remember("person", text, addsTo ? "answered Molty's question" : undefined);
       this.remember("molty", sp.said, sp.wait ? "a holding line: the turn is yours" : undefined);
     }
-    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(rule ? { rule } : {}), ...(known ? { known } : {}), exchange: [...this.exchange] };
+    return { said: sp.said, waiting: sp.wait, role, ...(sp.final ? {} : { partial: true }), ...(addsTo ? { adds_to: addsTo } : {}), ...(rule ? { rule } : {}), ...(known ? { known } : {}), exchange: [...this.exchange] };
   }
 
   /** One line of the conversation, for the agent: everything the talker says is the thinker's to know (live 2026-11-29:
@@ -345,12 +365,15 @@ export class FrontTalk {
       const b = sp?.boxMs ?? {};
       if (typeof b.created === "number" || typeof b.first_audio === "number") t.boxMs = ((b.created as number) ?? 0) + ((b.first_audio as number) ?? 0);
     }
-    // the turn the front waits on the agent for: a new turn of the person replaces it, a "bye" keeps it; its answer ends it
-    if (this.c && replyOf) this.c.awaiting = sp?.wait ? replyOf : this.c.ending ? this.c.awaiting : undefined;
+    // the turn the front waits on the agent for: a new hand-off replaces it, a SELF chat turn or "bye" keeps it; its answer ends it
+    if (this.c && replyOf) this.c.awaiting = sp?.wait ? (this.addsTo.get(replyOf) ?? replyOf) : (this.c.awaiting ?? undefined);
     if (this.c && sp?.mode === "inner" && !replyOf) this.c.awaiting = undefined;
-    if (sp?.mode === "wait") this.remember("molty", sp.said, "still waiting on you");
+    if (sp?.mode === "wait") {
+      this.remember("molty", sp.said, sp.ask ? "asked while waiting on you" : "still waiting on you");
+      if (sp.ask && this.c?.awaiting) this.asked = this.c.awaiting;
+    }
     if (!this.c && !listen) return;
-    const wait = !!replyOf && !!sp?.wait;
+    const wait = (!!replyOf && !!sp?.wait && !sp?.chat) || (sp?.mode === "wait" && !sp.ask && this.h.boxStall() && !!this.c?.awaiting);
     // once the job's audio lock is released: whatever queued behind it goes first
     this.h.clock.setTimeout(() => void this.next(wait, listen), 0);
   }
@@ -370,11 +393,13 @@ export class FrontTalk {
     if (!this.h.online()) return this.end("device_offline");
     if ((await this.h.whyNot()) !== null) return this.end("front_off");
     if (wait && c) {
-      // the front handed the turn to the agent: Molty thinks until its answer; none in time -> "still waiting", once
+      // the front handed the turn to the agent: Molty thinks until its answer; none in time -> "still waiting", once (unless the box runs its own staged wait)
       this.h.thinking();
       this.agentAnswering();
-      c.waitSeq = this.h.agentSeq();
-      c.waitTimer = this.h.clock.setTimeout(() => void this.stillWaiting(c), this.h.timings().frontWaitMs);
+      if (!this.h.boxStall()) {
+        c.waitSeq = this.h.agentSeq();
+        c.waitTimer = this.h.clock.setTimeout(() => void this.stillWaiting(c), this.h.timings().frontWaitMs);
+      }
       return;
     }
     // hands-free: listen again (an agent's answer queues behind it, and it yields while nobody speaks)
@@ -517,6 +542,7 @@ export class FrontTalk {
     const c = this.c;
     if (!c) return;
     this.c = undefined;
+    this.asked = undefined;
     this.agentAnswering(c);
     if (c.byeTimer !== undefined) this.h.clock.clearTimeout(c.byeTimer);
     for (const j of [...this.turns.keys()]) this.flush(j);
@@ -708,6 +734,16 @@ export function frontFollow(sp: FrontSpeech, caps: string[] | undefined, first: 
   // have started the say before the line was known)
   sp.onPlan = (text) => void (saying.has(job) && dev.taken && give(text));
   if (sp.planned) sp.onPlan(sp.planned);
+  // late marks on an opener-led reply (tts.marks arrived after cmd say): fire the first valid gesture/mood now
+  let marked = false;
+  sp.onMarks = (marks) => {
+    if (marked || !saying.has(job)) return;
+    const hit = marks.find(([, n]) => caps?.includes(WORKING_CAP) || !WORKING_ACTIONS.includes(n));
+    if (!hit) return;
+    marked = true;
+    const name = hit[1];
+    void ((ACTIONS as readonly string[]).includes(name) ? cmd("act", { action: name }) : cmd("mood", { mood: name, hold_s: 0, react: true }));
+  };
   void (async () => {
     // after the cmd say, the latest text of the window
     const pause = async () => {

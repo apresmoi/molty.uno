@@ -288,14 +288,15 @@ async def _turn(relay, sid: str, ms: int = 500):
 def test_a_new_turn_wins_the_answer_to_the_turn_before_is_context():
     async def scenario(relay, fake, bridge):
         await _turn(relay, "s1")  # handed off
-        await _turn(relay, "s2")  # the person speaks again before the agent answered: decided the same way
+        await _turn(relay, "s2")  # the person speaks again before the agent answered
         await relay.send({"t": "tts", "id": "t1", "text": "You have two new emails.", "front": "inner", "turn": "s1"})
         await relay.until(lambda: relay.of("tts.end", id="t1"))
 
     relay, fake, bridge = asyncio.run(run(scenario, fake_kw={"transcript": "any new emails?"}))
-    assert relay.of("tts.end", id="t1")[0].get("absorbed") is True
+    # A handed-off turn's agent answer is still voiced even if the person spoke again meanwhile.
+    assert "absorbed" not in relay.of("tts.end", id="t1")[0] and "t1" in relay.audio
     creates = fake.sessions[0]["creates"]
-    assert len(relay.of("front.reply")) == 2 and [_kind(c) for c in creates] == ["read", "read"]  # one reply per turn (mail: the agent's, by its words)
+    assert len(relay.of("front.reply")) == 2 and [_kind(c) for c in creates] == ["read", "read", "read"]  # two hand-offs + the late agent answer
     assert "You have two new emails." in _last(fake.sessions[0])  # the late answer is the talker's context
 
 
@@ -625,7 +626,8 @@ def test_who_the_talker_speaks_for_is_known_from_the_first_turn_and_context_open
     relay, fake, _ = asyncio.run(run(scenario, fake_kw={"transcript": "Sorry, is this Dude?"}))
     assert relay.sessions_then == 0 and relay.of("tts.end", id="t0")[0].get("absorbed") is True
     head = fake.sessions[0]["updates"][0]["instructions"]
-    assert head.startswith("You are Dude, talking with the person") and "A cat on Juan's desk." in head and "Juan is testing tonight." in head
+    assert head.startswith("You are Dude, talking with the person") and "A cat on Juan's desk." in head
+    assert "Juan is testing tonight." not in head  # the fresh facts: only for a turn that asks what it is doing (test_remit)
     assert "- Mrrp." in head and "Dude talks like this" in head
     assert _read(fake.sessions[0]["creates"][0]) in ("Yep, it's Dude.", "It's Dude.", "Yep, Dude here.")  # "is this Dude?": at once
 
@@ -821,3 +823,30 @@ def test_composed_lines():
     assert ok("You have the team standup at ten.", "Got it: You have the team standup at 10.")[0]
     assert not ok("You have the team standup at ten.", "I can't see your calendar.")[0]
     assert not brief.is_holding("Okay, your calendar, let me check.Okay, your calendar, let me check.", "my calendar")
+
+
+def test_late_agent_answer_to_handed_turn_still_speaks_after_new_turn_and_idle_close():
+    # Live 2026-12-01: Grokbot answered a handed-off turn after a second turn or front.end(idle)
+    # cleared _waiting_for, and the front silently absorbed both answers as context.
+    async def scenario_after_new_turn(relay, fake, bridge):
+        await _turn(relay, "s1")  # handed off
+        await _turn(relay, "s2")  # follow-up turn before agent finishes s1
+        await relay.send({"t": "tts", "id": "t1", "text": "Here is Grokbot's real answer.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="t1"))
+        await relay.send({"t": "tts", "id": "t2", "text": "Duplicate follow-up.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="t2"))
+
+    script = [{"heard": "check my open roles", "handoff": True}, {"heard": "how is it going?", "said": "Doing well!"}]
+    relay, _, _ = asyncio.run(run(scenario_after_new_turn, fake_kw={"script": script}))
+    assert "absorbed" not in relay.of("tts.end", id="t1")[0] and "t1" in relay.audio
+    assert relay.of("tts.end", id="t2")[0].get("absorbed") is True
+
+    async def scenario_after_idle_close(relay, fake, bridge):
+        await _turn(relay, "s1")  # handed off
+        await relay.send({"t": "front.end", "reason": "idle"})
+        await asyncio.sleep(0.05)
+        await relay.send({"t": "tts", "id": "t1", "text": "Grokbot finished after idle close.", "front": "inner", "turn": "s1"})
+        await relay.until(lambda: relay.of("tts.end", id="t1"))
+
+    relay2, _, _ = asyncio.run(run(scenario_after_idle_close, fake_kw={"script": [{"heard": "check my open roles", "handoff": True}]}))
+    assert "absorbed" not in relay2.of("tts.end", id="t1")[0] and "t1" in relay2.audio
