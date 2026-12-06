@@ -186,7 +186,7 @@ tools/scripts/ci-changes.reads.mjs                               | all
 .github/workflows/new.yml                                        | all
 # other workflows run on their own triggers
 .github/workflows/release.yml                                    |
-.github/workflows/deploy-website.yml                             |
+.github/workflows/deploy-website.yml                             | website
 .github/workflows/deploy-relay.yml                               |
 .github/PULL_REQUEST_TEMPLATE/board.md                           |
 # unknown paths run everything
