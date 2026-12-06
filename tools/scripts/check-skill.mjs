@@ -80,6 +80,8 @@ function checkSkill(name) {
       if (file !== join(dir, 'TALKER.md') || [...text[file]].length > 800 || text[file].trim().split('\n').length > 10) bad(`${rel(file)}: a talker card is the skill folder's TALKER.md, at most 10 lines and 800 characters`);
       continue;
     }
+    // scripts/README.md: the npm package page of the skill's CLI (molty-uno), for people, never the agent
+    if (file === join(dir, 'scripts/README.md') && existsSync(join(dir, 'scripts/package.json'))) continue;
     if (!file.endsWith('SKILL.md') && !skillMd.includes(`](${relative(dir, file)})`)) bad(`${rel(file)} is not linked from SKILL.md's index`);
   }
   for (const m of skillMd.matchAll(/`([a-z_]+\.(?:sh|py|mjs))\b/g)) if (!existsSync(join(dir, 'scripts', m[1]))) bad(`skills/${name}/SKILL.md names scripts/${m[1]}, which does not exist`);

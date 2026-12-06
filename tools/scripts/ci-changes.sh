@@ -32,7 +32,7 @@ jobs_for() {
     .gitattributes|*/.gitattributes) echo all ;; # eol/filter rewrite the bytes every job checks out
     # other workflows run on their own triggers; no ci.yml job reads them
     .github/workflows/deploy-website.yml) echo website ;;   # website build.test.ts reads it
-    .github/workflows/deploy-relay.yml|.github/workflows/release.yml) echo none ;;
+    .github/workflows/deploy-relay.yml|.github/workflows/release.yml|.github/workflows/npm-publish.yml) echo none ;;
     .github/PULL_REQUEST_TEMPLATE/*|.github/ISSUE_TEMPLATE/*) echo none ;;
     .github/*) echo all ;;
     # baked into the console (vite define), its mock device, the firmware (CMake PROJECT_VER),
