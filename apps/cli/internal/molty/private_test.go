@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -259,16 +260,29 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 		t.Fatalf("expected exactly 1 attempt (total 2), got %d (resealed!)", showCount)
 	}
 
-	// 5. Legacy pair warns "this Molty is not private".
+	// 5. Legacy pair warns "this Molty is not private" on a legacy device,
+	//    and is refused at the choke point for a device with private material.
 	var warnBuf bytes.Buffer
-	rt, err := NewRelayTransport(srv.URL, devID, "", srv.Client())
+	rtLeg, err := NewRelayTransport(srv.URL, "molty-testleg01", "", srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt.Warn = &warnBuf
-	_, _ = rt.Pair(context.Background(), "ABCDEFGH", "legacy-agent")
+	rtLeg.Warn = &warnBuf
+	_, _ = rtLeg.Pair(context.Background(), "ABCDEFGH", "legacy-agent")
 	if !strings.Contains(warnBuf.String(), "this Molty is not private") {
 		t.Fatalf("expected legacy warning, got %q", warnBuf.String())
+	}
+	rtPrivDev, err := NewRelayTransport(srv.URL, devID, "", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtPrivDev.Pair(context.Background(), "ABCDEFGH", "legacy-agent"); err == nil {
+		t.Fatal("expected choke point to refuse legacy pair for privately paired device")
+	} else {
+		var re *ResolveError
+		if !errors.As(err, &re) || re.Code != "private_guard" {
+			t.Fatalf("expected private_guard error, got %v", err)
+		}
 	}
 }
 
@@ -548,5 +562,455 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 	}
 	if httpCount != beforeErr {
 		t.Fatalf("local credential failures must not contact relay (got %d calls)", httpCount-beforeErr)
+	}
+}
+
+func repoRootFromMoltyPkg(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "tools", "e2e-fixture", "resolver-cases.json")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("could not locate repo root containing tools/e2e-fixture/resolver-cases.json")
+		}
+		dir = parent
+	}
+}
+
+func TestResolverSharedTable(t *testing.T) {
+	type fixtureLink struct {
+		Relay  string `json:"relay"`
+		Device string `json:"device_id"`
+		Token  string `json:"agent_token"`
+	}
+	type fixturePrivateFile struct {
+		Stem    string         `json:"stem"`
+		Link    *seal.Link     `json:"link"`
+		RawLink string         `json:"raw_link"`
+		Token   string         `json:"token"`
+		State   map[string]any `json:"state"`
+	}
+	type fixtureExpect struct {
+		OK        bool   `json:"ok"`
+		Mode      string `json:"mode"`
+		Relay     string `json:"relay"`
+		Device    string `json:"device"`
+		Token     string `json:"token"`
+		Kid       string `json:"kid"`
+		ErrorCode string `json:"error_code"`
+	}
+	type fixtureCase struct {
+		Name         string               `json:"name"`
+		LegacyLink   *fixtureLink         `json:"legacy_link"`
+		PrivateFiles []fixturePrivateFile `json:"private_files"`
+		Env          map[string]string    `json:"env"`
+		Flags        struct {
+			Relay  string `json:"relay"`
+			Device string `json:"device"`
+			Token  string `json:"token"`
+			Kid    string `json:"kid"`
+		} `json:"flags"`
+		Expect fixtureExpect `json:"expect"`
+	}
+	type fixtureDoc struct {
+		Version int           `json:"version"`
+		Cases   []fixtureCase `json:"cases"`
+	}
+
+	raw, err := os.ReadFile(filepath.Join(repoRootFromMoltyPkg(t), "tools", "e2e-fixture", "resolver-cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc fixtureDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Cases) == 0 {
+		t.Fatal("resolver-cases.json has no cases")
+	}
+
+	for _, tc := range doc.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			cfgDir := t.TempDir()
+			if tc.LegacyLink != nil {
+				data, err := json.Marshal(tc.LegacyLink)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cfgDir, "link.json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(tc.PrivateFiles) > 0 {
+				lDir := filepath.Join(cfgDir, "links")
+				if err := os.MkdirAll(lDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for _, pf := range tc.PrivateFiles {
+					if pf.Link != nil {
+						enc, err := seal.EncodeLink(*pf.Link)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(lDir, pf.Stem+".json"), append(enc, '\n'), 0600); err != nil {
+							t.Fatal(err)
+						}
+					} else if pf.RawLink != "" {
+						if err := os.WriteFile(filepath.Join(lDir, pf.Stem+".json"), []byte(pf.RawLink), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if pf.Token != "" {
+						if err := os.WriteFile(filepath.Join(lDir, pf.Stem+".token"), []byte(pf.Token+"\n"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if pf.State != nil {
+						st, err := json.Marshal(pf.State)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(lDir, pf.Stem+".state.json"), st, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+
+			t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+			for _, k := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN", "MOLTY_KID"} {
+				t.Setenv(k, tc.Env[k])
+			}
+
+			got, err := resolveConfig(Config{
+				Relay:  tc.Flags.Relay,
+				Device: tc.Flags.Device,
+				Token:  tc.Flags.Token,
+				Kid:    tc.Flags.Kid,
+			})
+			if !tc.Expect.OK {
+				if err == nil {
+					t.Fatalf("expected error %q, got resolved config %+v", tc.Expect.ErrorCode, got)
+				}
+				var re *ResolveError
+				if !errors.As(err, &re) {
+					t.Fatalf("expected *ResolveError(%q), got %T: %v", tc.Expect.ErrorCode, err, err)
+				}
+				if re.Code != tc.Expect.ErrorCode {
+					t.Fatalf("error code = %q, want %q (err=%v)", re.Code, tc.Expect.ErrorCode, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			wantPrivate := tc.Expect.Mode == "private"
+			if (got.PrivateLink != nil) != wantPrivate {
+				t.Fatalf("private = %v, want %v (cfg=%+v)", got.PrivateLink != nil, wantPrivate, got)
+			}
+			if got.Relay != tc.Expect.Relay || got.Device != tc.Expect.Device || got.Token != tc.Expect.Token || got.Kid != tc.Expect.Kid {
+				t.Fatalf("got (relay=%q device=%q token=%q kid=%q), want (relay=%q device=%q token=%q kid=%q)",
+					got.Relay, got.Device, got.Token, got.Kid,
+					tc.Expect.Relay, tc.Expect.Device, tc.Expect.Token, tc.Expect.Kid)
+			}
+		})
+	}
+}
+
+func TestPlaintextChokePointBypassingResolver(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+	for _, k := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN", "MOLTY_KID"} {
+		t.Setenv(k, "")
+	}
+
+	privDev := "molty-priv000001"
+	otherDev := "molty-other00002"
+	privKid := "0123456789abcdef"
+	privTok := "tok-private-choke-1"
+	otherTok := "tok-legacy-unrelated-2"
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(i + 1)
+	}
+
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"accepted":true,"job":"j1"}}`))
+	}))
+	defer srv.Close()
+
+	link := seal.Link{
+		V:        1,
+		Relay:    srv.URL,
+		DeviceID: privDev,
+		Kid:      privKid,
+		Root:     seal.B64URLEncode(root),
+		Name:     "choke-agent",
+		PairedAt: "2026-12-06T00:00:00Z",
+	}
+	if err := SavePrivateLink(link, privTok, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	assertGuardBlocksAll := func(t *testing.T, label, device, token string) {
+		t.Helper()
+		// Bypass resolveConfig / New completely by constructing RelayTransport directly.
+		rt, err := NewRelayTransport(srv.URL, device, token, srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := calls
+		ops := []struct {
+			name string
+			run  func() error
+		}{
+			{"legacy show", func() error { _, err := rt.Show(context.Background(), "secret plaintext", 300); return err }},
+			{"legacy say", func() error { _, err := rt.Say(context.Background(), SayOptions{Text: "secret speech"}); return err }},
+			{"legacy ask", func() error {
+				_, err := rt.Ask(context.Background(), AskOptions{Title: "Secret?", Options: []string{"yes", "no"}, TimeoutMS: 10000})
+				return err
+			}},
+			{"legacy state", func() error { _, err := rt.State(context.Background(), Result{"text": "secret"}); return err }},
+			{"plaintext notes", func() error {
+				_, err := rt.request(context.Background(), "PUT", "/v1/notes", Result{"key": "k", "value": "secret"}, true)
+				return err
+			}},
+			{"legacy pair code", func() error { _, err := rt.Pair(context.Background(), "ABCDEFG2", "legacy"); return err }},
+		}
+		for _, op := range ops {
+			err := op.run()
+			var re *ResolveError
+			if err == nil || !errors.As(err, &re) || re.Code != "private_guard" {
+				t.Fatalf("%s / %s: expected private_guard refusal, got %v", label, op.name, err)
+			}
+		}
+		if calls != before {
+			t.Fatalf("%s: guard leaked %d HTTP calls to relay", label, calls-before)
+		}
+	}
+
+	// 1. Intact private link: matching device (even with wrong token) is blocked.
+	assertGuardBlocksAll(t, "intact-same-device", privDev, otherTok)
+	// 2. Intact private link: matching token on a DIFFERENT device (P0 bypass) is blocked.
+	assertGuardBlocksAll(t, "intact-conflicting-device-same-token", otherDev, privTok)
+
+	// 3. Unrelated device + unrelated token is NOT blocked by privDev's intact link.
+	rtOther, err := NewRelayTransport(srv.URL, otherDev, otherTok, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtOther.Show(context.Background(), "unrelated ok", 300); err != nil {
+		t.Fatalf("unrelated device/token should not be blocked: %v", err)
+	}
+
+	// 4. Orphaned .token sidecar (key .json removed): still blocks both same device and same token on other device!
+	lp, tp, _, _ := privateLinkPaths(privDev, privKid)
+	if err := os.Remove(lp); err != nil {
+		t.Fatal(err)
+	}
+	assertGuardBlocksAll(t, "orphan-token-same-device", privDev, otherTok)
+	assertGuardBlocksAll(t, "orphan-token-other-device", otherDev, privTok)
+
+	// 5. Orphaned .state.json alone: still blocks same device, never blocks unrelated device.
+	_ = os.Remove(tp)
+	savePrivateLinkState(privDev, privKid, "AQEBAQEBAQEBAQEBAQEBAQ", time.Now())
+	assertGuardBlocksAll(t, "orphan-state-same-device", privDev, otherTok)
+	if _, err := rtOther.Show(context.Background(), "still unrelated ok", 300); err != nil {
+		t.Fatalf("unrelated device should not be blocked by orphan state: %v", err)
+	}
+
+	// 6. Malformed legacy pair code (including a pasted mi1. invite) makes zero HTTP calls.
+	beforeBadCode := calls
+	for _, bad := range []string{"mi1.AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE", "abcdefgh", "ABCD0123", "SHORT", "TOOLONG99"} {
+		if _, err := rtOther.Pair(context.Background(), bad, "legacy"); err == nil {
+			t.Fatalf("expected malformed legacy code %q to fail", bad)
+		}
+	}
+	if calls != beforeBadCode {
+		t.Fatalf("malformed legacy pair codes made %d HTTP calls", calls-beforeBadCode)
+	}
+}
+
+func TestSealedMutationPostSubmissionOutcomeUnknownAndPreSubmissionOrdinary(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+	for _, k := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN", "MOLTY_KID"} {
+		t.Setenv(k, "")
+	}
+
+	devID := "molty-uncertain01"
+	kid := "fedcba9876543210"
+	tok := "tok-uncertain-1"
+	root := make([]byte, 32)
+	scBytes := make([]byte, 16)
+	for i := range root {
+		root[i] = byte(i + 11)
+	}
+	for i := range scBytes {
+		scBytes[i] = byte(i + 21)
+	}
+
+	var (
+		mu             sync.Mutex
+		scErrStatus    int
+		scErrBody      string
+		cmdErrStatus   int
+		cmdErrBody     string
+		askErrStatus   int
+		askErrBody     string
+		jobErrStatus   int
+		jobErrBody     string
+		boardLink      seal.Link
+		submitAttempts int
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/devices/"+devID+"/cmd":
+			var body struct {
+				Name string         `json:"name"`
+				Args map[string]any `json:"args"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Name == "sc.get" {
+				if scErrStatus != 0 {
+					w.WriteHeader(scErrStatus)
+					_, _ = w.Write([]byte(scErrBody))
+					return
+				}
+				q, _ := body.Args["q"].(string)
+				ans, err := seal.SCAnswer(boardLink, q, scBytes)
+				if err != nil {
+					http.Error(w, `{"ok":false,"error":"bad_seal"}`, 400)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"sc": ans.SC, "t": ans.T}})
+				return
+			}
+			if body.Name == "show" {
+				submitAttempts++
+				w.WriteHeader(cmdErrStatus)
+				_, _ = w.Write([]byte(cmdErrBody))
+				return
+			}
+		case r.Method == "POST" && r.URL.Path == "/v1/devices/"+devID+"/ask":
+			submitAttempts++
+			if askErrStatus != 0 {
+				w.WriteHeader(askErrStatus)
+				_, _ = w.Write([]byte(askErrBody))
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"result": map[string]any{"job": devID + ".j_authfail", "status": "pending", "events_since": "e0"},
+			})
+			return
+		case r.Method == "GET" && r.URL.Path == "/v1/jobs/"+devID+".j_authfail":
+			w.WriteHeader(jobErrStatus)
+			_, _ = w.Write([]byte(jobErrBody))
+			return
+		}
+		http.Error(w, `{"ok":false,"error":"not_found"}`, 404)
+	}))
+	defer srv.Close()
+
+	boardLink = seal.Link{
+		V:        1,
+		Relay:    srv.URL,
+		DeviceID: devID,
+		Kid:      kid,
+		Root:     seal.B64URLEncode(root),
+		Name:     "uncertain-agent",
+		PairedAt: "2026-12-06T00:00:00Z",
+	}
+	if err := SavePrivateLink(boardLink, tok, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := New(Config{Device: devID, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := c.Transport.(*RelayTransport)
+	rt.PollDelay = time.Millisecond
+
+	// Pre-submission error on sc.get (before mutation is submitted) MUST stay ordinary (NOT outcome_unknown).
+	scErrStatus = 503
+	scErrBody = `{"ok":false,"error":"offline","message":"device disconnected"}`
+	_, err = c.Show(context.Background(), "pre-submit show", 300)
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) || !strings.Contains(err.Error(), "offline") {
+		t.Fatalf("expected ordinary offline error before submission, got %v", err)
+	}
+	_, err = c.Ask(context.Background(), AskOptions{Title: "Pre?", Options: []string{"a", "b"}, TimeoutMS: 10000})
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) || !strings.Contains(err.Error(), "offline") {
+		t.Fatalf("expected ordinary offline error before ask submission, got %v", err)
+	}
+	if submitAttempts != 0 {
+		t.Fatalf("expected 0 mutation submissions while sc.get failed, got %d", submitAttempts)
+	}
+
+	// Now allow sc.get to succeed so show and ask actually submit.
+	scErrStatus = 0
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		wantCode string
+	}{
+		{"offline", 503, `{"ok":false,"error":"offline"}`, "offline"},
+		{"device_offline", 503, `{"ok":false,"error":"device_offline"}`, "device_offline"},
+		{"busy", 409, `{"ok":false,"error":"busy"}`, "busy"},
+		{"unauthorized", 401, `{"ok":false,"error":"unauthorized"}`, "unauthorized"},
+	} {
+		t.Run("show_"+tc.name, func(t *testing.T) {
+			cmdErrStatus = tc.status
+			cmdErrBody = tc.body
+			_, err := c.Show(context.Background(), "post-submit show", 300)
+			if err == nil || !errors.Is(err, ErrOutcomeUnknown) {
+				t.Fatalf("expected ErrOutcomeUnknown for show %s, got %v", tc.name, err)
+			}
+			var oe *OutcomeUnknownError
+			if !errors.As(err, &oe) || oe.RelayCode != tc.wantCode {
+				t.Fatalf("expected RelayCode %q, got oe=%+v err=%v", tc.wantCode, oe, err)
+			}
+		})
+		t.Run("ask_"+tc.name, func(t *testing.T) {
+			askErrStatus = tc.status
+			askErrBody = tc.body
+			_, err := c.Ask(context.Background(), AskOptions{Title: "Post?", Options: []string{"a", "b"}, TimeoutMS: 10000})
+			if err == nil || !errors.Is(err, ErrOutcomeUnknown) {
+				t.Fatalf("expected ErrOutcomeUnknown for ask %s, got %v", tc.name, err)
+			}
+			var oe *OutcomeUnknownError
+			if !errors.As(err, &oe) || oe.RelayCode != tc.wantCode {
+				t.Fatalf("expected RelayCode %q, got oe=%+v err=%v", tc.wantCode, oe, err)
+			}
+		})
+	}
+
+	// Polling 401 after ask submission ALSO returns ErrOutcomeUnknown (not bare ErrRelayAuth).
+	askErrStatus = 0
+	jobErrStatus = 401
+	jobErrBody = `{"ok":false,"error":"unauthorized"}`
+	_, err = c.Ask(context.Background(), AskOptions{Title: "Poll?", Options: []string{"a", "b"}, TimeoutMS: 10000})
+	if err == nil || !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("expected ErrOutcomeUnknown on post-submission poll 401, got %v", err)
+	}
+	var oe *OutcomeUnknownError
+	if !errors.As(err, &oe) || oe.RelayCode != "unauthorized" {
+		t.Fatalf("expected RelayCode unauthorized, got oe=%+v err=%v", oe, err)
 	}
 }

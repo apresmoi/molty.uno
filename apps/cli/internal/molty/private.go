@@ -148,140 +148,492 @@ func splitLinkStem(stem string) (deviceID, kid string) {
 	return stem[:i], stem[i+1:]
 }
 
-func resolvePrivatePin(deviceID, kid, explicitRelay, explicitToken string) (*seal.Link, string, bool, error) {
-	dir, err := PrivateLinksDir()
-	if err != nil {
-		return nil, "", false, err
+// ResolveError is a local credential resolution or plaintext-guard failure.
+type ResolveError struct {
+	Code    string
+	Message string
+}
+
+func (e *ResolveError) Error() string {
+	if e.Message == "" {
+		return e.Code
 	}
-	entries, err := os.ReadDir(dir)
+	return e.Code + ": " + e.Message
+}
+
+// ErrOutcomeUnknown marks a sealed mutation whose outcome cannot be verified
+// because no terminal sealed reply from Molty was authenticated after submission.
+var ErrOutcomeUnknown = errors.New("outcome_unknown")
+
+// OutcomeUnknownError wraps an unverified post-submission failure while
+// keeping the relay error code (when available) as diagnostic context.
+type OutcomeUnknownError struct {
+	RelayCode string
+	Err       error
+}
+
+func (e *OutcomeUnknownError) Error() string {
+	switch {
+	case e.RelayCode != "" && e.Err != nil:
+		return fmt.Sprintf("outcome_unknown (relay: %s): %v", e.RelayCode, e.Err)
+	case e.RelayCode != "":
+		return fmt.Sprintf("outcome_unknown (relay: %s)", e.RelayCode)
+	case e.Err != nil:
+		return fmt.Sprintf("outcome_unknown: %v", e.Err)
+	default:
+		return "outcome_unknown"
+	}
+}
+
+func (e *OutcomeUnknownError) Unwrap() error { return e.Err }
+
+func (e *OutcomeUnknownError) Is(target error) bool { return target == ErrOutcomeUnknown }
+
+func extractRelayErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var httpErr *RelayHTTPError
+	if errors.As(err, &httpErr) {
+		if httpErr.Code != "" {
+			return httpErr.Code
+		}
+		if httpErr.auth {
+			return "unauthorized"
+		}
+		if httpErr.Status > 0 {
+			return fmt.Sprintf("http_%d", httpErr.Status)
+		}
+	}
+	if errors.Is(err, ErrRelayAuth) {
+		return "unauthorized"
+	}
+	return ""
+}
+
+func wrapOutcomeUnknown(err error) error {
+	if err == nil {
+		return &OutcomeUnknownError{}
+	}
+	var oe *OutcomeUnknownError
+	if errors.As(err, &oe) {
+		return err
+	}
+	return &OutcomeUnknownError{RelayCode: extractRelayErrorCode(err), Err: err}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func trimRelaySlash(relay string) string {
+	return strings.TrimRight(strings.TrimSpace(relay), "/")
+}
+
+type privateRecord struct {
+	stem         string
+	stemDevice   string
+	stemKid      string
+	hasKeyFile   bool
+	keyFile      string
+	link         *seal.Link
+	keyErr       error
+	hasTokenFile bool
+	tokenFile    string
+	token        string
+	tokenErr     error
+	hasStateFile bool
+	stateFile    string
+}
+
+func (r privateRecord) isComplete() bool {
+	return r.hasKeyFile && r.keyErr == nil && r.link != nil && r.hasTokenFile && r.tokenErr == nil && r.token != ""
+}
+
+func (r privateRecord) matchesDevice(device string) bool {
+	if device == "" {
+		return false
+	}
+	if r.link != nil && r.link.DeviceID == device {
+		return true
+	}
+	return r.stemDevice != "" && r.stemDevice == device
+}
+
+func (r privateRecord) matchesKid(kid string) bool {
+	if kid == "" {
+		return false
+	}
+	if r.link != nil && r.link.Kid == kid {
+		return true
+	}
+	return r.stemKid != "" && r.stemKid == kid
+}
+
+func (r privateRecord) matchesToken(token string) bool {
+	if token == "" || !r.hasTokenFile {
+		return false
+	}
+	if r.tokenErr != nil {
+		return true
+	}
+	return r.token != "" && r.token == token
+}
+
+func isRecordRelated(rec privateRecord, device, token, kid string) bool {
+	return rec.matchesDevice(device) || rec.matchesToken(token) || rec.matchesKid(kid)
+}
+
+func recordIncompleteError(rec privateRecord) error {
+	if rec.keyErr != nil {
+		return &ResolveError{
+			Code:    "invalid_link",
+			Message: fmt.Sprintf("corrupt private link %s: %v", rec.keyFile, rec.keyErr),
+		}
+	}
+	if !rec.hasKeyFile {
+		sidecar := rec.tokenFile
+		if sidecar == "" {
+			sidecar = rec.stateFile
+		}
+		return &ResolveError{
+			Code:    "incomplete_link",
+			Message: fmt.Sprintf("incomplete private link %s: missing sibling key file %s.json; refusing unsealed fallback", sidecar, rec.stem),
+		}
+	}
+	if rec.tokenErr != nil {
+		return &ResolveError{
+			Code:    "auth_missing",
+			Message: fmt.Sprintf("read private link token %s: %v; refusing unsealed fallback", rec.tokenFile, rec.tokenErr),
+		}
+	}
+	return &ResolveError{
+		Code:    "auth_missing",
+		Message: fmt.Sprintf("private link %s is missing its agent token; refusing unsealed fallback", rec.stem),
+	}
+}
+
+func scanPrivateMaterial(linksDir string) ([]privateRecord, error) {
+	entries, err := os.ReadDir(linksDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			if kid != "" {
-				return nil, "", false, fmt.Errorf("no private link found for kid %q", kid)
-			}
-			return nil, "", false, nil
+			return nil, nil
 		}
-		return nil, "", false, err
+		return nil, err
 	}
-	jsonStems := make(map[string]bool)
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".state.json") {
-			continue
+	byStem := make(map[string]*privateRecord)
+	getRec := func(stem string) *privateRecord {
+		rec := byStem[stem]
+		if rec == nil {
+			dev, kid := splitLinkStem(stem)
+			rec = &privateRecord{stem: stem, stemDevice: dev, stemKid: kid}
+			byStem[stem] = rec
 		}
-		jsonStems[strings.TrimSuffix(name, ".json")] = true
+		return rec
 	}
 	for _, ent := range entries {
 		name := ent.Name()
 		if ent.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-		var suffix string
 		switch {
-		case strings.HasSuffix(name, ".token"):
-			suffix = ".token"
 		case strings.HasSuffix(name, ".state.json"):
-			suffix = ".state.json"
-		default:
-			continue
+			rec := getRec(strings.TrimSuffix(name, ".state.json"))
+			rec.hasStateFile = true
+			rec.stateFile = name
+		case strings.HasSuffix(name, ".json"):
+			rec := getRec(strings.TrimSuffix(name, ".json"))
+			rec.hasKeyFile = true
+			rec.keyFile = name
+		case strings.HasSuffix(name, ".token"):
+			rec := getRec(strings.TrimSuffix(name, ".token"))
+			rec.hasTokenFile = true
+			rec.tokenFile = name
 		}
-		stem := strings.TrimSuffix(name, suffix)
-		if jsonStems[stem] {
-			continue
-		}
-		fileDev, fileKid := splitLinkStem(stem)
-		devMatch := deviceID == "" || (fileDev != "" && fileDev == deviceID)
-		kidMatch := kid == "" || (fileKid != "" && fileKid == kid)
-		tokMatch := false
-		if explicitToken != "" && suffix == ".token" {
-			if tb, rerr := os.ReadFile(filepath.Join(dir, name)); rerr == nil && strings.TrimSpace(string(tb)) == explicitToken {
-				tokMatch = true
+	}
+	stems := make([]string, 0, len(byStem))
+	for stem := range byStem {
+		stems = append(stems, stem)
+	}
+	sort.Strings(stems)
+
+	records := make([]privateRecord, 0, len(stems))
+	for _, stem := range stems {
+		rec := byStem[stem]
+		if rec.hasKeyFile {
+			raw, rerr := os.ReadFile(filepath.Join(linksDir, rec.keyFile))
+			if rerr != nil {
+				rec.keyErr = rerr
+			} else if link, derr := seal.DecodeLink(raw); derr != nil {
+				rec.keyErr = derr
+			} else {
+				l := link
+				rec.link = &l
+				if l.DeviceID+"-"+l.Kid != stem {
+					rec.keyErr = fmt.Errorf("private link %s does not match filename stem %s", l.DeviceID+"-"+l.Kid, stem)
+				}
 			}
 		}
-		if (devMatch && kidMatch) || tokMatch {
-			return nil, "", false, fmt.Errorf("incomplete private link %s: missing sibling key file %s.json; refusing unsealed fallback", name, stem)
-		}
-	}
-	type item struct {
-		link     seal.Link
-		token    string
-		hasToken bool
-	}
-	var found []item
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".state.json") {
-			continue
-		}
-		raw, rerr := os.ReadFile(filepath.Join(dir, name))
-		if rerr != nil {
-			if deviceID == "" || strings.HasPrefix(name, deviceID+"-") || (kid != "" && strings.HasSuffix(name, "-"+kid+".json")) {
-				return nil, "", false, fmt.Errorf("read private link %s: %w", name, rerr)
+		if rec.hasTokenFile {
+			tb, terr := os.ReadFile(filepath.Join(linksDir, rec.tokenFile))
+			if terr != nil {
+				rec.tokenErr = terr
+			} else {
+				rec.token = strings.TrimSpace(string(tb))
 			}
-			continue
 		}
-		link, derr := seal.DecodeLink(raw)
-		if derr != nil {
-			if deviceID == "" || strings.HasPrefix(name, deviceID+"-") || (kid != "" && strings.HasSuffix(name, "-"+kid+".json")) {
-				return nil, "", false, fmt.Errorf("corrupt private link %s: %w", name, derr)
-			}
-			continue
-		}
-		if deviceID != "" && link.DeviceID != deviceID {
-			continue
-		}
-		if kid != "" && link.Kid != kid {
-			continue
-		}
-		_, tp, _, perr := privateLinkPaths(link.DeviceID, link.Kid)
-		if perr != nil {
-			return nil, "", false, perr
-		}
-		tokBytes, terr := os.ReadFile(tp)
-		tok := ""
-		if terr == nil {
-			tok = strings.TrimSpace(string(tokBytes))
-		}
-		found = append(found, item{link: link, token: tok, hasToken: terr == nil && tok != ""})
+		records = append(records, *rec)
 	}
-	if len(found) == 0 {
-		if kid != "" {
-			return nil, "", false, fmt.Errorf("no private link found for kid %q", kid)
+	return records, nil
+}
+
+// TargetInput holds explicit flag/option inputs to the unified target resolver.
+type TargetInput struct {
+	Relay     string
+	Device    string
+	Token     string
+	Kid       string
+	ConfigDir string
+	IgnoreEnv bool
+	Env       func(string) string
+}
+
+// ResolvedTarget is the effective target returned by the single resolver.
+type ResolvedTarget struct {
+	Relay       string
+	Device      string
+	Token       string
+	Kid         string
+	PrivateLink *seal.Link
+}
+
+func sortCompleteRecords(recs []privateRecord) {
+	sort.Slice(recs, func(i, j int) bool {
+		if recs[i].link.PairedAt != recs[j].link.PairedAt {
+			return recs[i].link.PairedAt > recs[j].link.PairedAt
 		}
-		return nil, "", false, nil
-	}
-	sort.Slice(found, func(i, j int) bool {
-		return found[i].link.PairedAt > found[j].link.PairedAt
+		return recs[i].stem < recs[j].stem
 	})
-	chosen := found[0]
-	if explicitToken != "" && kid == "" {
-		for _, cand := range found {
-			if cand.hasToken && cand.token == explicitToken {
-				chosen = cand
-				break
+}
+
+func resolveTarget(in TargetInput) (ResolvedTarget, error) {
+	getenv := in.Env
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	envVal := func(key string) string {
+		if in.IgnoreEnv {
+			return ""
+		}
+		return getenv(key)
+	}
+	cfgDir := in.ConfigDir
+	if cfgDir == "" {
+		if d := getenv("MOLTY_CONFIG_DIR"); d != "" {
+			cfgDir = d
+		} else {
+			var err error
+			cfgDir, err = configDir()
+			if err != nil {
+				return ResolvedTarget{}, err
 			}
 		}
 	}
-	if !chosen.hasToken {
-		return nil, "", false, fmt.Errorf("private link %s-%s is missing its agent token; refusing unsealed fallback", chosen.link.DeviceID, chosen.link.Kid)
+
+	legacyLink, err := readLegacyLink(cfgDir)
+	if err != nil {
+		return ResolvedTarget{}, err
 	}
-	if explicitToken != "" && explicitToken != chosen.token {
-		return nil, "", false, fmt.Errorf("explicit token does not match saved private link %s-%s; refusing unsealed fallback", chosen.link.DeviceID, chosen.link.Kid)
+	records, err := scanPrivateMaterial(filepath.Join(cfgDir, "links"))
+	if err != nil {
+		return ResolvedTarget{}, err
 	}
-	if explicitRelay != "" && strings.TrimRight(explicitRelay, "/") != strings.TrimRight(chosen.link.Relay, "/") {
-		return nil, "", false, fmt.Errorf("relay %q does not match saved private link relay %q; refusing unsealed fallback", explicitRelay, chosen.link.Relay)
+
+	var complete []privateRecord
+	for _, r := range records {
+		if r.isComplete() {
+			complete = append(complete, r)
+		}
 	}
-	l := chosen.link
-	return &l, chosen.token, true, nil
+	sortCompleteRecords(complete)
+
+	// Step 1: Resolve effective target (relay, device, token, explicit kid) ONCE.
+	explicitRelay := firstNonEmpty(in.Relay, envVal("MOLTY_RELAY"))
+	explicitDevice := firstNonEmpty(in.Device, envVal("MOLTY_DEVICE"))
+	explicitToken := firstNonEmpty(in.Token, envVal("MOLTY_TOKEN"))
+	explicitKid := firstNonEmpty(in.Kid, envVal("MOLTY_KID"))
+
+	relay, device, token, kid := explicitRelay, explicitDevice, explicitToken, explicitKid
+
+	var defaultPrivate *privateRecord
+	for i := range complete {
+		r := &complete[i]
+		if explicitDevice != "" && r.link.DeviceID != explicitDevice {
+			continue
+		}
+		if explicitToken != "" && r.token != explicitToken {
+			continue
+		}
+		if explicitKid != "" && r.link.Kid != explicitKid {
+			continue
+		}
+		defaultPrivate = r
+		break
+	}
+	if defaultPrivate != nil {
+		if relay == "" {
+			relay = defaultPrivate.link.Relay
+		}
+		if device == "" {
+			device = defaultPrivate.link.DeviceID
+		}
+		if token == "" {
+			token = defaultPrivate.token
+		}
+	} else if explicitKid == "" {
+		if legacyLink != nil {
+			if relay == "" {
+				relay = legacyLink.Relay
+			}
+			if device == "" {
+				device = legacyLink.Device
+			}
+			if token == "" {
+				token = legacyLink.Token
+			}
+		} else if device == "" && len(complete) > 0 {
+			if relay == "" {
+				relay = complete[0].link.Relay
+			}
+			device = complete[0].link.DeviceID
+		}
+	}
+
+	// Step 2: Check whether any private material relates to the effective target.
+	if device == "" && token == "" && kid == "" {
+		if len(records) > 0 {
+			return ResolvedTarget{}, recordIncompleteError(records[0])
+		}
+		return ResolvedTarget{Relay: relay}, nil
+	}
+
+	var related []privateRecord
+	for _, r := range records {
+		if isRecordRelated(r, device, token, kid) {
+			related = append(related, r)
+		}
+	}
+	if len(related) == 0 {
+		if kid != "" {
+			return ResolvedTarget{}, &ResolveError{Code: "not_paired", Message: fmt.Sprintf("no private link found for kid %q", kid)}
+		}
+		return ResolvedTarget{Relay: relay, Device: device, Token: token}, nil
+	}
+
+	// Any incomplete or corrupt related record blocks the target locally.
+	for _, r := range related {
+		if !r.isComplete() && (kid == "" || r.matchesKid(kid) || r.matchesToken(token)) {
+			return ResolvedTarget{}, recordIncompleteError(r)
+		}
+	}
+
+	// Reject explicit token ownership conflicts across all related complete records.
+	for _, r := range related {
+		if !r.isComplete() || token == "" || r.token != token {
+			continue
+		}
+		if device != "" && r.link.DeviceID != device {
+			return ResolvedTarget{}, &ResolveError{
+				Code:    "device_mismatch",
+				Message: fmt.Sprintf("token belongs to private link %s-%s, not device %q; refusing unsealed fallback", r.link.DeviceID, r.link.Kid, device),
+			}
+		}
+		if kid != "" && r.link.Kid != kid {
+			return ResolvedTarget{}, &ResolveError{
+				Code:    "kid_mismatch",
+				Message: fmt.Sprintf("token belongs to private link %s-%s, not kid %q; refusing unsealed fallback", r.link.DeviceID, r.link.Kid, kid),
+			}
+		}
+	}
+
+	// Reject explicit kid ownership conflicts across all related complete records.
+	for _, r := range related {
+		if !r.isComplete() || kid == "" || r.link.Kid != kid {
+			continue
+		}
+		if device != "" && r.link.DeviceID != device {
+			return ResolvedTarget{}, &ResolveError{
+				Code:    "device_mismatch",
+				Message: fmt.Sprintf("kid %q belongs to private link for device %q, not %q; refusing unsealed fallback", kid, r.link.DeviceID, device),
+			}
+		}
+		if token != "" && r.token != token {
+			return ResolvedTarget{}, &ResolveError{
+				Code:    "auth_mismatch",
+				Message: fmt.Sprintf("token does not match saved private link %s-%s; refusing unsealed fallback", r.link.DeviceID, r.link.Kid),
+			}
+		}
+	}
+
+	var matches []privateRecord
+	for _, r := range related {
+		if !r.isComplete() {
+			continue
+		}
+		if device != "" && r.link.DeviceID != device {
+			continue
+		}
+		if kid != "" && r.link.Kid != kid {
+			continue
+		}
+		if token != "" && r.token != token {
+			continue
+		}
+		matches = append(matches, r)
+	}
+	if len(matches) == 0 {
+		if kid != "" {
+			return ResolvedTarget{}, &ResolveError{Code: "not_paired", Message: fmt.Sprintf("no private link found for kid %q", kid)}
+		}
+		return ResolvedTarget{}, &ResolveError{
+			Code:    "auth_mismatch",
+			Message: fmt.Sprintf("token does not match saved private link for device %q; refusing unsealed fallback", device),
+		}
+	}
+	sortCompleteRecords(matches)
+	chosen := matches[0]
+	if relay != "" && trimRelaySlash(relay) != trimRelaySlash(chosen.link.Relay) {
+		return ResolvedTarget{}, &ResolveError{
+			Code:    "relay_mismatch",
+			Message: fmt.Sprintf("relay %q does not match saved private link relay %q; refusing unsealed fallback", relay, chosen.link.Relay),
+		}
+	}
+	linkCopy := *chosen.link
+	return ResolvedTarget{
+		Relay:       linkCopy.Relay,
+		Device:      linkCopy.DeviceID,
+		Token:       chosen.token,
+		Kid:         linkCopy.Kid,
+		PrivateLink: &linkCopy,
+	}, nil
 }
 
 // ResolvePrivateLink finds a saved private link matching optional deviceID and kid.
 func ResolvePrivateLink(deviceID, kid string) (seal.Link, string, bool, error) {
-	pl, tok, ok, err := resolvePrivatePin(deviceID, kid, "", "")
-	if err != nil || !ok {
+	target, err := resolveTarget(TargetInput{
+		Device:    deviceID,
+		Kid:       kid,
+		IgnoreEnv: true,
+	})
+	if err != nil || target.PrivateLink == nil {
 		return seal.Link{}, "", false, err
 	}
-	return *pl, tok, true, nil
+	return *target.PrivateLink, target.Token, true, nil
 }
 
 // SetPrivateLink attaches a private link to a RelayTransport so show and ask are sealed.
@@ -491,15 +843,14 @@ func (r *RelayTransport) sendSealedMutation(ctx context.Context, name string, ar
 	}, true)
 	if err != nil {
 		// Never reseal a mutation after BlobForSend() was called.
-		if errors.Is(err, ErrRelayAuth) {
-			return req, nil, err
-		}
+		// Any post-submission relay error (including offline, busy, auth, stale_session)
+		// leaves the outcome unknown until a sealed terminal reply verifies.
 		var httpErr *RelayHTTPError
-		if errors.As(err, &httpErr) && strings.Contains(httpErr.Body, "stale_session") {
+		if errors.As(err, &httpErr) && (httpErr.Code == "stale_session" || strings.Contains(httpErr.Body, "stale_session")) {
 			r.cachedSC = ""
 			r.cachedSCAt = time.Time{}
 		}
-		return req, nil, fmt.Errorf("outcome_unknown: %w", err)
+		return req, nil, wrapOutcomeUnknown(err)
 	}
 	return req, out, nil
 }
@@ -532,14 +883,14 @@ func (r *RelayTransport) showPrivate(ctx context.Context, text string, wpm int) 
 	resObj, _ := out["result"].(map[string]any)
 	sealedReply, _ := resObj["sealed"].(string)
 	if sealedReply == "" {
-		return nil, fmt.Errorf("outcome_unknown: relay returned no sealed reply for show")
+		return nil, &OutcomeUnknownError{Err: fmt.Errorf("relay returned no sealed reply for show")}
 	}
 	reply, err := req.AcceptReply("show", sealedReply)
 	if err != nil {
-		return nil, err
+		return nil, wrapOutcomeUnknown(err)
 	}
 	if !reply.Terminal {
-		return nil, fmt.Errorf("bad_seal: expected terminal result for show")
+		return nil, &OutcomeUnknownError{Err: fmt.Errorf("bad_seal: expected terminal result for show")}
 	}
 	if okVal, _ := reply.Opened.Data["ok"].(bool); !okVal {
 		errCode, _ := reply.Opened.Data["error"].(string)
@@ -680,15 +1031,12 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 	cancel()
 	if err != nil {
 		// Never reseal a mutation after BlobForSend() was called.
-		if errors.Is(err, ErrRelayAuth) {
-			return nil, err
-		}
 		var httpErr *RelayHTTPError
-		if errors.As(err, &httpErr) && strings.Contains(httpErr.Body, "stale_session") {
+		if errors.As(err, &httpErr) && (httpErr.Code == "stale_session" || strings.Contains(httpErr.Body, "stale_session")) {
 			r.cachedSC = ""
 			r.cachedSCAt = time.Time{}
 		}
-		return nil, fmt.Errorf("outcome_unknown: %w", err)
+		return nil, wrapOutcomeUnknown(err)
 	}
 
 	resObj, _ := out["result"].(map[string]any)
@@ -720,7 +1068,7 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 	since := eventsSince
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, wrapOutcomeUnknown(ctx.Err())
 		}
 		rem := time.Until(deadline)
 		waitS := int((rem + time.Second - 1) / time.Second)
@@ -736,7 +1084,7 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 			pCancel()
 			if jErr != nil {
 				if errors.Is(jErr, ErrRelayAuth) {
-					return nil, jErr
+					return nil, wrapOutcomeUnknown(jErr)
 				}
 				var httpErr *RelayHTTPError
 				if errors.As(jErr, &httpErr) && httpErr.Status == http.StatusNotFound {
@@ -745,7 +1093,7 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 				}
 				select {
 				case <-ctx.Done():
-					return nil, ctx.Err()
+					return nil, wrapOutcomeUnknown(ctx.Err())
 				case <-time.After(r.pairPollDelay()):
 				}
 				continue
@@ -771,7 +1119,7 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 			}
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, wrapOutcomeUnknown(ctx.Err())
 			case <-time.After(r.pairPollDelay()):
 			}
 			continue
@@ -786,11 +1134,11 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 		pCancel()
 		if evErr != nil {
 			if errors.Is(evErr, ErrRelayAuth) {
-				return nil, evErr
+				return nil, wrapOutcomeUnknown(evErr)
 			}
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, wrapOutcomeUnknown(ctx.Err())
 			case <-time.After(r.pairPollDelay()):
 			}
 			continue
@@ -805,10 +1153,10 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 		if len(events) == 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, wrapOutcomeUnknown(ctx.Err())
 			case <-time.After(r.pairPollDelay()):
 			}
 		}
 	}
-	return nil, fmt.Errorf("outcome_unknown: timed out waiting for authenticated sealed answer")
+	return nil, &OutcomeUnknownError{Err: fmt.Errorf("timed out waiting for authenticated sealed answer")}
 }

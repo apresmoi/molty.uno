@@ -32,11 +32,19 @@ const DEFAULT_PAIR_TIMEOUT_MS = 120_000;
 const DEFAULT_POLL_WAIT_S = 8;
 
 export class ClientError extends Error {
-  constructor(code, message) {
+  constructor(code, message, opts = {}) {
     super(message || code);
     this.name = "ClientError";
     this.code = code;
+    if (opts && opts.relayError !== undefined) this.relayError = opts.relayError;
+    if (opts && opts.status !== undefined) this.status = opts.status;
   }
+}
+
+const LEGACY_CODE_RE = /^[A-Z2-9]{8}$/;
+
+export function isValidLegacyCode(code) {
+  return typeof code === "string" && LEGACY_CODE_RE.test(code);
 }
 
 export function configDir(env = process.env) {
@@ -155,88 +163,306 @@ function splitLinkStem(stem) {
   return { deviceId: stem.slice(0, i), kid: stem.slice(i + 1) };
 }
 
-export function resolvePrivateLink(opts = {}) {
-  const env = opts.env || process.env;
-  const deviceId = opts.deviceId || env.MOLTY_DEVICE || "";
-  const kid = opts.kid || env.MOLTY_KID || "";
-  const explicitToken = opts.token || env.MOLTY_TOKEN || "";
-  const explicitRelay = opts.relay || env.MOLTY_RELAY || "";
-  const dir = linksDir(env);
-  if (!existsSync(dir)) {
-    if (kid) throw new ClientError("not_paired", `no private link found for kid ${kid}`);
-    return null;
+function trimRelaySlash(relay) {
+  return typeof relay === "string" ? relay.trim().replace(/\/+$/, "") : "";
+}
+
+function readLegacyLink(env = process.env) {
+  const p = join(configDir(env), "link.json");
+  if (!existsSync(p)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(p, "utf8"));
+  } catch (err) {
+    throw new ClientError("invalid_link", `read relay link: ${err?.message || err}`);
   }
-  const names = readdirSync(dir);
-  const jsonStems = new Set();
-  for (const name of names) {
-    if (!name.endsWith(".json") || name.endsWith(".state.json") || name.startsWith(".")) continue;
-    jsonStems.add(name.slice(0, -".json".length));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ClientError("invalid_link", "read relay link: expected JSON object");
   }
-  for (const name of names) {
-    if (name.startsWith(".")) continue;
-    let suffix = "";
-    if (name.endsWith(".token")) suffix = ".token";
-    else if (name.endsWith(".state.json")) suffix = ".state.json";
-    else continue;
-    const stem = name.slice(0, -suffix.length);
-    if (jsonStems.has(stem)) continue;
-    const parsedStem = splitLinkStem(stem);
-    const devMatch = !deviceId || (parsedStem.deviceId && parsedStem.deviceId === deviceId);
-    const kidMatch = !kid || (parsedStem.kid && parsedStem.kid === kid);
-    let tokMatch = false;
-    if (explicitToken && suffix === ".token") {
+  return {
+    relay: typeof parsed.relay === "string" ? parsed.relay : "",
+    device: typeof parsed.device_id === "string" ? parsed.device_id : "",
+    token: typeof parsed.agent_token === "string" ? parsed.agent_token : "",
+  };
+}
+
+function scanPrivateMaterial(dir) {
+  if (!existsSync(dir)) return [];
+  const entries = readdirSync(dir, { withFileTypes: true });
+  const byStem = new Map();
+  const getRec = (stem) => {
+    let rec = byStem.get(stem);
+    if (!rec) {
+      const { deviceId, kid } = splitLinkStem(stem);
+      rec = {
+        stem,
+        stemDevice: deviceId,
+        stemKid: kid,
+        hasKeyFile: false,
+        keyFile: "",
+        keyPath: "",
+        link: null,
+        keyErr: null,
+        hasTokenFile: false,
+        tokenFile: "",
+        token: "",
+        tokenErr: null,
+        hasStateFile: false,
+        stateFile: "",
+      };
+      byStem.set(stem, rec);
+    }
+    return rec;
+  };
+  for (const ent of entries) {
+    const name = ent.name;
+    if (ent.isDirectory() || name.startsWith(".")) continue;
+    if (name.endsWith(".state.json")) {
+      const rec = getRec(name.slice(0, -".state.json".length));
+      rec.hasStateFile = true;
+      rec.stateFile = name;
+    } else if (name.endsWith(".json")) {
+      const rec = getRec(name.slice(0, -".json".length));
+      rec.hasKeyFile = true;
+      rec.keyFile = name;
+      rec.keyPath = join(dir, name);
+    } else if (name.endsWith(".token")) {
+      const rec = getRec(name.slice(0, -".token".length));
+      rec.hasTokenFile = true;
+      rec.tokenFile = name;
+    }
+  }
+  const stems = Array.from(byStem.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const records = [];
+  for (const stem of stems) {
+    const rec = byStem.get(stem);
+    if (rec.hasKeyFile) {
       try {
-        if (readFileSync(join(dir, name), "utf8").trim() === explicitToken) tokMatch = true;
-      } catch {
-        // Ignore unreadable token when matching by token value alone.
+        const link = decodeLink(readFileSync(rec.keyPath));
+        rec.link = link;
+        if (`${link.device_id}-${link.kid}` !== stem) {
+          rec.keyErr = new Error(`private link ${link.device_id}-${link.kid} does not match filename stem ${stem}`);
+        }
+      } catch (err) {
+        rec.keyErr = err;
       }
     }
-    if ((devMatch && kidMatch) || tokMatch) {
+    if (rec.hasTokenFile) {
+      try {
+        rec.token = readFileSync(join(dir, rec.tokenFile), "utf8").trim();
+      } catch (err) {
+        rec.tokenErr = err;
+      }
+    }
+    records.push(rec);
+  }
+  return records;
+}
+
+function isRecordComplete(rec) {
+  return Boolean(
+    rec.hasKeyFile &&
+      !rec.keyErr &&
+      rec.link &&
+      rec.hasTokenFile &&
+      !rec.tokenErr &&
+      rec.token,
+  );
+}
+
+function recordMatchesDevice(rec, device) {
+  if (!device) return false;
+  if (rec.link && rec.link.device_id === device) return true;
+  return Boolean(rec.stemDevice && rec.stemDevice === device);
+}
+
+function recordMatchesKid(rec, kid) {
+  if (!kid) return false;
+  if (rec.link && rec.link.kid === kid) return true;
+  return Boolean(rec.stemKid && rec.stemKid === kid);
+}
+
+function recordMatchesToken(rec, token) {
+  if (!token || !rec.hasTokenFile) return false;
+  if (rec.tokenErr) return true;
+  return Boolean(rec.token && rec.token === token);
+}
+
+function isRecordRelated(rec, device, token, kid) {
+  return (
+    recordMatchesDevice(rec, device) ||
+    recordMatchesToken(rec, token) ||
+    recordMatchesKid(rec, kid)
+  );
+}
+
+function recordIncompleteError(rec) {
+  if (rec.keyErr) {
+    return new ClientError("invalid_link", `corrupt private link ${rec.keyFile}: ${rec.keyErr?.message || rec.keyErr}`);
+  }
+  if (!rec.hasKeyFile) {
+    const sidecar = rec.tokenFile || rec.stateFile;
+    return new ClientError(
+      "incomplete_link",
+      `incomplete private link ${sidecar}: missing sibling key file ${rec.stem}.json; refusing unsealed fallback`,
+    );
+  }
+  if (rec.tokenErr) {
+    return new ClientError(
+      "auth_missing",
+      `read private link token ${rec.tokenFile}: ${rec.tokenErr?.message || rec.tokenErr}; refusing unsealed fallback`,
+    );
+  }
+  return new ClientError(
+    "auth_missing",
+    `private link ${rec.stem} is missing its agent token; refusing unsealed fallback`,
+  );
+}
+
+function sortCompleteRecords(recs) {
+  return recs.sort((a, b) => {
+    const pa = String(a.link.paired_at);
+    const pb = String(b.link.paired_at);
+    if (pa !== pb) return pb < pa ? -1 : 1;
+    return a.stem < b.stem ? -1 : a.stem > b.stem ? 1 : 0;
+  });
+}
+
+export function resolveTarget(opts = {}) {
+  const env = opts.env || process.env;
+  const legacyLink = readLegacyLink(env);
+  const records = scanPrivateMaterial(linksDir(env));
+  const complete = sortCompleteRecords(records.filter(isRecordComplete));
+
+  // Step 1: Compute effective target (relay, device, token, explicit kid) ONCE.
+  const explicitRelay = opts.relay || env.MOLTY_RELAY || "";
+  const explicitDevice = opts.deviceId || opts.device || env.MOLTY_DEVICE || "";
+  const explicitToken = opts.token || env.MOLTY_TOKEN || "";
+  const explicitKid = opts.kid || env.MOLTY_KID || "";
+
+  let relay = explicitRelay;
+  let device = explicitDevice;
+  let token = explicitToken;
+  const kid = explicitKid;
+
+  const defaultPrivate = complete.find((r) => {
+    if (explicitDevice && r.link.device_id !== explicitDevice) return false;
+    if (explicitToken && r.token !== explicitToken) return false;
+    if (explicitKid && r.link.kid !== explicitKid) return false;
+    return true;
+  });
+
+  if (defaultPrivate) {
+    if (!relay) relay = defaultPrivate.link.relay;
+    if (!device) device = defaultPrivate.link.device_id;
+    if (!token) token = defaultPrivate.token;
+  } else if (!explicitKid) {
+    if (legacyLink) {
+      if (!relay) relay = legacyLink.relay;
+      if (!device) device = legacyLink.device;
+      if (!token) token = legacyLink.token;
+    } else if (!device && complete.length > 0) {
+      if (!relay) relay = complete[0].link.relay;
+      device = complete[0].link.device_id;
+    }
+  }
+
+  // Step 2: Check whether any private material relates to the effective target.
+  if (!device && !token && !kid) {
+    if (records.length > 0) {
+      throw recordIncompleteError(records[0]);
+    }
+    return { relay, device: "", token: "", kid: "", privateLink: null, privateLinkPath: "" };
+  }
+
+  const related = records.filter((r) => isRecordRelated(r, device, token, kid));
+  if (related.length === 0) {
+    if (kid) {
+      throw new ClientError("not_paired", `no private link found for kid ${kid}`);
+    }
+    return { relay, device, token, kid: "", privateLink: null, privateLinkPath: "" };
+  }
+
+  for (const r of related) {
+    if (!isRecordComplete(r) && (!kid || recordMatchesKid(r, kid) || recordMatchesToken(r, token))) {
+      throw recordIncompleteError(r);
+    }
+  }
+
+  for (const r of related) {
+    if (!isRecordComplete(r) || !token || r.token !== token) continue;
+    if (device && r.link.device_id !== device) {
       throw new ClientError(
-        "incomplete_link",
-        `incomplete private link ${name}: missing sibling key file ${stem}.json; refusing unsealed fallback`,
+        "device_mismatch",
+        `token belongs to private link ${r.link.device_id}-${r.link.kid}, not device ${device}; refusing unsealed fallback`,
+      );
+    }
+    if (kid && r.link.kid !== kid) {
+      throw new ClientError(
+        "kid_mismatch",
+        `token belongs to private link ${r.link.device_id}-${r.link.kid}, not kid ${kid}; refusing unsealed fallback`,
       );
     }
   }
-  const candidates = [];
-  for (const name of names) {
-    if (!name.endsWith(".json") || name.endsWith(".state.json") || name.startsWith(".")) continue;
-    const p = join(dir, name);
-    let link;
-    try {
-      link = decodeLink(readFileSync(p));
-    } catch (err) {
-      if (!deviceId || name.startsWith(`${deviceId}-`) || (kid && name.endsWith(`-${kid}.json`))) {
-        throw new ClientError("invalid_link", `corrupt private link ${name}: ${err?.message || err}`);
-      }
-      continue;
+
+  for (const r of related) {
+    if (!isRecordComplete(r) || !kid || r.link.kid !== kid) continue;
+    if (device && r.link.device_id !== device) {
+      throw new ClientError(
+        "device_mismatch",
+        `kid ${kid} belongs to private link for device ${r.link.device_id}, not ${device}; refusing unsealed fallback`,
+      );
     }
-    if (deviceId && link.device_id !== deviceId) continue;
-    if (kid && link.kid !== kid) continue;
-    const tokPath = tokenFilePath(link.device_id, link.kid, env);
-    const token = existsSync(tokPath) ? readFileSync(tokPath, "utf8").trim() : "";
-    candidates.push({ link, token, path: p });
+    if (token && r.token !== token) {
+      throw new ClientError(
+        "auth_mismatch",
+        `token does not match saved private link ${r.link.device_id}-${r.link.kid}; refusing unsealed fallback`,
+      );
+    }
   }
-  if (candidates.length === 0) {
-    if (kid) throw new ClientError("not_paired", `no private link found for kid ${kid}`);
-    return null;
+
+  const matches = sortCompleteRecords(
+    related.filter((r) => {
+      if (!isRecordComplete(r)) return false;
+      if (device && r.link.device_id !== device) return false;
+      if (kid && r.link.kid !== kid) return false;
+      if (token && r.token !== token) return false;
+      return true;
+    }),
+  );
+
+  if (matches.length === 0) {
+    if (kid) {
+      throw new ClientError("not_paired", `no private link found for kid ${kid}`);
+    }
+    throw new ClientError(
+      "auth_mismatch",
+      `token does not match saved private link for device ${device}; refusing unsealed fallback`,
+    );
   }
-  candidates.sort((a, b) => String(b.link.paired_at).localeCompare(String(a.link.paired_at)));
-  let chosen = candidates[0];
-  if (explicitToken && !kid) {
-    const exact = candidates.find((c) => c.token && c.token === explicitToken);
-    if (exact) chosen = exact;
+
+  const chosen = matches[0];
+  if (relay && trimRelaySlash(relay) !== trimRelaySlash(chosen.link.relay)) {
+    throw new ClientError(
+      "relay_mismatch",
+      `relay ${relay} does not match saved private link relay ${chosen.link.relay}; refusing unsealed fallback`,
+    );
   }
-  if (!chosen.token) {
-    throw new ClientError("auth_missing", `private link ${chosen.link.device_id}-${chosen.link.kid} is missing its agent token; refusing unsealed fallback`);
-  }
-  if (explicitToken && explicitToken !== chosen.token) {
-    throw new ClientError("auth_mismatch", `explicit token does not match saved private link ${chosen.link.device_id}-${chosen.link.kid}; refusing unsealed fallback`);
-  }
-  if (explicitRelay && normalizeRelay(explicitRelay) !== normalizeRelay(chosen.link.relay)) {
-    throw new ClientError("relay_mismatch", `relay ${explicitRelay} does not match saved private link relay ${chosen.link.relay}; refusing unsealed fallback`);
-  }
-  return chosen;
+
+  return {
+    relay: chosen.link.relay,
+    device: chosen.link.device_id,
+    token: chosen.token,
+    kid: chosen.link.kid,
+    privateLink: chosen.link,
+    privateLinkPath: chosen.keyPath,
+  };
+}
+
+export function resolvePrivateLink(opts = {}) {
+  const target = resolveTarget(opts);
+  if (!target.privateLink) return null;
+  return { link: target.privateLink, token: target.token, path: target.privateLinkPath };
 }
 
 function sleep(ms) {
@@ -255,7 +481,130 @@ function normalizeRelay(relay) {
   return raw;
 }
 
-async function relayJson(fetchImpl, relay, path, { method = "GET", token = "", body = undefined, timeoutMs = 15_000 } = {}) {
+const UNSEALED_METADATA_CMD_KEYS = Object.freeze({
+  "sc.get": new Set(["kid", "q"]),
+  status: new Set([]),
+  imu: new Set([]),
+  mood: new Set(["mood", "name"]),
+  act: new Set(["name"]),
+  volume: new Set(["volume"]),
+  "scene.clear": new Set([]),
+});
+
+const SEALED_ALLOWED_KEYS = new Set(["sealed", "timeout_s"]);
+
+function onlyAllowedKeys(obj, allowed) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) return false;
+  }
+  return true;
+}
+
+function deviceFromRelayPath(cleanPath) {
+  if (!cleanPath.startsWith("/v1/devices/")) return "";
+  const rest = cleanPath.slice("/v1/devices/".length);
+  const slash = rest.indexOf("/");
+  const seg = slash >= 0 ? rest.slice(0, slash) : rest;
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
+function isPlaintextExempt(method, cleanPath, body) {
+  const m = String(method || "GET").toUpperCase();
+  if (m === "GET" || m === "HEAD") return true;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  if (m === "POST" && cleanPath === "/v1/pair") {
+    if (Object.prototype.hasOwnProperty.call(body, "link_code")) {
+      if (!isValidLegacyCode(body.link_code)) {
+        throw new ClientError("invalid_args", "link code must be 8 characters A-Z or 2-9");
+      }
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, "agent_name")) {
+      return false;
+    }
+    if (
+      (typeof body.m1 === "string" && body.m1.length > 0) ||
+      (typeof body.confirm === "string" && body.confirm.length > 0) ||
+      (typeof body.pair_id === "string" && body.pair_id.length > 0)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (m === "POST" && cleanPath.startsWith("/v1/devices/") && cleanPath.endsWith("/cmd")) {
+    const args = body.args;
+    if (
+      args &&
+      typeof args === "object" &&
+      !Array.isArray(args) &&
+      typeof args.sealed === "string" &&
+      args.sealed.length > 0 &&
+      onlyAllowedKeys(args, SEALED_ALLOWED_KEYS)
+    ) {
+      return true;
+    }
+    const allowed = typeof body.name === "string" ? UNSEALED_METADATA_CMD_KEYS[body.name] : undefined;
+    if (allowed && (args === undefined || args === null || onlyAllowedKeys(args, allowed))) {
+      return true;
+    }
+    return false;
+  }
+  if (m === "POST" && cleanPath.startsWith("/v1/devices/") && cleanPath.endsWith("/ask")) {
+    return (
+      typeof body.sealed === "string" &&
+      body.sealed.length > 0 &&
+      onlyAllowedKeys(body, SEALED_ALLOWED_KEYS)
+    );
+  }
+  return false;
+}
+
+// Single outbound choke point before any fetch goes out.
+// Refuses any request that can carry plaintext content or legacy pair codes when
+// the target device or token relates to any saved private material (intact or orphaned).
+function guardPlaintextRequest({ method = "GET", path = "", body = undefined, deviceId = "", token = "", env = process.env }) {
+  const cleanPath = String(path).split("?", 1)[0];
+  if (isPlaintextExempt(method, cleanPath, body)) return;
+  let records;
+  try {
+    records = scanPrivateMaterial(linksDir(env));
+  } catch (err) {
+    throw new ClientError("private_guard", `refusing unsealed ${method} ${cleanPath}: cannot scan private links: ${err?.message || err}`);
+  }
+  const devices = new Set();
+  if (deviceId) devices.add(deviceId);
+  const pathDev = deviceFromRelayPath(cleanPath);
+  if (pathDev) devices.add(pathDev);
+  if (body && typeof body === "object" && typeof body.device_id === "string" && body.device_id) {
+    devices.add(body.device_id);
+  }
+  for (const rec of records) {
+    if (devices.size === 0) {
+      if (isRecordRelated(rec, "", token, "")) {
+        throw new ClientError("private_guard", `refusing unsealed ${method} ${cleanPath}: token matches private material ${rec.stem}`);
+      }
+      continue;
+    }
+    for (const dev of devices) {
+      if (isRecordRelated(rec, dev, token, "")) {
+        throw new ClientError("private_guard", `refusing unsealed ${method} ${cleanPath}: target matches private material ${rec.stem}`);
+      }
+    }
+  }
+}
+
+export async function relayJson(
+  fetchImpl,
+  relay,
+  path,
+  { method = "GET", token = "", body = undefined, timeoutMs = 15_000, deviceId = "", env = process.env } = {},
+) {
+  guardPlaintextRequest({ method, path, body, deviceId, token, env });
   const headers = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (token) headers.authorization = `Bearer ${token}`;
@@ -388,12 +737,19 @@ export async function legacyPair({
   deviceId,
   name,
   relay = DEFAULT_RELAY,
+  env = process.env,
   fetchImpl = globalThis.fetch,
   warn = (msg) => process.stderr.write(`${msg}\n`),
   now = () => Date.now(),
   pollDelayMs = 100,
   timeoutMs = DEFAULT_PAIR_TIMEOUT_MS,
 }) {
+  if (!isValidLegacyCode(code)) {
+    throw new ClientError("invalid_args", "link code must be 8 characters A-Z or 2-9");
+  }
+  if (typeof name !== "string" || !name.trim()) {
+    throw new ClientError("invalid_args", "agent name is required");
+  }
   const base = normalizeRelay(relay);
   warn("this Molty is not private");
   const deadline = now() + timeoutMs;
@@ -401,6 +757,8 @@ export async function legacyPair({
     method: "POST",
     body: { device_id: deviceId, link_code: code, agent_name: name, wait_s: DEFAULT_POLL_WAIT_S },
     timeoutMs: 15_000,
+    deviceId,
+    env,
   });
   let body = res.json || {};
   let pairId = body.pair_id;
@@ -411,6 +769,8 @@ export async function legacyPair({
       method: "POST",
       body: { device_id: deviceId, pair_id: pairId, wait_s: DEFAULT_POLL_WAIT_S },
       timeoutMs: 15_000,
+      deviceId,
+      env,
     });
     body = res.json || {};
   }
@@ -460,6 +820,8 @@ export function createPrivateClient({
         token,
         body: { name: "sc.get", args: { kid: q.kid, q: q.q } },
         timeoutMs: 10_000,
+        deviceId: decoded.device_id,
+        env,
       },
     );
     const body = res.json || {};
@@ -506,27 +868,29 @@ export function createPrivateClient({
           token,
           body: { name, args: wireArgs },
           timeoutMs,
+          deviceId: decoded.device_id,
+          env,
         },
       );
     } catch (err) {
-      throw new ClientError("outcome_unknown", `request may have reached Molty: ${err.message}`);
+      if (err instanceof ClientError && err.code === "private_guard") throw err;
+      const relayErr = err instanceof ClientError ? err.code : undefined;
+      throw new ClientError("outcome_unknown", `request may have reached Molty: ${err.message}`, { relayError: relayErr });
     }
     const body = res.json || {};
     if (!res.ok || body.ok === false) {
       const code = body.error || `http_${res.status}`;
-      // Relay or board returned an unsealed error after the mutation was sent.
-      // Never reseal on stale_session or transport ambiguity!
+      // Never reseal a mutation after submission. Any unsealed relay error (offline,
+      // device_offline, busy, stale_session, unauthorized, 401/403, 5xx) leaves the
+      // outcome unknown until a sealed terminal reply verifies.
       if (code === "stale_session") {
         invalidateSc();
-        throw new ClientError("outcome_unknown", "session rolled or relay claimed stale_session; refusing to reseal mutation");
       }
-      if (code === "unknown_key" || code === "unauthorized" || res.status === 401 || res.status === 403) {
-        throw new ClientError("unknown_key", "slot revoked or unauthorized");
-      }
-      if (code === "busy" || code === "offline") {
-        throw new ClientError(code, body.message || code);
-      }
-      throw new ClientError("outcome_unknown", body.message || code);
+      const detail = body.message && body.message !== code ? `${code}: ${body.message}` : code;
+      throw new ClientError("outcome_unknown", `outcome_unknown (relay: ${detail})`, {
+        relayError: code,
+        status: res.status,
+      });
     }
     const result = body.result && typeof body.result === "object" ? body.result : body;
     return { req, body, result };
@@ -549,9 +913,16 @@ export function createPrivateClient({
     if (typeof sealedReply !== "string") {
       throw new ClientError("outcome_unknown", "relay returned no sealed reply for show");
     }
-    const opened = req.acceptReply("show", sealedReply);
+    let opened;
+    try {
+      opened = req.acceptReply("show", sealedReply);
+    } catch (err) {
+      throw new ClientError("outcome_unknown", `unverified show reply: ${err?.message || err}`, {
+        relayError: err instanceof SealError ? err.code : undefined,
+      });
+    }
     if (!opened.terminal) {
-      throw new ClientError("bad_seal", "expected terminal result for show");
+      throw new ClientError("outcome_unknown", "expected terminal result for show", { relayError: "bad_seal" });
     }
     if (!opened.data.ok) {
       const errCode = opened.data.error || "device_error";
@@ -631,25 +1002,26 @@ export function createPrivateClient({
           token,
           body: { sealed: blob, timeout_s: timeoutS },
           timeoutMs: 35_000,
+          deviceId: decoded.device_id,
+          env,
         },
       );
     } catch (err) {
-      throw new ClientError("outcome_unknown", `request may have reached Molty: ${err.message}`);
+      if (err instanceof ClientError && err.code === "private_guard") throw err;
+      const relayErr = err instanceof ClientError ? err.code : undefined;
+      throw new ClientError("outcome_unknown", `request may have reached Molty: ${err.message}`, { relayError: relayErr });
     }
     const body = res.json || {};
     if (!res.ok || body.ok === false) {
       const code = body.error || `http_${res.status}`;
       if (code === "stale_session") {
         invalidateSc();
-        throw new ClientError("outcome_unknown", "session rolled or relay claimed stale_session; refusing to reseal mutation");
       }
-      if (code === "unknown_key" || code === "unauthorized" || res.status === 401 || res.status === 403) {
-        throw new ClientError("unknown_key", "slot revoked or unauthorized");
-      }
-      if (code === "busy" || code === "offline" || code === "device_offline") {
-        throw new ClientError(code, body.message || code);
-      }
-      throw new ClientError("outcome_unknown", body.message || code);
+      const detail = body.message && body.message !== code ? `${code}: ${body.message}` : code;
+      throw new ClientError("outcome_unknown", `outcome_unknown (relay: ${detail})`, {
+        relayError: code,
+        status: res.status,
+      });
     }
     const result = body.result && typeof body.result === "object" ? body.result : body;
     let acked = false;
@@ -713,7 +1085,11 @@ export function createPrivateClient({
           continue;
         }
         if (jRes.status === 401 || jRes.status === 403) {
-          throw new ClientError("unknown_key", "slot revoked or unauthorized");
+          const code = jRes.json?.error || `http_${jRes.status}`;
+          throw new ClientError("outcome_unknown", `outcome_unknown (relay: ${code})`, {
+            relayError: code,
+            status: jRes.status,
+          });
         }
         if (jRes.status === 404) {
           jobDone = true;
@@ -760,7 +1136,11 @@ export function createPrivateClient({
         continue;
       }
       if (evRes.status === 401 || evRes.status === 403) {
-        throw new ClientError("unknown_key", "slot revoked or unauthorized");
+        const code = evRes.json?.error || `http_${evRes.status}`;
+        throw new ClientError("outcome_unknown", `outcome_unknown (relay: ${code})`, {
+          relayError: code,
+          status: evRes.status,
+        });
       }
       if (!evRes.ok) {
         if (pollDelayMs > 0) await sleep(pollDelayMs);

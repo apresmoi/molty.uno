@@ -28,96 +28,88 @@ func linkPath() (string, error) {
 	}
 	return filepath.Join(d, "link.json"), nil
 }
+
+func readLegacyLink(dir string) (*Link, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "link.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read relay link: %w", err)
+	}
+	var link Link
+	if err := json.Unmarshal(data, &link); err != nil {
+		return nil, fmt.Errorf("read relay link: %w", err)
+	}
+	return &link, nil
+}
+
 func resolveConfig(cfg Config) (Config, error) {
 	// An explicit direct URL remains an escape hatch from a saved relay link.
 	if cfg.Relay == "" && cfg.PrivateLink == nil && cfg.Kid == "" && (strings.HasPrefix(cfg.Device, "http://") || strings.HasPrefix(cfg.Device, "https://")) {
 		return cfg, nil
 	}
-	relay, device, token, kid := cfg.Relay, cfg.Device, cfg.Token, cfg.Kid
-	if relay == "" {
-		relay = os.Getenv("MOLTY_RELAY")
-	}
-	if device == "" {
-		device = os.Getenv("MOLTY_DEVICE")
-	}
-	if token == "" {
-		token = os.Getenv("MOLTY_TOKEN")
-	}
-	if kid == "" {
-		kid = os.Getenv("MOLTY_KID")
-	}
-	explicitRelay, explicitToken := relay, token
-
-	// Load legacy link.json as fallback info only; never let it bypass a private pin.
-	var legacyLink *Link
-	if path, err := linkPath(); err == nil {
-		data, rerr := os.ReadFile(path)
-		if rerr != nil && !os.IsNotExist(rerr) {
-			return cfg, fmt.Errorf("read relay link: %w", rerr)
+	if cfg.SkipPin {
+		if cfg.Relay == "" {
+			cfg.Relay = os.Getenv("MOLTY_RELAY")
 		}
-		if rerr == nil {
-			var link Link
-			if uerr := json.Unmarshal(data, &link); uerr != nil {
-				return cfg, fmt.Errorf("read relay link: %w", uerr)
-			}
-			legacyLink = &link
+		if cfg.Device == "" {
+			cfg.Device = os.Getenv("MOLTY_DEVICE")
 		}
-	} else {
-		return cfg, err
+		if cfg.Token == "" {
+			cfg.Token = os.Getenv("MOLTY_TOKEN")
+		}
+		if cfg.Kid == "" {
+			cfg.Kid = os.Getenv("MOLTY_KID")
+		}
+		return cfg, nil
 	}
-
-	// Enforce explicit PrivateLink consistency.
 	if cfg.PrivateLink != nil {
 		pl := *cfg.PrivateLink
+		relay := firstNonEmpty(cfg.Relay, os.Getenv("MOLTY_RELAY"))
+		device := firstNonEmpty(cfg.Device, os.Getenv("MOLTY_DEVICE"))
+		token := firstNonEmpty(cfg.Token, os.Getenv("MOLTY_TOKEN"))
+		kid := firstNonEmpty(cfg.Kid, os.Getenv("MOLTY_KID"))
 		if device != "" && device != pl.DeviceID {
-			return cfg, fmt.Errorf("device %q does not match private link device %q", device, pl.DeviceID)
+			return cfg, &ResolveError{Code: "device_mismatch", Message: fmt.Sprintf("device %q does not match private link device %q", device, pl.DeviceID)}
 		}
-		if explicitRelay != "" && strings.TrimRight(explicitRelay, "/") != strings.TrimRight(pl.Relay, "/") {
-			return cfg, fmt.Errorf("relay %q does not match private link relay %q", explicitRelay, pl.Relay)
+		if kid != "" && kid != pl.Kid {
+			return cfg, &ResolveError{Code: "kid_mismatch", Message: fmt.Sprintf("kid %q does not match private link kid %q", kid, pl.Kid)}
 		}
-		device = pl.DeviceID
-		relay = pl.Relay
-		if token == "" {
-			if _, tp, _, err := privateLinkPaths(pl.DeviceID, pl.Kid); err == nil {
-				if tb, rerr := os.ReadFile(tp); rerr == nil {
-					token = strings.TrimSpace(string(tb))
-				}
+		if relay != "" && trimRelaySlash(relay) != trimRelaySlash(pl.Relay) {
+			return cfg, &ResolveError{Code: "relay_mismatch", Message: fmt.Sprintf("relay %q does not match private link relay %q", relay, pl.Relay)}
+		}
+		savedToken := ""
+		if _, tp, _, err := privateLinkPaths(pl.DeviceID, pl.Kid); err == nil {
+			if tb, rerr := os.ReadFile(tp); rerr == nil {
+				savedToken = strings.TrimSpace(string(tb))
 			}
 		}
 		if token == "" {
-			return cfg, fmt.Errorf("private link %s-%s is missing its agent token; refusing unsealed fallback", pl.DeviceID, pl.Kid)
-		}
-	} else if !cfg.SkipPin {
-		// Resolve private pin independently of token selection (never silently downgrade).
-		pinDevice := device
-		if pinDevice == "" && explicitToken != "" && legacyLink != nil {
-			pinDevice = legacyLink.Device
-		}
-		pl, ptok, ok, err := resolvePrivatePin(pinDevice, kid, explicitRelay, explicitToken)
-		if err != nil {
-			return cfg, fmt.Errorf("read private link: %w", err)
-		}
-		if ok {
-			cfg.PrivateLink = pl
-			relay = pl.Relay
-			device = pl.DeviceID
-			token = ptok
-		}
-	}
-
-	// Fall back to legacy link.json only when no private link exists for the target.
-	if cfg.PrivateLink == nil && legacyLink != nil && (relay == "" || device == "" || token == "") {
-		if relay == "" {
-			relay = legacyLink.Relay
-		}
-		if device == "" {
-			device = legacyLink.Device
+			token = savedToken
+		} else if savedToken != "" && token != savedToken {
+			return cfg, &ResolveError{Code: "auth_mismatch", Message: fmt.Sprintf("token does not match saved private link %s-%s; refusing unsealed fallback", pl.DeviceID, pl.Kid)}
 		}
 		if token == "" {
-			token = legacyLink.Token
+			return cfg, &ResolveError{Code: "auth_missing", Message: fmt.Sprintf("private link %s-%s is missing its agent token; refusing unsealed fallback", pl.DeviceID, pl.Kid)}
 		}
+		cfg.Relay, cfg.Device, cfg.Token, cfg.Kid = pl.Relay, pl.DeviceID, token, pl.Kid
+		return cfg, nil
 	}
-	cfg.Relay, cfg.Device, cfg.Token, cfg.Kid = relay, device, token, kid
+	target, err := resolveTarget(TargetInput{
+		Relay:  cfg.Relay,
+		Device: cfg.Device,
+		Token:  cfg.Token,
+		Kid:    cfg.Kid,
+	})
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Relay = target.Relay
+	cfg.Device = target.Device
+	cfg.Token = target.Token
+	cfg.Kid = target.Kid
+	cfg.PrivateLink = target.PrivateLink
 	return cfg, nil
 }
 

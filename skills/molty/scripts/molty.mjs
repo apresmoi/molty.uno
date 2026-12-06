@@ -7,7 +7,7 @@ import {
   createPrivateClient,
   legacyPair,
   privatePair,
-  resolvePrivateLink,
+  resolveTarget,
 } from "./lib/client.mjs";
 import { SealError } from "./lib/seal.mjs";
 
@@ -107,11 +107,11 @@ async function main() {
     throw new ClientError("invalid_args", "pair requires --invite (private) or --code (legacy)");
   }
 
-  const found = resolvePrivateLink({ deviceId: opts.device, kid: opts.kid, relay: opts.relay, token: opts.token });
-  if (!found) {
+  const target = resolveTarget({ deviceId: opts.device, kid: opts.kid, relay: opts.relay, token: opts.token });
+  if (!target.privateLink) {
     throw new ClientError("not_paired", "no private link found; pair first with molty.mjs pair --invite ...");
   }
-  const client = createPrivateClient({ link: found.link, token: found.token });
+  const client = createPrivateClient({ link: target.privateLink, token: target.token });
 
   if (cmd === "show" || cmd === "say") {
     const text = rest.length > 0 ? rest.join(" ") : readStdin();
@@ -139,6 +139,8 @@ async function main() {
 
 main().catch((err) => {
   const code = err instanceof ClientError || err instanceof SealError ? err.code : "error";
-  process.stderr.write(JSON.stringify({ ok: false, error: code, message: err?.message || String(err) }) + "\n");
+  const out = { ok: false, error: code, message: err?.message || String(err) };
+  if (err instanceof ClientError && err.relayError) out.relay_error = err.relayError;
+  process.stderr.write(JSON.stringify(out) + "\n");
   process.exit(1);
 });

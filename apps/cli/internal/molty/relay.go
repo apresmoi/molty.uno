@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -33,13 +34,202 @@ type RelayTransport struct {
 // ErrRelayAuth marks a rejected agent token (HTTP 401/403): retrying cannot help.
 var ErrRelayAuth = errors.New("relay authentication rejected")
 
-// RelayHTTPError is any other non-2xx relay answer.
+// RelayHTTPError is a relay error response (HTTP non-2xx, 401/403 auth, or 2xx ok=false).
 type RelayHTTPError struct {
 	Status int
+	Code   string
 	Body   string
+	auth   bool
 }
 
-func (e *RelayHTTPError) Error() string { return fmt.Sprintf("relay HTTP %d: %s", e.Status, e.Body) }
+func (e *RelayHTTPError) Error() string {
+	if e.auth {
+		if e.Code == "4401" && e.Status >= 200 && e.Status < 300 {
+			return fmt.Sprintf("%s (4401)", ErrRelayAuth)
+		}
+		return fmt.Sprintf("%s (HTTP %d): %s", ErrRelayAuth, e.Status, e.Body)
+	}
+	if e.Status >= 200 && e.Status < 300 {
+		return fmt.Sprintf("relay error: %s", e.Body)
+	}
+	return fmt.Sprintf("relay HTTP %d: %s", e.Status, e.Body)
+}
+
+func (e *RelayHTTPError) Is(target error) bool {
+	return e.auth && target == ErrRelayAuth
+}
+
+func extractJSONErrorCode(data []byte) string {
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return ""
+	}
+	if s, ok := obj["error"].(string); ok && s != "" {
+		return s
+	}
+	if c, ok := obj["code"]; ok && c != nil {
+		return fmt.Sprint(c)
+	}
+	return ""
+}
+
+func isValidLegacyCode(code string) bool {
+	return len(code) == 8 && strings.Trim(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789") == ""
+}
+
+var unsealedMetadataCmdKeys = map[string]map[string]bool{
+	"sc.get":      {"kid": true, "q": true},
+	"status":      {},
+	"imu":         {},
+	"mood":        {"mood": true, "name": true},
+	"act":         {"name": true},
+	"volume":      {"volume": true},
+	"scene.clear": {},
+}
+
+func hasNonEmptyString(m map[string]any, key string) bool {
+	s, ok := m[key].(string)
+	return ok && s != ""
+}
+
+func onlyAllowedKeys(m map[string]any, allowed map[string]bool) bool {
+	for k := range m {
+		if !allowed[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func deviceFromRelayPath(cleanPath string) string {
+	if !strings.HasPrefix(cleanPath, "/v1/devices/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(cleanPath, "/v1/devices/")
+	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+		rest = rest[:idx]
+	}
+	if unescaped, err := url.PathUnescape(rest); err == nil {
+		return unescaped
+	}
+	return rest
+}
+
+func isPlaintextExempt(method, cleanPath string, obj map[string]any) (bool, error) {
+	if method == "GET" || method == "HEAD" {
+		return true, nil
+	}
+	if obj == nil {
+		return false, nil
+	}
+	if method == "POST" && cleanPath == "/v1/pair" {
+		if rawCode, hasCode := obj["link_code"]; hasCode {
+			code, _ := rawCode.(string)
+			if !isValidLegacyCode(code) {
+				return false, &ResolveError{Code: "invalid_args", Message: "link code must be 8 characters A-Z or 2-9"}
+			}
+			return false, nil
+		}
+		if _, hasName := obj["agent_name"]; hasName {
+			return false, nil
+		}
+		if hasNonEmptyString(obj, "m1") || hasNonEmptyString(obj, "confirm") || hasNonEmptyString(obj, "pair_id") {
+			return true, nil
+		}
+		return false, nil
+	}
+	if method == "POST" && strings.HasPrefix(cleanPath, "/v1/devices/") && strings.HasSuffix(cleanPath, "/cmd") {
+		name, _ := obj["name"].(string)
+		args, _ := obj["args"].(map[string]any)
+		if args != nil && hasNonEmptyString(args, "sealed") && onlyAllowedKeys(args, map[string]bool{"sealed": true, "timeout_s": true}) {
+			return true, nil
+		}
+		if allowedKeys, ok := unsealedMetadataCmdKeys[name]; ok {
+			if args == nil || onlyAllowedKeys(args, allowedKeys) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if method == "POST" && strings.HasPrefix(cleanPath, "/v1/devices/") && strings.HasSuffix(cleanPath, "/ask") {
+		if hasNonEmptyString(obj, "sealed") && onlyAllowedKeys(obj, map[string]bool{"sealed": true, "timeout_s": true}) {
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+// guardPlaintextRequest is the single outbound choke point before any HTTP request leaves.
+// Every request that can carry plaintext user content or legacy pair codes is refused if
+// the target device or token is related to any saved private material (intact or orphaned).
+func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []byte) error {
+	cleanPath := strings.SplitN(path, "?", 2)[0]
+	var obj map[string]any
+	if len(rawBody) > 0 {
+		_ = json.Unmarshal(rawBody, &obj)
+	}
+	exempt, err := isPlaintextExempt(method, cleanPath, obj)
+	if err != nil {
+		return err
+	}
+	if exempt {
+		return nil
+	}
+	if r.privateLink != nil {
+		return &ResolveError{
+			Code:    "private_guard",
+			Message: fmt.Sprintf("refusing unsealed %s %s on private link %s-%s", method, cleanPath, r.privateLink.DeviceID, r.privateLink.Kid),
+		}
+	}
+	cfgDir, err := configDir()
+	if err != nil {
+		return &ResolveError{Code: "private_guard", Message: fmt.Sprintf("refusing unsealed %s %s: cannot inspect private links: %v", method, cleanPath, err)}
+	}
+	records, err := scanPrivateMaterial(filepath.Join(cfgDir, "links"))
+	if err != nil {
+		return &ResolveError{Code: "private_guard", Message: fmt.Sprintf("refusing unsealed %s %s: cannot scan private links: %v", method, cleanPath, err)}
+	}
+	devices := []string{}
+	addDev := func(d string) {
+		if d == "" {
+			return
+		}
+		for _, existing := range devices {
+			if existing == d {
+				return
+			}
+		}
+		devices = append(devices, d)
+	}
+	addDev(r.device)
+	addDev(deviceFromRelayPath(cleanPath))
+	if obj != nil {
+		if bodyDev, ok := obj["device_id"].(string); ok {
+			addDev(bodyDev)
+		}
+	}
+	for _, rec := range records {
+		if len(devices) == 0 {
+			if isRecordRelated(rec, "", r.token, "") {
+				return &ResolveError{
+					Code:    "private_guard",
+					Message: fmt.Sprintf("refusing unsealed %s %s: token matches private material %s", method, cleanPath, rec.stem),
+				}
+			}
+			continue
+		}
+		for _, dev := range devices {
+			if isRecordRelated(rec, dev, r.token, "") {
+				return &ResolveError{
+					Code:    "private_guard",
+					Message: fmt.Sprintf("refusing unsealed %s %s: target matches private material %s", method, cleanPath, rec.stem),
+				}
+			}
+		}
+	}
+	return nil
+}
 
 // Long-poll budget per events request (the relay caps REST at 25 s) and the
 // reconnect backoff bounds.
@@ -80,6 +270,9 @@ func (r *RelayTransport) request(ctx context.Context, method, path string, body 
 			return nil, err
 		}
 	}
+	if err := r.guardPlaintextRequest(method, path, data); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, r.base+path, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -103,20 +296,20 @@ func (r *RelayTransport) request(ctx context.Context, method, path string, body 
 		return nil, fmt.Errorf("relay response exceeds 64 KB")
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, fmt.Errorf("%w (HTTP %d): %s", ErrRelayAuth, resp.StatusCode, data)
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: extractJSONErrorCode(data), Body: string(data), auth: true}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &RelayHTTPError{resp.StatusCode, string(data)}
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: extractJSONErrorCode(data), Body: string(data)}
 	}
 	out, err := decode(data)
 	if err != nil {
 		return nil, err
 	}
 	if fmt.Sprint(out["code"]) == "4401" || fmt.Sprint(out["error"]) == "4401" {
-		return nil, fmt.Errorf("%w (4401)", ErrRelayAuth)
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: "4401", Body: string(data), auth: true}
 	}
 	if out["ok"] == false || out["error"] != nil {
-		return nil, fmt.Errorf("relay error: %v", out)
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: extractJSONErrorCode(data), Body: string(data)}
 	}
 	return out, nil
 }
@@ -360,7 +553,7 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 	}
 }
 func (r *RelayTransport) Pair(ctx context.Context, code, name string) (Result, error) {
-	if len(code) != 8 || strings.Trim(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789") != "" {
+	if !isValidLegacyCode(code) {
 		return nil, fmt.Errorf("link code must be 8 characters A-Z or 2-9")
 	}
 	if strings.TrimSpace(name) == "" {

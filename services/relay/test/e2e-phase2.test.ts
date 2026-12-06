@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, readFileSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { handleRest } from "../src/surfaces/rest.js";
@@ -32,7 +32,10 @@ import {
   legacyPair,
   linkFilePath,
   privatePair,
+  relayJson,
   resolvePrivateLink,
+  resolveTarget,
+  savePrivateLink,
   stateFilePath,
   tokenFilePath,
 } from "../../../skills/molty/scripts/lib/client.mjs";
@@ -1248,5 +1251,371 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
       server.close();
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("Node resolver matches shared table fixture (tools/e2e-fixture/resolver-cases.json)", () => {
+    const fixturePath = resolve(import.meta.dirname, "../../../tools/e2e-fixture/resolver-cases.json");
+    const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
+      version: number;
+      cases: Array<{
+        name: string;
+        legacy_link: { relay: string; device_id: string; agent_token: string } | null;
+        private_files: Array<{
+          stem: string;
+          link?: Record<string, unknown>;
+          raw_link?: string;
+          token?: string;
+          state?: Record<string, unknown>;
+        }>;
+        env: Record<string, string>;
+        flags: { relay?: string; device?: string; token?: string; kid?: string };
+        expect: {
+          ok: boolean;
+          mode?: string;
+          relay?: string;
+          device?: string;
+          token?: string;
+          kid?: string;
+          error_code?: string;
+        };
+      }>;
+    };
+    expect(fixture.cases.length).toBeGreaterThan(0);
+
+    for (const tc of fixture.cases) {
+      const cfgDir = mkdtempSync(join(tmpdir(), `molty-res-${tc.name}-`));
+      try {
+        if (tc.legacy_link) {
+          writeFileSync(join(cfgDir, "link.json"), JSON.stringify(tc.legacy_link), { mode: 0o600 });
+        }
+        if (tc.private_files.length > 0) {
+          const lDir = join(cfgDir, "links");
+          mkdirSync(lDir, { recursive: true, mode: 0o700 });
+          for (const pf of tc.private_files) {
+            if (pf.link) {
+              writeFileSync(join(lDir, `${pf.stem}.json`), JSON.stringify(pf.link) + "\n", { mode: 0o600 });
+            } else if (pf.raw_link !== undefined) {
+              writeFileSync(join(lDir, `${pf.stem}.json`), pf.raw_link, { mode: 0o600 });
+            }
+            if (pf.token !== undefined) {
+              writeFileSync(join(lDir, `${pf.stem}.token`), `${pf.token}\n`, { mode: 0o600 });
+            }
+            if (pf.state) {
+              writeFileSync(join(lDir, `${pf.stem}.state.json`), JSON.stringify(pf.state) + "\n", { mode: 0o600 });
+            }
+          }
+        }
+        const env: Record<string, string> = { MOLTY_CONFIG_DIR: cfgDir, ...tc.env };
+        const opts = {
+          relay: tc.flags.relay || "",
+          deviceId: tc.flags.device || "",
+          token: tc.flags.token || "",
+          kid: tc.flags.kid || "",
+          env,
+        };
+        if (!tc.expect.ok) {
+          let caught: unknown;
+          try {
+            resolveTarget(opts);
+          } catch (err) {
+            caught = err;
+          }
+          expect(caught, tc.name).toBeInstanceOf(ClientError);
+          expect((caught as ClientError).code, tc.name).toBe(tc.expect.error_code);
+        } else {
+          const got = resolveTarget(opts);
+          const wantPrivate = tc.expect.mode === "private";
+          expect(Boolean(got.privateLink), tc.name).toBe(wantPrivate);
+          expect(got.relay, tc.name).toBe(tc.expect.relay);
+          expect(got.device, tc.name).toBe(tc.expect.device);
+          expect(got.token, tc.name).toBe(tc.expect.token);
+          expect(got.kid, tc.name).toBe(tc.expect.kid);
+        }
+      } finally {
+        rmSync(cfgDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("Node legacyPair validates 8-char legacy code locally with zero fetches for malformed codes or mi1. invites", async () => {
+    const cfgDir = mkdtempSync(join(tmpdir(), "molty-legcode-"));
+    const env = { MOLTY_CONFIG_DIR: cfgDir };
+    let fetchCalls = 0;
+    const mockFetch = (async () => {
+      fetchCalls++;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const syntheticInvite = formatInvite(randomBytes(32));
+      for (const badCode of [
+        syntheticInvite,
+        "abcdefgh",
+        "ABCD0123",
+        "ABCD234",
+        "ABCD23456",
+        "",
+        "ABCD-234",
+      ]) {
+        await expect(
+          legacyPair({
+            code: badCode,
+            deviceId: "molty-legtest0001",
+            name: "agent-leg",
+            relay: "https://relay.example",
+            env,
+            fetchImpl: mockFetch,
+            warn: () => {},
+          }),
+        ).rejects.toMatchObject({ code: "invalid_args" });
+      }
+      expect(fetchCalls).toBe(0);
+    } finally {
+      rmSync(cfgDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Node plaintext choke point blocks unsealed content and legacy pair codes even when bypassing the resolver", async () => {
+    const cfgDir = mkdtempSync(join(tmpdir(), "molty-choke-"));
+    const env = { MOLTY_CONFIG_DIR: cfgDir };
+    const privDev = "molty-priv000001";
+    const otherDev = "molty-other00002";
+    const privKid = "0123456789abcdef";
+    const privTok = "tok-private-choke-1";
+    const otherTok = "tok-legacy-unrelated-2";
+
+    let fetchCalls = 0;
+    const mockFetch = (async () => {
+      fetchCalls++;
+      return new Response(JSON.stringify({ ok: true, device_id: otherDev, agent_token: otherTok, result: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      savePrivateLink(
+        {
+          v: 1,
+          relay: "https://relay.example",
+          device_id: privDev,
+          kid: privKid,
+          root: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+          name: "choke-agent",
+          paired_at: "2026-12-06T00:00:00Z",
+        },
+        privTok,
+        { sc: "AQEBAQEBAQEBAQEBAQEBAQ", verifiedAt: Date.now() },
+        { env },
+      );
+
+      const assertGuardBlocksAll = async (label: string, device: string, token: string) => {
+        const before = fetchCalls;
+        const cases: Array<[string, () => Promise<unknown>]> = [
+          [
+            "legacy show",
+            () =>
+              relayJson(mockFetch, "https://relay.example", `/v1/devices/${device}/cmd`, {
+                method: "POST",
+                token,
+                body: { name: "show", args: { text: "secret plaintext" } },
+                env,
+              }),
+          ],
+          [
+            "legacy say",
+            () =>
+              relayJson(mockFetch, "https://relay.example", `/v1/devices/${device}/cmd`, {
+                method: "POST",
+                token,
+                body: { name: "say", args: { text: "secret speech" } },
+                env,
+              }),
+          ],
+          [
+            "legacy ask",
+            () =>
+              relayJson(mockFetch, "https://relay.example", `/v1/devices/${device}/ask`, {
+                method: "POST",
+                token,
+                body: { title: "Secret?", options: ["yes", "no"] },
+                env,
+              }),
+          ],
+          [
+            "plaintext notes",
+            () =>
+              relayJson(mockFetch, "https://relay.example", "/v1/notes", {
+                method: "PUT",
+                token,
+                deviceId: device,
+                body: { key: "k", value: "secret note" },
+                env,
+              }),
+          ],
+          [
+            "legacy pair code",
+            () =>
+              device === privDev
+                ? legacyPair({
+                    code: "ABCDEFG2",
+                    deviceId: device,
+                    name: "legacy-agent",
+                    relay: "https://relay.example",
+                    env,
+                    fetchImpl: mockFetch,
+                    warn: () => {},
+                  })
+                : relayJson(mockFetch, "https://relay.example", "/v1/pair", {
+                    method: "POST",
+                    token,
+                    body: { device_id: device, link_code: "ABCDEFG2", agent_name: "legacy-agent" },
+                    env,
+                  }),
+          ],
+        ];
+        for (const [opName, run] of cases) {
+          await expect(run(), `${label}/${opName}`).rejects.toMatchObject({ code: "private_guard" });
+        }
+        expect(fetchCalls, `${label} leaked fetches`).toBe(before);
+      };
+
+      // Intact private link: same device (different token) AND conflicting device (same token).
+      await assertGuardBlocksAll("intact-same-device", privDev, otherTok);
+      await assertGuardBlocksAll("intact-conflicting-device-same-token", otherDev, privTok);
+
+      // Unrelated device + unrelated token is NOT blocked.
+      const beforeOther = fetchCalls;
+      await relayJson(mockFetch, "https://relay.example", `/v1/devices/${otherDev}/cmd`, {
+        method: "POST",
+        token: otherTok,
+        body: { name: "show", args: { text: "unrelated ok" } },
+        env,
+      });
+      expect(fetchCalls).toBe(beforeOther + 1);
+
+      // Orphaned .token sidecar (key .json removed): still blocks both same device and other device with same token.
+      unlinkSync(linkFilePath(privDev, privKid, env));
+      await assertGuardBlocksAll("orphan-token-same-device", privDev, otherTok);
+      await assertGuardBlocksAll("orphan-token-other-device", otherDev, privTok);
+
+      // Orphaned .state.json alone: still blocks same device, never blocks unrelated device.
+      unlinkSync(tokenFilePath(privDev, privKid, env));
+      await assertGuardBlocksAll("orphan-state-same-device", privDev, otherTok);
+      const beforeStillOther = fetchCalls;
+      await relayJson(mockFetch, "https://relay.example", `/v1/devices/${otherDev}/cmd`, {
+        method: "POST",
+        token: otherTok,
+        body: { name: "show", args: { text: "still unrelated ok" } },
+        env,
+      });
+      expect(fetchCalls).toBe(beforeStillOther + 1);
+    } finally {
+      rmSync(cfgDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Node post-submission relay errors (offline, busy, auth) return outcome_unknown with relayError; pre-submission errors stay ordinary", async () => {
+    const { room, host } = makeRoom({ e2eMode: "optional", timings: { talkBudgetMs: 30 } });
+    const backend = makeBackend(room);
+    const dev = new FakePrivateDevice(room, host, DEVICE);
+    await dev.connect();
+    const baseFetch = makeRestFetch(backend);
+
+    const pairA = await privatePair({
+      invite: dev.invite,
+      deviceId: DEVICE,
+      name: "agent-uncertain",
+      relay: "http://relay.test",
+      save: false,
+      fetchImpl: baseFetch,
+      pollDelayMs: 5,
+    });
+
+    // 1. Pre-submission error (sc.get returns offline / busy) stays ordinary (NOT outcome_unknown).
+    let preSubmitError: { status: number; code: string } | null = { status: 503, code: "offline" };
+    let postSubmitError: { status: number; code: string } | null = null;
+    let pollAuthError = false;
+    let submitted = 0;
+
+    const faultFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(req.url);
+      if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/cmd`) {
+        const body = JSON.parse(await req.clone().text()) as { name?: string };
+        if (body.name === "sc.get" && preSubmitError) {
+          return new Response(JSON.stringify({ ok: false, error: preSubmitError.code }), {
+            status: preSubmitError.status,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (body.name === "show") {
+          submitted++;
+          if (postSubmitError) {
+            return new Response(JSON.stringify({ ok: false, error: postSubmitError.code }), {
+              status: postSubmitError.status,
+              headers: { "content-type": "application/json" },
+            });
+          }
+        }
+      }
+      if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/ask`) {
+        submitted++;
+        if (postSubmitError) {
+          return new Response(JSON.stringify({ ok: false, error: postSubmitError.code }), {
+            status: postSubmitError.status,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      if (pollAuthError && req.method === "GET" && url.pathname.startsWith("/v1/jobs/")) {
+        return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return baseFetch(req);
+    };
+
+    const client = createPrivateClient({
+      link: pairA.link,
+      token: pairA.token,
+      persistState: false,
+      fetchImpl: faultFetch,
+      pollDelayMs: 5,
+    });
+
+    await expect(client.show("pre-submit")).rejects.toMatchObject({ code: "offline" });
+    await expect(client.ask({ title: "Pre?", options: ["a", "b"], timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: "offline",
+    });
+    expect(submitted).toBe(0);
+
+    // 2. Post-submission relay errors on show and ask MUST return outcome_unknown with relayError preserved.
+    preSubmitError = null;
+    for (const tc of [
+      { status: 503, code: "offline" },
+      { status: 503, code: "device_offline" },
+      { status: 409, code: "busy" },
+      { status: 401, code: "unauthorized" },
+    ]) {
+      postSubmitError = tc;
+      await expect(client.show(`show-${tc.code}`)).rejects.toMatchObject({
+        code: "outcome_unknown",
+        relayError: tc.code,
+      });
+      await expect(client.ask({ title: `ask-${tc.code}`, options: ["a", "b"], timeoutMs: 10_000 })).rejects.toMatchObject({
+        code: "outcome_unknown",
+        relayError: tc.code,
+      });
+    }
+
+    // 3. Post-submission 401 during job polling ALSO returns outcome_unknown with relayError preserved.
+    postSubmitError = null;
+    pollAuthError = true;
+    dev.autoAnswerIndex = null;
+    await expect(client.ask({ title: "poll-401", options: ["a", "b"], timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: "outcome_unknown",
+      relayError: "unauthorized",
+    });
   });
 });

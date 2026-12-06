@@ -1,0 +1,784 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "intact_private_default",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "intact_private_preferred_over_legacy",
+      "legacy_link": {
+        "relay": "https://legacy.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-leg-b"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "orphan_token_matching_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "incomplete_link"
+      }
+    },
+    {
+      "name": "orphan_token_matching_token_other_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "incomplete_link"
+      }
+    },
+    {
+      "name": "orphan_token_no_target",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": false,
+        "error_code": "incomplete_link"
+      }
+    },
+    {
+      "name": "orphan_state_matching_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "state": {
+            "sc": "AQEBAQEBAQEBAQEBAQEBAQ",
+            "sc_verified_at_ms": 1700000000000
+          }
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-other"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "incomplete_link"
+      }
+    },
+    {
+      "name": "orphan_key_missing_token",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          }
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "auth_missing"
+      }
+    },
+    {
+      "name": "orphan_key_no_overrides",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          }
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": false,
+        "error_code": "auth_missing"
+      }
+    },
+    {
+      "name": "corrupt_key_matching_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "raw_link": "{corrupt"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_link"
+      }
+    },
+    {
+      "name": "corrupt_key_matching_token_other_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "raw_link": "{corrupt",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_link"
+      }
+    },
+    {
+      "name": "conflicting_device_flag_with_intact_private_token",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "device_mismatch"
+      }
+    },
+    {
+      "name": "conflicting_device_env_with_intact_private_token",
+      "legacy_link": {
+        "relay": "https://relay.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-leg-b"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {
+        "MOLTY_DEVICE": "molty-cccc3333dddd",
+        "MOLTY_TOKEN": "tok-priv-a"
+      },
+      "flags": {},
+      "expect": {
+        "ok": false,
+        "error_code": "device_mismatch"
+      }
+    },
+    {
+      "name": "conflicting_device_legacy_holding_private_token",
+      "legacy_link": {
+        "relay": "https://relay.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-priv-a"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "device": "molty-cccc3333dddd"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "device_mismatch"
+      }
+    },
+    {
+      "name": "conflicting_device_with_matching_kid",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "device": "molty-cccc3333dddd",
+        "kid": "0123456789abcdef"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "device_mismatch"
+      }
+    },
+    {
+      "name": "conflicting_token_flag",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-wrong"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "auth_mismatch"
+      }
+    },
+    {
+      "name": "conflicting_token_env",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {
+        "MOLTY_TOKEN": "tok-wrong"
+      },
+      "flags": {},
+      "expect": {
+        "ok": false,
+        "error_code": "auth_mismatch"
+      }
+    },
+    {
+      "name": "conflicting_relay",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://other.relay.example",
+        "device": "molty-aaaa1111bbbb"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "relay_mismatch"
+      }
+    },
+    {
+      "name": "unrelated_orphan_token_default_legacy",
+      "legacy_link": {
+        "relay": "https://legacy.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-leg-b"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    },
+    {
+      "name": "unrelated_orphan_state_default_legacy",
+      "legacy_link": {
+        "relay": "https://legacy.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-leg-b"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "state": {
+            "sc": "AQEBAQEBAQEBAQEBAQEBAQ",
+            "sc_verified_at_ms": 1700000000000
+          }
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    },
+    {
+      "name": "unrelated_orphan_key_default_legacy",
+      "legacy_link": {
+        "relay": "https://legacy.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-leg-b"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          }
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    },
+    {
+      "name": "unrelated_orphan_explicit_other_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    },
+    {
+      "name": "related_orphan_default_legacy_same_device",
+      "legacy_link": {
+        "relay": "https://relay.example",
+        "device_id": "molty-aaaa1111bbbb",
+        "agent_token": "tok-leg-a"
+      },
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": false,
+        "error_code": "incomplete_link"
+      }
+    },
+    {
+      "name": "env_token_resolves_private",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {
+        "MOLTY_TOKEN": "tok-priv-a"
+      },
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "env_token_with_device_resolves_private",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {
+        "MOLTY_RELAY": "https://relay.example",
+        "MOLTY_DEVICE": "molty-aaaa1111bbbb",
+        "MOLTY_TOKEN": "tok-priv-a"
+      },
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "flag_token_resolves_private_over_wrong_env",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {
+        "MOLTY_TOKEN": "tok-wrong-env"
+      },
+      "flags": {
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-a",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "flag_token_selects_older_slot_on_same_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-old",
+            "paired_at": "2026-12-01T00:00:00Z"
+          },
+          "token": "tok-priv-old"
+        },
+        {
+          "stem": "molty-aaaa1111bbbb-fedcba9876543210",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "fedcba9876543210",
+            "root": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+            "name": "agent-new",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-new"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-old"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bbbb",
+        "token": "tok-priv-old",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "legacy_only_saved",
+      "legacy_link": {
+        "relay": "https://legacy.example",
+        "device_id": "molty-cccc3333dddd",
+        "agent_token": "tok-leg-b"
+      },
+      "private_files": [],
+      "env": {},
+      "flags": {},
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    },
+    {
+      "name": "legacy_only_explicit_flags",
+      "legacy_link": null,
+      "private_files": [],
+      "env": {},
+      "flags": {
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    },
+    {
+      "name": "legacy_device_unrelated_to_intact_private",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa1111bbbb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "tok-priv-a"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "legacy",
+        "relay": "https://legacy.example",
+        "device": "molty-cccc3333dddd",
+        "token": "tok-leg-b",
+        "kid": ""
+      }
+    }
+  ]
+}
