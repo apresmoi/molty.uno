@@ -135,42 +135,62 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 					"ok": true, "result": map[string]any{"sealed": rep},
 				})
 				return
-			case "ask":
-				blob, _ := body.Args["sealed"].(string)
-				opened, err := seal.OpenRequest(boardLink, "ask", blob)
-				if err != nil {
-					http.Error(w, `{"ok":false,"error":"bad_seal"}`, 400)
-					return
-				}
-				askCount++
-				lastAskRID = opened.RID
-				ack, _ := seal.SealReply(boardLink, scB64, "ack", "ask", opened.RID, map[string]any{"ok": true})
-				// Queue: 1) unsealed fake cancelled, 2) duplicate ack, 3) wrong-rid answer, 4) authentic final answer.
-				otherRIDBytes := make([]byte, 16)
-				otherRIDBytes[0] = 0x99
-				wrongAns, _ := seal.SealReply(boardLink, scB64, "final", "answer", seal.B64URLEncode(otherRIDBytes), map[string]any{
-					"index": 1, "label": "no",
-				})
-				goodAns, _ := seal.SealReply(boardLink, scB64, "final", "answer", opened.RID, map[string]any{
-					"index": 0, "label": "yes",
-				})
-				pendingEvents = []map[string]any{
-					{"id": "1", "type": "answer", "data": map[string]any{"reason": "cancelled"}},
-					{"id": "2", "type": "ask", "data": map[string]any{"sealed": ack}},
-					{"id": "3", "type": "answer", "data": map[string]any{"sealed": wrongAns}},
-					{"id": "4", "type": "answer", "data": map[string]any{"sealed": goodAns}},
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ok": true, "status": "pending", "job": "j-ask-1",
-					"result": map[string]any{"sealed": ack},
-				})
+			}
+
+		case r.Method == "POST" && r.URL.Path == "/v1/devices/"+devID+"/ask":
+			var body struct {
+				Sealed   string `json:"sealed"`
+				TimeoutS int    `json:"timeout_s"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			opened, err := seal.OpenRequest(boardLink, "ask", body.Sealed)
+			if err != nil {
+				http.Error(w, `{"ok":false,"error":"bad_seal"}`, 400)
 				return
 			}
+			askCount++
+			lastAskRID = opened.RID
+			ack, _ := seal.SealReply(boardLink, scB64, "ack", "ask", opened.RID, map[string]any{"ok": true})
+			// Queue: 1) unsealed fake cancelled, 2) duplicate ack, 3) wrong-rid answer, 4) authentic final answer.
+			otherRIDBytes := make([]byte, 16)
+			otherRIDBytes[0] = 0x99
+			wrongAns, _ := seal.SealReply(boardLink, scB64, "final", "answer", seal.B64URLEncode(otherRIDBytes), map[string]any{
+				"index": 1, "label": "no",
+			})
+			goodAns, _ := seal.SealReply(boardLink, scB64, "final", "answer", opened.RID, map[string]any{
+				"index": 0, "label": "yes",
+			})
+			pendingEvents = []map[string]any{
+				{"id": "e1", "type": "answer", "data": map[string]any{"reason": "cancelled"}},
+				{"id": "e2", "type": "ask", "data": map[string]any{"sealed": ack}},
+				{"id": "e3", "type": "answer", "data": map[string]any{"sealed": wrongAns}},
+				{"id": "e4", "type": "answer", "data": map[string]any{"sealed": goodAns}},
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"result": map[string]any{
+					"job":          devID + ".j_ask00001",
+					"status":       "pending",
+					"ack":          ack,
+					"events_since": "e0",
+				},
+			})
+			return
+
+		case r.Method == "GET" && r.URL.Path == "/v1/jobs/"+devID+".j_ask00001":
+			// Simulate tampered/unsealed job result so client must fall back to pre-submission events_since!
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job":    devID + ".j_ask00001",
+				"status": "done",
+				"result": map[string]any{"reason": "cancelled"},
+			})
+			return
 
 		case r.Method == "GET" && r.URL.Path == "/v1/devices/"+devID+"/events":
 			evs := pendingEvents
 			pendingEvents = nil
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "events": evs, "next": "4"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "events": evs, "next": "e4"})
 			return
 		}
 		http.Error(w, `{"ok":false,"error":"not_found"}`, 404)
@@ -249,5 +269,252 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 	_, _ = rt.Pair(context.Background(), "ABCDEFGH", "legacy-agent")
 	if !strings.Contains(warnBuf.String(), "this Molty is not private") {
 		t.Fatalf("expected legacy warning, got %q", warnBuf.String())
+	}
+}
+
+func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+
+	devID := "molty-testpin001"
+	sBytes := make([]byte, 32)
+	_, _ = rand.Read(sBytes)
+	scBytes := make([]byte, 16)
+	_, _ = rand.Read(scBytes)
+	scB64 := seal.B64URLEncode(scBytes)
+	root := make([]byte, 32)
+	_, _ = rand.Read(root)
+	kid := "0123456789abcdef"
+	savedTok := "tok-private-pin-1"
+
+	var (
+		mu             sync.Mutex
+		rawBodies      []string
+		lastShownArgs  map[string]any
+		seenAskPath    bool
+		seenCmdAsk     bool
+		inboxCursor    int
+		inboxEvents    []map[string]any
+		jobResult      map[string]any
+		jobStatus      string
+		boardLink      seal.Link
+		httpCount      int
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		httpCount++
+		var bodyBytes []byte
+		if r.Body != nil {
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			bodyBytes = buf.Bytes()
+			rawBodies = append(rawBodies, string(bodyBytes))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/devices/"+devID+"/cmd":
+			var body struct {
+				Name string         `json:"name"`
+				Args map[string]any `json:"args"`
+			}
+			_ = json.Unmarshal(bodyBytes, &body)
+			switch body.Name {
+			case "sc.get":
+				q, _ := body.Args["q"].(string)
+				ans, err := seal.SCAnswer(boardLink, q, scBytes)
+				if err != nil {
+					http.Error(w, `{"ok":false,"error":"bad_seal"}`, 400)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"sc": ans.SC, "t": ans.T}})
+				return
+			case "show":
+				blob, _ := body.Args["sealed"].(string)
+				if blob == "" {
+					t.Errorf("plaintext show reached relay: %s", string(bodyBytes))
+					http.Error(w, `{"ok":false,"error":"private_mode"}`, 409)
+					return
+				}
+				opened, err := seal.OpenRequest(boardLink, "show", blob)
+				if err != nil {
+					http.Error(w, `{"ok":false,"error":"bad_seal"}`, 400)
+					return
+				}
+				lastShownArgs = opened.Args
+				rep, _ := seal.SealReply(boardLink, scB64, "result", "show", opened.RID, map[string]any{"ok": true})
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"sealed": rep}})
+				return
+			case "say":
+				t.Errorf("legacy say reached relay on private link: %s", string(bodyBytes))
+				http.Error(w, `{"ok":false,"error":"private_mode"}`, 409)
+				return
+			case "ask":
+				seenCmdAsk = true
+				http.Error(w, `{"ok":false,"error":"invalid_args"}`, 400)
+				return
+			case "status":
+				// Piggyback advances token-wide inbox cursor, mimicking another process!
+				inboxCursor = len(inboxEvents)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"mode": "private"}, "events": inboxEvents})
+				return
+			}
+		case r.Method == "POST" && r.URL.Path == "/v1/devices/"+devID+"/ask":
+			seenAskPath = true
+			var body struct {
+				Sealed   string `json:"sealed"`
+				TimeoutS int    `json:"timeout_s"`
+			}
+			_ = json.Unmarshal(bodyBytes, &body)
+			opened, err := seal.OpenRequest(boardLink, "ask", body.Sealed)
+			if err != nil {
+				http.Error(w, `{"ok":false,"error":"bad_seal"}`, 400)
+				return
+			}
+			ack, _ := seal.SealReply(boardLink, scB64, "ack", "ask", opened.RID, map[string]any{"ok": true})
+			goodAns, _ := seal.SealReply(boardLink, scB64, "final", "answer", opened.RID, map[string]any{"index": 1, "label": "ship"})
+			evStart := len(inboxEvents)
+			inboxEvents = append(inboxEvents, map[string]any{
+				"id":   "e1",
+				"type": "answer",
+				"data": map[string]any{"sealed": goodAns, "job": devID + ".j_pinask01"},
+			})
+			jobStatus = "done"
+			jobResult = map[string]any{"ack": ack, "sealed": goodAns}
+			// Simulate a second process immediately consuming the token-wide inbox cursor before asker polls!
+			inboxCursor = len(inboxEvents)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"result": map[string]any{
+					"job":          devID + ".j_pinask01",
+					"status":       "pending",
+					"ack":          ack,
+					"events_since": "e" + string(rune('0'+evStart)),
+				},
+			})
+			return
+		case r.Method == "GET" && r.URL.Path == "/v1/jobs/"+devID+".j_pinask01":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job":    devID + ".j_pinask01",
+				"status": jobStatus,
+				"result": jobResult,
+			})
+			return
+		case r.Method == "GET" && r.URL.Path == "/v1/devices/"+devID+"/events":
+			since := r.URL.Query().Get("since")
+			from := inboxCursor
+			if since == "e0" {
+				from = 0
+			}
+			var out []map[string]any
+			if from < len(inboxEvents) {
+				out = inboxEvents[from:]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "events": out, "next": "e1"})
+			return
+		}
+		http.Error(w, `{"ok":false,"error":"not_found"}`, 404)
+	}))
+	defer srv.Close()
+
+	boardLink = seal.Link{
+		V:        1,
+		Relay:    srv.URL,
+		DeviceID: devID,
+		Kid:      kid,
+		Root:     seal.B64URLEncode(root),
+		Name:     "go-pin-agent",
+		PairedAt: "2026-12-06T00:00:00Z",
+	}
+	if err := SavePrivateLink(boardLink, savedTok, scB64, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Finding 1a: passing explicit Token (or MOLTY_TOKEN env) MUST still resolve private pin and seal show.
+	t.Setenv("MOLTY_TOKEN", savedTok)
+	c1, err := New(Config{Relay: srv.URL, Device: devID, Token: savedTok, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("New with matching explicit token failed: %v", err)
+	}
+	canaryShow := "CANARY-SHOW-SECRET-9911"
+	if _, err := c1.Show(context.Background(), canaryShow, 300); err != nil {
+		t.Fatalf("Show with explicit token failed: %v", err)
+	}
+	// Also test env-only token resolution (Config.Token empty, MOLTY_TOKEN set).
+	cEnv, err := New(Config{Relay: srv.URL, Device: devID, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("New with MOLTY_TOKEN failed: %v", err)
+	}
+	if _, err := cEnv.Show(context.Background(), canaryShow+"-env", 300); err != nil {
+		t.Fatalf("Show with MOLTY_TOKEN failed: %v", err)
+	}
+
+	// Finding 2: Say on a private link converts locally to sealed show with marks, zero plaintext speech to relay.
+	canarySay := "CANARY-SPEECH-SECRET-8822"
+	sayRes, err := c1.Say(context.Background(), SayOptions{Text: "[happy] " + canarySay + " [nod]"})
+	if err != nil || sayRes["private"] != true {
+		t.Fatalf("private Say failed: res=%v err=%v", sayRes, err)
+	}
+	if lastShownArgs["text"] != canarySay {
+		t.Fatalf("expected stripped text %q, got %v", canarySay, lastShownArgs["text"])
+	}
+	marks, _ := lastShownArgs["marks"].([]any)
+	if len(marks) != 2 {
+		t.Fatalf("expected 2 parsed marks in sealed show, got %v", lastShownArgs["marks"])
+	}
+	for _, b := range rawBodies {
+		if strings.Contains(b, canaryShow) || strings.Contains(b, canarySay) {
+			t.Fatalf("plaintext canary leaked to relay body: %s", b)
+		}
+	}
+
+	// Private client locally refuses Listen/State/Diag/Log without contacting relay.
+	beforeLocalRefusal := httpCount
+	if _, err := c1.Listen(context.Background(), ListenOptions{MS: 5000}); err == nil || !strings.Contains(err.Error(), "private_mode") {
+		t.Fatalf("expected local private_mode refusal for Listen, got %v", err)
+	}
+	if _, err := c1.State(context.Background(), Result{"text": "secret"}); err == nil || !strings.Contains(err.Error(), "private_mode") {
+		t.Fatalf("expected local private_mode refusal for State, got %v", err)
+	}
+	if _, err := c1.Diag(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "private_mode") {
+		t.Fatalf("expected local private_mode refusal for Diag, got %v", err)
+	}
+	if _, err := c1.Log(context.Background(), 0, 0); err == nil || !strings.Contains(err.Error(), "private_mode") {
+		t.Fatalf("expected local private_mode refusal for Log, got %v", err)
+	}
+	if httpCount != beforeLocalRefusal {
+		t.Fatalf("local refusals must make zero relay requests (got %d)", httpCount-beforeLocalRefusal)
+	}
+
+	// Findings 5 & 6: Ask routes through /ask + /jobs and survives another process advancing the inbox cursor.
+	c1.Transport.(*RelayTransport).PollDelay = time.Millisecond
+	askRes, err := c1.Ask(context.Background(), AskOptions{
+		Title: "Ship?", Options: []string{"hold", "ship"}, TimeoutMS: 10000,
+	})
+	if err != nil || askRes["label"] != "ship" || !seenAskPath || seenCmdAsk {
+		t.Fatalf("private Ask failed: res=%v err=%v seenAsk=%v seenCmdAsk=%v", askRes, err, seenAskPath, seenCmdAsk)
+	}
+
+	// Finding 1b: inconsistent token, inconsistent relay, missing .token, corrupt .json all fail locally.
+	beforeErr := httpCount
+	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: "wrong-token", HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected mismatched token to fail locally")
+	}
+	if _, err := New(Config{Relay: "https://other.relay.test", Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected mismatched relay to fail locally")
+	}
+	lp, tp, _, _ := privateLinkPaths(devID, kid)
+	_ = os.Remove(tp)
+	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected missing .token file to fail locally")
+	}
+	_ = os.WriteFile(lp, []byte("{corrupt"), 0600)
+	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected corrupt private link file to fail locally")
+	}
+	if httpCount != beforeErr {
+		t.Fatalf("local credential failures must not contact relay (got %d calls)", httpCount-beforeErr)
 	}
 }

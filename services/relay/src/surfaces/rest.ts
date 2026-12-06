@@ -161,6 +161,16 @@ export async function handleRest(request: Request, backend: RelayBackend, invite
   }
 }
 
+async function rejectMisplacedInvite(value: unknown, devId: string | undefined, backend: RelayBackend): Promise<Response | undefined> {
+  const leaked = findMisplacedInvite(value);
+  if (!leaked) return undefined;
+  if (devId && DEVICE_ID_RE.test(devId)) {
+    const invId = await inviteIdFromSecret(leaked);
+    if (invId) await backend.device(devId).burnInvite?.(invId);
+  }
+  return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
+}
+
 async function routeRest(request: Request, backend: RelayBackend, invite?: (id: string) => Promise<boolean>): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -177,15 +187,9 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
-    const leaked = findMisplacedInvite(b);
-    if (leaked) {
-      const devId = typeof b.device_id === "string" && DEVICE_ID_RE.test(b.device_id) ? b.device_id : undefined;
-      if (devId) {
-        const invId = await inviteIdFromSecret(leaked);
-        if (invId) await backend.device(devId).burnInvite?.(invId);
-      }
-      return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
-    }
+    const devId = typeof b.device_id === "string" && DEVICE_ID_RE.test(b.device_id) ? b.device_id : undefined;
+    const invReject = await rejectMisplacedInvite(b, devId, backend);
+    if (invReject) return invReject;
     if (typeof b.device_id !== "string" || !DEVICE_ID_RE.test(b.device_id)) return failure({ error: "invalid_args", message: "invalid Molty device_id" });
     let waitMs: number | undefined;
     if (b.wait_s !== undefined) {
@@ -230,12 +234,8 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
-    const leaked = findMisplacedInvite(b);
-    if (leaked) {
-      const invId = await inviteIdFromSecret(leaked);
-      if (invId) await backend.device(id).burnInvite?.(invId);
-      return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
-    }
+    const invReject = await rejectMisplacedInvite(b, id, backend);
+    if (invReject) return invReject;
     if (b.wait !== undefined && typeof b.wait !== "boolean") return failure({ error: "invalid_args", message: "wait must be a boolean" });
     if (b.sealed !== undefined && b.args !== undefined) return failure({ error: "invalid_args", message: "provide either sealed or args, not both" });
     const api = backend.device(id);
@@ -261,12 +261,8 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
-    const leaked = findMisplacedInvite(b);
-    if (leaked) {
-      const invId = await inviteIdFromSecret(leaked);
-      if (invId) await backend.device(id).burnInvite?.(invId);
-      return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
-    }
+    const invReject = await rejectMisplacedInvite(b, id, backend);
+    if (invReject) return invReject;
     const api = backend.device(id);
     const out = await (turn[2] === "ask" ? api.ask(token!, b) : turn[2] === "draft" ? api.draft(token!, b) : turn[2] === "react" ? api.react(token!, b) : api.talk(token!, b));
     if (!out.ok) return failed(out);
@@ -285,6 +281,8 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     else {
       const b = await body(request);
       if (!b) return failure({ error: "bad_request", message: "body must be a JSON object (empty: {})" });
+      const invReject = await rejectMisplacedInvite(b, id, backend);
+      if (invReject) return invReject;
       out = await backend.device(id).update(token!, b);
     }
     if (!out.ok) return failed(out);
@@ -301,9 +299,13 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     else if (request.method === "POST" || request.method === "PUT") {
       const b = await body(request);
       if (!b) return failure({ error: "bad_request", message: "body must be a JSON object: {phrases:[{id, text}]}" });
+      const invReject = await rejectMisplacedInvite(b, id, backend);
+      if (invReject) return invReject;
       req = { action: "set", ...b };
     } else if (request.method === "DELETE") {
       const ids = (url.searchParams.get("id") ?? "").split(",").filter(Boolean);
+      const invReject = await rejectMisplacedInvite(ids, id, backend);
+      if (invReject) return invReject;
       req = { action: "delete", ids };
     } else return json({ ok: false, error: "method_not_allowed" }, 405);
     const out = await backend.device(id).phrases(token!, req);
@@ -320,6 +322,8 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     const waitS = w === null ? 0 : Number(w);
     if (!Number.isInteger(waitS) || waitS < 0 || waitS > INBOX_LIMITS.restWaitS) return failure({ error: "invalid_args", message: `wait_s must be 0..${INBOX_LIMITS.restWaitS}` });
     const sinceRaw = url.searchParams.get("since");
+    const invReject = await rejectMisplacedInvite(sinceRaw, id, backend);
+    if (invReject) return invReject;
     const since = sinceRaw === null || sinceRaw === "" ? undefined : seqOf(sinceRaw);
     if (sinceRaw && since === undefined) return failure({ error: "invalid_args", message: "since must be an event id like e41" });
     const out = await backend.device(id).events(token!, { since, wait_ms: waitS * 1000, signal: request.signal });
@@ -335,6 +339,8 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     else if (request.method === "PUT") {
       const b = await body(request);
       if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
+      const invReject = await rejectMisplacedInvite(b, dev, backend);
+      if (invReject) return invReject;
       out = await backend.device(dev).webhook(token!, { action: "set", spec: b });
     } else return json({ ok: false, error: "method_not_allowed" }, 405);
     return out.ok ? json({ ok: true, result: out.result, ...extra(out) }) : failed(out);
@@ -344,12 +350,16 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     const dev = tokenDevice(token);
     if (!dev) return failure({ error: "unauthorized" });
     const key = url.searchParams.get("key");
+    const keyReject = await rejectMisplacedInvite(key, dev, backend);
+    if (keyReject) return keyReject;
     let out: Outcome;
     if (request.method === "GET") out = await backend.device(dev).notes(token!, key === null ? { action: "list" } : { action: "get", key });
     else if (request.method === "DELETE") out = await backend.device(dev).notes(token!, { action: "delete", key: key ?? undefined });
     else if (request.method === "PUT") {
       const b = await body(request);
       if (!b) return failure({ error: "bad_request", message: "body must be a JSON object {key, value}" });
+      const invReject = await rejectMisplacedInvite(b, dev, backend);
+      if (invReject) return invReject;
       out = await backend.device(dev).notes(token!, { action: "put", key: b.key, value: b.value });
     } else return json({ ok: false, error: "method_not_allowed" }, 405);
     return out.ok ? json({ ok: true, result: out.result, ...extra(out) }) : failed(out);
@@ -383,7 +393,10 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
     const dev = tokenDevice(token);
     if (!dev) return failure({ error: "unauthorized" });
-    const out = await backend.device(dev).activityLog(token!, queryParams(url));
+    const q = queryParams(url);
+    const invReject = await rejectMisplacedInvite(q, dev, backend);
+    if (invReject) return invReject;
+    const out = await backend.device(dev).activityLog(token!, q);
     return out.ok ? json({ ok: true, result: out.result }) : failed(out);
   }
 

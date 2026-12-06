@@ -1890,6 +1890,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         timeoutS = req.timeout_s;
       }
       if (!this.liveSocket()) return fail("device_offline");
+      const evStart = (await this.kv.get<number>(K.evSeq)) ?? 0;
       const started = await this.startJob(
         "ask",
         { __sealed: true, sealed: req.sealed, timeout_s: timeoutS, owner_hash: a.hash, kid: a.rec.kid ?? "" },
@@ -1897,7 +1898,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         this.who(a),
       );
       if (!started.ok) return started;
-      return this.jobAnswer(a, "ask", started.result.job as string, t0, "still waiting for the tap: call GET /v1/jobs/<job>?wait_s=8 until it is done");
+      return this.jobAnswer(
+        a,
+        "ask",
+        started.result.job as string,
+        t0,
+        "still waiting for the tap: call GET /v1/jobs/<job>?wait_s=8 until it is done",
+        { events_since: eventId(evStart) },
+      );
     }
     const blocked = this.unsealedBlocked(a.rec, "ask", this.liveSocket()?.getMeta());
     if (blocked) return blocked;

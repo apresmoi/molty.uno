@@ -11,11 +11,12 @@ import {
 } from "./lib/client.mjs";
 import { SealError } from "./lib/seal.mjs";
 
-const USAGE = `Usage: molty.mjs <pair|show|ask> [options]
+const USAGE = `Usage: molty.mjs <pair|show|say|ask> [options]
 
 Commands:
   pair --device ID (--invite mi1.... | --invite-file PATH | --code CODE) --name NAME [--relay URL]
   show [text] [--wpm N] [--device ID] [--kid KID]
+  say [text] [--wpm N] [--device ID] [--kid KID]
   ask --title TITLE --option LABEL [--option LABEL ...] [--timeout-ms N] [--device ID] [--kid KID]
 `;
 
@@ -43,6 +44,7 @@ function parseArgs(argv) {
       case "device": opts.device = val; break;
       case "kid": opts.kid = val; break;
       case "relay": opts.relay = val; break;
+      case "token": opts.token = val; break;
       case "invite": opts.invite = val; break;
       case "invite-file": opts.inviteFile = val; break;
       case "code": opts.code = val; break;
@@ -105,15 +107,15 @@ async function main() {
     throw new ClientError("invalid_args", "pair requires --invite (private) or --code (legacy)");
   }
 
-  const found = resolvePrivateLink({ deviceId: opts.device, kid: opts.kid });
+  const found = resolvePrivateLink({ deviceId: opts.device, kid: opts.kid, relay: opts.relay, token: opts.token });
   if (!found) {
     throw new ClientError("not_paired", "no private link found; pair first with molty.mjs pair --invite ...");
   }
   const client = createPrivateClient({ link: found.link, token: found.token });
 
-  if (cmd === "show") {
+  if (cmd === "show" || cmd === "say") {
     const text = rest.length > 0 ? rest.join(" ") : readStdin();
-    const out = await client.show(text, { wpm: Number.isFinite(opts.wpm) ? opts.wpm : undefined });
+    const out = await (cmd === "say" ? client.say : client.show)(text, { wpm: Number.isFinite(opts.wpm) ? opts.wpm : undefined });
     process.stdout.write(JSON.stringify(out) + "\n");
     return;
   }

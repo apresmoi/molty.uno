@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { handleRest } from "../src/surfaces/rest.js";
@@ -28,8 +28,10 @@ import {
   ClientError,
   createPrivateClient,
   legacyPair,
+  linkFilePath,
   privatePair,
   resolvePrivateLink,
+  tokenFilePath,
 } from "../../../skills/molty/scripts/lib/client.mjs";
 
 interface StoredSlot {
@@ -65,6 +67,7 @@ class FakePrivateDevice {
   showCount = 0;
   askCount = 0;
   lastShownText = "";
+  lastShownMarks: unknown[] = [];
   burnedInvites: string[] = [];
   autoApprovePair = true;
   autoAnswerIndex: number | null = null;
@@ -319,14 +322,21 @@ class FakePrivateDevice {
       if (name === "show") {
         this.showCount++;
         this.lastShownText = String(opened.args.text || "");
+        this.lastShownMarks = Array.isArray(opened.args.marks) ? opened.args.marks : [];
         const { blob } = sealReply(link, this.sc, "result", "show", opened.rid, { ok: true });
         await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, sealed: blob }));
         return;
       }
       if (name === "ask") {
+        // Real firmware receives a relay-assigned job from POST /v1/devices/:id/ask. Never manufacture one here.
+        if (typeof frame.job !== "string" || frame.job.length === 0) {
+          const { blob } = sealReply(link, this.sc, "result", "ask", opened.rid, { ok: false, error: "invalid_args" });
+          await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, sealed: blob }));
+          return;
+        }
         this.askCount++;
         const opts = (opened.args.options as any[]).map((o) => (typeof o === "string" ? o : o.label));
-        const job = String(frame.job || args.job || `job-${this.askCount}`);
+        const job = frame.job;
         this.pendingAsk = {
           kid,
           rid: opened.rid,
@@ -454,8 +464,11 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
               });
             }
           }
-          if (body.name === "ask" && typeof body.args?.sealed === "string") {
-            capturedAskBlob = body.args.sealed;
+        }
+        if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/ask`) {
+          const body = (await req.clone().json()) as Record<string, any>;
+          if (typeof body.sealed === "string") {
+            capturedAskBlob = body.sealed;
           }
         }
         return next(req);
@@ -625,7 +638,7 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
   });
 
   it("tampered ask routing: ignores unsealed cancelled, duplicate acks, and foreign rid answer until authentic final arrives", async () => {
-    const { room, host } = makeRoom({ e2eMode: "optional" });
+    const { room, host } = makeRoom({ e2eMode: "optional", timings: { talkBudgetMs: 30 } });
     const backend = makeBackend(room);
     const dev = new FakePrivateDevice(room, host, DEVICE);
     await dev.connect();
@@ -642,18 +655,29 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
     });
 
     // Build a tampering fetch that injects:
-    // 1. unsealed cancelled event
-    // 2. duplicate ack
-    // 3. sealed answer bound to a DIFFERENT rid (simulating interleaved ask swap)
+    // 1. unsealed cancelled job completion on GET /v1/jobs/<job>
+    // 2. unsealed cancelled event + duplicate ack + sealed answer bound to a DIFFERENT rid on GET /events
     // before delivering the authentic sealed answer!
     let injected = false;
     let firstAckBlob = "";
     const tamperFetch = makeRestFetch(backend, async (req, next) => {
       const url = new URL(req.url);
       const res = await next(req);
-      if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/cmd`) {
+      if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/ask`) {
         const j = (await res.clone().json()) as any;
-        if (typeof j.result?.sealed === "string") firstAckBlob = j.result.sealed;
+        if (typeof j.result?.ack === "string") firstAckBlob = j.result.ack;
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/v1/jobs/")) {
+        const j = (await res.clone().json()) as any;
+        // Tamper the job result to an unsealed cancelled completion so client must keep waiting on events_since!
+        return new Response(
+          JSON.stringify({
+            job: j.job,
+            status: "done",
+            result: { ack: firstAckBlob, reason: "cancelled" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
       }
       if (req.method === "GET" && url.pathname === `/v1/devices/${DEVICE}/events`) {
         const j = (await res.clone().json()) as any;
@@ -814,10 +838,87 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
     await new Promise((r) => setTimeout(r, 10));
     expect(dev.burnedInvites).toContain(secondInviteId);
 
-    // Neither invite secret appears anywhere in KV storage
+    // 3. REST PUT /v1/notes (value & key), GET /v1/notes?key=, PUT /v1/webhook, POST /phrases, POST /update
+    const surfaces: Array<{ name: string; req: () => Promise<Response> }> = [
+      {
+        name: "PUT /v1/notes (value)",
+        req: () =>
+          f("http://relay.test/v1/notes", {
+            method: "PUT",
+            headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+            body: JSON.stringify({ key: "secret", value: { leaked: dev.invite } }),
+          }),
+      },
+      {
+        name: "PUT /v1/notes (key)",
+        req: () =>
+          f("http://relay.test/v1/notes", {
+            method: "PUT",
+            headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+            body: JSON.stringify({ key: dev.invite, value: "ok" }),
+          }),
+      },
+      {
+        name: "GET /v1/notes?key=",
+        req: () =>
+          f(`http://relay.test/v1/notes?key=${encodeURIComponent(dev.invite)}`, {
+            method: "GET",
+            headers: { authorization: `Bearer ${leg.agent_token}` },
+          }),
+      },
+      {
+        name: "PUT /v1/webhook",
+        req: () =>
+          f("http://relay.test/v1/webhook", {
+            method: "PUT",
+            headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+            body: JSON.stringify({ url: `https://example.com/${dev.invite}` }),
+          }),
+      },
+      {
+        name: "POST /phrases",
+        req: () =>
+          f(`http://relay.test/v1/devices/${DEVICE}/phrases`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+            body: JSON.stringify({ phrases: [{ id: "p1", text: dev.invite }] }),
+          }),
+      },
+      {
+        name: "POST /update",
+        req: () =>
+          f(`http://relay.test/v1/devices/${DEVICE}/update`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+            body: JSON.stringify({ note: dev.invite }),
+          }),
+      },
+    ];
+    const leakedList = [leakedInvite, secondInvite];
+    for (const s of surfaces) {
+      const inv = dev.invite;
+      const invId = dev.inviteId;
+      leakedList.push(inv);
+      const r = await s.req();
+      expect(r.status, s.name).toBe(403);
+      const rj = (await r.json()) as any;
+      expect(rj.error, s.name).toBe("bad_invite");
+      await new Promise((res) => setTimeout(res, 10));
+      expect(dev.burnedInvites, s.name).toContain(invId);
+    }
+
+    // Verify persistence: GET /v1/notes is empty AND no invite secret appears anywhere in KV storage!
+    const notesListRes = await f("http://relay.test/v1/notes", {
+      method: "GET",
+      headers: { authorization: `Bearer ${leg.agent_token}` },
+    });
+    const notesList = (await notesListRes.json()) as any;
+    expect(notesList.result?.notes ?? []).toHaveLength(0);
+
     const kvDump = JSON.stringify(Object.fromEntries(kv.data.entries()));
-    expect(kvDump).not.toContain(leakedInvite);
-    expect(kvDump).not.toContain(secondInvite);
+    for (const inv of leakedList) {
+      expect(kvDump).not.toContain(inv);
+    }
     expect(kvDump).not.toContain("mi1.");
   });
 
@@ -894,6 +995,64 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
       expect(askOut.ok).toBe(true);
       expect(askOut.index).toBe(1);
       expect(askOut.label).toBe("wait");
+
+      // Finding 2 (Node): molty.mjs say converts locally to sealed show with marks, zero plaintext speech.
+      const sayOut = JSON.parse(
+        (await execFileAsync(process.execPath, [
+          moltyScript, "say", "[happy] private spoken words [nod]", "--device", DEVICE,
+        ], { env, encoding: "utf8" })).stdout,
+      );
+      expect(sayOut.ok).toBe(true);
+      expect(sayOut.private).toBe(true);
+      expect(dev.lastShownText).toBe("private spoken words");
+      expect(dev.lastShownMarks).toEqual([[0, "happy"], [3, "nod"]]);
+
+      // Finding 6 + Acceptance gap: real second CLI process consuming events & advancing cursor
+      // while Process A's private ask is in flight MUST NOT steal Process A's answer.
+      dev.autoAnswerIndex = null;
+      const askProc = execFileAsync(process.execPath, [
+        moltyScript, "ask",
+        "--device", DEVICE,
+        "--title", "Concurrent?",
+        "--option", "yes",
+        "--option", "no",
+        "--timeout-ms", "10000",
+      ], { env, encoding: "utf8" });
+
+      // Wait for ask to land on the fake device, tap answer 0, then run a real second CLI process
+      // AND a direct /events call with the same token to advance the token-wide cursor!
+      for (let i = 0; i < 100 && !dev.pendingAsk; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(dev.pendingAsk).not.toBeNull();
+      await dev.tapAnswer(0);
+
+      // Real second CLI process (molty.mjs show) runs concurrently using the same saved private link & token:
+      const proc2Out = JSON.parse(
+        (await execFileAsync(process.execPath, [
+          moltyScript, "show", "second process command", "--device", DEVICE,
+        ], { env, encoding: "utf8" })).stdout,
+      );
+      expect(proc2Out.ok).toBe(true);
+      // Also advance token-wide inbox cursor via /events:
+      const savedLink = resolvePrivateLink({ deviceId: DEVICE, env })!;
+      const drainEv = await fetch(`${relayUrl}/v1/devices/${DEVICE}/events?wait_s=0`, {
+        headers: { authorization: `Bearer ${savedLink.token}` },
+      });
+      expect(drainEv.ok).toBe(true);
+
+      const concurrentAskOut = JSON.parse((await askProc).stdout);
+      expect(concurrentAskOut.ok).toBe(true);
+      expect(concurrentAskOut.index).toBe(0);
+      expect(concurrentAskOut.label).toBe("yes");
+
+      // Finding 1 (Node): inconsistent token, relay, missing .token, or corrupt link fails locally.
+      expect(() => resolvePrivateLink({ deviceId: DEVICE, token: "wrong-token", env })).toThrow(ClientError);
+      expect(() => resolvePrivateLink({ deviceId: DEVICE, relay: "https://wrong.relay.test", env })).toThrow(ClientError);
+      unlinkSync(tokenFilePath(DEVICE, savedLink.link.kid, env));
+      expect(() => resolvePrivateLink({ deviceId: DEVICE, env })).toThrow(ClientError);
+      writeFileSync(linkFilePath(DEVICE, savedLink.link.kid, env), "{corrupt", { mode: 0o600 });
+      expect(() => resolvePrivateLink({ deviceId: DEVICE, env })).toThrow(ClientError);
     } finally {
       server.close();
       rmSync(tmp, { recursive: true, force: true });

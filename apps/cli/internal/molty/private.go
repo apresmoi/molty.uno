@@ -140,22 +140,25 @@ func savePrivateLinkState(deviceID, kid, sc string, verifiedAt time.Time) {
 	}
 }
 
-// ResolvePrivateLink finds a saved private link matching optional deviceID and kid.
-func ResolvePrivateLink(deviceID, kid string) (seal.Link, string, bool, error) {
+func resolvePrivatePin(deviceID, kid, explicitRelay, explicitToken string) (*seal.Link, string, bool, error) {
 	dir, err := PrivateLinksDir()
 	if err != nil {
-		return seal.Link{}, "", false, err
+		return nil, "", false, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return seal.Link{}, "", false, nil
+			if kid != "" {
+				return nil, "", false, fmt.Errorf("no private link found for kid %q", kid)
+			}
+			return nil, "", false, nil
 		}
-		return seal.Link{}, "", false, err
+		return nil, "", false, err
 	}
 	type item struct {
-		link  seal.Link
-		token string
+		link     seal.Link
+		token    string
+		hasToken bool
 	}
 	var found []item
 	for _, ent := range entries {
@@ -163,12 +166,18 @@ func ResolvePrivateLink(deviceID, kid string) (seal.Link, string, bool, error) {
 		if ent.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".state.json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
+		raw, rerr := os.ReadFile(filepath.Join(dir, name))
+		if rerr != nil {
+			if deviceID == "" || strings.HasPrefix(name, deviceID+"-") || (kid != "" && strings.HasSuffix(name, "-"+kid+".json")) {
+				return nil, "", false, fmt.Errorf("read private link %s: %w", name, rerr)
+			}
 			continue
 		}
-		link, err := seal.DecodeLink(raw)
-		if err != nil {
+		link, derr := seal.DecodeLink(raw)
+		if derr != nil {
+			if deviceID == "" || strings.HasPrefix(name, deviceID+"-") || (kid != "" && strings.HasSuffix(name, "-"+kid+".json")) {
+				return nil, "", false, fmt.Errorf("corrupt private link %s: %w", name, derr)
+			}
 			continue
 		}
 		if deviceID != "" && link.DeviceID != deviceID {
@@ -177,27 +186,55 @@ func ResolvePrivateLink(deviceID, kid string) (seal.Link, string, bool, error) {
 		if kid != "" && link.Kid != kid {
 			continue
 		}
-		_, tp, _, err := privateLinkPaths(link.DeviceID, link.Kid)
-		if err != nil {
-			continue
+		_, tp, _, perr := privateLinkPaths(link.DeviceID, link.Kid)
+		if perr != nil {
+			return nil, "", false, perr
 		}
-		tokBytes, err := os.ReadFile(tp)
-		if err != nil {
-			continue
+		tokBytes, terr := os.ReadFile(tp)
+		tok := ""
+		if terr == nil {
+			tok = strings.TrimSpace(string(tokBytes))
 		}
-		tok := strings.TrimSpace(string(tokBytes))
-		if tok == "" {
-			continue
-		}
-		found = append(found, item{link: link, token: tok})
+		found = append(found, item{link: link, token: tok, hasToken: terr == nil && tok != ""})
 	}
 	if len(found) == 0 {
-		return seal.Link{}, "", false, nil
+		if kid != "" {
+			return nil, "", false, fmt.Errorf("no private link found for kid %q", kid)
+		}
+		return nil, "", false, nil
 	}
 	sort.Slice(found, func(i, j int) bool {
 		return found[i].link.PairedAt > found[j].link.PairedAt
 	})
-	return found[0].link, found[0].token, true, nil
+	chosen := found[0]
+	if explicitToken != "" && kid == "" {
+		for _, cand := range found {
+			if cand.hasToken && cand.token == explicitToken {
+				chosen = cand
+				break
+			}
+		}
+	}
+	if !chosen.hasToken {
+		return nil, "", false, fmt.Errorf("private link %s-%s is missing its agent token; refusing unsealed fallback", chosen.link.DeviceID, chosen.link.Kid)
+	}
+	if explicitToken != "" && explicitToken != chosen.token {
+		return nil, "", false, fmt.Errorf("explicit token does not match saved private link %s-%s; refusing unsealed fallback", chosen.link.DeviceID, chosen.link.Kid)
+	}
+	if explicitRelay != "" && strings.TrimRight(explicitRelay, "/") != strings.TrimRight(chosen.link.Relay, "/") {
+		return nil, "", false, fmt.Errorf("relay %q does not match saved private link relay %q; refusing unsealed fallback", explicitRelay, chosen.link.Relay)
+	}
+	l := chosen.link
+	return &l, chosen.token, true, nil
+}
+
+// ResolvePrivateLink finds a saved private link matching optional deviceID and kid.
+func ResolvePrivateLink(deviceID, kid string) (seal.Link, string, bool, error) {
+	pl, tok, ok, err := resolvePrivatePin(deviceID, kid, "", "")
+	if err != nil || !ok {
+		return seal.Link{}, "", false, err
+	}
+	return *pl, tok, true, nil
 }
 
 // SetPrivateLink attaches a private link to a RelayTransport so show and ask are sealed.
@@ -496,6 +533,66 @@ func (r *RelayTransport) Ask(ctx context.Context, opts AskOptions) (Result, erro
 	return r.audio(ctx, "ask", args, false)
 }
 
+func acceptAskBlob(req *seal.PendingRequest, nameHint, blob string) (Result, bool, error) {
+	if blob == "" {
+		return nil, false, nil
+	}
+	var (
+		reply seal.ReplyOutcome
+		err   error
+	)
+	if nameHint != "" {
+		reply, err = req.AcceptReply(nameHint, blob)
+	} else {
+		reply, err = req.AcceptReply("answer", blob)
+		if err != nil {
+			reply, err = req.AcceptReply("ask", blob)
+		}
+	}
+	if err != nil || !reply.Accepted || !reply.Terminal {
+		return nil, false, nil
+	}
+	if reply.Opened.Kind == "result" {
+		errCode, _ := reply.Opened.Data["error"].(string)
+		if errCode == "replay" {
+			return nil, true, fmt.Errorf("replay: Molty took it before; its result was lost")
+		}
+		if errCode == "" {
+			errCode = "device_error"
+		}
+		return nil, true, fmt.Errorf("%s", errCode)
+	}
+	return Result{
+		"ok":      true,
+		"private": true,
+		"rid":     req.RID,
+		"index":   reply.Opened.Data["index"],
+		"label":   reply.Opened.Data["label"],
+		"reason":  reply.Opened.Data["reason"],
+	}, true, nil
+}
+
+func scanAskEvents(req *seal.PendingRequest, rawEvents any) (Result, bool, error) {
+	events, _ := rawEvents.([]any)
+	for _, item := range events {
+		ev, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		evName, _ := ev["type"].(string)
+		data, _ := ev["data"].(map[string]any)
+		blob, _ := data["sealed"].(string)
+		if evName == "" || blob == "" {
+			continue
+		}
+		res, done, err := acceptAskBlob(req, evName, blob)
+		if done {
+			return res, true, err
+		}
+	}
+	return nil, false, nil
+}
+
 func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeoutMS int) (Result, error) {
 	rawOpts := make([]any, len(opts.Options))
 	for i, o := range opts.Options {
@@ -515,33 +612,65 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 	if timeoutS > 120 {
 		timeoutS = 120
 	}
-	req, out, err := r.sendSealedMutation(ctx, "ask", cmdArgs, Result{"timeout_s": timeoutS})
+	sc, verifiedAt, err := r.ensureSC(ctx)
 	if err != nil {
 		return nil, err
 	}
-	immediate := ""
-	if resObj, ok := out["result"].(map[string]any); ok {
-		immediate, _ = resObj["sealed"].(string)
+	req, err := seal.NewPendingRequest(*r.privateLink, sc, verifiedAt, "ask", cmdArgs)
+	if err != nil {
+		return nil, err
 	}
-	if immediate == "" {
-		immediate, _ = out["ack_sealed"].(string)
-	}
-	if immediate != "" {
-		reply, err := req.AcceptReply("ask", immediate)
-		if err != nil {
-			return nil, err
-		}
-		if reply.Terminal {
-			errCode, _ := reply.Opened.Data["error"].(string)
-			if errCode == "replay" {
-				return nil, fmt.Errorf("replay: Molty took it before; its result was lost")
-			}
-			return nil, fmt.Errorf("%s", errCode)
-		}
+	blob, err := req.BlobForSend(time.Now())
+	if err != nil {
+		return nil, err
 	}
 
+	postCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	out, err := r.request(postCtx, "POST", "/v1/devices/"+url.PathEscape(r.device)+"/ask", Result{
+		"sealed":    blob,
+		"timeout_s": timeoutS,
+	}, true)
+	cancel()
+	if err != nil {
+		// Never reseal a mutation after BlobForSend() was called.
+		if errors.Is(err, ErrRelayAuth) {
+			return nil, err
+		}
+		var httpErr *RelayHTTPError
+		if errors.As(err, &httpErr) && strings.Contains(httpErr.Body, "stale_session") {
+			r.cachedSC = ""
+			r.cachedSCAt = time.Time{}
+		}
+		return nil, fmt.Errorf("outcome_unknown: %w", err)
+	}
+
+	resObj, _ := out["result"].(map[string]any)
+	if resObj == nil {
+		resObj = out
+	}
+	// Verify optional non-terminal ack if present; never complete on ack.
+	if ackBlob, _ := resObj["ack"].(string); ackBlob != "" {
+		_, _ = req.AcceptReply("ask", ackBlob)
+	}
+	if sealedBlob, _ := resObj["sealed"].(string); sealedBlob != "" {
+		if res, done, rerr := acceptAskBlob(req, "", sealedBlob); done {
+			return res, rerr
+		}
+	}
+	if res, done, rerr := scanAskEvents(req, out["events"]); done {
+		return res, rerr
+	}
+
+	job, _ := resObj["job"].(string)
+	if job == "" {
+		job, _ = out["job"].(string)
+	}
+	eventsSince, _ := resObj["events_since"].(string)
+	status, _ := resObj["status"].(string)
+	jobDone := job == "" || status == "done" || status == "completed" || status == "failed"
+
 	deadline := time.Now().Add(time.Duration(timeoutMS)*time.Millisecond + 15*time.Second)
-	since := ""
+	since := eventsSince
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -554,13 +683,60 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 		if waitS < 1 {
 			waitS = 1
 		}
+		if !jobDone {
+			pollCtx, pCancel := context.WithTimeout(ctx, time.Duration(waitS+5)*time.Second)
+			jOut, jErr := r.request(pollCtx, "GET", fmt.Sprintf("/v1/jobs/%s?wait_s=%d", url.PathEscape(job), waitS), nil, true)
+			pCancel()
+			if jErr != nil {
+				if errors.Is(jErr, ErrRelayAuth) {
+					return nil, jErr
+				}
+				var httpErr *RelayHTTPError
+				if errors.As(jErr, &httpErr) && httpErr.Status == http.StatusNotFound {
+					jobDone = true
+					continue
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(r.pairPollDelay()):
+				}
+				continue
+			}
+			jRes, _ := jOut["result"].(map[string]any)
+			if jRes != nil {
+				if ackBlob, _ := jRes["ack"].(string); ackBlob != "" {
+					_, _ = req.AcceptReply("ask", ackBlob)
+				}
+				if sealedBlob, _ := jRes["sealed"].(string); sealedBlob != "" {
+					if res, done, rerr := acceptAskBlob(req, "", sealedBlob); done {
+						return res, rerr
+					}
+				}
+			}
+			if res, done, rerr := scanAskEvents(req, jOut["events"]); done {
+				return res, rerr
+			}
+			st, _ := jOut["status"].(string)
+			if st == "done" || st == "completed" || st == "failed" || st == "cancelled" {
+				jobDone = true
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(r.pairPollDelay()):
+			}
+			continue
+		}
+
 		path := fmt.Sprintf("/v1/devices/%s/events?wait_s=%d", url.PathEscape(r.device), waitS)
 		if since != "" {
 			path += "&since=" + url.QueryEscape(since)
 		}
-		pollCtx, cancel := context.WithTimeout(ctx, time.Duration(waitS+5)*time.Second)
+		pollCtx, pCancel := context.WithTimeout(ctx, time.Duration(waitS+5)*time.Second)
 		evOut, evErr := r.request(pollCtx, "GET", path, nil, true)
-		cancel()
+		pCancel()
 		if evErr != nil {
 			if errors.Is(evErr, ErrRelayAuth) {
 				return nil, evErr
@@ -575,34 +751,10 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 		if next, ok := evOut["next"].(string); ok && next != "" {
 			since = next
 		}
-		events, _ := evOut["events"].([]any)
-		for _, item := range events {
-			ev, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			evName, _ := ev["type"].(string)
-			data, _ := ev["data"].(map[string]any)
-			blob, _ := data["sealed"].(string)
-			if evName == "" || blob == "" {
-				continue
-			}
-			reply, accErr := req.AcceptReply(evName, blob)
-			if accErr != nil {
-				// Ignore foreign rid, tampered, or non-terminal events; keep waiting for authentic answer.
-				continue
-			}
-			if reply.Accepted && reply.Terminal {
-				return Result{
-					"ok":      true,
-					"private": true,
-					"rid":     req.RID,
-					"index":   reply.Opened.Data["index"],
-					"label":   reply.Opened.Data["label"],
-					"reason":  reply.Opened.Data["reason"],
-				}, nil
-			}
+		if res, done, rerr := scanAskEvents(req, evOut["events"]); done {
+			return res, rerr
 		}
+		events, _ := evOut["events"].([]any)
 		if len(events) == 0 {
 			select {
 			case <-ctx.Done():

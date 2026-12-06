@@ -164,8 +164,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		cfg := molty.Config{Device: o.device, Relay: o.relay, Token: o.token, Kid: o.kid, Warn: stderr}
 		// pair starts a new link: without --relay or MOLTY_RELAY it uses the default relay.
-		if len(o.args) > 0 && o.args[0] == "pair" && cfg.Relay == "" && os.Getenv("MOLTY_RELAY") == "" {
-			cfg.Relay = molty.DefaultRelay
+		if len(o.args) > 0 && o.args[0] == "pair" {
+			if cfg.Relay == "" && os.Getenv("MOLTY_RELAY") == "" {
+				cfg.Relay = molty.DefaultRelay
+			}
+			if o.invite != "" || o.inviteFile != "" || (o.code == "" && strings.TrimSpace(os.Getenv("MOLTY_INVITE")) != "") {
+				cfg.SkipPin = true
+			}
 		}
 		if o.tts != "" {
 			cfg.TTS = molty.CommandTTS(o.tts)

@@ -24,6 +24,7 @@ type Config struct {
 	Token       string
 	Kid         string
 	PrivateLink *seal.Link
+	SkipPin     bool
 	Transport   Transport
 	HTTPClient *http.Client
 	Mapper     MoodMapper

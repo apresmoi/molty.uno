@@ -153,14 +153,52 @@ export function resolvePrivateLink(opts = {}) {
   const env = opts.env || process.env;
   const deviceId = opts.deviceId || env.MOLTY_DEVICE || "";
   const kid = opts.kid || env.MOLTY_KID || "";
-  const all = listPrivateLinks({ env });
-  const filtered = all.filter((e) => {
-    if (deviceId && e.link.device_id !== deviceId) return false;
-    if (kid && e.link.kid !== kid) return false;
-    return true;
-  });
-  if (filtered.length === 0) return null;
-  return filtered[0];
+  const explicitToken = opts.token || env.MOLTY_TOKEN || "";
+  const explicitRelay = opts.relay || env.MOLTY_RELAY || "";
+  const dir = linksDir(env);
+  if (!existsSync(dir)) {
+    if (kid) throw new ClientError("not_paired", `no private link found for kid ${kid}`);
+    return null;
+  }
+  const candidates = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json") || name.endsWith(".state.json") || name.startsWith(".")) continue;
+    const p = join(dir, name);
+    let link;
+    try {
+      link = decodeLink(readFileSync(p));
+    } catch (err) {
+      if (!deviceId || name.startsWith(`${deviceId}-`) || (kid && name.endsWith(`-${kid}.json`))) {
+        throw new ClientError("invalid_link", `corrupt private link ${name}: ${err?.message || err}`);
+      }
+      continue;
+    }
+    if (deviceId && link.device_id !== deviceId) continue;
+    if (kid && link.kid !== kid) continue;
+    const tokPath = tokenFilePath(link.device_id, link.kid, env);
+    const token = existsSync(tokPath) ? readFileSync(tokPath, "utf8").trim() : "";
+    candidates.push({ link, token, path: p });
+  }
+  if (candidates.length === 0) {
+    if (kid) throw new ClientError("not_paired", `no private link found for kid ${kid}`);
+    return null;
+  }
+  candidates.sort((a, b) => String(b.link.paired_at).localeCompare(String(a.link.paired_at)));
+  let chosen = candidates[0];
+  if (explicitToken && !kid) {
+    const exact = candidates.find((c) => c.token && c.token === explicitToken);
+    if (exact) chosen = exact;
+  }
+  if (!chosen.token) {
+    throw new ClientError("auth_missing", `private link ${chosen.link.device_id}-${chosen.link.kid} is missing its agent token; refusing unsealed fallback`);
+  }
+  if (explicitToken && explicitToken !== chosen.token) {
+    throw new ClientError("auth_mismatch", `explicit token does not match saved private link ${chosen.link.device_id}-${chosen.link.kid}; refusing unsealed fallback`);
+  }
+  if (explicitRelay && normalizeRelay(explicitRelay) !== normalizeRelay(chosen.link.relay)) {
+    throw new ClientError("relay_mismatch", `relay ${explicitRelay} does not match saved private link relay ${chosen.link.relay}; refusing unsealed fallback`);
+  }
+  return chosen;
 }
 
 function sleep(ms) {
@@ -487,38 +525,177 @@ export function createPrivateClient({
     return { ok: true, private: true, rid: req.rid, ...opened.data };
   }
 
+  async function say(text, opts = {}) {
+    return show(text, opts);
+  }
+
+  function tryAcceptAskBlob(req, nameHint, blob) {
+    if (typeof blob !== "string" || !blob) return null;
+    const names = nameHint ? [nameHint] : ["answer", "ask"];
+    for (const nm of names) {
+      try {
+        const out = req.acceptReply(nm, blob);
+        if (out.accepted && out.terminal) {
+          if (out.kind === "result") {
+            const errCode = out.data.error || "device_error";
+            if (errCode === "replay") {
+              throw new ClientError("replay", "Molty took it before; its result was lost");
+            }
+            throw new ClientError(errCode, errCode);
+          }
+          return {
+            ok: true,
+            private: true,
+            rid: req.rid,
+            index: out.data.index ?? null,
+            label: out.data.label ?? null,
+            reason: out.data.reason ?? null,
+          };
+        }
+        if (out.accepted) return { acked: true };
+      } catch (err) {
+        if (err instanceof SealError) continue;
+        throw err;
+      }
+    }
+    return null;
+  }
+
+  function scanAskEvents(req, events) {
+    if (!Array.isArray(events)) return null;
+    for (const ev of events) {
+      const blob = ev?.data?.sealed;
+      const evName = ev?.type;
+      if (typeof blob !== "string" || typeof evName !== "string") continue;
+      const res = tryAcceptAskBlob(req, evName, blob);
+      if (res && res.ok) return res;
+    }
+    return null;
+  }
+
   async function ask({ options, title = undefined, timeoutMs = 60_000, wait = true, deadlineMs = undefined }) {
     const cmdArgs = { options, timeout_ms: timeoutMs };
     if (title !== undefined && title !== "") cmdArgs.title = title;
     const timeoutS = Math.min(120, Math.max(5, Math.ceil(timeoutMs / 1000)));
-    const { req, body, result } = await sendSealedMutation("ask", cmdArgs, {
-      extraArgs: { timeout_s: timeoutS },
-    });
+    const { sc, verifiedAt } = await ensureSc(false);
+    const req = createPendingRequest(decoded, sc, verifiedAt, "ask", cmdArgs);
+    // Seal ONCE. Never reseal a mutation after blobForSend() has returned.
+    const blob = req.blobForSend(now());
 
-    // Check immediate sealed reply on the command response (either ack or terminal error like replay/busy).
-    const immediateSealed = result?.sealed || body?.ack_sealed || body?.sealed;
-    let acked = false;
-    if (typeof immediateSealed === "string") {
-      const opened = req.acceptReply("ask", immediateSealed);
-      if (opened.terminal) {
-        const errCode = opened.data.error || "device_error";
-        if (errCode === "replay") {
-          throw new ClientError("replay", "Molty took it before; its result was lost");
-        }
-        throw new ClientError(errCode, errCode);
+    let res;
+    try {
+      res = await relayJson(
+        fetchImpl,
+        relay,
+        `/v1/devices/${encodeURIComponent(decoded.device_id)}/ask`,
+        {
+          method: "POST",
+          token,
+          body: { sealed: blob, timeout_s: timeoutS },
+          timeoutMs: 35_000,
+        },
+      );
+    } catch (err) {
+      throw new ClientError("outcome_unknown", `request may have reached Molty: ${err.message}`);
+    }
+    const body = res.json || {};
+    if (!res.ok || body.ok === false) {
+      const code = body.error || `http_${res.status}`;
+      if (code === "stale_session") {
+        invalidateSc();
+        throw new ClientError("outcome_unknown", "session rolled or relay claimed stale_session; refusing to reseal mutation");
       }
-      if (opened.accepted) acked = true;
+      if (code === "unknown_key" || code === "unauthorized" || res.status === 401 || res.status === 403) {
+        throw new ClientError("unknown_key", "slot revoked or unauthorized");
+      }
+      if (code === "busy" || code === "offline" || code === "device_offline") {
+        throw new ClientError(code, body.message || code);
+      }
+      throw new ClientError("outcome_unknown", body.message || code);
+    }
+    const result = body.result && typeof body.result === "object" ? body.result : body;
+    let acked = false;
+    const extraEvents = [];
+
+    // Verify optional non-terminal ack if present; never complete on ack.
+    const ackBlob = result?.ack || body?.ack_sealed;
+    if (typeof ackBlob === "string") {
+      const a = tryAcceptAskBlob(req, "ask", ackBlob);
+      if (a && a.acked) acked = true;
     }
 
+    // Check immediate terminal sealed blob (fast answer or device refusal like replay/busy).
+    const immediateSealed = result?.sealed || body?.sealed;
+    if (typeof immediateSealed === "string") {
+      const r = tryAcceptAskBlob(req, "", immediateSealed);
+      if (r && r.ok) return { ...r, events: extraEvents };
+      if (r && r.acked) acked = true;
+    }
+
+    // Check ride-along events on the POST response.
+    const rideAns = scanAskEvents(req, body.events);
+    if (rideAns) return { ...rideAns, events: extraEvents };
+
+    const job = result?.job || body?.job || "";
+    const eventsSince = result?.events_since || body?.events_since || "";
+    const initStatus = result?.status || body?.status || "";
+    let jobDone = !job || initStatus === "done" || initStatus === "completed" || initStatus === "failed";
+
     if (!wait) {
-      return { ok: true, private: true, pending: true, acked, rid: req.rid, job: body.job || result?.job };
+      return { ok: true, private: true, pending: !jobDone, acked, rid: req.rid, job, events_since: eventsSince };
     }
 
     const totalDeadline = now() + (deadlineMs ?? (timeoutMs + 15_000));
-    let since = "";
-    const extraEvents = [];
+    let since = eventsSince;
     while (now() < totalDeadline) {
       const remS = Math.max(1, Math.min(eventsWaitS, Math.ceil((totalDeadline - now()) / 1000)));
+      if (!jobDone) {
+        let jRes;
+        try {
+          jRes = await relayJson(
+            fetchImpl,
+            relay,
+            `/v1/jobs/${encodeURIComponent(job)}?wait_s=${remS}`,
+            { method: "GET", token, timeoutMs: (remS + 5) * 1000 },
+          );
+        } catch {
+          if (now() >= totalDeadline) break;
+          if (pollDelayMs > 0) await sleep(pollDelayMs);
+          continue;
+        }
+        if (jRes.status === 401 || jRes.status === 403) {
+          throw new ClientError("unknown_key", "slot revoked or unauthorized");
+        }
+        if (jRes.status === 404) {
+          jobDone = true;
+          continue;
+        }
+        if (!jRes.ok) {
+          if (pollDelayMs > 0) await sleep(pollDelayMs);
+          continue;
+        }
+        const jBody = jRes.json || {};
+        const jResult = jBody.result && typeof jBody.result === "object" ? jBody.result : null;
+        if (jResult) {
+          if (typeof jResult.ack === "string") {
+            const a = tryAcceptAskBlob(req, "ask", jResult.ack);
+            if (a && a.acked) acked = true;
+          }
+          if (typeof jResult.sealed === "string") {
+            const r = tryAcceptAskBlob(req, "", jResult.sealed);
+            if (r && r.ok) return { ...r, events: extraEvents };
+          }
+        }
+        const jRide = scanAskEvents(req, jBody.events);
+        if (jRide) return { ...jRide, events: extraEvents };
+        if (jBody.status === "done" || jBody.status === "completed" || jBody.status === "failed" || jBody.status === "cancelled") {
+          jobDone = true;
+          continue;
+        }
+        if (pollDelayMs > 0) await sleep(pollDelayMs);
+        continue;
+      }
+
       const q = since ? `?since=${encodeURIComponent(since)}&wait_s=${remS}` : `?wait_s=${remS}`;
       let evRes;
       try {
@@ -528,7 +705,7 @@ export function createPrivateClient({
           `/v1/devices/${encodeURIComponent(decoded.device_id)}/events${q}`,
           { method: "GET", token, timeoutMs: (remS + 5) * 1000 },
         );
-      } catch (err) {
+      } catch {
         if (now() >= totalDeadline) break;
         if (pollDelayMs > 0) await sleep(pollDelayMs);
         continue;
@@ -543,33 +720,8 @@ export function createPrivateClient({
       const evBody = evRes.json || {};
       if (typeof evBody.next === "string" && evBody.next) since = evBody.next;
       const events = Array.isArray(evBody.events) ? evBody.events : [];
-      for (const ev of events) {
-        const blob = ev?.data?.sealed;
-        const evName = ev?.type;
-        if (typeof blob !== "string" || typeof evName !== "string") continue;
-        // Try opening against our rid. Blobs for other asks or other slots fail AEAD and are skipped.
-        try {
-          const out = req.acceptReply(evName, blob);
-          if (out.accepted && out.terminal) {
-            return {
-              ok: true,
-              private: true,
-              rid: req.rid,
-              index: out.data.index ?? null,
-              label: out.data.label ?? null,
-              reason: out.data.reason ?? null,
-              events: extraEvents,
-            };
-          }
-          // Duplicate or non-terminal acks are ignored cleanly; never complete on ack!
-        } catch (err) {
-          if (err instanceof SealError) {
-            // Either belongs to a different rid, tampered, or non-terminal event type: ignore and keep waiting.
-            continue;
-          }
-          throw err;
-        }
-      }
+      const evAns = scanAskEvents(req, events);
+      if (evAns) return { ...evAns, events: extraEvents };
       if (events.length === 0 && pollDelayMs > 0) await sleep(pollDelayMs);
     }
     throw new ClientError("outcome_unknown", "timed out waiting for authenticated sealed answer");
@@ -582,6 +734,7 @@ export function createPrivateClient({
     ensureSc,
     invalidateSc,
     show,
+    say,
     ask,
   });
 }

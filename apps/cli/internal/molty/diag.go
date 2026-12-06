@@ -74,6 +74,9 @@ func nextSeq(text string, since int) int {
 }
 
 func (r *RelayTransport) Diag(ctx context.Context, timeline int) (Result, error) {
+	if r.privateLink != nil {
+		return nil, fmt.Errorf("private_mode: diag is disabled on private links")
+	}
 	if err := validateDiag(timeline); err != nil {
 		return nil, err
 	}
@@ -85,6 +88,9 @@ func (r *RelayTransport) Diag(ctx context.Context, timeline int) (Result, error)
 }
 
 func (r *RelayTransport) Log(ctx context.Context, since, max int) (Result, error) {
+	if r.privateLink != nil {
+		return nil, fmt.Errorf("private_mode: log is disabled on private links")
+	}
 	if err := validateLog(since, max); err != nil {
 		return nil, err
 	}

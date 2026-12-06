@@ -210,6 +210,9 @@ func (r *RelayTransport) Events(ctx context.Context, n int, emit func(json.RawMe
 	}
 }
 func (r *RelayTransport) State(ctx context.Context, patch Result) (Result, error) {
+	if r.privateLink != nil {
+		return nil, fmt.Errorf("private_mode: state is disabled on private links")
+	}
 	return r.command(ctx, "state", patch)
 }
 func (r *RelayTransport) Mood(ctx context.Context, mood string) (Result, error) {
@@ -268,6 +271,9 @@ func (r *RelayTransport) Say(ctx context.Context, opts SayOptions) (Result, erro
 	if opts.WAV != "" {
 		return nil, fmt.Errorf("relay say accepts text, not local WAV files")
 	}
+	if r.privateLink != nil {
+		return r.showPrivate(ctx, opts.Text, 300)
+	}
 	if err := validateText(opts.Text); err != nil {
 		return nil, err
 	}
@@ -278,6 +284,9 @@ func (r *RelayTransport) Say(ctx context.Context, opts SayOptions) (Result, erro
 	return r.audio(ctx, "say", args, opts.Async)
 }
 func (r *RelayTransport) Listen(ctx context.Context, opts ListenOptions) (Result, error) {
+	if r.privateLink != nil {
+		return nil, fmt.Errorf("private_mode: listen is disabled on private links")
+	}
 	if opts.Out != "" || opts.Force {
 		return nil, fmt.Errorf("relay listen returns text; --out and --force require HTTP mode")
 	}
