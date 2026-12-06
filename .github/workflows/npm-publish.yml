@@ -42,12 +42,14 @@ jobs:
       # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships npm 10.
       - run: npm install -g npm@11.6.2
       - name: Smoke test the CLI
-        run: (node molty.mjs 2>&1 || true) | grep -q "^Usage: molty.mjs"
+        run: |
+          (node molty.mjs 2>&1 || true) | grep -q "^Usage: molty.mjs"
       - name: Pick the next patch on the owner's line
         run: |
           base=$(node -p "require('./package.json').version")
           line=${base%.*}
           published=$(npm view molty-uno versions --json 2>/dev/null) || published='[]'
+          # shellcheck disable=SC2016 # the single-quoted script is JavaScript, not shell
           next=$(node -e '
             const [base, line, raw] = process.argv.slice(1);
             const all = [].concat(JSON.parse(raw));
