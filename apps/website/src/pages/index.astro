@@ -18,7 +18,7 @@ import {
   readerAnswers,
   SKILLS_HREF,
 } from "../features/home/content";
-import { CAT, PAIR, WORDS_URL } from "../features/molty/content";
+import { CAT, HERO, PAIR, WORDS_URL } from "../features/molty/content";
 import { MODULE_URL } from "../services/molty-screen";
 import { landingActions, type CreaturePackage } from "../features/molty/actions";
 import { skillScreens } from "../features/molty/skills";
@@ -52,7 +52,7 @@ const screens = skillScreens(commands);
     <SpeedReader slot="reader" client:idle text={readerText} answers={readerAnswers} />
     <MoltyActs slot="picker" client:idle groups={groups} rest={rest} />
     <CopyMessage slot="message" client:visible text={pairingMessage} />
-    <MoltyScreen slot="heroDevice" client:load reveal="arrive" enter />
+    <MoltyScreen slot="heroDevice" client:load reveal="arrive" enter play={HERO} />
     <MoltyScreen slot="bridgeDevice" client:idle reveal="rise" play={PAIR} />
     <SkillsWall slot="skillsWall" client:idle screens={screens} next={SKILLS_HREF} />
     <BakeFan slot="bakeDevice" client:idle />
