@@ -33,7 +33,7 @@ help:
 	@echo "  make web-molty-test * the website's Molty draws the same pixels as a native build of the firmware sources,"
 	@echo "                      and is built from the sources as they are now (no emscripten needed)"
 	@echo "  make alive-rig-test * the alive rig's numbers on made-up input (tools/alive-rig)"
-	@echo "  make e2e-diff-test  * Node vs Go differential fuzzer over E2E wire messages and conformance cases"
+	@echo "  make e2e-diff-test  * Node vs Go vs C differential fuzzer over E2E wire messages and conformance cases"
 	@echo "  make test           the * tests above. Not run: console-e2e, sim, sim-test, voice-test, alive-rig, firmware-size, hygiene"
 	@echo "  make console-e2e    headless walk-through against the mock device (after 'make console')"
 	@echo "  make sim-test       simulated-Molty harness unit tests (tools/sim)"
@@ -144,7 +144,7 @@ alive-rig-test:
 hygiene:
 	tools/scripts/hygiene.sh
 
-# Deterministic differential fuzzer comparing Node (seal.mjs) and Go (internal/seal).
+# Deterministic differential fuzzer comparing Node (seal.mjs), Go (internal/seal), and C (link_seal).
 e2e-diff-test:
 	node tools/e2e-fixture/diff-test.mjs
 

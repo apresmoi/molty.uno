@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Deterministic differential test harness comparing skills/molty/scripts/lib/seal.mjs (Node)
-// against apps/cli/internal/seal (Go) across every public function, mutated wire messages,
-// and live cross-language protocol runs. Fixed seed, zero external dependencies.
+// Deterministic differential test harness comparing skills/molty/scripts/lib/seal.mjs (Node),
+// apps/cli/internal/seal (Go), and device/firmware/main/link/ (C) across every shared function,
+// mutated wire messages, and live cross-language protocol runs. Fixed seed, zero external dependencies.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as seal from "../../skills/molty/scripts/lib/seal.mjs";
 
@@ -302,27 +302,100 @@ function startGoHarness() {
   });
 }
 
+// ---- C stdio bridge (board-side firmware module) ----
+const C_STATELESS_OPS = new Set([
+  "zeroize", "b64url_encode", "b64url_decode", "canonical_encode", "canonical_roundtrip",
+  "parse_json_object", "format_invite", "parse_invite", "derive_invite_id", "build_prologue",
+  "x25519_pub", "x25519_dh", "derive_root", "derive_session_keys", "derive_message_key",
+  "build_blob_header", "build_blob_ad", "sc_query_decode", "sc_answer",
+  "is_mutation", "is_private_allowed", "layout_has_atlas", "private_command_validate",
+  "sealed_request", "pair_m1", "pair_confirm", "pair_receipt_state", "cue_mark_json",
+]);
+
+function prepCaseForC(tc) {
+  if (tc.op === "build_prologue" && typeof tc.text === "string" && tc.text.includes("\x00")) {
+    return { ...tc, text_hex: Buffer.from(tc.text, "utf8").toString("hex") };
+  }
+  return tc;
+}
+
+function startCHarness() {
+  const baseTmp = os.tmpdir().length > 60 ? "/tmp" : os.tmpdir();
+  const tmpDir = fs.mkdtempSync(path.join(baseTmp, "molty-cdiff-"));
+  const binPath = path.join(tmpDir, "link_seal_diff");
+  const buildScript = path.join(ROOT, "device/firmware/test/host/seal_build.sh");
+  const built = spawnSync("bash", [buildScript, "--diff", binPath], {
+    cwd: ROOT,
+    env: { ...process.env, TMPDIR: process.env.TMPDIR || "/tmp" },
+    encoding: "utf8",
+  });
+  if (built.status !== 0) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw new Error(`seal_build.sh --diff exited ${built.status}\n${built.stdout}\n${built.stderr}`);
+  }
+
+  const child = spawn(binPath, [path.join(ROOT, "tools/e2e-fixture")], {
+    cwd: ROOT,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderr = "", buf = "";
+  const waiters = [];
+  child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+  child.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const w = waiters.shift();
+      if (w) w.resolve(JSON.parse(line));
+    }
+  });
+  const exitPromise = new Promise((res) => child.on("close", (code) => res(code)));
+  child.on("close", (code) => {
+    while (waiters.length) waiters.shift().reject(new Error(`C harness exited ${code}\n${stderr}`));
+  });
+
+  const callBatch = (reqs) => {
+    if (reqs.length === 0) return Promise.resolve([]);
+    const promises = reqs.map(() => new Promise((res, rej) => waiters.push({ resolve: res, reject: rej })));
+    child.stdin.write(reqs.map((r) => JSON.stringify(prepCaseForC(r))).join("\n") + "\n");
+    return Promise.all(promises);
+  };
+  const call = async (req) => (await callBatch([req]))[0];
+  const close = async () => {
+    child.stdin.end();
+    const code = await exitPromise;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (code !== 0) throw new Error(`C harness failed with code ${code}\n${stderr}`);
+  };
+  return { call, callBatch, close };
+}
+
 // ---- Comparison & accounting ----
-let total = 0, accepted = 0, rejected = 0, mismatches = 0;
+let total = 0, accepted = 0, rejected = 0, mismatches = 0, cTotal = 0;
 const byOp = {};
-function recordComparison(op, id, inputSummary, nr, gr) {
+function recordComparison(op, id, inputSummary, nr, gr, peerLabel = "go") {
   total++;
+  if (peerLabel === "c") cTotal++;
   byOp[op] = (byOp[op] || 0) + 1;
   if (nr.accept) accepted++; else rejected++;
   const same = nr.accept === gr.accept && (nr.error || "") === (gr.error || "") && (nr.out || "") === (gr.out || "");
   if (!same) {
     mismatches++;
     if (mismatches <= 20) {
-      console.error(`MISMATCH [${op}] ${id}`);
+      console.error(`MISMATCH [${op}] (${peerLabel}) ${id}`);
       console.error(`  input: ${inputSummary.slice(0, 240)}`);
       console.error(`  node:  ${JSON.stringify(nr)}`);
-      console.error(`  go:    ${JSON.stringify(gr)}`);
+      console.error(`  ${peerLabel}:    ${JSON.stringify(gr)}`);
     }
   }
 }
 
-function recordCheck(op, id, ok, detail = "") {
+function recordCheck(op, id, ok, detail = "", isC = false) {
   total++;
+  if (isC) cTotal++;
   byOp[op] = (byOp[op] || 0) + 1;
   if (ok) {
     accepted++;
@@ -1093,12 +1166,25 @@ for (let i = 0; i < cueMutants.length; i++) push({ id: `cues:${i}`, op: "cues_te
 
 // ---- Main runner ----
 const go = await startGoHarness();
+const cMod = startCHarness();
 try {
-  // 1. Run all stateless cases in one pipelined batch.
+  // 1. Run all stateless cases in one pipelined batch (Node vs Go, and Node vs C on shared board ops).
   const nodeStateless = stateless.map(runNodeStateless);
-  const goStateless = await go.callBatch(stateless);
+  const cStatelessIdx = [];
+  const cStatelessReqs = [];
   for (let i = 0; i < stateless.length; i++) {
-    recordComparison(stateless[i].op, stateless[i].id, JSON.stringify(stateless[i]), nodeStateless[i], goStateless[i]);
+    if (C_STATELESS_OPS.has(stateless[i].op)) {
+      cStatelessIdx.push(i);
+      cStatelessReqs.push(stateless[i]);
+    }
+  }
+  const [goStateless, cStateless] = await Promise.all([go.callBatch(stateless), cMod.callBatch(cStatelessReqs)]);
+  for (let i = 0; i < stateless.length; i++) {
+    recordComparison(stateless[i].op, stateless[i].id, JSON.stringify(stateless[i]), nodeStateless[i], goStateless[i], "go");
+  }
+  for (let j = 0; j < cStatelessIdx.length; j++) {
+    const i = cStatelessIdx[j];
+    recordComparison(stateless[i].op, stateless[i].id, JSON.stringify(stateless[i]), nodeStateless[i], cStateless[j], "c");
   }
 
   // 2. Real public seal / Seal on every private command + invalid link/sc, cross-opened in the other language!
@@ -1123,6 +1209,8 @@ try {
   const goSealCmds = await go.callBatch(sealCmdInputs);
   const goCrossOpenReqs = [];
   const goCrossOpenMeta = [];
+  const cCrossOpenReqs = [];
+  const cCrossOpenMeta = [];
   for (let i = 0; i < sealCmdInputs.length; i++) {
     const tc = sealCmdInputs[i], nr = nodeSealCmds[i], gr = goSealCmds[i];
     if (!nr.accept || !gr.accept) {
@@ -1140,14 +1228,22 @@ try {
       if (!nodeOpenedOk) nodeOpenedDetail = `got rid=${op.rid} sc=${op.sc}`;
     } catch (e) { nodeOpenedDetail = String(e); }
     recordCheck("private_command_seal", `${tc.id}:node_opens_go`, nodeOpenedOk, nodeOpenedDetail);
-    // Queue Go to open Node's real seal blob.
+    // Queue Go to open Node's real seal blob, and C to open BOTH Node's and Go's real blobs!
     goCrossOpenReqs.push({ id: `${tc.id}:go_opens_node`, op: "sealed_request", name: tc.name, blob: nBlob });
     goCrossOpenMeta.push({ id: `${tc.id}:go_opens_node`, want: `${nRid}:${SC_B64}:${wantArgs}` });
+    cCrossOpenReqs.push({ id: `${tc.id}:c_opens_node`, op: "sealed_request", name: tc.name, blob: nBlob });
+    cCrossOpenMeta.push({ id: `${tc.id}:c_opens_node`, want: `${nRid}:${SC_B64}:${wantArgs}` });
+    cCrossOpenReqs.push({ id: `${tc.id}:c_opens_go`, op: "sealed_request", name: tc.name, blob: gBlob });
+    cCrossOpenMeta.push({ id: `${tc.id}:c_opens_go`, want: `${gRid}:${SC_B64}:${wantArgs}` });
   }
-  const goCrossOpened = await go.callBatch(goCrossOpenReqs);
+  const [goCrossOpened, cCrossOpened] = await Promise.all([go.callBatch(goCrossOpenReqs), cMod.callBatch(cCrossOpenReqs)]);
   for (let i = 0; i < goCrossOpened.length; i++) {
     const g = goCrossOpened[i], m = goCrossOpenMeta[i];
     recordCheck("private_command_seal", m.id, g.accept && g.out === m.want, `go=${JSON.stringify(g)} want=${m.want}`);
+  }
+  for (let i = 0; i < cCrossOpened.length; i++) {
+    const c = cCrossOpened[i], m = cCrossOpenMeta[i];
+    recordCheck("private_command_seal", m.id, c.accept && c.out === m.want, `c=${JSON.stringify(c)} want=${m.want}`, true);
   }
 
   // 3. Real public sealReply / SealReply (all 4 kinds + invalid inputs), cross-opened in the other language!
@@ -1176,11 +1272,12 @@ try {
     } catch (err) { res.error = err instanceof seal.SealError ? err.code : "bad_seal"; }
     return res;
   });
-  const goSealReps = await go.callBatch(sealReplyInputs);
+  const [goSealReps, cSealReps] = await Promise.all([go.callBatch(sealReplyInputs), cMod.callBatch(sealReplyInputs)]);
   for (let i = 0; i < sealReplyInputs.length; i++) {
-    const tc = sealReplyInputs[i], nr = nodeSealReps[i], gr = goSealReps[i];
+    const tc = sealReplyInputs[i], nr = nodeSealReps[i], gr = goSealReps[i], cr = cSealReps[i];
     if (!nr.accept || !gr.accept) {
-      recordComparison("seal_reply", tc.id, JSON.stringify(tc), nr, gr);
+      recordComparison("seal_reply", tc.id, JSON.stringify(tc), nr, gr, "go");
+      recordComparison("seal_reply", tc.id, JSON.stringify(tc), nr, cr, "c");
       continue;
     }
     const wantData = seal.canonicalJson(seal.parseStrictJson(Buffer.from(tc.raw_hex, "hex"), "bad_seal"));
@@ -1193,6 +1290,21 @@ try {
     recordCheck("seal_reply", `${tc.id}:node_opens_go`, nodeOk, detail);
     const goOp = await go.call({ id: `${tc.id}:go_opens_node`, op: "open_reply", name: tc.name, rid: tc.rid, blob: nr.out });
     recordCheck("seal_reply", `${tc.id}:go_opens_node`, goOp.accept && goOp.out === wantOut, JSON.stringify(goOp));
+
+    // C seals reply -> both Node and Go open C's real blob!
+    recordCheck("seal_reply", `${tc.id}:c_accept`, cr.accept, JSON.stringify(cr), true);
+    let nodeOpensCOk = false, nodeOpensCDetail = "";
+    if (cr.accept) {
+      try {
+        const op = seal.open(LINK, tc.name, cr.out, tc.rid);
+        nodeOpensCOk = `${op.kind}:${op.sc}:${seal.canonicalJson(op.data)}` === wantOut;
+      } catch (e) { nodeOpensCDetail = String(e); }
+    }
+    recordCheck("seal_reply", `${tc.id}:node_opens_c`, nodeOpensCOk, nodeOpensCDetail, true);
+    const goOpensC = cr.accept
+      ? await go.call({ id: `${tc.id}:go_opens_c`, op: "open_reply", name: tc.name, rid: tc.rid, blob: cr.out })
+      : { accept: false };
+    recordCheck("seal_reply", `${tc.id}:go_opens_c`, goOpensC.accept && goOpensC.out === wantOut, JSON.stringify(goOpensC), true);
   }
 
   // 4. Real public notesSeal / NotesSeal (valid + boundary + invalid), cross-opened in the other language!
@@ -1294,6 +1406,83 @@ try {
     } else {
       recordCheck("live_pair", "g2n_reject", !gfin.accept && gfin.error === "not_confirmed", JSON.stringify(gfin));
     }
+
+    // 5c. Node initiator <-> C responder (approve and reject + post-pairing bidirectional traffic)
+    const psC = seal.pairStart(liveInv, liveDev, "node-to-c");
+    const cra = await cMod.call({ id: `live_pair_n2c_ra:${approved}`, op: "live_resp_accept", handle: `cn_${approved}`, text: liveInv, name: liveDev, m1: psC.m1, raw_hex: SC_BYTES.toString("hex") });
+    recordCheck("live_pair", `n2c_ra:${approved}`, cra.accept, JSON.stringify(cra), true);
+    const craData = JSON.parse(cra.out);
+    recordCheck("live_pair", `n2c_name:${approved}`, craData.name === "node-to-c", craData.name, true);
+    const poC = seal.pairOffer(psC.state, craData.m2);
+    recordCheck("live_pair", `n2c_sc:${approved}`, poC.sc === SC_B64, poC.sc, true);
+    const cvc = await cMod.call({ id: `live_pair_n2c_vc:${approved}`, op: "live_resp_confirm", handle: `cn_${approved}`, text: poC.confirm });
+    recordCheck("live_pair", `n2c_vc:${approved}`, cvc.accept, JSON.stringify(cvc), true);
+    const crc = await cMod.call({ id: `live_pair_n2c_rc:${approved}`, op: "live_resp_receipt", handle: `cn_${approved}`, flag: approved });
+    recordCheck("live_pair", `n2c_rc:${approved}`, crc.accept, JSON.stringify(crc), true);
+    if (approved) {
+      const link = seal.pairFinish(poC.state, crc.out, { pairedAt: livePairedAt });
+      const { blob, rid } = seal.seal(link, poC.sc, "show", { text: "hello board" });
+      const cOpen = await cMod.call({
+        id: "live_pair_n2c_req", op: "sealed_request", name: "show", blob,
+        has_link: true, link_v: 1, link_dev: link.device_id, link_kid: link.kid, link_root: link.root,
+      });
+      recordCheck("live_pair", "n2c_req", cOpen.accept && cOpen.out === `${rid}:${poC.sc}:{"text":"hello board"}`, JSON.stringify(cOpen), true);
+      const cRep = await cMod.call({
+        id: "live_pair_n2c_rep", op: "seal_reply", kind: "result", name: "show", rid,
+        raw_hex: Buffer.from('{"ok":true}', "utf8").toString("hex"),
+        has_link: true, link_v: 1, link_dev: link.device_id, link_kid: link.kid, link_root: link.root,
+      });
+      recordCheck("live_pair", "n2c_rep", cRep.accept, JSON.stringify(cRep), true);
+      const nOpenRep = seal.open(link, "show", cRep.out, rid);
+      recordCheck("live_pair", "n2c_rep_open", nOpenRep.kind === "result" && nOpenRep.data.ok === true, JSON.stringify(nOpenRep), true);
+    } else {
+      let code = "";
+      try { seal.pairFinish(poC.state, crc.out); } catch (e) { code = e instanceof seal.SealError ? e.code : "other"; }
+      recordCheck("live_pair", "n2c_reject", code === "not_confirmed", code, true);
+    }
+
+    // 5d. Go initiator <-> C responder (approve and reject + post-pairing bidirectional traffic)
+    const gpsC = await go.call({ id: `live_pair_g2c_ps:${approved}`, op: "live_pair_start", handle: `pc_${approved}`, text: liveInv, name: liveDev, cmd: "go-to-c" });
+    recordCheck("live_pair", `g2c_ps:${approved}`, gpsC.accept, JSON.stringify(gpsC), true);
+    const gpsCData = JSON.parse(gpsC.out);
+    const cgRa = await cMod.call({ id: `live_pair_g2c_ra:${approved}`, op: "live_resp_accept", handle: `cg_${approved}`, text: liveInv, name: liveDev, m1: gpsCData.m1, raw_hex: SC_BYTES.toString("hex") });
+    recordCheck("live_pair", `g2c_ra:${approved}`, cgRa.accept, JSON.stringify(cgRa), true);
+    const cgRaData = JSON.parse(cgRa.out);
+    recordCheck("live_pair", `g2c_name:${approved}`, cgRaData.name === "go-to-c", cgRaData.name, true);
+    const gpoC = await go.call({ id: `live_pair_g2c_po:${approved}`, op: "live_pair_offer", handle: `pc_${approved}`, m2: cgRaData.m2 });
+    recordCheck("live_pair", `g2c_po:${approved}`, gpoC.accept, JSON.stringify(gpoC), true);
+    const gpoCData = JSON.parse(gpoC.out);
+    const cgVc = await cMod.call({ id: `live_pair_g2c_vc:${approved}`, op: "live_resp_confirm", handle: `cg_${approved}`, text: gpoCData.confirm });
+    recordCheck("live_pair", `g2c_vc:${approved}`, cgVc.accept, JSON.stringify(cgVc), true);
+    const cgRc = await cMod.call({ id: `live_pair_g2c_rc:${approved}`, op: "live_resp_receipt", handle: `cg_${approved}`, flag: approved });
+    recordCheck("live_pair", `g2c_rc:${approved}`, cgRc.accept, JSON.stringify(cgRc), true);
+    const gfinC = await go.call({ id: `live_pair_g2c_fin:${approved}`, op: "live_pair_finish", handle: `pc_${approved}`, receipt: cgRc.out, link_paired_at: livePairedAt });
+    if (approved) {
+      recordCheck("live_pair", "g2c_fin", gfinC.accept, JSON.stringify(gfinC), true);
+      const link = seal.decodeLink(Buffer.from(gfinC.out, "utf8"));
+      const goSeal = await go.call({
+        id: "live_pair_g2c_seal", op: "private_command_seal", name: "status", args_hex: Buffer.from("{}", "utf8").toString("hex"),
+        has_link: true, link_v: 1, link_dev: link.device_id, link_kid: link.kid, link_root: link.root,
+      });
+      const [gRid, gBlob] = goSeal.out.split(":");
+      const cOpen = await cMod.call({
+        id: "live_pair_g2c_req", op: "sealed_request", name: "status", blob: gBlob,
+        has_link: true, link_v: 1, link_dev: link.device_id, link_kid: link.kid, link_root: link.root,
+      });
+      recordCheck("live_pair", "g2c_req", cOpen.accept && cOpen.out === `${gRid}:${SC_B64}:{}`, JSON.stringify(cOpen), true);
+      const cRep = await cMod.call({
+        id: "live_pair_g2c_rep", op: "seal_reply", kind: "result", name: "status", rid: gRid,
+        raw_hex: Buffer.from('{"ok":true}', "utf8").toString("hex"),
+        has_link: true, link_v: 1, link_dev: link.device_id, link_kid: link.kid, link_root: link.root,
+      });
+      const goOpenRep = await go.call({
+        id: "live_pair_g2c_rep_open", op: "open_reply", name: "status", rid: gRid, blob: cRep.out,
+        has_link: true, link_v: 1, link_dev: link.device_id, link_kid: link.kid, link_root: link.root,
+      });
+      recordCheck("live_pair", "g2c_rep_open", goOpenRep.accept && goOpenRep.out === `result:${SC_B64}:{"ok":true}`, JSON.stringify(goOpenRep), true);
+    } else {
+      recordCheck("live_pair", "g2c_reject", !gfinC.accept && gfinC.error === "not_confirmed", JSON.stringify(gfinC), true);
+    }
   }
 
   // 6. Live cross-language sc.get (both directions + timeout/skew/zero-ts boundaries!).
@@ -1330,6 +1519,21 @@ try {
       const gvBad = await go.call({ id: `live_sc_g2n_bad_${tag}`, op: "live_sc_verify", handle: "q1", raw_hex: nAnsHex, flag: true, t1: badNow });
       recordCheck("live_sc", `g2n_bad_${tag}`, !gvBad.accept && gvBad.error === "bad_seal", JSON.stringify(gvBad));
     }
+
+    // 6c. Node scQuery -> C sc_query_decode + sc_answer -> Node scVerify
+    const cDecN = await cMod.call({ id: "live_sc_n2c_dec", op: "sc_query_decode", raw_hex: Buffer.from(wire, "utf8").toString("hex") });
+    recordCheck("live_sc", "n2c_dec", cDecN.accept && cDecN.out === wire, JSON.stringify(cDecN), true);
+    const cAnsN = await cMod.call({ id: "live_sc_n2c_ans", op: "sc_answer", text: nq.q, raw_hex: SC_BYTES.toString("hex") });
+    recordCheck("live_sc", "n2c_ans", cAnsN.accept, JSON.stringify(cAnsN), true);
+    recordCheck("live_sc", "n2c_verify", seal.scVerify(LINK, nq, Buffer.from(cAnsN.out, "utf8"), { now: tQuery }) === SC_B64, cAnsN.out, true);
+
+    // 6d. Go SCQuery -> C sc_query_decode + sc_answer -> Go SCVerify
+    const cDecG = await cMod.call({ id: "live_sc_g2c_dec", op: "sc_query_decode", raw_hex: Buffer.from(gWire, "utf8").toString("hex") });
+    recordCheck("live_sc", "g2c_dec", cDecG.accept && cDecG.out === gWire, JSON.stringify(cDecG), true);
+    const cAnsG = await cMod.call({ id: "live_sc_g2c_ans", op: "sc_answer", text: nDec.q, raw_hex: SC_BYTES.toString("hex") });
+    recordCheck("live_sc", "g2c_ans", cAnsG.accept, JSON.stringify(cAnsG), true);
+    const gvC = await go.call({ id: "live_sc_g2c_v", op: "live_sc_verify", handle: "q1", raw_hex: Buffer.from(cAnsG.out, "utf8").toString("hex") });
+    recordCheck("live_sc", "g2c_verify", gvC.accept && gvC.out === SC_B64, JSON.stringify(gvC), true);
   }
 
   // 7. Stateful ReplayWindow sequence (Node vs Go step by step).
@@ -1373,8 +1577,11 @@ try {
       } catch (e) { r.error = e instanceof seal.SealError ? e.code : "bad_seal"; }
       return r;
     });
-    const goRes = await go.callBatch(steps);
-    for (let i = 0; i < steps.length; i++) recordComparison("replay_window", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], goRes[i]);
+    const [goRes, cRes] = await Promise.all([go.callBatch(steps), cMod.callBatch(steps)]);
+    for (let i = 0; i < steps.length; i++) {
+      recordComparison("replay_window", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], goRes[i], "go");
+      recordComparison("replay_window", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], cRes[i], "c");
+    }
   }
 
   // 8. Stateful SeqTracker sequence (Node vs Go step by step).
@@ -1407,8 +1614,11 @@ try {
       } catch (e) { r.error = e instanceof seal.SealError ? e.code : "bad_seal"; }
       return r;
     });
-    const goRes = await go.callBatch(steps);
-    for (let i = 0; i < steps.length; i++) recordComparison("seq_tracker", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], goRes[i]);
+    const [goRes, cRes] = await Promise.all([go.callBatch(steps), cMod.callBatch(steps)]);
+    for (let i = 0; i < steps.length; i++) {
+      recordComparison("seq_tracker", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], goRes[i], "go");
+      recordComparison("seq_tracker", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], cRes[i], "c");
+    }
   }
 
   // 9. Stateful Subscription sequence (repeated events, out-of-order, invalid kinds, end, events after end, tampered after end).
@@ -1601,7 +1811,7 @@ try {
     }
   }
 } finally {
-  await go.close();
+  await Promise.all([go.close(), cMod.close()]);
 }
 
 if (mismatches > 0) {
@@ -1609,4 +1819,4 @@ if (mismatches > 0) {
   process.exit(1);
 }
 const summary = Object.entries(byOp).map(([k, v]) => `${k}=${v}`).join(" ");
-console.log(`e2e-diff-test: ok (${total} comparisons, ${accepted} accepted, ${rejected} rejected, 0 mismatches; seed=0x${SEED.toString(16)}; ${summary})`);
+console.log(`e2e-diff-test: ok (${total} comparisons [${cTotal} involving C], ${accepted} accepted, ${rejected} rejected, 0 mismatches; seed=0x${SEED.toString(16)}; ${summary})`);
