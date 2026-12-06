@@ -16,6 +16,7 @@ type Transport interface {
 	Creature(context.Context, string) (Result, error)
 	Mood(context.Context, string) (Result, error)
 	Show(context.Context, string, int) (Result, error)
+	Ask(context.Context, AskOptions) (Result, error)
 	Say(context.Context, SayOptions) (Result, error)
 	Listen(context.Context, ListenOptions) (Result, error)
 	Volume(context.Context, int) (Result, error)
@@ -44,6 +45,9 @@ func New(cfg Config) (*Client, error) {
 		relay, err = NewRelayTransport(cfg.Relay, cfg.Device, cfg.Token, cfg.HTTPClient)
 		if err == nil {
 			relay.Warn = cfg.Warn
+			if cfg.PrivateLink != nil {
+				relay.SetPrivateLink(*cfg.PrivateLink, true)
+			}
 			transport = relay
 		}
 	} else {
@@ -68,6 +72,9 @@ func (*HTTPTransport) Wait(context.Context, string, time.Duration) (Result, erro
 }
 func (*HTTPTransport) Pair(context.Context, string, string) (Result, error) {
 	return nil, fmt.Errorf("pair requires --relay URL and --device ID")
+}
+func (*HTTPTransport) Ask(context.Context, AskOptions) (Result, error) {
+	return nil, fmt.Errorf("ask requires relay mode")
 }
 
 var _ Transport = (*HTTPTransport)(nil)

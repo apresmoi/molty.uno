@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/molty/cli/internal/seal"
 )
 
 // RelayTransport uses the agent REST surface; it never contacts local firmware
@@ -18,6 +20,12 @@ import (
 type RelayTransport struct {
 	base, device, token string
 	http                *http.Client
+	privateLink         *seal.Link
+	cachedSC            string
+	cachedSCAt          time.Time
+	persistState        bool
+	// PollDelay overrides pairing/event retry delay in tests (0 = default 100ms).
+	PollDelay time.Duration
 	// Warn receives reconnect notices from long-running verbs (events); nil = silent.
 	Warn io.Writer
 }
@@ -211,6 +219,9 @@ func (r *RelayTransport) Mood(ctx context.Context, mood string) (Result, error) 
 	return r.command(ctx, "mood", Result{"mood": mood})
 }
 func (r *RelayTransport) Show(ctx context.Context, text string, wpm int) (Result, error) {
+	if r.privateLink != nil {
+		return r.showPrivate(ctx, text, wpm)
+	}
 	if err := validateText(text); err != nil {
 		return nil, err
 	}
@@ -345,6 +356,9 @@ func (r *RelayTransport) Pair(ctx context.Context, code, name string) (Result, e
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("agent name is required")
+	}
+	if r.Warn != nil {
+		fmt.Fprintln(r.Warn, "this Molty is not private")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()

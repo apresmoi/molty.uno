@@ -22,18 +22,18 @@ type Link struct {
 const DefaultRelay = "https://relay.molty.uno"
 
 func linkPath() (string, error) {
-	home, err := os.UserHomeDir()
+	d, err := configDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "molty", "link.json"), nil
+	return filepath.Join(d, "link.json"), nil
 }
 func resolveConfig(cfg Config) (Config, error) {
 	// An explicit direct URL remains an escape hatch from a saved relay link.
 	if cfg.Relay == "" && (strings.HasPrefix(cfg.Device, "http://") || strings.HasPrefix(cfg.Device, "https://")) {
 		return cfg, nil
 	}
-	relay, device, token := cfg.Relay, cfg.Device, cfg.Token
+	relay, device, token, kid := cfg.Relay, cfg.Device, cfg.Token, cfg.Kid
 	if relay == "" {
 		relay = os.Getenv("MOLTY_RELAY")
 	}
@@ -42,6 +42,24 @@ func resolveConfig(cfg Config) (Config, error) {
 	}
 	if token == "" {
 		token = os.Getenv("MOLTY_TOKEN")
+	}
+	if kid == "" {
+		kid = os.Getenv("MOLTY_KID")
+	}
+	// Prefer a saved private link whenever one exists for the target device (no silent downgrade).
+	if cfg.PrivateLink == nil && token == "" {
+		if pl, ptok, ok, err := ResolvePrivateLink(device, kid); err != nil {
+			return cfg, fmt.Errorf("read private link: %w", err)
+		} else if ok {
+			cfg.PrivateLink = &pl
+			if relay == "" {
+				relay = pl.Relay
+			}
+			if device == "" {
+				device = pl.DeviceID
+			}
+			token = ptok
+		}
 	}
 	// A complete explicit/environment configuration does not depend on disk.
 	if relay == "" || device == "" || token == "" {
@@ -69,7 +87,7 @@ func resolveConfig(cfg Config) (Config, error) {
 			}
 		}
 	}
-	cfg.Relay, cfg.Device, cfg.Token = relay, device, token
+	cfg.Relay, cfg.Device, cfg.Token, cfg.Kid = relay, device, token, kid
 	return cfg, nil
 }
 

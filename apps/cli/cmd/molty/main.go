@@ -23,12 +23,14 @@ import (
 
 const usage = `Usage: molty [--device URL|ID] [--relay URL --token T] [--json] <command> [options]
 Commands:
-  pair [--relay URL] --device ID --code LINKCODE --name NAME   (default relay: molty.DefaultRelay)
-                            Wait for on-device approval and save a private link
+  pair [--relay URL] --device ID (--invite mi1.... | --invite-file PATH | --code LINKCODE) --name NAME
+                            Wait for on-device approval and save a link
   status                    Reachability, firmware, Wi-Fi, creature and IMU
   creature [name]           List or switch creature
   mood <mood>               idle|listening|thinking|speaking|happy|sleepy|surprised
   show [text] [--wpm 300]    Display text (stdin when omitted)
+  ask [--title T] --option L [--option L ...] [--timeout-ms N]
+                            Ask a question on Molty and wait for a tap answer
   say <text> | --wav PATH    Speak via macOS say or play a WAV
   listen [--ms N] [--out PATH.wav] [--force]      Record WAV (HTTP: N 1..10000, 4000) or transcribe via the relay (N 0..30000, 0 = unlimited; default the device's setting)
   volume <0..21>            Set speaker volume
@@ -53,12 +55,13 @@ Options may appear before or after the command:
 `
 
 type options struct {
-	device, relay, token, code, name, tts, stt, wav, out, exec string
-	timeout                                                    time.Duration
-	json, force, follow                                        bool
-	wpm, ms, n, timeline, since, max                           int
-	args                                                       []string
-	set                                                        map[string]bool
+	device, relay, token, kid, code, invite, inviteFile, name, title, tts, stt, wav, out, exec string
+	askOptions                                                                                 []string
+	timeout                                                                                    time.Duration
+	json, force, follow                                                                        bool
+	wpm, ms, timeoutMS, n, timeline, since, max                                                int
+	args                                                                                       []string
+	set                                                                                        map[string]bool
 }
 
 // errVersion asks run to print the version (--version).
@@ -72,8 +75,17 @@ func parse(args []string) (options, error) {
 	fs.StringVar(&o.device, "device", "", "device URL or relay device ID")
 	fs.StringVar(&o.relay, "relay", "", "relay URL")
 	fs.StringVar(&o.token, "token", "", "agent token")
+	fs.StringVar(&o.kid, "kid", "", "private link kid")
 	fs.StringVar(&o.code, "code", "", "pair link code")
+	fs.StringVar(&o.invite, "invite", "", "private pairing invite secret (mi1....)")
+	fs.StringVar(&o.inviteFile, "invite-file", "", "file containing private pairing invite secret")
 	fs.StringVar(&o.name, "name", "", "pair agent name")
+	fs.StringVar(&o.title, "title", "", "ask title")
+	fs.Func("option", "ask option label (repeatable)", func(v string) error {
+		o.askOptions = append(o.askOptions, v)
+		return nil
+	})
+	fs.IntVar(&o.timeoutMS, "timeout-ms", 60000, "ask timeout in milliseconds")
 	fs.DurationVar(&o.timeout, "timeout", 2*time.Minute, "caller timeout")
 	fs.StringVar(&o.tts, "tts-cmd", "", "TTS command")
 	fs.StringVar(&o.stt, "stt-cmd", os.Getenv("MOLTY_STT_CMD"), "STT command")
@@ -150,7 +162,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			ctx, cancel = context.WithTimeout(ctx, o.timeout)
 			defer cancel()
 		}
-		cfg := molty.Config{Device: o.device, Relay: o.relay, Token: o.token, Warn: stderr}
+		cfg := molty.Config{Device: o.device, Relay: o.relay, Token: o.token, Kid: o.kid, Warn: stderr}
 		// pair starts a new link: without --relay or MOLTY_RELAY it uses the default relay.
 		if len(o.args) > 0 && o.args[0] == "pair" && cfg.Relay == "" && os.Getenv("MOLTY_RELAY") == "" {
 			cfg.Relay = molty.DefaultRelay
@@ -168,7 +180,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if err == nil {
 			command := o.args[0]
 			pos := o.args[1:]
-			allowed := map[string]string{"wpm": "show", "wav": "say", "ms": "listen", "out": "listen", "force": "listen", "n": "events", "exec": "events", "code": "pair", "name": "pair", "timeline": "diag", "since": "log", "max": "log", "follow": "log"}
+			allowed := map[string]string{
+				"wpm": "show", "wav": "say", "ms": "listen", "out": "listen", "force": "listen",
+				"n": "events", "exec": "events",
+				"code": "pair", "invite": "pair", "invite-file": "pair", "name": "pair",
+				"title": "ask", "option": "ask", "timeout-ms": "ask",
+				"timeline": "diag", "since": "log", "max": "log", "follow": "log",
+			}
 			for option, verb := range allowed {
 				if o.set[option] && command != verb {
 					err = fmt.Errorf("--%s is only valid for %s", option, verb)
@@ -186,7 +204,38 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				switch command {
 				case "pair":
 					if noArgs() {
-						result, err = c.PairAndSave(ctx, o.code, o.name)
+						inv := o.invite
+						if inv == "" && o.inviteFile != "" {
+							var raw []byte
+							raw, err = os.ReadFile(o.inviteFile)
+							if err == nil {
+								inv = strings.TrimSpace(string(raw))
+							}
+						}
+						if inv == "" && o.code == "" {
+							inv = strings.TrimSpace(os.Getenv("MOLTY_INVITE"))
+						}
+						if err == nil {
+							if inv != "" {
+								result, err = c.PairPrivateAndSave(ctx, inv, o.name)
+							} else {
+								result, err = c.PairAndSave(ctx, o.code, o.name)
+							}
+						}
+					}
+				case "ask":
+					opts := o.askOptions
+					if len(opts) == 0 {
+						opts = pos
+					} else if len(pos) > 0 {
+						err = fmt.Errorf("ask takes either --option flags or positional options, not both")
+					}
+					if err == nil {
+						result, err = c.Ask(ctx, molty.AskOptions{
+							Title:     o.title,
+							Options:   opts,
+							TimeoutMS: o.timeoutMS,
+						})
 					}
 				case "mcp":
 					if noArgs() {

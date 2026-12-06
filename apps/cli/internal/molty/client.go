@@ -13,15 +13,18 @@ import (
 	"time"
 
 	"github.com/molty/cli/internal/device"
+	"github.com/molty/cli/internal/seal"
 )
 
 type Result = map[string]any
 
 type Config struct {
-	Device     string
-	Relay      string
-	Token      string
-	Transport  Transport
+	Device      string
+	Relay       string
+	Token       string
+	Kid         string
+	PrivateLink *seal.Link
+	Transport   Transport
 	HTTPClient *http.Client
 	Mapper     MoodMapper
 	TTS        TTS
