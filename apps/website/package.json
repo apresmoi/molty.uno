@@ -20,6 +20,7 @@
     "readme": "node scripts/readme/generate.mjs",
     "screens": "node e2e/screens.mjs",
     "first-load": "node e2e/first-load.mjs",
+    "scroll-fps": "node e2e/scroll-fps.mjs",
     "in-place": "node e2e/in-place.mjs",
     "fullpage": "node e2e/fullpage.mjs",
     "molty": "node e2e/molty.mjs",

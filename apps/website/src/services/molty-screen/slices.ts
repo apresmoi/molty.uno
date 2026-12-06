@@ -7,7 +7,7 @@
 // ended on in one go; only later.
 
 /** A frame's share (ms): at least one step a frame, then more while one more fits. */
-const BUDGET_MS = 8;
+const BUDGET_MS = 4;
 /** Work for a canvas this many viewports out of view waits. */
 const FAR = 1;
 

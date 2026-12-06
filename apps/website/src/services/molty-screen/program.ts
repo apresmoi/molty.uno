@@ -4,9 +4,12 @@ import type { MoltyScreenHandle } from "./screen";
 
 export type Program =
   /** A question comes up after `after` s, waits `wait` s for a tap, and comes back `rest` s
-   *  after it went; `then[i]` is the state the cat is sent when option i is tapped. */
+   *  after it went; `then[i]` is the state the cat is sent when option i is tapped. `before`:
+   *  each round first sends the next of these states, `gap` s ahead of the question. */
   | {
       kind: "ask";
+      before?: Array<Record<string, unknown>>;
+      gap?: number;
       question: { title: string; detail?: string; code?: string; options: string[] };
       then: Array<Record<string, unknown>>;
       after: number;
@@ -31,32 +34,45 @@ export interface ProgramRun {
   answer(index: number): void;
 }
 
-export function runProgram(p: Program, screen: MoltyScreenHandle): ProgramRun {
+/** `from`: the screen's seconds it starts at (`after` counts from there). */
+export function runProgram(p: Program, screen: MoltyScreenHandle, from = 0): ProgramRun {
   let on = false; // the question stands
-  let at = p.after; // when the next thing happens
+  let round = 0; // ask: rounds begun
+  let led = false; // ask: this round's `before` state was sent
+  let at = from + p.after; // when the next thing happens
   let now = 0;
   return {
+    // `at` and the flags move before the screen is called: a screen with reduced motion settles
+    // and reports a frame from inside the call
     frame(seconds) {
       now = seconds;
       if (now < at) return;
       if (p.kind === "say") {
-        screen.state({ state: "text", text: p.text, wpm: p.wpm });
         at = now + (p.text.split(/\s+/).length * 60) / p.wpm + p.rest;
+        screen.state({ state: "text", text: p.text, wpm: p.wpm });
         return;
       }
       if (p.kind === "scenes") {
-        p.scenes.forEach((s, i) => screen.scene(s.layout, s.params, s.ttl, i > 0));
         at = now + p.every;
+        p.scenes.forEach((s, i) => screen.scene(s.layout, s.params, s.ttl, i > 0));
+        return;
+      }
+      // a still (no clock: reduced motion) goes straight to the question
+      if (!on && p.before?.length && !led && now < Infinity) {
+        led = true;
+        at = now + (p.gap ?? 0);
+        screen.state(p.before[round++ % p.before.length]!);
         return;
       }
       if (!on) {
-        on = screen.ask(p.question);
+        led = false;
         at = now + p.wait;
+        on = screen.ask(p.question);
         return;
       }
-      screen.askEnd();
       on = false;
       at = now + p.rest;
+      screen.askEnd();
     },
     answer(index) {
       if (p.kind !== "ask" || !on) return;

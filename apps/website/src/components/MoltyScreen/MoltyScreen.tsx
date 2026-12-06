@@ -93,6 +93,7 @@ export function MoltyScreen({
     const ahead = reveal !== "arrive" && !reducedMotion; // prepared before it is seen
     let handle: MoltyScreenHandle | null = null;
     let run: ProgramRun | null = null;
+    let clock = 0; // the screen's seconds, last frame
     let alive = true;
     let near = false;
     let started = false;
@@ -115,12 +116,17 @@ export function MoltyScreen({
         onPrepared: early ? heroPrepared : undefined,
         entrance: enter ? { outside: outside.current, go: early ? catSetsOff : undefined } : undefined,
         reducedMotion,
-        onEntered: () => alive && setEntered(true),
+        onEntered: () => {
+          if (!alive) return;
+          setEntered(true);
+          if (play && handle) run = runProgram(play, handle, clock); // it plays once it sits
+        },
         onAnswer: (i) => {
           run?.answer(i);
           callbacks.current.onAnswer?.(i);
         },
         onFrame: (t) => {
+          clock = t;
           run?.frame(t);
           callbacks.current.onFrame?.(t);
         },
@@ -133,7 +139,7 @@ export function MoltyScreen({
           show();
           setPicture("lit");
           callbacks.current.onReady?.(s);
-          if (play) run = runProgram(play, s);
+          if (play && !(enter && !reducedMotion)) run = runProgram(play, s);
           if (reducedMotion) run?.frame(Infinity); // no clock: its one thing, as a still
         },
         () => {

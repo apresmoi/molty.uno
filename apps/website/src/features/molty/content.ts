@@ -6,6 +6,7 @@ import scenesUrl from "@packages/astrology/astrology.json?url";
 import catStill from "../../assets/molty/cat.webp?url";
 import wordsUrl from "../../assets/molty/words.json?url";
 import type { Program } from "../../services/molty-screen";
+import { STAGE_QUESTION } from "./actions";
 
 /** The creature every screen shows. */
 export const CAT = { id: "cat", url: catUrl };
@@ -33,5 +34,18 @@ export const PAIR: Program = {
   then: [{ mood: "happy" }, { act: "shake_head" }],
   after: 3.5,
   wait: 30,
+  rest: 9,
+};
+
+/** The hero: once the cat sits it does one of its gestures, then asks to be fed (the stage's
+ *  question): yes, it eats; no, it startles. Again a while after, with the next gesture. */
+export const HERO: Program = {
+  kind: "ask",
+  before: [{ act: "wiggle" }, { act: "yawn" }, { act: "look_up" }, { act: "stretch" }],
+  gap: 2.5,
+  question: STAGE_QUESTION.question,
+  then: [{ act: "eat" }, { mood: "surprised", hold_s: 2 }],
+  after: 1,
+  wait: 20,
   rest: 9,
 };
