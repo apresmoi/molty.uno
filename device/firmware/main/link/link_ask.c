@@ -143,8 +143,9 @@ static void close_ask(void)
     atomic_store(&s_priv_shake_gen, 0);
 }
 
-/* Link task only: apply any pending kid revocations queued from other tasks. */
-static void drain_revokes(void)
+/* Link task only: apply any pending kid revocations queued from other tasks.
+ * Returns true if incoming_kid (when non-NULL) was matched in the drained batch. */
+static bool drain_revokes_check(const uint8_t *incoming_kid)
 {
     uint8_t kids[ASK_REV_Q_MAX][8];
     size_t n = 0;
@@ -156,19 +157,29 @@ static void drain_revokes(void)
     s_rev_count = 0;
     s_rev_all = false;
     REV_UNLOCK();
-    if (!s_ask.open || !s_ask.priv) return;
+    bool incoming_hit = false;
+    if (incoming_kid) {
+        incoming_hit = all;
+        for (size_t i = 0; !incoming_hit && i < n; i++) {
+            if (memcmp(incoming_kid, kids[i], 8) == 0) incoming_hit = true;
+        }
+    }
+    if (!s_ask.open || !s_ask.priv) return incoming_hit;
     bool hit = all;
     for (size_t i = 0; !hit && i < n; i++) {
         if (memcmp(s_ask.kid, kids[i], 8) == 0) hit = true;
     }
-    if (!hit) return;
+    if (!hit) return incoming_hit;
     char job_copy[LINK_STREAM_MAX];
     snprintf(job_copy, sizeof(job_copy), "%s", s_ask.job);
     mole_fluid_ask_end();
     close_ask();
     mole_diag_event(false, "ask.revoked");
     if (job_copy[0]) mole_diag_job_end(job_copy);
+    return incoming_hit;
 }
+
+static void drain_revokes(void) { (void)drain_revokes_check(NULL); }
 
 /* end the pending question unanswered; screen: let the fluid melt it back */
 static void finish(const char *reason, bool screen)
@@ -220,9 +231,13 @@ bool link_ask_queue_shake(double peak_g, int reversals, unsigned ms)
     return true;
 }
 
-static esp_err_t open_question(const char *job, const fluid_ask_q_t *q, unsigned timeout_ms, link_ask_done_t done)
+static esp_err_t open_question(const char *job, const fluid_ask_q_t *q, unsigned timeout_ms,
+                               link_ask_done_t done, const uint8_t kid[8], const uint8_t rid[16])
 {
-    drain_revokes();
+    const bool priv = (kid != NULL && rid != NULL);
+    if (priv && !link_e2e_slot_exists(kid)) return ESP_ERR_NOT_FOUND;
+    if (drain_revokes_check(priv ? kid : NULL)) return ESP_ERR_NOT_FOUND;
+    if (priv && !link_e2e_slot_exists(kid)) return ESP_ERR_NOT_FOUND;
     esp_err_t e = mole_creature_select("fluid");
     if (e != ESP_OK) return e;
     /* a pending question is cancelled first; the new one replaces it on screen */
@@ -230,7 +245,7 @@ static esp_err_t open_question(const char *job, const fluid_ask_q_t *q, unsigned
     unsigned seq = 0;
     e = mole_fluid_ask_show(q, &seq);
     if (e != ESP_OK) { mole_fluid_ask_end(); return e; }
-    snprintf(s_ask.job, sizeof(s_ask.job), "%s", job ? job : "");
+    s_ask.job[0] = 0;
     s_ask.q = *q;
     s_ask.hit = fluid_ask_hit(q);
     s_ask.done = done;
@@ -238,12 +253,36 @@ static esp_err_t open_question(const char *job, const fluid_ask_q_t *q, unsigned
     s_ask.gen = s_ask.gen % 255 + 1;
     s_ask.seq = seq;
     s_ask.open = true;
-    s_ask.priv = false;
+    s_ask.priv = priv;
+    if (priv) {
+        memcpy(s_ask.kid, kid, 8);
+        memcpy(s_ask.rid, rid, 16);
+    } else {
+        memset(s_ask.kid, 0, sizeof(s_ask.kid));
+        memset(s_ask.rid, 0, sizeof(s_ask.rid));
+    }
     atomic_store(&s_mailbox, 0);
     atomic_store(&s_priv_btn_mb, 0);
     atomic_store(&s_priv_shake_gen, 0);
+    if (priv) {
+        /* Revalidate owner AFTER publishing s_ask.open/priv/kid and BEFORE making the
+         * prompt actionable (s_open_gen / s_open_priv_gen).
+         * Revoke erases s_state under state_lock first, then queues kid under REV_LOCK:
+         * - Revoke completing before link_e2e_slot_exists() fails here.
+         * - Revoke completing after either gets caught by drain_revokes() here or stays
+         *   queued in s_rev_kids for the next link_ask_tick(). */
+        if (!link_e2e_slot_exists(kid)) {
+            mole_fluid_ask_end();
+            close_ask();
+            mole_diag_event(false, "ask.revoked");
+            return ESP_ERR_NOT_FOUND;
+        }
+        drain_revokes();
+        if (!s_ask.open) return ESP_ERR_NOT_FOUND;
+    }
+    snprintf(s_ask.job, sizeof(s_ask.job), "%s", job ? job : "");
     atomic_store(&s_open_seq, seq);
-    atomic_store(&s_open_priv_gen, 0);
+    atomic_store(&s_open_priv_gen, priv ? s_ask.gen : 0);
     atomic_store(&s_open_gen, s_ask.gen);
     haptic_cue("double");   /* the human must look (dropped while the mic is open) */
     if (s_ask.job[0]) mole_diag_job_begin(s_ask.job);   /* ended with the question (finish / an answer in link_ask_tick) */
@@ -272,7 +311,7 @@ esp_err_t link_ask_cmd(const cJSON *args, cJSON **out)
     cJSON *result = cJSON_CreateObject();
     if (!result) return ESP_ERR_NO_MEM;
     cJSON_AddStringToObject(result, "job", job);
-    esp_err_t e = open_question(job, &q, timeout_ms, NULL);
+    esp_err_t e = open_question(job, &q, timeout_ms, NULL, NULL, NULL);
     if (e != ESP_OK) { cJSON_Delete(result); return e; }
     *out = result;
     return ESP_OK;
@@ -291,7 +330,7 @@ esp_err_t link_ask_open(const char *job, const char *title, const char *detail, 
     snprintf(q.title, sizeof(q.title), "%s", title ? title : "");
     snprintf(q.detail, sizeof(q.detail), "%s", detail ? detail : "");
     set_options(&q, labels, colors, n);
-    return open_question(job, &q, timeout_ms, done);
+    return open_question(job, &q, timeout_ms, done, NULL, NULL);
 }
 
 esp_err_t link_ask_open_private(const uint8_t kid[8], const uint8_t rid[16],
@@ -310,13 +349,7 @@ esp_err_t link_ask_open_private(const uint8_t kid[8], const uint8_t rid[16],
     memset(&q, 0, sizeof(q));
     snprintf(q.title, sizeof(q.title), "%s", title ? title : "");
     set_options(&q, labels, colors, n);
-    esp_err_t e = open_question(job ? job : "", &q, timeout_ms, NULL);
-    if (e != ESP_OK) return e;
-    s_ask.priv = true;
-    memcpy(s_ask.kid, kid, 8);
-    memcpy(s_ask.rid, rid, 16);
-    atomic_store(&s_open_priv_gen, s_ask.gen);
-    return ESP_OK;
+    return open_question(job ? job : "", &q, timeout_ms, NULL, kid, rid);
 }
 
 int link_ask_pick(const fluid_ask_hit_t *hit, float dx, float dy)

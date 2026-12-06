@@ -1,8 +1,10 @@
 #include "link_sdk_stub.h"
 #include "../../main/link/link_client.c"
 #include <assert.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
+#include <time.h>
 
 struct sdk_ws { bool connected; };
 static void (*callback)(void *,esp_event_base_t,int32_t,void *);
@@ -112,7 +114,24 @@ int esp_websocket_client_send_text(esp_websocket_client_handle_t ws,const char *
     }
     cJSON_Delete(j); return n;
 }
-int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p,int n,unsigned ticks) { (void)ws;(void)p;assert(ticks>=10000);return n; }
+static atomic_bool bin_hold_enabled = false;
+static atomic_bool bin_in_flight = false;
+static atomic_bool bin_finished = false;
+static atomic_int bin_send_calls = 0;
+static atomic_int audio_enter_priv_calls = 0;
+static atomic_bool audio_enter_priv_saw_in_flight = false;
+
+int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p,int n,unsigned ticks) {
+    (void)ws;(void)p;assert(ticks>=10000);
+    atomic_fetch_add(&bin_send_calls, 1);
+    if (atomic_load(&bin_hold_enabled)) {
+        atomic_store(&bin_in_flight, true);
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 25000000 }; /* 25 ms in-flight binary write */
+        nanosleep(&ts, NULL);
+        atomic_store(&bin_finished, true);
+    }
+    return n;
+}
 esp_err_t link_identity_init(void) { return ESP_OK; }
 bool link_identity_has_existing_nvs(void) { return false; }
 static char selected_relay[128];
@@ -130,13 +149,19 @@ esp_err_t link_identity_forget(void) {
     if(scenario==3) assert(forgets==1 && starts==1);
     assert(!strcmp(sdk_forget, "1"));
     assert(!s_ws); /* socket stopped before changing its identity */
+    xSemaphoreGive(s_config); /* release lock held by caller before longjmp unwinds */
     longjmp(stopped,1);
 }
 esp_err_t link_audio_init(void) { return ESP_OK; }
 esp_err_t link_pair_init(void) { return ESP_OK; }
 void link_cmd_init(void) {}
 void link_audio_cancel(void) {}
-void link_audio_enter_private(void) {}
+void link_audio_enter_private(void) {
+    atomic_fetch_add(&audio_enter_priv_calls, 1);
+    if (atomic_load(&bin_in_flight) && !atomic_load(&bin_finished)) {
+        atomic_store(&audio_enter_priv_saw_in_flight, true);
+    }
+}
 bool link_audio_probe(void) { return false; }
 void link_audio_pong(void) {}
 void link_audio_link_down(void) {}
@@ -271,6 +296,56 @@ static void run(unsigned which,unsigned code) {
     if(!setjmp(stopped)) link_task(NULL);
     sdk_wait=NULL;
 }
+static void *in_flight_binary_sender_fn(void *arg) {
+    (void)arg;
+    assert(link_send_binary("pcm", 3) == ESP_OK);
+    return NULL;
+}
+
+static void test_enter_private_send_barrier(void) {
+    /* Finding 7: exercise the REAL production barrier in link_client.c:e2e_on_enter_private()
+     * against a real concurrent link_send_binary() holding s_send. Removing the s_send
+     * take/give barrier in link_client.c causes e2e_on_enter_private() to return while
+     * esp_websocket_client_send_bin is still in flight (bin_finished == false). */
+    disconnect("test");
+    struct sdk_ws fake_ws = { .connected = true };
+    s_ws = &fake_ws;
+    sdk_e2e_private = false;
+    atomic_store(&bin_hold_enabled, true);
+    atomic_store(&bin_in_flight, false);
+    atomic_store(&bin_finished, false);
+    atomic_store(&bin_send_calls, 0);
+    atomic_store(&audio_enter_priv_calls, 0);
+    atomic_store(&audio_enter_priv_saw_in_flight, false);
+
+    pthread_t th;
+    assert(pthread_create(&th, NULL, in_flight_binary_sender_fn, NULL) == 0);
+    while (!atomic_load(&bin_in_flight)) {
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
+        nanosleep(&ts, NULL);
+    }
+
+    /* Enter private mode while the binary frame is mid-socket-write. */
+    sdk_e2e_private = true;
+    e2e_on_enter_private();
+
+    /* Production barrier MUST have waited for the in-flight send_bin to finish before returning! */
+    assert(atomic_load(&audio_enter_priv_calls) == 1);
+    assert(atomic_load(&audio_enter_priv_saw_in_flight) == true);
+    assert(atomic_load(&bin_finished) == true);
+
+    assert(pthread_join(th, NULL) == 0);
+
+    /* Any binary frame attempted after private flip is refused inside s_send without calling send_bin. */
+    atomic_store(&bin_hold_enabled, false);
+    int calls_before = atomic_load(&bin_send_calls);
+    assert(link_send_binary("pcm", 3) == ESP_ERR_INVALID_STATE);
+    assert(atomic_load(&bin_send_calls) == calls_before);
+
+    sdk_e2e_private = false;
+    s_ws = NULL;
+}
+
 static void test_receive_bounds(void) {
     disconnect("test");
     atomic_store(&s_lost,false);
@@ -326,6 +401,7 @@ int main(void) {
     assert(logs==0 && log_calls==0);
     run(5,0); run(6,0);
     test_receive_bounds();
+    test_enter_private_send_barrier();
     disconnect("test"); free(s_rxq); cJSON_Delete(sdk_sent);
     /* every disconnect ended the question, with the link already marked down (no event) */
     assert(ask_ticks>0 && ask_cancels>0 && !ask_cancels_connected);

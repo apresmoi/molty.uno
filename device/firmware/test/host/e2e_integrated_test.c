@@ -44,6 +44,7 @@
 #include <string.h>
 
 /* ---- In-memory NVS stub ---- */
+static pthread_mutex_t g_nvs_mux = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t g_nvs_blob[2048];
 static size_t  g_nvs_blob_len = 0;
 static bool    g_nvs_has_blob = false;
@@ -52,11 +53,13 @@ static bool    g_nvs_has_migrated = false;
 
 static void nvs_reset(void)
 {
+    pthread_mutex_lock(&g_nvs_mux);
     memset(g_nvs_blob, 0, sizeof(g_nvs_blob));
     g_nvs_blob_len = 0;
     g_nvs_has_blob = false;
     g_nvs_migrated[0] = 0;
     g_nvs_has_migrated = false;
+    pthread_mutex_unlock(&g_nvs_mux);
 }
 
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *out)
@@ -69,37 +72,45 @@ void nvs_close(nvs_handle_t h) { (void)h; }
 esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
 {
     (void)h; (void)key;
-    if (!g_nvs_has_blob) return ESP_ERR_NVS_NOT_FOUND;
-    if (!out) { *len = g_nvs_blob_len; return ESP_OK; }
-    if (*len < g_nvs_blob_len) return ESP_ERR_INVALID_SIZE;
+    pthread_mutex_lock(&g_nvs_mux);
+    if (!g_nvs_has_blob) { pthread_mutex_unlock(&g_nvs_mux); return ESP_ERR_NVS_NOT_FOUND; }
+    if (!out) { *len = g_nvs_blob_len; pthread_mutex_unlock(&g_nvs_mux); return ESP_OK; }
+    if (*len < g_nvs_blob_len) { pthread_mutex_unlock(&g_nvs_mux); return ESP_ERR_INVALID_SIZE; }
     memcpy(out, g_nvs_blob, g_nvs_blob_len);
     *len = g_nvs_blob_len;
+    pthread_mutex_unlock(&g_nvs_mux);
     return ESP_OK;
 }
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t len)
 {
     (void)h; (void)key;
     assert(len <= sizeof(g_nvs_blob));
+    pthread_mutex_lock(&g_nvs_mux);
     memcpy(g_nvs_blob, data, len);
     g_nvs_blob_len = len;
     g_nvs_has_blob = true;
+    pthread_mutex_unlock(&g_nvs_mux);
     return ESP_OK;
 }
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len)
 {
     (void)h; (void)key;
-    if (!g_nvs_has_migrated) return ESP_ERR_NVS_NOT_FOUND;
+    pthread_mutex_lock(&g_nvs_mux);
+    if (!g_nvs_has_migrated) { pthread_mutex_unlock(&g_nvs_mux); return ESP_ERR_NVS_NOT_FOUND; }
     size_t need = strlen(g_nvs_migrated) + 1;
-    if (*len < need) return ESP_ERR_INVALID_SIZE;
+    if (*len < need) { pthread_mutex_unlock(&g_nvs_mux); return ESP_ERR_INVALID_SIZE; }
     memcpy(out, g_nvs_migrated, need);
     *len = need;
+    pthread_mutex_unlock(&g_nvs_mux);
     return ESP_OK;
 }
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *v)
 {
     (void)h; (void)key;
+    pthread_mutex_lock(&g_nvs_mux);
     snprintf(g_nvs_migrated, sizeof(g_nvs_migrated), "%s", v ? v : "");
     g_nvs_has_migrated = true;
+    pthread_mutex_unlock(&g_nvs_mux);
     return ESP_OK;
 }
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
@@ -144,15 +155,26 @@ static char g_last_text[512];
 static unsigned g_text_ver = 0;
 static int g_shown_word = -1;
 static unsigned g_ask_seq = 0;
-static unsigned g_ask_shown_seq = 0;
+static atomic_uint g_ask_shown_seq = 0;
 static fluid_ask_layout_t g_last_ask_layout;
+static void (*g_on_creature_select_hook)(void) = NULL;
+static void (*g_on_ask_show_hook)(void) = NULL;
 
 static int g_act_calls = 0;
 static int g_last_act_id = -1;
 static int g_cue_mood_calls = 0;
 static int g_last_cue_mood = -1;
 
-esp_err_t mole_creature_select(const char *id) { (void)id; return ESP_OK; }
+esp_err_t mole_creature_select(const char *id)
+{
+    (void)id;
+    if (g_on_creature_select_hook) {
+        void (*fn)(void) = g_on_creature_select_hook;
+        g_on_creature_select_hook = NULL;
+        fn();
+    }
+    return ESP_OK;
+}
 esp_err_t mole_creature_state_set(const char *json)
 {
     snprintf(g_last_state_json, sizeof(g_last_state_json), "%s", json ? json : "");
@@ -169,13 +191,18 @@ esp_err_t mole_fluid_ask_show(const fluid_ask_q_t *q, unsigned *seq)
 {
     fluid_ask_lay(q, &g_last_ask_layout);
     g_ask_seq++;
-    g_ask_shown_seq = g_ask_seq;
+    atomic_store(&g_ask_shown_seq, g_ask_seq);
     if (seq) *seq = g_ask_seq;
+    if (g_on_ask_show_hook) {
+        void (*fn)(void) = g_on_ask_show_hook;
+        g_on_ask_show_hook = NULL;
+        fn();
+    }
     return ESP_OK;
 }
-void mole_fluid_ask_end(void) { g_ask_shown_seq = 0; }
-void mole_fluid_ask_pick(int pick) { (void)pick; g_ask_shown_seq = 0; }
-unsigned mole_fluid_ask_shown(void) { return g_ask_shown_seq; }
+void mole_fluid_ask_end(void) { atomic_store(&g_ask_shown_seq, 0); }
+void mole_fluid_ask_pick(int pick) { (void)pick; atomic_store(&g_ask_shown_seq, 0); }
+unsigned mole_fluid_ask_shown(void) { return atomic_load(&g_ask_shown_seq); }
 
 esp_err_t mole_fluid_set_text(const char *text, int len)
 {
@@ -718,17 +745,129 @@ static void test_exact_relay_ask_frames_with_real_link_ask(void)
     clear_sent();
 }
 
-/* ---- Test 3: Finding 3 - Competing revoke (pthread) and tap on real link_ask.c ---- */
+/* ---- Test 3: P1 revoke during admission + Finding 3 competing revoke and tap before open ---- */
+static char g_hook_revoke_kid_hex[17];
+static void hook_revoke_owner_now(void)
+{
+    assert(link_e2e_revoke_kid(g_hook_revoke_kid_hex) == ESP_OK);
+}
+
+static void test_revoke_during_question_admission(void)
+{
+    nvs_reset();
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+
+    /* Case A: revoke completes during admission inside mole_creature_select (after link_e2e.c:1517
+     * slot check and before link_ask.c publishes the owner/prompt). */
+    agent_t a1;
+    pair_agent("agent-adm1", &a1);
+    uint8_t sc[16];
+    link_e2e_current_sc(sc);
+    uint8_t rid1[16];
+    char blob1[1024];
+    seal_req(&a1, sc, "ask", "{\"options\":[\"yes\",\"no\"],\"timeout_ms\":15000,\"title\":\"Adm1?\"}",
+             rid1, blob1, sizeof(blob1));
+    snprintf(g_hook_revoke_kid_hex, sizeof(g_hook_revoke_kid_hex), "%s", a1.kid_hex);
+    g_on_creature_select_hook = hook_revoke_owner_now;
+
+    clear_sent();
+    cJSON *f1 = cJSON_CreateObject();
+    cJSON_AddStringToObject(f1, "t", "cmd");
+    cJSON_AddStringToObject(f1, "id", "c-adm1");
+    cJSON_AddStringToObject(f1, "name", "ask");
+    cJSON_AddStringToObject(f1, "job", "molty-cboard0001.j_adm1");
+    cJSON_AddStringToObject(f1, "sealed", blob1);
+    assert(link_e2e_handle_cmd(f1));
+    cJSON_Delete(f1);
+
+    /* Revoked owner's prompt MUST NOT remain open or shown on screen, and no ACK is sealed! */
+    assert(!link_ask_pending());
+    assert(mole_fluid_ask_shown() == 0);
+    cJSON *r1 = last_sent("res");
+    assert(r1 && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(r1, "ok")));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(r1, "error")->valuestring, "unknown_key"));
+
+    /* Case B: revoke completes during admission inside mole_fluid_ask_show (after initial
+     * drain_revokes, right before s_open_gen is published). */
+    agent_t a2;
+    pair_agent("agent-adm2", &a2);
+    link_e2e_current_sc(sc);
+    uint8_t rid2[16];
+    char blob2[1024];
+    seal_req(&a2, sc, "ask", "{\"options\":[\"yes\",\"no\"],\"timeout_ms\":15000,\"title\":\"Adm2?\"}",
+             rid2, blob2, sizeof(blob2));
+    snprintf(g_hook_revoke_kid_hex, sizeof(g_hook_revoke_kid_hex), "%s", a2.kid_hex);
+    g_on_ask_show_hook = hook_revoke_owner_now;
+
+    clear_sent();
+    cJSON *f2 = cJSON_CreateObject();
+    cJSON_AddStringToObject(f2, "t", "cmd");
+    cJSON_AddStringToObject(f2, "id", "c-adm2");
+    cJSON_AddStringToObject(f2, "name", "ask");
+    cJSON_AddStringToObject(f2, "job", "molty-cboard0001.j_adm2");
+    cJSON_AddStringToObject(f2, "sealed", blob2);
+    assert(link_e2e_handle_cmd(f2));
+    cJSON_Delete(f2);
+
+    assert(!link_ask_pending());
+    assert(mole_fluid_ask_shown() == 0);
+    cJSON *r2 = last_sent("res");
+    assert(r2 && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(r2, "ok")));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(r2, "error")->valuestring, "unknown_key"));
+
+    /* Case C: revoke notification queued for kid BEFORE open_question runs (without touching s_state
+     * yet) must NOT be discarded by an early drain_revokes before admission! */
+    agent_t a3;
+    pair_agent("agent-adm3", &a3);
+    link_e2e_current_sc(sc);
+    uint8_t rid3[16];
+    char blob3[1024];
+    seal_req(&a3, sc, "ask", "{\"options\":[\"yes\",\"no\"],\"timeout_ms\":15000,\"title\":\"Adm3?\"}",
+             rid3, blob3, sizeof(blob3));
+    link_ask_cancel_for_kid(a3.kid);
+
+    clear_sent();
+    cJSON *f3 = cJSON_CreateObject();
+    cJSON_AddStringToObject(f3, "t", "cmd");
+    cJSON_AddStringToObject(f3, "id", "c-adm3");
+    cJSON_AddStringToObject(f3, "name", "ask");
+    cJSON_AddStringToObject(f3, "job", "molty-cboard0001.j_adm3");
+    cJSON_AddStringToObject(f3, "sealed", blob3);
+    assert(link_e2e_handle_cmd(f3));
+    cJSON_Delete(f3);
+
+    assert(!link_ask_pending());
+    assert(mole_fluid_ask_shown() == 0);
+    cJSON *r3 = last_sent("res");
+    assert(r3 && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(r3, "ok")));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(r3, "error")->valuestring, "unknown_key"));
+
+    link_e2e_deinit();
+    clear_sent();
+}
+
 typedef struct {
     uint8_t kid[8];
+    float tx, ty;
     atomic_bool go;
-} revoke_arg_t;
+    atomic_bool stop;
+} race_arg_t;
 
 static void *revoke_thread_fn(void *v)
 {
-    revoke_arg_t *ra = (revoke_arg_t *)v;
+    race_arg_t *ra = (race_arg_t *)v;
     while (!atomic_load(&ra->go)) {}
     link_ask_cancel_for_kid(ra->kid);
+    return NULL;
+}
+
+static void *tap_thread_fn(void *v)
+{
+    race_arg_t *ra = (race_arg_t *)v;
+    while (!atomic_load(&ra->go)) {}
+    while (!atomic_load(&ra->stop)) {
+        (void)link_ask_tap(ra->tx, ra->ty);
+    }
     return NULL;
 }
 
@@ -741,9 +880,21 @@ static void test_competing_revoke_and_tap_real_link_ask(void)
     uint8_t sc[16];
     link_e2e_current_sc(sc);
 
+    /* Pre-compute option 0 tap coordinates so the tapper can race BEFORE the question opens. */
+    fluid_ask_q_t sample_q;
+    memset(&sample_q, 0, sizeof(sample_q));
+    snprintf(sample_q.title, sizeof(sample_q.title), "Race?");
+    sample_q.n = 2;
+    snprintf(sample_q.label[0], sizeof(sample_q.label[0]), "ok");
+    snprintf(sample_q.label[1], sizeof(sample_q.label[1]), "no");
+    fluid_ask_lay(&sample_q, &g_last_ask_layout);
+    float tx = 0, ty = 0;
+    opt_tap_xy(0, &tx, &ty);
+
     int sealed_answers = 0;
     int revoked_no_answers = 0;
 
+    /* Both revoke and tap threads start BEFORE link_e2e_handle_cmd opens the question! */
     for (int iter = 0; iter < 100; iter++) {
         uint8_t rid[16];
         char blob[1024];
@@ -756,29 +907,26 @@ static void test_competing_revoke_and_tap_real_link_ask(void)
         cJSON_AddStringToObject(frame, "name", "ask");
         cJSON_AddStringToObject(frame, "job", "molty-cboard0001.j_race");
         cJSON_AddStringToObject(frame, "sealed", blob);
+
+        race_arg_t ra;
+        memcpy(ra.kid, a.kid, 8);
+        ra.tx = tx;
+        ra.ty = ty;
+        atomic_init(&ra.go, false);
+        atomic_init(&ra.stop, false);
+        pthread_t rev_th, tap_th;
+        assert(pthread_create(&rev_th, NULL, revoke_thread_fn, &ra) == 0);
+        assert(pthread_create(&tap_th, NULL, tap_thread_fn, &ra) == 0);
+
+        /* Release both competing threads BEFORE opening the question! */
+        atomic_store(&ra.go, true);
         assert(link_e2e_handle_cmd(frame));
         cJSON_Delete(frame);
-        assert(link_ask_pending());
+        link_ask_tick();
 
-        clear_sent();
-        revoke_arg_t ra;
-        memcpy(ra.kid, a.kid, 8);
-        atomic_init(&ra.go, false);
-        pthread_t th;
-        assert(pthread_create(&th, NULL, revoke_thread_fn, &ra) == 0);
-
-        float tx = 0, ty = 0;
-        opt_tap_xy(0, &tx, &ty);
-        atomic_store(&ra.go, true);
-        if ((iter & 1) == 0) {
-            (void)link_ask_tap(tx, ty);
-            link_ask_tick();
-        } else {
-            link_ask_tick();
-            (void)link_ask_tap(tx, ty);
-            link_ask_tick();
-        }
-        pthread_join(th, NULL);
+        pthread_join(rev_th, NULL);
+        atomic_store(&ra.stop, true);
+        pthread_join(tap_th, NULL);
         link_ask_tick();
         assert(!link_ask_pending());
 
@@ -816,8 +964,6 @@ static void test_competing_revoke_and_tap_real_link_ask(void)
     assert(link_ask_cmd(la, &la_out) == ESP_OK);
     cJSON_Delete(la);
     cJSON_Delete(la_out);
-    float tx = 0, ty = 0;
-    opt_tap_xy(0, &tx, &ty);
     assert(link_ask_tap(tx, ty));
     link_ask_tick();
     assert(last_sent("evt") == NULL);
@@ -896,6 +1042,7 @@ int main(void)
 
     test_migration_discards_text_ask_and_pcm();
     test_exact_relay_ask_frames_with_real_link_ask();
+    test_revoke_during_question_admission();
     test_competing_revoke_and_tap_real_link_ask();
     test_real_private_show_marks_scheduling();
 

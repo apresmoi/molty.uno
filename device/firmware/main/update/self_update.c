@@ -514,23 +514,69 @@ void self_update_welcomed(void)
     /* E2E firmware validates locally; relay welcome never marks valid or triggers rollback. */
 }
 
+static bool is_all_ff(const uint8_t *buf, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] != 0xffu) return false;
+    }
+    return true;
+}
+
+static bool ota_is_fresh_flash(const esp_partition_t *running)
+{
+    /* Fresh flash (erased otadata) boots ota_0 only when no factory app partition exists. */
+    if (!running || running->type != ESP_PARTITION_TYPE_APP ||
+        running->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0) {
+        return false;
+    }
+    if (esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL) != NULL) {
+        return false;
+    }
+    const esp_partition_t *otadata = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    if (!otadata || otadata->erase_size < 32u || otadata->size < 2u * otadata->erase_size) {
+        return false;
+    }
+    /* Read both 32-byte esp_ota_select_entry_t records directly from flash.
+     * Any flash read error or non-erased metadata fails closed as unverified. */
+    uint8_t entry0[32], entry1[32];
+    if (esp_partition_read(otadata, 0, entry0, sizeof(entry0)) != ESP_OK) return false;
+    if (esp_partition_read(otadata, otadata->erase_size, entry1, sizeof(entry1)) != ESP_OK) return false;
+    return is_all_ff(entry0, sizeof(entry0)) && is_all_ff(entry1, sizeof(entry1));
+}
+
+static upd_ota_state_t classify_ota_state(const esp_partition_t *running)
+{
+    if (!running) return UPD_OTA_UNVERIFIED;
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    esp_err_t oe = esp_ota_get_state_partition(running, &st);
+    if (oe == ESP_ERR_NOT_SUPPORTED) {
+        if (running->type == ESP_PARTITION_TYPE_APP &&
+            running->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) {
+            return UPD_OTA_VALID;
+        }
+        mole_diag_event(true, "update.ota_state unsupported subtype=%d", (int)running->subtype);
+        return UPD_OTA_UNVERIFIED;
+    }
+    if (oe == ESP_ERR_NOT_FOUND) {
+        /* ESP-IDF returns ESP_ERR_NOT_FOUND both for a blank fresh flash and when mapping
+         * otadata fails. Accept only a positively read blank otadata on ota_0. */
+        if (ota_is_fresh_flash(running)) return UPD_OTA_VALID;
+        mole_diag_event(true, "update.ota_state unreadable/missing subtype=%d", (int)running->subtype);
+        return UPD_OTA_UNVERIFIED;
+    }
+    if (oe == ESP_OK) {
+        if (st == ESP_OTA_IMG_PENDING_VERIFY) return UPD_OTA_PENDING_VERIFY;
+        if (st == ESP_OTA_IMG_VALID || st == ESP_OTA_IMG_UNDEFINED) return UPD_OTA_VALID;
+    }
+    mole_diag_event(true, "update.ota_state unverified err=%s st=%d", esp_err_to_name(oe), (int)st);
+    return UPD_OTA_UNVERIFIED;
+}
+
 void self_update_boot(void)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    upd_ota_state_t ota_state = UPD_OTA_UNVERIFIED;
-    if (running) {
-        esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
-        esp_err_t oe = esp_ota_get_state_partition(running, &st);
-        if (oe == ESP_ERR_NOT_SUPPORTED || oe == ESP_ERR_NOT_FOUND) {
-            ota_state = UPD_OTA_VALID;
-        } else if (oe == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
-            ota_state = UPD_OTA_PENDING_VERIFY;
-        } else if (oe == ESP_OK && (st == ESP_OTA_IMG_VALID || st == ESP_OTA_IMG_UNDEFINED)) {
-            ota_state = UPD_OTA_VALID;
-        } else {
-            mole_diag_event(true, "update.ota_state unverified err=%s st=%d", esp_err_to_name(oe), (int)st);
-        }
-    }
+    upd_ota_state_t ota_state = classify_ota_state(running);
     bool armed = arm_take(running);
     lock();
     upd_guard_boot_init(&s_guard, ota_state, armed, local_checks_ok());

@@ -173,9 +173,9 @@ bool upd_should_arm(bool link_welcomed);
 
 /* Full OTA boot-guard state machine (starts image_valid = false until confirmed). */
 typedef enum {
-    UPD_OTA_VALID = 0,          /* ESP_OK + VALID/UNDEFINED, or NOT_SUPPORTED/NOT_FOUND (fresh flash) */
+    UPD_OTA_VALID = 0,          /* ESP_OK + VALID/UNDEFINED, factory app, or positively identified blank fresh flash */
     UPD_OTA_PENDING_VERIFY = 1, /* ESP_OK + ESP_OTA_IMG_PENDING_VERIFY */
-    UPD_OTA_UNVERIFIED = 2,     /* missing partition, flash error, or NEW/INVALID/ABORTED */
+    UPD_OTA_UNVERIFIED = 2,     /* missing partition, unreadable/corrupt otadata, or NEW/INVALID/ABORTED */
 } upd_ota_state_t;
 
 typedef struct {

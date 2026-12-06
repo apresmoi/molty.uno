@@ -23,6 +23,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#else
+#include <pthread.h>
 #endif
 
 /* ---- Constants & workspace (PSRAM on device, zero heap on hot path) ---- */
@@ -101,6 +103,7 @@ static QueueHandle_t     s_wr_q = NULL;
 static TaskHandle_t      s_wr_task = NULL;
 #else
 #define HOST_WR_Q_CAP 16
+static pthread_mutex_t s_host_lock = PTHREAD_MUTEX_INITIALIZER;
 static wr_msg_t s_host_q[HOST_WR_Q_CAP];
 static size_t   s_host_q_head = 0, s_host_q_count = 0;
 static bool     s_host_wr_busy = false;
@@ -110,6 +113,8 @@ static void state_lock(void)
 {
 #ifdef ESP_PLATFORM
     if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
+#else
+    pthread_mutex_lock(&s_host_lock);
 #endif
 }
 
@@ -117,6 +122,8 @@ static void state_unlock(void)
 {
 #ifdef ESP_PLATFORM
     if (s_lock) xSemaphoreGive(s_lock);
+#else
+    pthread_mutex_unlock(&s_host_lock);
 #endif
 }
 
@@ -708,6 +715,15 @@ size_t link_e2e_slot_count(void)
     size_t n = s_state.count;
     state_unlock();
     return n;
+}
+
+bool link_e2e_slot_exists(const uint8_t kid[LINK_SEAL_KID_BYTES])
+{
+    if (!kid || !atomic_load(&s_ready)) return false;
+    state_lock();
+    bool ok = find_slot_unlocked(&s_state, kid) >= 0;
+    state_unlock();
+    return ok;
 }
 
 const char *link_e2e_invite_id(void)
@@ -1679,6 +1695,9 @@ static void handle_sealed_cmd(const char *id, const char *name, const char *blob
             static const char ACK_JSON[] = "{\"ok\":true}";
             send_sealed_res(id, kid, k_d2a, cur_sc, LINK_SEAL_KIND_ACK, "ask", rid,
                             (const uint8_t *)ACK_JSON, sizeof(ACK_JSON) - 1, true);
+        } else if (e == ESP_ERR_NOT_FOUND) {
+            /* Owner slot was revoked during question admission: never seal with revoked key. */
+            send_res_err(id, "unknown_key", NULL);
         } else {
             const char *ec = e == ESP_ERR_NOT_SUPPORTED ? "unsupported" :
                              e == ESP_ERR_INVALID_STATE ? "busy" : "invalid_args";

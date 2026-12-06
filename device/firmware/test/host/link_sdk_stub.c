@@ -1,6 +1,8 @@
 #include "link_sdk_stub.h"
 #include <assert.h>
+#include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -62,11 +64,30 @@ int mbedtls_base64_encode(unsigned char *out, size_t cap, size_t *len, const uns
 }
 const char *esp_err_to_name(esp_err_t e) { (void)e; return "mock_error"; }
 int sdk_locks; bool sdk_state_locked;
+static atomic_int sdk_locks_atomic;
 void (*sdk_on_lock)(void), (*sdk_on_unlock)(void);
-SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) { assert(s); (void)t; sdk_locks++; if (sdk_on_lock) sdk_on_lock(); return pdTRUE; }
-int xSemaphoreGive(SemaphoreHandle_t s) { assert(s && sdk_locks>0); if (sdk_on_unlock) sdk_on_unlock(); sdk_locks--; return pdTRUE; }
-void vSemaphoreDelete(SemaphoreHandle_t s) { (void)s; }
+SemaphoreHandle_t xSemaphoreCreateMutex(void) {
+    pthread_mutex_t *m = calloc(1, sizeof(*m));
+    assert(m && pthread_mutex_init(m, NULL) == 0);
+    return m;
+}
+int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) {
+    assert(s); (void)t;
+    assert(pthread_mutex_lock((pthread_mutex_t *)s) == 0);
+    sdk_locks = atomic_fetch_add(&sdk_locks_atomic, 1) + 1;
+    if (sdk_on_lock) sdk_on_lock();
+    return pdTRUE;
+}
+int xSemaphoreGive(SemaphoreHandle_t s) {
+    assert(s && atomic_load(&sdk_locks_atomic) > 0);
+    if (sdk_on_unlock) sdk_on_unlock();
+    sdk_locks = atomic_fetch_sub(&sdk_locks_atomic, 1) - 1;
+    assert(pthread_mutex_unlock((pthread_mutex_t *)s) == 0);
+    return pdTRUE;
+}
+void vSemaphoreDelete(SemaphoreHandle_t s) {
+    if (s) { pthread_mutex_destroy((pthread_mutex_t *)s); free(s); }
+}
 struct sdk_queue { size_t count, cap, item; unsigned char data[]; };
 QueueHandle_t xQueueCreate(unsigned n, size_t item) {
     QueueHandle_t q=calloc(1,sizeof(*q)+n*item); assert(q); q->cap=n; q->item=item; return q;
@@ -196,6 +217,7 @@ bool link_e2e_storage_ok(void) { return true; }
 bool link_e2e_uncertain(void) { return false; }
 uint32_t link_e2e_display_gen(void) { return 0; }
 size_t link_e2e_slot_count(void) { return 0; }
+bool link_e2e_slot_exists(const uint8_t kid[LINK_SEAL_KID_BYTES]) { (void)kid; return true; }
 const char *link_e2e_invite_id(void) { return ""; }
 esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops) { (void)had_existing_link; (void)ops; return ESP_OK; }
 void link_e2e_deinit(void) {}

@@ -121,6 +121,7 @@ bool            link_e2e_storage_ok(void);
 bool            link_e2e_uncertain(void);
 uint32_t        link_e2e_display_gen(void);
 size_t          link_e2e_slot_count(void);
+bool            link_e2e_slot_exists(const uint8_t kid[LINK_SEAL_KID_BYTES]);
 const char     *link_e2e_invite_id(void); /* 16 hex chars, or "" if none */
 
 /* Periodic tick on link_task: session roll (5 min), invite TTL (15 min), pairing timeout (110 s). */
