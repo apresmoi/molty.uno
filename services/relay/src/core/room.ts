@@ -691,6 +691,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** The fallback has claimed these words; its `delivered_as` marker lands when the promise does. */
   private readonly delivering = new Map<string, Promise<void>>();
   private updTimer: unknown;
+  /** The stored update's job and phase: read once a wake, then kept in step with every K.upd write, so device frames cost no storage reads. */
+  private updGate?: { job: string; phase: string } | null;
   /** The human is talking (an adopted shake listen): agents may only draft and react. */
   private openTurn: OpenTurn | undefined;
   /** A queued job waiting for the audio lock of `after` (the owner's follow-up behind its opener). */
@@ -984,7 +986,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const terminal = data.state === "declined" || data.state === "failed";
     const nextPhase = UPDATE_PHASES.indexOf(data.state);
     if (!terminal && nextPhase < 0) return false;
-    const u = await this.kv.get<UpdateRecord>(K.upd);
+    if (this.updGate === undefined) {
+      const u = await this.kv.get<UpdateRecord>(K.upd);
+      if (this.updGate === undefined) this.updGate = u ? { job: u.job, phase: u.phase } : null; // unless a write landed meanwhile
+    }
+    const u = this.updGate;
     if (!u || data.job !== u.job) return false;
     return terminal || nextPhase > UPDATE_PHASES.indexOf(u.phase);
   }
@@ -1320,6 +1326,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       keys.push(...(await this.kv.list(prefix)).keys());
     }
     await this.kv.write({ [K.device]: { ...pin, forgotten: true } }, keys);
+    this.updGate = null;
     for (const id of this.pairWaiters.keys()) this.notify(this.pairWaiters, id);
     // Its token is gone with the rest: so is the voice box.
     this.closeBoxes(() => true, CLOSE_UNAUTHORIZED, "device forgotten");
@@ -1884,6 +1891,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const now = this.clock.now();
     await this.setJob(id, { status: "running", phase: "confirm" });
     await this.kv.put<UpdateRecord>(K.upd, { job: id, from: args.from as string, to: args.version as string, phase: "confirm", deadline: now + this.t.updateConfirmMs + this.t.askGraceMs });
+    this.updGate = { job: id, phase: "confirm" };
     this.armUpdateTimer(this.t.updateConfirmMs + this.t.askGraceMs);
     const { from: _from, ...wire } = args;
     // The confirmation takes the screen like an ask: no automatic mood (an older listen's) may cancel it.
@@ -1936,6 +1944,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   private async endUpdate(job: string, patch: Partial<JobRecord> & { status: "done" | "failed" }) {
     await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === job ? { next: null, result: undefined } : { result: undefined }));
+    if (this.updGate?.job === job) this.updGate = null;
     if (this.updTimer !== undefined) {
       this.clock.clearTimeout(this.updTimer);
       this.updTimer = undefined;
@@ -1962,6 +1971,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const deadline = u.phase === "confirm" ? this.clock.now() + this.t.updateMs : u.deadline;
     if (u.phase === "confirm") this.armUpdateTimer(this.t.updateMs);
     await this.kv.put<UpdateRecord>(K.upd, { ...u, phase: state, deadline });
+    this.updGate = { job: u.job, phase: state };
     await this.setJob(u.job, { phase: state });
     this.notify(this.jobWaiters, u.job);
   }

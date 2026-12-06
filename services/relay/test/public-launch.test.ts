@@ -677,6 +677,21 @@ describe("room launch safeguards", () => {
     });
   });
 
+  it("reads stored update state at most once a wake for update frames, with no update pending", async () => {
+    const voice = new FakeVoice();
+    voice.name = "none";
+    const w = makeRoom({ voice, clock: { ...realClock, now: () => 100_000 }, releases: updateReleases });
+    const s = await connect(w.room, w.host, KEY, LINK, { fw: "0.1.0", board: updateBoard, caps: ["update"] });
+    for (let i = 0; i < 40; i++) await w.room.socketMessage(s, '{"t":"ping"}');
+    const get = vi.spyOn(w.kv, "get");
+    get.mockClear();
+    for (let i = 0; i < 50; i++) {
+      await w.room.socketMessage(s, JSON.stringify({ t: "evt", name: "update", data: { job: `x${i}`, state: i % 2 ? "failed" : "downloading" } }));
+    }
+    expect(get.mock.calls.filter(([k]) => k === "upd").length).toBeLessThanOrEqual(1);
+    get.mockRestore();
+  });
+
   it("settles a declined or failed update from stored state after room recreation with an empty frame budget", async () => {
     const voice = new FakeVoice();
     voice.name = "none";
