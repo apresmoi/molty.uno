@@ -79,7 +79,10 @@ async function commandWait(api: AgentApi, t: string, name: "say" | "listen" | "p
   const start = Date.now();
   const out = await api.command(t, name, args);
   if (!out.ok || wait !== true) return out;
-  return jobOutcome(await api.job(t, out.result.job as string, Math.max(0, TALK_BUDGET_MS - (Date.now() - start))));
+  const job = out.result.job as string;
+  const waited = await api.job(t, job, Math.max(0, TALK_BUDGET_MS - (Date.now() - start)));
+  if (!waited.ok && (waited.error === "too_many_polls" || waited.error === "rate_limited")) return { ok: true, result: { job, status: "pending" } };
+  return jobOutcome(waited);
 }
 
 /** Shapes a job view like molty_wait: done -> result + {job, status}, failed -> error, else pending. */
@@ -607,7 +610,7 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     if (!deviceId) return { result: toolResult({ ok: false, error: "unauthorized", message: "missing or malformed bearer agent_token; pair with molty_pair first" }) };
   } else {
     deviceId = args.device_id as string;
-    if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "device_id must look like molty-xxxxxxxxxx" }) };
+    if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "invalid Molty device_id" }) };
   }
   if (!tool.auth && args.pair_id === undefined && invite && !(await invite(deviceId))) {
     return { result: toolResult({ ok: false, error: "rate_limited" }) };

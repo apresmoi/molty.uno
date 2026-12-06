@@ -151,7 +151,7 @@ async def relay(state: Path, log: Path, port: int | None = None, cloud: Path | N
     voice = ["--var", "VOICE_PROVIDER:box-only"] if cloud is None else ["-c", str(cloud_config(cloud / "wrangler.cloud.json"))]
     voice += ["--var", f"RAW_MIRROR:{mirror}"] if mirror else []
     p = Proc("wrangler dev", [str(wr), "dev", "--local", "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(state),
-                              *voice, "--log-level", "info"], log, cwd=RELAY_DIR,
+                              *voice, "--var", "REQUIRE_BOUND_DEVICE_ID:false", "--log-level", "info"], log, cwd=RELAY_DIR,
              env={"CI": "1", "WRANGLER_SEND_METRICS": "false", **(CF_ACCOUNT_ENV if cloud is not None else {})})
 
     def healthy():

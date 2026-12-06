@@ -4,16 +4,16 @@
 // accepts pairing, answers commands, plays (counts) say audio and streams a
 // synthetic mic tone for listen. Emits one JSON line per notable event on stdout.
 //
-//   node tools/fake-device.mjs --relay ws://127.0.0.1:8787 --id molty-k7m2q9xa4c \
+//   node tools/fake-device.mjs --relay ws://127.0.0.1:8787 \
 //        --key-file /tmp/k --link-file /tmp/link [--reject] [--once]
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 const { values: o } = parseArgs({
   options: {
     relay: { type: "string", default: "ws://127.0.0.1:8787" },
-    id: { type: "string", default: "molty-k7m2q9xa4c" },
+    id: { type: "string" },
     "key-file": { type: "string" },
     key: { type: "string" },
     "link-file": { type: "string" },
@@ -34,10 +34,11 @@ if (!key) {
     if (o["key-file"]) writeFileSync(o["key-file"], key, { mode: 0o600 });
   }
 }
+const id = o.id ?? `molty-${createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 32)}`;
 let linkCode = newLink();
 const publishLink = () => {
   if (o["link-file"]) writeFileSync(o["link-file"], linkCode);
-  out("link_code", { link_code: linkCode });
+  out("link_code", { device_id: id, link_code: linkCode });
 };
 publishLink();
 
@@ -46,7 +47,7 @@ const state = { creature: "fluid", state: "idle", mood: "idle", volume: 12, blin
 const sayStreams = new Map(); // job -> {frames, bytes, first, ms, ended}
 
 function connect() {
-  const ws = new WebSocket(`${o.relay.replace(/\/$/, "")}/v1/device?id=${o.id}`);
+  const ws = new WebSocket(`${o.relay.replace(/\/$/, "")}/v1/device?id=${id}`);
   ws.binaryType = "arraybuffer";
   current = ws;
   let pinger;
@@ -54,7 +55,7 @@ function connect() {
 
   ws.addEventListener("open", () => {
     out("open");
-    send({ t: "hello", id: o.id, key, fw: "fake-0.1", caps: ["fluid", "say", "listen", "show", "mood", "creature", "working", "progress"], link_code: linkCode });
+    send({ t: "hello", id, key, fw: "fake-0.1", caps: ["fluid", "say", "listen", "show", "mood", "creature", "working", "progress"], link_code: linkCode });
     pinger = setInterval(() => send({ t: "ping" }), 20000);
   });
 

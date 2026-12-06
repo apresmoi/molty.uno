@@ -4,7 +4,8 @@
 //
 //   node tools/e2e.mjs [--go-cli /path/to/molty]
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,8 @@ import { parseArgs } from "node:util";
 const { values: o } = parseArgs({ options: { "go-cli": { type: "string" }, keep: { type: "boolean", default: false } } });
 const root = fileURLToPath(new URL("..", import.meta.url));
 const tmp = mkdtempSync(join(process.env.E2E_TMP ?? tmpdir(), "molty-relay-e2e-"));
-const DEVICE = "molty-k7m2q9xa4c";
+const key = randomBytes(32);
+const DEVICE = `molty-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 const children = [];
 let failed = false;
 
@@ -99,13 +101,16 @@ function goCli(port, linkFile) {
 try {
   const port = await freePort();
   const keyFile = join(tmp, "device.key");
+  writeFileSync(keyFile, key.toString("base64"), { mode: 0o600 });
   const linkFile = join(tmp, "link");
   const tokenFile = join(tmp, "token");
 
   section(`phase 1: wrangler dev --local on :${port}, VOICE_PROVIDER=none`);
   let relay = await startRelay(port, "none");
-  const dev = run("node", ["tools/fake-device.mjs", "--relay", `ws://127.0.0.1:${port}`, "--id", DEVICE, "--key-file", keyFile, "--link-file", linkFile]);
-  await waitFor(() => events(dev).some((e) => e.event === "welcome"), 15000, "device welcome");
+  const startDevice = () => run("node", ["tools/fake-device.mjs", "--relay", `ws://127.0.0.1:${port}`, "--id", DEVICE, "--key-file", keyFile, "--link-file", linkFile]);
+  const dev = startDevice();
+  const welcomed = (board) => events(board).some((e) => e.event === "welcome");
+  await waitFor(() => welcomed(dev), 15000, "device welcome");
   console.log("ok  fake device connected and welcomed");
 
   section("scripted agent (MCP via official SDK client + REST)");
@@ -133,12 +138,12 @@ try {
   if (o["go-cli"]) goCli(port, linkFile);
 
   section("phase 2: restart on the same storage");
+  await stop(dev);
   await stop(relay);
   relay = await startRelay(port, "none");
-  const welcomes = () => events(dev).filter((e) => e.event === "welcome").length;
-  const before = welcomes();
-  await waitFor(() => welcomes() > before, 20000, "device reconnect");
-  console.log("ok  device reconnected with its stored key (TOFU record persisted)");
+  const reconnected = startDevice();
+  await waitFor(() => welcomed(reconnected), 20000, "device reconnect");
+  console.log("ok  device reconnected with its stored key (pin persisted)");
   const token = readFileSync(tokenFile, "utf8");
   const call = async (name, args) =>
     (await fetch(`http://127.0.0.1:${port}/v1/devices/${DEVICE}/cmd`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ name, args }) })).json();

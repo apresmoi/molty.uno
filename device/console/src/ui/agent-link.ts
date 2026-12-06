@@ -19,9 +19,12 @@ export interface LinkPanel { box: HTMLElement; adv: HTMLElement; update(l: LinkI
 
 export function linkPanel(api: DeviceApi, onLink: (l: LinkInfo) => void = () => {}): LinkPanel {
   let link: LinkInfo | null = null;
+  let saving = false;
+  let selectedRelay: string | undefined;
   const pre = h('pre', { class: 'msg-text', 'aria-label': 'message for your agent' });
   const copy = h('button', { class: 'big', type: 'button' }, 'Copy message');
   copy.addEventListener('click', async () => {
+    if (!link?.connected || copy.disabled) return;
     await copyText(agentMessage(linkContext(link)));
     copy.textContent = 'Copied ✓'; copy.classList.add('done');
   });
@@ -42,32 +45,52 @@ export function linkPanel(api: DeviceApi, onLink: (l: LinkInfo) => void = () => 
   const saveMsg = h('div', { class: 'adv-msg', role: 'status' });
   const cli = h('code');
   const mcp = h('code');
+  const copyCli = copyButton(() => cli.textContent || '', 'Copy', 'Copied', 'pill');
+  const copyMcp = copyButton(() => mcp.textContent || '', 'Copy', 'Copied', 'pill');
   const adv = h('details', { class: 'adv' }, h('summary', null, 'Advanced'),
     ids,
     h('div', { class: 'adv-row' }, h('span', { class: 'k' }, 'relay'), relayIn, save), saveMsg,
-    h('div', { class: 'copy' }, cli, copyButton(() => cli.textContent || '', 'Copy', 'Copied', 'pill')),
+    h('div', { class: 'copy' }, cli, copyCli),
     h('p', { class: 'adv-note' }, 'Agent can’t open links or run code? Add this MCP server:'),
-    h('div', { class: 'copy' }, mcp, copyButton(() => mcp.textContent || '', 'Copy', 'Copied', 'pill')));
+    h('div', { class: 'copy' }, mcp, copyMcp));
 
   save.addEventListener('click', async () => {
     const ws = relayWs(relayIn.value);
     if (!/^wss?:\/\/[^\s/?#@]+$/.test(ws)) { saveMsg.textContent = 'Use an origin like https://relay.example (no path)'; return; }
     save.disabled = true;
-    try { const l = await api.setRelay(ws); saveMsg.textContent = 'Saved — Molty is reconnecting'; update(l); onLink(l); }
-    catch (e) { saveMsg.textContent = errText(e); }
-    finally { save.disabled = false; }
+    const before = link;
+    update(null);
+    saving = true;
+    try {
+      const l = await api.setRelay(ws);
+      selectedRelay = l.relay_url;
+      link = l;
+      saveMsg.textContent = 'Saved. Molty is reconnecting.';
+      onLink(l);
+    } catch (e) {
+      link = before;
+      saveMsg.textContent = errText(e);
+    } finally {
+      saving = false;
+      save.disabled = false;
+      update(link, true);
+    }
   });
 
-  function update(l: LinkInfo | null) {
+  function update(l: LinkInfo | null, fromSave = false) {
+    if (saving || (selectedRelay && !fromSave && l?.relay_url !== selectedRelay)) return;
+    if (!fromSave) selectedRelay = undefined;
     link = l;
     const c = linkContext(l);
-    pre.textContent = agentMessage(c);
-    mount(ids,
+    const ready = !!(l?.connected && l.device_id && l.link_code);
+    copy.disabled = copyCli.disabled = copyMcp.disabled = !ready;
+    pre.textContent = ready ? agentMessage(c) : 'The invitation appears when Molty connects to the relay.';
+    mount(ids, ready ? [
       h('div', null, h('span', { class: 'k' }, 'device'), c.deviceId),
-      h('div', null, h('span', { class: 'k' }, 'code'), c.linkCode, h('span', { class: 'dim' }, '  rotates every 15 min')));
+      h('div', null, h('span', { class: 'k' }, 'code'), c.linkCode, h('span', { class: 'dim' }, '  rotates every 15 min'))] : null);
     if (document.activeElement !== relayIn) relayIn.value = c.relay;
-    cli.textContent = pairCommand(c);
-    mcp.textContent = mcpUrl(c.relay);
+    cli.textContent = ready ? pairCommand(c) : "";
+    mcp.textContent = ready ? mcpUrl(c.relay) : "";
   }
   update(null);
   return { box, adv, update };
@@ -76,6 +99,7 @@ export function linkPanel(api: DeviceApi, onLink: (l: LinkInfo) => void = () => 
 /** One short line about the relay connection (the pairing path). */
 export function relayLine(l: LinkInfo | null): string {
   if (!l) return 'Asking Molty…';
+  if (l.forget_pending) return 'Waiting for the relay to revoke access…';
   if (l.connected) return 'Waiting for your agent…';
   if (l.auth_failed) return 'The relay refused me — check Advanced';
   return 'Reaching the relay…';

@@ -27,6 +27,11 @@ for header in esp_err.h esp_app_desc.h esp_random.h esp_timer.h nvs.h \
   printf '#include "link_sdk_stub.h"\n' > "$OUT/stubs/$header"
 done
 
+# Use the actual SDK SHA-256 implementation for the device ID proof.
+MBEDTLS="$(dirname "$IDF_JSON")/../mbedtls/mbedtls"
+cc -std=c11 -I"$MBEDTLS/include" -c "$MBEDTLS/library/sha256.c" -o "$OUT/sha256.o"
+cc -std=c11 -I"$MBEDTLS/include" -c "$MBEDTLS/library/platform_util.c" -o "$OUT/platform_util.o"
+
 # Compile the actual driver streaming seam without unrelated mic/board setup.
 python3 - "$HW/mole_audio.c" "$OUT/audio_stream_under_test.inc" <<'PY'
 from pathlib import Path
@@ -51,7 +56,7 @@ PY
 RHY="$HERE/../../main/rhythm"
 for test in identity audio_pair client cmd ask haptic rhythm; do
   extra=()
-  if [ "$test" = identity ]; then extra+=("$LINK/link_identity.c"); fi
+  if [ "$test" = identity ]; then extra+=("-I$MBEDTLS/include" "$LINK/link_identity.c" "$OUT/sha256.o" "$OUT/platform_util.o"); fi
   if [ "$test" = audio_pair ]; then extra+=("$AUDIO/vad.c" "$AUDIO/chirp.c" "$LINK/link_uplink.c" "$LINK/listen_react.c" "$HERE/../../main/sense/shake_settle.c" "$HERE/../../main/fluid/fluid_ask.c"); fi
   if [ "$test" = haptic ]; then extra+=("$HERE/../../main/haptic/haptic_plan.c"); fi
   if [ "$test" = audio_pair ] || [ "$test" = cmd ]; then extra+=("$HERE/rhythm_stub.c"); fi

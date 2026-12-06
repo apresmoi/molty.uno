@@ -26,7 +26,7 @@ export function agentPage(root: HTMLElement, { api }: AppCtx) {
     if (!l) { mount(state, h('span', { class: 'dim' }, 'asking molty…')); return; }
     const lp = l.last_pair;
     mount(state,
-      h('span', { class: l.connected ? 'badge ok' : 'badge warn' }, l.connected ? '⠶ relay connected' : l.auth_failed ? '⠂ relay refused molty' : '⠂ relay offline'),
+      h('span', { class: l.connected ? 'badge ok' : 'badge warn' }, l.connected ? '⠶ relay connected' : l.forget_pending ? '⠂ revoking access' : l.auth_failed ? '⠂ relay refused molty' : '⠂ relay offline'),
       l.pair ? h('span', { class: 'badge warn' }, `tap molty to accept ${l.pair.agent_name} (${l.pair.code})`) : null,
       !l.pair && lp ? h('span', { class: 'badge' + (lp.ok ? ' ok' : '') }, lp.ok ? `${lp.agent_name} paired` : `${lp.agent_name}: ${lp.reason || 'not accepted'}`) : null);
   }

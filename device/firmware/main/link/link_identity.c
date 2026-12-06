@@ -8,6 +8,7 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "mbedtls/base64.h"
+#include "mbedtls/sha256.h"
 #include "nvs.h"
 
 static char s_id[LINK_ID_LEN + 1], s_code[9];
@@ -34,6 +35,31 @@ bool link_identity_tick(void)
     return true;
 }
 
+static esp_err_t bound_id(char id[LINK_ID_LEN + 1])
+{
+    uint8_t hash[32];
+    if (mbedtls_sha256(s_key, sizeof(s_key), hash, 0) != 0) return ESP_FAIL;
+    link_id_from_hash(id, hash);
+    return ESP_OK;
+}
+
+/* The selected relay refused an unclaimed legacy ID. Keep the existing key. */
+esp_err_t link_identity_bind_id(void)
+{
+    if (strlen(s_id) == LINK_ID_LEN) return ESP_ERR_INVALID_STATE;
+    char id[LINK_ID_LEN + 1];
+    esp_err_t e = bound_id(id);
+    if (e != ESP_OK) return e;
+    nvs_handle_t n;
+    e = nvs_open("agent_link", NVS_READWRITE, &n);
+    if (e != ESP_OK) return e;
+    e = nvs_set_str(n, "device_id", id);
+    if (e == ESP_OK) e = nvs_commit(n);
+    nvs_close(n);
+    if (e == ESP_OK) strcpy(s_id, id);
+    return e;
+}
+
 esp_err_t link_identity_init(void)
 {
     nvs_handle_t n;
@@ -49,9 +75,9 @@ esp_err_t link_identity_init(void)
     if ((key_err == ESP_OK || key_err == ESP_ERR_NVS_NOT_FOUND) &&
         (id_err == ESP_OK || id_err == ESP_ERR_NVS_NOT_FOUND) &&
         (key_err == ESP_ERR_NVS_NOT_FOUND || id_err == ESP_ERR_NVS_NOT_FOUND)) {
-        link_id_generate(s_id, random_word, NULL);
         esp_fill_random(s_key, sizeof(s_key));
-        e = nvs_set_str(n, "device_id", s_id);
+        e = bound_id(s_id);
+        if (e == ESP_OK) e = nvs_set_str(n, "device_id", s_id);
         if (e == ESP_OK) e = nvs_set_blob(n, "device_key", s_key, sizeof(s_key));
         dirty = true;
     } else if (key_err != ESP_OK) e = key_err;

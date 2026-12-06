@@ -23,6 +23,7 @@
 //          when it changes; see creatureData)
 // Everything else (say.done, link_code, ...) stays internal to the relay.
 
+import { DEVICE_ID_PATTERN } from "./protocol.js";
 import { GESTURE_INPUTS, MAX_ASK_LABEL, MAX_ASK_OPTIONS, PKG_ID_RE } from "./commands.js";
 import { DRAFT_DROPPED_EVENT, DRAFT_USED_EVENT, PARTIAL_EVENT } from "./partials.js";
 import { isRecord, type JsonObject } from "./protocol.js";
@@ -133,7 +134,7 @@ function sceneShape(d: Record<string, unknown>): JsonObject | undefined {
   if (typeof d.pkg !== "string" || !PKG_ID_RE.test(d.pkg) || typeof d.layout !== "string" || !LAYOUT_RE.test(d.layout)) return undefined;
   return { why: d.why, pkg: d.pkg, layout: d.layout, ...(spot(d.spot) ? { spot: d.spot } : {}) };
 }
-const JOB_RE = /^molty-[a-z2-9]{10}\.j_[A-Za-z0-9_-]{8,32}$/;
+const JOB_RE = new RegExp(`^${DEVICE_ID_PATTERN}\\.j_[A-Za-z0-9_-]{8,32}$`);
 const LABEL_RE = new RegExp(`^[\\x20-\\x7e]{1,${MAX_ASK_LABEL}}$`);
 
 /**

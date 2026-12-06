@@ -69,6 +69,7 @@ import {
   CLOSE_REPLACED,
   CLOSE_UNAUTHORIZED,
   OWNER_KEY_RE,
+  LINK_CODE_RE,
   MAX_LISTEN_BYTES,
   PONG_TEXT,
   SAMPLE_RATE,
@@ -78,6 +79,7 @@ import {
   isRecord,
   parseHello,
   parseTextFrame,
+  BOUND_DEVICE_ID_HEX,
   type JsonObject,
 } from "./protocol.js";
 import { type Clock, type KV, sleep } from "./store.js";
@@ -138,6 +140,7 @@ export interface SocketMeta {
   opened: number;
   authenticating?: boolean;
   ipHash?: string;
+  pairRequest?: string;
   frames?: { at: number; left: number };
   fw?: string;
   caps?: string[];
@@ -214,6 +217,8 @@ export interface RoomDeps {
   /** The branch or tag whose packages/index.json is the catalog (pkg.available, core/catalog.ts); default main. */
   packagesRef?: string;
   github?: GithubMetadata;
+  requireBoundId?: boolean;
+  admitDevice?: (role: "agent" | "owner") => Promise<boolean>;
   enroll?: (ipHash: string) => Promise<boolean>;
   webhooksEnabled?: boolean;
   /** The reflex's model engines (core/reflex.ts): Worker secrets TYPESAFE_API_KEY / OPENAI_API_KEY. Never logged. */
@@ -232,6 +237,7 @@ interface DeviceRecord {
   claimed_at: number;
   room_id?: string;
   owner_hash?: string;
+  forgotten?: boolean;
 }
 interface TokenRecord {
   agent_name: string;
@@ -650,8 +656,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private screenInFlight = 0;
   private readonly textOnly: boolean;
   private readonly webhooksEnabled: boolean;
+  private readonly requireBoundId: boolean;
+  private readonly admitDevice: RoomDeps["admitDevice"];
+  private linkAnnouncement?: { sock: DeviceSocket; code: string; pending: boolean };
   private readonly enroll: RoomDeps["enroll"];
   private helloTimer?: unknown;
+  private pendingHellos = 0;
   private helloChain = Promise.resolve();
   private readonly pairing: Pairing;
   private alarmChain = Promise.resolve();
@@ -728,6 +738,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.textOnly = deps.voice.name === "none";
     this.webhooksEnabled = deps.webhooksEnabled === true;
     this.enroll = deps.enroll;
+    this.requireBoundId = deps.requireBoundId ?? false;
+    this.admitDevice = deps.admitDevice;
     this.host = deps.host;
     this.t = { ...DEFAULT_TIMINGS, ...deps.timings };
     this.log = deps.log ?? (() => {});
@@ -802,7 +814,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       clock: this.clock,
       windowMs: this.t.pairWindowMs,
       textOnly: this.textOnly,
-      socket: () => this.liveSocket(),
+      prompt: () => {
+        const sock = this.liveSocket();
+        if (!sock) return undefined;
+        return (frame) => {
+          const meta = sock.getMeta()!;
+          if (meta.retired) throw new Error("device offline");
+          sock.setMeta({ ...meta, pairRequest: frame.req });
+          sock.sendText(JSON.stringify(frame));
+        };
+      },
       record: (draft) => this.activity.record(draft),
       wait: (id, ms) => this.waitOn(this.pairWaiters, id, ms),
       notify: (id) => this.notify(this.pairWaiters, id),
@@ -865,19 +886,47 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
     if (meta.stage === "hello") {
       if (meta.authenticating) return;
-      if (this.clock.now() - meta.opened >= this.t.helloTimeoutMs) return this.expireHello(sock);
+      if (this.pendingHellos >= 4 || this.clock.now() - meta.opened >= this.t.helloTimeoutMs) return this.expireHello(sock);
       const frame = typeof data === "string" ? parseTextFrame(data) : undefined;
       if (!frame || frame.t !== "hello") return sock.close(CLOSE_PROTOCOL, "first frame must be hello");
       sock.setMeta({ ...meta, authenticating: true });
+      this.pendingHellos++;
       const work = this.helloChain.then(() => this.onHello(sock, frame));
       this.helloChain = work.catch(() => {});
-      await work;
-      this.armHelloDeadline();
+      try {
+        await work;
+      } finally {
+        this.pendingHellos--;
+        this.armHelloDeadline();
+      }
       return;
     }
     if (typeof data !== "string") {
       if (!this.textOnly) return this.onAudio(data);
       return;
+    }
+    const frame = parseTextFrame(data);
+    if (!frame) return;
+    // Replies consume an existing command or prompt. A forget retires its socket
+    // immediately. Link rotations coalesce while a storage write is pending.
+    switch (frame.t) {
+      case "res":
+        return this.onRes(frame);
+      case "pair.result":
+        if (!meta.pairRequest || frame.req !== meta.pairRequest) return;
+        sock.setMeta({ ...meta, pairRequest: undefined });
+        return this.pairing.decide(frame);
+      case "link_code":
+        return this.announceLink(sock, frame.link_code);
+      case "forget": {
+        sock.setMeta({ ...meta, retired: true });
+        const work = this.helloChain.then(() => this.pairing.exclusive(() => this.onForget(sock)));
+        this.helloChain = work.catch(() => sock.close(1011, "retry revocation"));
+        return this.helloChain;
+      }
+    }
+    if (frame.t === "evt" && frame.name === "link_code" && isRecord(frame.data)) {
+      return this.announceLink(sock, frame.data.link_code);
     }
     if (this.textOnly) {
       const now = this.clock.now();
@@ -886,28 +935,38 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (left < 1) return;
       sock.setMeta({ ...meta, frames: { at: now, left: left - 1 } });
     }
-    const frame = parseTextFrame(data);
-    if (!frame) return;
     switch (frame.t) {
       case "ping":
         sock.sendText(PONG_TEXT);
         return;
       case "pong":
         return;
-      case "res":
-        return this.onRes(frame);
       case "evt":
         return this.onEvt(frame);
-      case "pair.result":
-        return this.pairing.decide(frame);
-      case "link_code":
-        return this.pairing.announce(frame.link_code);
-      case "forget":
-        return this.pairing.exclusive(() => this.onForget(sock));
       case "log":
         return this.activity.deviceLog(frame);
       default:
         return;
+    }
+  }
+
+  private async announceLink(sock: DeviceSocket, code: unknown) {
+    if (typeof code !== "string" || !LINK_CODE_RE.test(code)) return;
+    const queued = this.linkAnnouncement;
+    if (queued?.sock.same(sock)) {
+      queued.code = code;
+      queued.pending = true;
+      return;
+    }
+    const latest = { sock, code, pending: true };
+    this.linkAnnouncement = latest;
+    try {
+      while (latest.pending && this.linkAnnouncement === latest && !sock.getMeta()?.retired) {
+        latest.pending = false;
+        await this.pairing.announce(latest.code);
+      }
+    } finally {
+      if (this.linkAnnouncement === latest) this.linkAnnouncement = undefined;
     }
   }
 
@@ -924,7 +983,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (sock.getMeta()?.box) void this.rewarmPhrases(); // auto mode: the cloud's voice speaks now
       return;
     }
-    if (sock.getMeta()?.stage !== "live") return;
+    if (stage !== "live" || sock.getMeta()?.retired) return;
     // The runtime may still list the closing socket; anything else live is a replacement.
     if (this.liveSocket(sock)) return;
     void this.ft.end("device_offline");
@@ -1008,6 +1067,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async onHello(sock: DeviceSocket, frame: Record<string, unknown>) {
+    if (sock.getMeta()?.retired) return;
     const hello = parseHello(frame);
     if (!hello) return sock.close(CLOSE_PROTOCOL, "malformed hello");
     if (hello.id !== this.deviceId) return sock.close(CLOSE_UNAUTHORIZED, "device id mismatch");
@@ -1018,6 +1078,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const record = await this.kv.get<DeviceRecord>(K.device);
     if (record && !safeEqual(record.key_hash, hash)) return sock.close(CLOSE_UNAUTHORIZED, "device key mismatch");
     if (sock.getMeta()?.retired) return;
+    if (record?.forgotten) return sock.close(CLOSE_FORGOTTEN, "forgotten");
+    if (!record) {
+      const bound = this.deviceId.length === "molty-".length + BOUND_DEVICE_ID_HEX;
+      if (!bound && this.requireBoundId) return sock.close(4403, "key-bound device id required");
+      if (bound && this.deviceId !== `molty-${hash.slice(0, BOUND_DEVICE_ID_HEX)}`) {
+        return sock.close(CLOSE_UNAUTHORIZED, "device id does not match key");
+      }
+    }
     if (!record && this.enroll && !(await this.enroll(sock.getMeta()?.ipHash ?? "unknown"))) {
       return sock.close(4429, "device enrollment paused");
     }
@@ -1026,7 +1094,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (!record || record.owner_hash !== ownerHash) {
       await this.kv.put<DeviceRecord>(K.device, { ...pinned, room_id: this.deviceId, ...(ownerHash ? { owner_hash: ownerHash } : {}) });
     }
-    if (!record) this.log("device claimed (tofu)", { device: this.deviceId });
+    if (!record) this.log("device claimed", { device: this.deviceId });
     const previous = this.liveSocket(sock);
     sock.setMeta({ stage: "live", opened: sock.getMeta()?.opened ?? this.clock.now(), fw: hello.fw, caps: hello.caps, board: hello.board, since: this.clock.now() });
     if (previous) {
@@ -1074,7 +1142,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       this.sayDone.get(data.job)?.();
       this.sayWake.get(data.job)?.(); // it may be late: the wait for a replacement socket ends here too
     }
-    if (frame.name === "link_code") return this.pairing.announce(data.link_code);
     if (frame.name === "answer") return this.onAnswer(data); // its inbox event is appended when the ask job ends
     if (frame.name === "update") return this.onUpdateEvent(data); // relay-internal: drives the molty_update job
     if (frame.name === "pkg") return this.onPkgEvent(data); // relay-internal: ends the pkg.install job
@@ -1183,21 +1250,32 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   private async onForget(sock: DeviceSocket) {
     // before any await: nothing in flight may write the forgotten device's activity or audio back
-    sock.setMeta({ ...sock.getMeta()!, retired: true });
+    for (const other of this.host.sockets()) {
+      if (other.same(sock) || other.getMeta()?.stage !== "live") continue;
+      other.setMeta({ ...other.getMeta()!, retired: true });
+      other.close(CLOSE_REPLACED, "device being forgotten");
+    }
     this.roomGen++;
     this.audioKeep.generation++;
     this.jobTraces.clear(); // (a trace tail ends with dropInFlight below: its entry is then void)
-    await this.activity.settle(); // activity writes queued before the forget land BEFORE the wipe, never after
+    await this.activity.stop(); // finish queued writes before wiping storage
+    const record = await this.kv.get<DeviceRecord>(K.device);
+    if (!record) return;
+    const { owner_hash: _, ...pin } = record;
+    const keys = ["room_id", K.link, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin,
+      K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.dnd, K.screen];
     for (const prefix of ["tok:", "pair:", "job:", "ev:", "cur:", "whq:", NOTES_PREFIX, ACTIVITY_PREFIX, AUDIO_PREFIX, ...PHRASE_PREFIXES]) {
-      for (const key of (await this.kv.list(prefix)).keys()) await this.kv.delete(key);
+      keys.push(...(await this.kv.list(prefix)).keys());
     }
-    for (const key of [K.device, K.link, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin, K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.screen]) await this.kv.delete(key);
+    await this.kv.write({ [K.device]: { ...pin, forgotten: true } }, keys);
+    for (const id of this.pairWaiters.keys()) this.notify(this.pairWaiters, id);
     // Its token is gone with the rest: so is the voice box.
     this.closeBoxes(() => true, CLOSE_UNAUTHORIZED, "device forgotten");
     this.log("device forgotten", { device: this.deviceId });
-    sock.sendText(JSON.stringify({ t: "forgotten" }));
-    sock.close(CLOSE_FORGOTTEN, "forgotten");
     this.dropInFlight("device_offline");
+    try { sock.sendText(JSON.stringify({ t: "forgotten" })); }
+    catch { /* a retry with the pinned key gets the same close code */ }
+    sock.close(CLOSE_FORGOTTEN, "forgotten");
   }
 
   // =====================================================================
@@ -1256,6 +1334,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const t0 = this.clock.now();
     const a = await this.auth(token);
     if (!a || a.rec.role) return run();
+    if (this.admitDevice && !(await this.admitDevice("agent"))) return fail("rate_limited") as T;
     if (op !== "wait" && op !== "events" && op !== "notes") {
       const admitted = await this.kv.update<TokenRecord, boolean>(K.token(a.hash), (cur) => {
         if (!cur) return { result: false };
@@ -3908,6 +3987,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (!OWNER_KEY_RE.test(ownerKey) || !device?.owner_hash || !safeEqual(device.owner_hash, await sha256Hex(ownerKey))) {
       return fail("unauthorized", "read the owner key from Molty's local console");
     }
+    if (this.admitDevice && !(await this.admitDevice("owner"))) return fail("rate_limited");
     return undefined;
   }
 
@@ -4039,6 +4119,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   async activityLog(token: string, req: unknown): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    if (this.admitDevice && !(await this.admitDevice("agent"))) return fail("rate_limited");
     const { agent: _agent, ...params } = isRecord(req) ? req : {};
     const q = parseActivityQuery(params);
     if (typeof q === "string") return fail("invalid_args", q);

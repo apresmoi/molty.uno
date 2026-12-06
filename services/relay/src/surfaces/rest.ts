@@ -164,7 +164,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
-    if (typeof b.device_id !== "string" || !DEVICE_ID_RE.test(b.device_id)) return failure({ error: "invalid_args", message: "device_id must look like molty-xxxxxxxxxx" });
+    if (typeof b.device_id !== "string" || !DEVICE_ID_RE.test(b.device_id)) return failure({ error: "invalid_args", message: "invalid Molty device_id" });
     let waitMs: number | undefined;
     if (b.wait_s !== undefined) {
       if (!Number.isInteger(b.wait_s) || (b.wait_s as number) < 0 || (b.wait_s as number) > 120) return failure({ error: "invalid_args", message: "wait_s must be 0..120" });
@@ -204,6 +204,9 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     // Block on the job. Both outcomes may carry ride-alongs (already marked read): hand over both,
     // whatever the job's outcome.
     const waited = await api.job(token!, out.result.job as string, Math.max(0, TALK_BUDGET_MS - (Date.now() - t0)));
+    if (!waited.ok && (waited.error === "too_many_polls" || waited.error === "rate_limited")) {
+      return json({ ok: true, result: { job: out.result.job, status: "pending" }, ...extra(out) }, 202);
+    }
     return jobResponse(waited, out, extra);
   }
 

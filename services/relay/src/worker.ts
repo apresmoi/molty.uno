@@ -2,7 +2,8 @@
 // REST surfaces run here (stateless); per-device state lives in MoltyDevice.
 import { type AgentApi, type OwnerApi, type RelayBackend, bearer, tokenDevice } from "./core/api.js";
 import { windowStart } from "./core/waitlist.js";
-import { DEVICE_ID_RE } from "./core/protocol.js";
+import { sha256Hex } from "./core/crypto.js";
+import { DEVICE_ID_RE, OWNER_KEY_RE } from "./core/protocol.js";
 import { healthResponse } from "./core/version.js";
 import { type Env, MoltyDevice } from "./device-object.js";
 import { handleMcp } from "./surfaces/mcp.js";
@@ -25,7 +26,6 @@ interface WorkerEnv extends Env {
   /** optional Workers Rate Limiting binding for the public GET /v1/releases/latest (per client IP) */
   RELEASES_RATE?: RateLimit;
   ROOM_RATE?: RateLimit;
-  SOCKET_RATE?: RateLimit;
   INVITE_IP_RATE?: RateLimit;
   INVITE_DEVICE_RATE?: RateLimit;
   WAITLIST_RATE?: RateLimit;
@@ -93,7 +93,16 @@ export default {
     const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
     const allowed = async (rate?: RateLimit, key = ip) => !rate || (await rate.limit({ key })).success;
     const limited = () => Response.json({ ok: false, error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
-    const roomBudget = () => allowed(env.ROOM_RATE);
+    const token = bearer(request.headers.get("authorization"));
+    const owner = request.headers.get("x-molty-owner-key") ?? "";
+    const ownerDevice = url.pathname.match(/^\/v1\/devices\/([^/]+)\//)?.[1];
+    const agentDevice = tokenDevice(token);
+    const device = agentDevice ?? (ownerDevice && DEVICE_ID_RE.test(ownerDevice) && OWNER_KEY_RE.test(owner) ? ownerDevice : undefined);
+    const roomBudget = async () => {
+      if (!device) return allowed(env.ROOM_RATE, `ip:${ip}`);
+      const caller = await sha256Hex(agentDevice ? token! : owner);
+      return await allowed(env.ROOM_DEVICE_RATE, `${ip}|${device}`) && await allowed(env.ROOM_RATE, `credential:${caller}`);
+    };
     const invite = async (id: string) => await allowed(env.INVITE_IP_RATE) && await allowed(env.INVITE_DEVICE_RATE, `${ip}|${id}`);
     if (url.pathname === WAITLIST_PATH) {
       if (!env.WAITLIST) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
@@ -101,7 +110,6 @@ export default {
         store: new D1WaitlistStore(env.WAITLIST),
         ip,
         limit: () => allowed(env.WAITLIST_RATE),
-        requireHuman: !!env.TURNSTILE_HOSTNAME,
         humanCheck: env.TURNSTILE_SECRET ? turnstileCheck(env.TURNSTILE_SECRET, env.TURNSTILE_HOSTNAME) : undefined,
       });
     }
@@ -109,7 +117,6 @@ export default {
       const id = url.searchParams.get("id") ?? "";
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket upgrade", { status: 426 });
       if (!DEVICE_ID_RE.test(id)) return new Response("bad device id", { status: 400 });
-      if (!(await allowed(env.SOCKET_RATE))) return limited();
       return env.DEVICE.get(env.DEVICE.idFromName(id)).fetch(request);
     }
     if (url.pathname === "/v1/voice") {

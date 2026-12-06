@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mbedtls/sha256.h"
 
 static bool motor;   /* haptic.h: a vibration motor wired and up (the stub board has none) */
 bool haptic_available(void) { return motor; }
@@ -14,7 +15,10 @@ int main(void)
     assert(link_identity_init() == ESP_OK);
     char first[LINK_ID_LEN+1]; strcpy(first,link_identity_id());
     uint8_t key[32]; memcpy(key,sdk_key,32);
-    assert(link_id_valid(first) && !strcmp(first,sdk_id));
+    uint8_t digest[32];
+    assert(mbedtls_sha256(key, sizeof(key), digest, 0) == 0);
+    char bound[LINK_ID_LEN+1]; link_id_from_hash(bound, digest);
+    assert(link_id_valid(first) && !strcmp(first, bound) && !strcmp(first,sdk_id));
     assert(sdk_commits==1 && sdk_key_len==32);
     char owner[33]; strcpy(owner, link_identity_owner_key());
     assert(strlen(owner) == 32 && !strcmp(owner, sdk_owner_key));
@@ -58,6 +62,11 @@ int main(void)
     memcpy(key,sdk_key,32); sdk_id[0]=0;
     assert(link_identity_init()==ESP_OK && link_id_valid(link_identity_id()));
     assert(memcmp(key,sdk_key,32));
+    strcpy(sdk_id,"molty-yz23456789");
+    memcpy(key,sdk_key,32);
+    assert(link_identity_init()==ESP_OK && !strcmp(link_identity_id(), "molty-yz23456789"));
+    assert(link_identity_bind_id()==ESP_OK && !memcmp(key,sdk_key,32));
+    assert(strlen(sdk_id)==LINK_ID_LEN && !strcmp(link_identity_id(), sdk_id));
     strcpy(sdk_id,"molty-a1b2c3");
     assert(link_identity_init()==ESP_ERR_INVALID_SIZE);
     puts("LINK IDENTITY PASS: persisted ID/key, reboot, rotation, forget and legacy migration");

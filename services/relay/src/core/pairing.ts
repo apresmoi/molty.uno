@@ -25,7 +25,7 @@ interface PairingDeps {
   clock: Clock;
   textOnly: boolean;
   windowMs: number;
-  socket(): { sendText(text: string): void } | undefined;
+  prompt(): ((frame: { t: "pair.request"; req: string; agent_name: string; code: string }) => void) | undefined;
   record(draft: ActivityDraft): Promise<void>;
   wait(id: string, ms: number): Promise<void>;
   notify(id: string): void;
@@ -115,8 +115,8 @@ export class Pairing {
     const voice = req.role === "voice";
     if (voice && this.deps.textOnly) return fail("voice_off");
     if (typeof req.link_code !== "string" || !LINK_CODE_RE.test(req.link_code)) return fail("bad_link_code");
-    const sock = this.deps.socket();
-    if (!sock) return fail("device_offline");
+    const prompt = this.deps.prompt();
+    if (!prompt) return fail("device_offline");
     const now = this.deps.clock.now();
     const link = await this.deps.kv.get<{ code: string; at: number; used?: boolean }>(K.link);
     if (!link || link.used || !Number.isFinite(link.at) || now - link.at >= INVITE_TTL_MS || !safeEqual(link.code, req.link_code)) return fail("bad_link_code");
@@ -144,7 +144,7 @@ export class Pairing {
     await this.deps.schedule();
     const shown = voice ? voiceLabel(rec.agent_name) : rec.agent_name;
     try {
-      sock.sendText(JSON.stringify({ t: "pair.request", req: rec.req, agent_name: shown, code: rec.code }));
+      prompt({ t: "pair.request", req: rec.req, agent_name: shown, code: rec.code });
     } catch {
       await this.discardPair(rec);
       return fail("device_offline");
@@ -203,7 +203,7 @@ export class Pairing {
   }
 
   private async awaitPair(id: string, waitMs: number): Promise<Outcome<PairResult>> {
-    return this.deps.withPoll(id, waitMs, async () => {
+    const out = await this.deps.withPoll(id, waitMs, async () => {
       const deadline = this.deps.clock.now() + waitMs;
       for (;;) {
         const step = await this.exclusive<Outcome<PairResult> | { wake: Promise<void> }>(async () => {
@@ -222,6 +222,7 @@ export class Pairing {
         else return step;
       }
     });
+    return !out.ok && out.error === "too_many_polls" ? this.awaitPair(id, 0) : out;
   }
 
   async decide(frame: Record<string, unknown>) {

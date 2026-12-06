@@ -3,10 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "cJSON.h"
-#define LINK_ID_LEN 16
+#define LINK_ID_LEN 38
 #define LINK_URL_MAX 384
 #define LINK_CLOSE_MALFORMED 4400
 #define LINK_CLOSE_AUTH_FAILED 4401
+#define LINK_CLOSE_BOUND_ID_REQUIRED 4403
 #define LINK_CLOSE_REPLACED 4409
 #define LINK_CLOSE_FORGOTTEN 4410
 #define LINK_HEADER_MAX 512
@@ -72,7 +73,7 @@ int link_frame_header(char *out, size_t cap, const link_frame_t *h);
 /* Rejection sampling: returns false for bytes outside a uniform alphabet range. */
 bool link_code_char(uint8_t random, char *out);
 void link_code_generate(char out[9], uint32_t (*random)(void *), void *ctx);
-void link_id_generate(char out[LINK_ID_LEN + 1], uint32_t (*random)(void *), void *ctx);
+void link_id_from_hash(char out[LINK_ID_LEN + 1], const uint8_t hash[32]);
 bool link_id_valid(const char *id);
 bool link_url_valid(const char *url);
 unsigned link_retry_seconds(unsigned close_code, unsigned backoff);

@@ -820,15 +820,14 @@ describe("review round 3: the trace tail starts where audio acceptance stops; fo
     const first = log.record({ ts: Date.now(), kind: "job", job: `${DEVICE}.j_a`, op: "listen", ok: true, data: { heard: "secret words" } }); // running: held inside append
     const queued = log.record({ ts: Date.now(), kind: "job", job: `${DEVICE}.j_b`, op: "listen", ok: true, data: { heard: "more words" } }); // queued behind it
     await until(() => !!gate);
-    const settled = log.settle().then(async () => {
+    const settled = log.stop().then(async () => {
       for (const key of (await kv.list("al:")).keys()) await kv.delete(key); // the room's prefix delete
     });
     gate!();
     await Promise.all([first, queued, settled]);
     expect((await kv.list("al:")).size).toBe(0);
-    log.record({ ts: Date.now(), kind: "settings", ev: "activity", data: {} }); // a write after forget still works
-    await log.settle();
-    expect((await log.query({}, { owner: true })).entries).toHaveLength(1);
+    await log.record({ ts: Date.now(), kind: "settings", ev: "activity", data: {} });
+    expect((await log.query({}, { owner: true })).entries).toHaveLength(0);
   });
 
   it("P1: forget while the listen's job entry is being written: the wipe waits for it, nothing comes back", async () => {

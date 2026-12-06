@@ -152,7 +152,7 @@ esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *);
 #define ESP_LOGE(tag, fmt, ...) ((void)(tag))
 void esp_log_level_set(const char *, int);
 typedef void *httpd_handle_t;
-typedef struct { int content_len; } httpd_req_t;
+typedef struct { int content_len; const char *body; } httpd_req_t;
 typedef struct { const char *uri; int method; esp_err_t (*handler)(httpd_req_t *); } httpd_uri_t;
 #define HTTP_GET 0
 #define HTTP_POST 1

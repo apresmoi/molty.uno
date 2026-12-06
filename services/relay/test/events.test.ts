@@ -236,7 +236,8 @@ describe("inbox", () => {
     expect([...(await w.kv.list("cur:")).keys()]).toHaveLength(0);
     expect([...(await w.kv.list("whq:")).keys()]).toHaveLength(0);
     await w.room.socketMessage(w.sock, JSON.stringify({ t: "forget" }));
-    expect(w.kv.data.size).toBe(0);
+    expect([...w.kv.data.keys()]).toEqual(["device"]);
+    expect(await w.kv.get("device")).toMatchObject({ forgotten: true });
   });
 });
 

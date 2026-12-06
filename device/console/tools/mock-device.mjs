@@ -98,6 +98,7 @@ createServer(async (req, res) => {
   if (p === '/__mock/config') {
     const c = b();
     if (c.reset) { fw = VERSION; upd = { state: 'idle' }; cfg.update = false; cfg.rollback = false; cfg.fail = false; Object.assign(wifi, WIFI0); Object.assign(link, structuredClone(LINK0)); legacy = false; current = 'fluid'; pkg = 'duck'; cfg.pkgs = true; delete c.reset; }
+    if (typeof c.relayConnected === "boolean") { link.connected = c.relayConnected; delete c.relayConnected; }
     if (c.wifi === 'none') Object.assign(wifi, { state: 'setup_needed', ssid: undefined, ip: undefined, rssi: undefined });
     delete c.wifi;
     Object.assign(cfg, c); log.length = 0; return json(res, { ok: true, cfg });

@@ -136,6 +136,7 @@ export interface LinkInfo {
   relay_url: string;
   connected: boolean;
   auth_failed?: boolean;
+  forget_pending?: boolean;
   close_code?: number;
   /** A pairing request waiting for a tap on Molty's screen (newer firmware). */
   pair?: PairRequest | null;

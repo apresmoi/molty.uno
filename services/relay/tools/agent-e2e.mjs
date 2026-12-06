@@ -64,7 +64,7 @@ log("mcp molty_pair wait_s=0 -> pending", { code: sc(pair).code });
 pair = await anon.callTool({ name: "molty_pair", arguments: { device_id: o.device, pair_id: sc(pair).pair_id, wait_s: 8 } });
 check(!pair.isError && sc(pair).status === "approved", `approved: ${JSON.stringify(sc(pair))}`);
 const token = sc(pair).agent_token;
-check(/^molty-[a-z2-9]{10}\.[A-Za-z0-9_-]{43}$/.test(token), "token format");
+check(token.startsWith(o.device + ".") && /^[A-Za-z0-9_-]{43}$/.test(token.split(".")[1]), "token format");
 log("mcp molty_pair resume -> approved", { device_id: sc(pair).device_id });
 await anon.close();
 if (o["token-out"]) writeFileSync(o["token-out"], token, { mode: 0o600 });

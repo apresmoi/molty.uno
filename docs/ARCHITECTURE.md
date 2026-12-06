@@ -119,8 +119,9 @@ runtime from the board's display (412×412 on the 1.46: 52×32 cells; 466×466 o
 - **Device dials out.** The device's local HTTP API has no auth, so it is never exposed
   to the internet. Remote agents reach the device only through the relay, over a socket
   the device opens.
-- **Trust on first use + on-device approval.** The device generates a random ID and key
-  on first boot; the relay pins the key hash on first connect. An agent pairs with the
+- **Key-bound device IDs and on-device approval.** The device generates a random key
+  on first boot and derives its ID from the key hash. The public relay checks the ID
+  on first claim and pins the full key hash. An agent pairs with the
   device's rotating link code, and a human taps the device to accept. Agents get a
   scoped, revocable token.
 - **Async audio.** Agent runtimes often cap a tool call at ~10 s / 64 KiB, so `say` and

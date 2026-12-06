@@ -1,6 +1,7 @@
 // Agent-facing command validation, shared by every surface (REST, MCP, and
 // later the OpenClaw node adapter). Produces the args sent to the device.
 
+import { DEVICE_ID_PATTERN } from "./protocol.js";
 import { isRecord, type JsonObject } from "./protocol.js";
 import { parseCues, speechWords } from "./speech.js";
 
@@ -358,7 +359,7 @@ export function clientTiming(v: unknown): JsonObject | undefined {
 }
 
 /** An `utterance`'s turn_id (the listen job's id): what say / talk name in `in_reply_to`. */
-const TURN_ID_RE = /^molty-[a-z2-9]{10}\.j_[A-Za-z0-9_-]{8,32}$/;
+const TURN_ID_RE = new RegExp(`^${DEVICE_ID_PATTERN}\\.j_[A-Za-z0-9_-]{8,32}$`);
 function turnId(v: unknown): string | undefined {
   if (v === undefined) return undefined;
   if (typeof v !== "string" || !TURN_ID_RE.test(v)) throw invalid("in_reply_to must be an utterance's turn_id (molty-xxxxxxxxxx.j_…)");

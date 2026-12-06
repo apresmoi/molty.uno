@@ -107,7 +107,7 @@ func SaveLink(link Link) error {
 func (c *Client) PairAndSave(ctx context.Context, code, name string) (Result, error) {
 	result, err := c.Pair(ctx, code, name)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	relay, ok := c.Transport.(*RelayTransport)
 	if !ok {

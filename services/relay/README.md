@@ -163,7 +163,7 @@ pnpm test
 pnpm e2e
 (cd ../../apps/cli && make build) && node tools/e2e.mjs --go-cli ../../apps/cli/bin/molty
 pnpm dev
-node tools/fake-device.mjs --relay ws://127.0.0.1:8787 --id molty-k7m2w9c4ya --key-file /tmp/molty.key --link-file /tmp/molty.link
+node tools/fake-device.mjs --relay ws://127.0.0.1:8787 --key-file /tmp/molty.key --link-file /tmp/molty.link
 ```
 
 1. Use pnpm. `npm install` currently crashes in arborist on vitest 5's optional peers.
@@ -175,13 +175,22 @@ node tools/fake-device.mjs --relay ws://127.0.0.1:8787 --id molty-k7m2w9c4ya --k
 
 ## Public relay settings
 
-Both hostnames route to the same Worker and device namespace. The Worker admits up to
-10 socket upgrades and 60 REST or MCP requests per minute per IP, counting each legacy MCP
-batch member. Invitations have their own budgets of 30 per IP and five per IP and device
-per minute. Cloudflare applies these limits per location. A durable shared counter caps new
-claims at three per IP and 100 total per hour. Existing pinned devices can reconnect when the
-claim budget is full. First enrollment still trusts the first device key it receives for a fresh ID.
-Keep a fresh ID private until its first connection succeeds.
+Both hostnames route to the same Worker and device namespace. Unpinned socket upgrades
+share 10 attempts per minute per IP. A durable shared counter caps new claims at three
+per IP and 100 total per hour. REST and MCP allow 60 requests per minute per credential,
+or per IP for anonymous calls. Credentialed traffic also has a 600-request ceiling per
+IP and device. After authentication, each device has separate 600-request budgets for
+its agents and its owner. Each legacy MCP batch member counts. Invitations have their
+own budgets of 30 per IP and five
+per IP and device per minute. Cloudflare applies these rate bindings per location.
+
+Devices with a stored pin reconnect independently of the enrollment budgets and must
+present the pinned key. With `REQUIRE_BOUND_DEVICE_ID=true`, first enrollment checks
+that the device ID contains the first 32 hex characters of SHA-256 of the supplied key.
+Use current firmware for initial public enrollment. Existing legacy pins remain valid.
+
+When a blocking wait has no slot, an accepted pairing or job returns its pickup ID with
+a pending status. Use that ID to check the same request or job.
 
 `VOICE_PROVIDER=none` forces the relay into text-only mode for all rooms. It shows the text
 of `say` and `talk`, refuses `listen` and voice sockets, and discards binary audio. It neither
@@ -232,7 +241,7 @@ The website's "want one built?" form (molty.uno/build) posts to `POST /waitlist`
 | CORS | `https://molty.uno`, `https://www.molty.uno`, `http://localhost:*`, `http://127.0.0.1:*`; another Origin is refused |
 | Rate limit | Five POSTs per minute per IP before Turnstile or D1. D1 allows five validated signups per IP per hour using a hashed IP. An hourly job deletes expired windows. |
 | Stored | `email` (trimmed, lower-cased, unique), `created_at`, `source`. No IP, no user agent |
-| Human check | Public signups require Cloudflare Turnstile. Set `TURNSTILE_SECRET` on the relay and `PUBLIC_TURNSTILE_SITE_KEY` in the website build for the same widget. The relay requires the hostname in `TURNSTILE_HOSTNAME`. |
+| Human check | Without `TURNSTILE_SECRET`, signups use the IP and hourly limits. With the secret, every signup must pass Turnstile for the hostname in `TURNSTILE_HOSTNAME`. |
 
 Set it up once, on the account the relay is deployed to (nothing in the repo does this):
 
@@ -242,7 +251,6 @@ pnpm install --frozen-lockfile
 npx wrangler whoami
 npx wrangler d1 create molty-waitlist
 npx wrangler d1 migrations apply molty-waitlist --remote
-npx wrangler secret put TURNSTILE_SECRET
 pnpm run deploy
 make -C ../.. waitlist-export
 ```
@@ -252,7 +260,10 @@ make -C ../.. waitlist-export
    (`d1_databases`). Until then a deploy fails, because the placeholder database does not exist.
 3. Applies `migrations/` (the `waitlist` and `waitlist_rate` tables). New migrations later:
    the same command.
-4. Configure the widget and relay secret together. The public waitlist returns 503 until the secret is configured. A private instance can omit both Turnstile settings.
+4. For a waitlist without Turnstile, leave `TURNSTILE_SECRET` and `PUBLIC_TURNSTILE_SITE_KEY` unset.
+   To enable Turnstile, set the Pages workflow variable `PUBLIC_TURNSTILE_SITE_KEY` for the widget, and set
+   `WAITLIST_TURNSTILE_REQUIRED=true` to make the Pages build require the key. After the site serves the
+   widget, set its matching `TURNSTILE_SECRET` on the relay. The hostname check uses `TURNSTILE_HOSTNAME`.
 5. The website's `WAITLIST_URL` (`apps/website/src/config/site.mjs`) must point at this relay's
    `/waitlist`.
 6. Smoke test; then delete the test row: `make waitlist-delete EMAIL=you@example.org`.

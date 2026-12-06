@@ -22,6 +22,7 @@
   "vars": {
     "VOICE_PROVIDER": "none",
     "WEBHOOKS_ENABLED": "false",
+    "REQUIRE_BOUND_DEVICE_ID": "true",
     "TURNSTILE_HOSTNAME": "molty.uno",
     // GitHub Releases that hold Molty's firmware (molty_updates, molty_update, GET /v1/releases/latest).
     // Optional secret GITHUB_TOKEN raises GitHub's API rate limit; RELEASES_PRERELEASE "true" counts prereleases.
@@ -36,6 +37,7 @@
     { "name": "SOCKET_RATE", "namespace_id": "4714", "simple": { "limit": 10, "period": 60 } },
     { "name": "INVITE_IP_RATE", "namespace_id": "4715", "simple": { "limit": 30, "period": 60 } },
     { "name": "INVITE_DEVICE_RATE", "namespace_id": "4716", "simple": { "limit": 5, "period": 60 } },
+    { "name": "ROOM_DEVICE_RATE", "namespace_id": "4718", "simple": { "limit": 600, "period": 60 } },
     { "name": "WAITLIST_RATE", "namespace_id": "4717", "simple": { "limit": 5, "period": 60 } }
   ],
   "observability": { "enabled": true }

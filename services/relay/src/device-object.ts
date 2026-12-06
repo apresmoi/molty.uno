@@ -24,6 +24,9 @@ export interface Env extends VoiceEnv, ReleaseEnv {
   /** The branch or tag whose packages/index.json pkg.available lists (core/catalog.ts); default main. */
   PACKAGES_REF?: string;
   WEBHOOKS_ENABLED?: string;
+  REQUIRE_BOUND_DEVICE_ID?: string;
+  ROOM_DEVICE_RATE?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
+  SOCKET_RATE?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
   /** Dev only (never set in production): the repo's raw files from here instead of GitHub (the sim serves its worktree). */
   RAW_MIRROR?: string;
 }
@@ -69,7 +72,7 @@ function storageKV(storage: DurableObjectStorage): KV {
     },
     write: (puts, deletes) => storage.transaction(async (txn) => {
       if (Object.keys(puts).length) await txn.put(puts);
-      if (deletes.length) await txn.delete(deletes);
+      for (let i = 0; i < deletes.length; i += 128) await txn.delete(deletes.slice(i, i + 128));
     }),
     list: (prefix) => storage.list({ prefix }) as Promise<Map<string, never>>,
     // Atomic by the Durable Object input gate: while `storage.get` runs no other
@@ -142,6 +145,7 @@ export class MoltyDevice extends DurableObject<Env> {
     if (this.#room && this.#room.deviceId === deviceId) return this.#room;
     const fetcher = (req: Request) => this.fetchRaw(req);
     const ref = this.env.PACKAGES_REF || DEFAULT_PACKAGES_REF;
+    const deviceRate = this.env.ROOM_DEVICE_RATE;
     const shared = () => this.services(`github:${ref}`);
     this.#room = new DeviceRoom({
       deviceId,
@@ -160,6 +164,8 @@ export class MoltyDevice extends DurableObject<Env> {
         skill: () => shared().skill(),
         cards: (skills) => shared().cards(skills),
       },
+      requireBoundId: this.env.REQUIRE_BOUND_DEVICE_ID === "true",
+      admitDevice: deviceRate ? async (role) => (await deviceRate.limit({ key: `${role}:${deviceId}` })).success : undefined,
       enroll: (ipHash) => this.services("enrollment").enroll(ipHash),
       webhooksEnabled: this.env.WEBHOOKS_ENABLED === "true",
       reflexKeys: { jev: this.env.TYPESAFE_API_KEY, openai: this.env.OPENAI_API_KEY },
@@ -175,7 +181,14 @@ export class MoltyDevice extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     if (new URL(request.url).pathname === "/v1/voice") return this.voiceUpgrade(request);
     const id = new URL(request.url).searchParams.get("id") ?? "";
-    const ipHash = await sha256Hex(request.headers.get("cf-connecting-ip") ?? "unknown");
+    const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+    // Existing pins do not compete with enrollment traffic or neighboring boards.
+    // The following hello still has to authenticate against the stored key.
+    if (this.env.SOCKET_RATE && !(await this.ctx.storage.get("device")) &&
+      !(await this.env.SOCKET_RATE.limit({ key: ip })).success) {
+      return Response.json({ ok: false, error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
+    }
+    const ipHash = await sha256Hex(ip);
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);

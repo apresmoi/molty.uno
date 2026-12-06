@@ -150,7 +150,7 @@ const browser = await chromium.launch();
 async function newPage(tag, { offline = false, viewport = PHONE } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: MOCK });
-  if (offline) await ctx.route((u) => !u.href.startsWith(MOCK), (r) => r.abort('internetdisconnected'));
+  if (!REAL || offline) await ctx.route((u) => !u.href.startsWith(MOCK), (r) => r.abort('internetdisconnected'));
   // The status page asks the device's relay for the latest release: answer from the mock.
   await ctx.route('**/v1/releases/latest*', async (r) => r.fulfill({ response: await ctx.request.get(`${MOCK}/__mock/release?${new URL(r.request().url()).searchParams}`), headers: { 'access-control-allow-origin': '*' } }));
   await ctx.route('**/v1/devices/*/voice', (r) => voiceRelay.route(r));
@@ -237,10 +237,19 @@ const canvasStats = (page) => page.evaluate(() => {
   await wait(1000);
   await noOverflow(page, 'molty');
   await shot(page, '03-molty');
+  await mock('config', { relayConnected: false });
   await page.getByRole('button', { name: 'Choose Octopus' }).click();
 
   // Agent
   await page.waitForURL(/#\/setup\/agent/);
+  const hiddenInvitation = async () => {
+    const view = await page.locator('.msg pre').innerText() + await page.locator('.adv').textContent();
+    return !/molty-k7m2w9c4ya|K7QX2MPA|molty pair --relay/.test(view) &&
+      await page.locator('.msg > button').isDisabled() &&
+      await page.locator('.adv .copy button:disabled').count() === 2;
+  };
+  ok(await hiddenInvitation(), 'agent: offline first boot hides IDs and disables invitation copies');
+  await mock('config', { relayConnected: true });
   await page.locator('.msg pre', { hasText: 'molty-k7m2w9c4ya' }).waitFor();
   const msg = await page.locator('.msg pre').innerText();
   // The mock device reports a private relay: the message names it; the skill comes from GitHub.
@@ -265,7 +274,9 @@ const canvasStats = (page) => page.evaluate(() => {
   await page.getByRole('button', { name: 'Save' }).click();
   await page.locator('.adv-msg', { hasText: 'Saved' }).waitFor();
   ok((await mockLog()).some((l) => l.path === '/api/link' && JSON.parse(l.body).relay_url === 'wss://relay.example.org'), 'agent: relay POSTed as ws origin');
-  ok((await page.locator('.msg pre').innerText()).includes('\nRelay: https://relay.example.org\n'), 'agent: message follows the new relay');
+  ok(await hiddenInvitation(), 'agent: relay change hides IDs and disables invitation copies until welcome');
+  await page.locator('.msg pre', { hasText: 'Relay: https://relay.example.org' }).waitFor();
+  ok((await page.locator('.msg pre').innerText()).includes('\nRelay: https://relay.example.org\n'), 'agent: message follows the welcomed relay');
   await noOverflow(page, 'agent advanced');
   await shot(page, '05-agent-advanced');
 

@@ -257,7 +257,7 @@ export function setupPage(root: HTMLElement, { api }: AppCtx, first = 'wifi') {
   async function loadVoice() {
     try {
       const current = link ?? await api.link();
-      if (!current.owner_key) { if (alive && step === 'voice') go('done'); return; }
+      if (!current.device_id || !current.owner_key) { if (alive && step === 'voice') go('done'); return; }
       const c = linkContext(current);
       target = { relay: c.relay, deviceId: c.deviceId, ownerKey: current.owner_key };
       voice = await getVoice(target);

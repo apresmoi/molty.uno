@@ -1,7 +1,9 @@
 // Device <-> relay wire protocol (docs/AGENT-LINK.md, "Device <-> relay wire").
 // Pure TypeScript: no Cloudflare imports anywhere under src/core.
 
-export const DEVICE_ID_RE = /^molty-[a-z2-9]{10}$/;
+export const BOUND_DEVICE_ID_HEX = 32;
+export const DEVICE_ID_PATTERN = "molty-(?:[a-z2-9]{10}|[0-9a-f]{32})";
+export const DEVICE_ID_RE = new RegExp(`^${DEVICE_ID_PATTERN}$`);
 export const OWNER_KEY_RE = /^[0-9a-f]{32}$/;
 export const LINK_CODE_RE = /^[A-Z2-9]{8}$/;
 export const LINK_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789";

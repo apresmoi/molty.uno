@@ -1,6 +1,7 @@
 // Surface-neutral agent API. Surfaces (REST, MCP, later OpenClaw node) speak
 // only this; hosts (Durable Object, Node) implement RelayBackend.
 
+import { DEVICE_ID_PATTERN } from "./protocol.js";
 import type { AgentEvent } from "./events.js";
 import type { NotesRequest } from "./notes.js";
 import type { JsonObject } from "./protocol.js";
@@ -211,14 +212,14 @@ export interface RelayBackend {
 /** `agent_token` = `<device_id>.<base64url(32 random bytes)>`; the prefix is a public routing hint. */
 export function tokenDevice(token: string | undefined): string | undefined {
   if (!token) return undefined;
-  const m = /^(molty-[a-z2-9]{10})\.[A-Za-z0-9_-]{43}$/.exec(token);
+  const m = new RegExp(`^(${DEVICE_ID_PATTERN})\\.[A-Za-z0-9_-]{43}$`).exec(token);
   return m?.[1];
 }
 
 /** job id = `<device_id>.j_<random>` so it routes without a lookup. */
 export function jobDevice(job: string | undefined): string | undefined {
   if (!job) return undefined;
-  const m = /^(molty-[a-z2-9]{10})\.j_[A-Za-z0-9_-]{8,32}$/.exec(job);
+  const m = new RegExp(`^(${DEVICE_ID_PATTERN})\\.j_[A-Za-z0-9_-]{8,32}$`).exec(job);
   return m?.[1];
 }
 

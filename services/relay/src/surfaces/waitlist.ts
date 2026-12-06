@@ -37,7 +37,6 @@ export interface WaitlistDeps {
   ip?: string;
   /** set when a human check is configured (a Turnstile secret); absent = skipped */
   humanCheck?: HumanCheck;
-  requireHuman?: boolean;
   limit?: () => Promise<boolean>;
   now?: () => number;
 }
@@ -114,7 +113,6 @@ export async function handleWaitlist(request: Request, deps: WaitlistDeps): Prom
   const email = normalizeEmail(fields.email);
   if (!email) return fail("bad_email", 400);
   const token = fields["cf-turnstile-response"] ?? fields.turnstile;
-  if (deps.requireHuman && !deps.humanCheck) return fail("unavailable", 503);
   if (deps.humanCheck && (typeof token !== "string" || !token || token.length > 2048)) return fail("human_check_failed", 403);
 
   if (deps.humanCheck && !(await deps.humanCheck(token as string, deps.ip))) return fail("human_check_failed", 403);

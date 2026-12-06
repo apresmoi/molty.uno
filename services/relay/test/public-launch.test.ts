@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { admitEnrollment } from "../src/core/enrollment.js";
-import { sha256Hex } from "../src/core/crypto.js";
+import { b64Decode, sha256Hex } from "../src/core/crypto.js";
 import { githubMetadata } from "../src/core/github.js";
 import { encodeAudioFrame } from "../src/core/protocol.js";
 import { MemoryKV, realClock } from "../src/core/store.js";
 import { servePublicRelease } from "../src/surfaces/releases.js";
-import { D1WaitlistStore, turnstileCheck } from "../src/waitlist-host.js";
+import { D1WaitlistStore } from "../src/waitlist-host.js";
 import worker, { MoltyDevice } from "../src/worker.js";
 import { connect, DEVICE, FakeVoice, flush, KEY, LINK, makeRoom, OWNER } from "./helpers.js";
 
@@ -60,18 +60,17 @@ describe("public launch configuration and admission", () => {
     expect(config).toMatchObject({
       workers_dev: true,
       routes: [{ pattern: "relay.molty.uno", custom_domain: true }],
-      vars: { VOICE_PROVIDER: "none", WEBHOOKS_ENABLED: "false", TURNSTILE_HOSTNAME: "molty.uno" },
+      vars: { VOICE_PROVIDER: "none", WEBHOOKS_ENABLED: "false", TURNSTILE_HOSTNAME: "molty.uno", REQUIRE_BOUND_DEVICE_ID: "true" },
     });
     expect(config.ai).toBeUndefined();
-    expect(config.ratelimits.map((rate: { name: string }) => rate.name)).toEqual(expect.arrayContaining(["SOCKET_RATE", "ROOM_RATE", "INVITE_DEVICE_RATE", "WAITLIST_RATE"]));
+    expect(config.ratelimits.map((rate: { name: string }) => rate.name)).toEqual(expect.arrayContaining(["SOCKET_RATE", "ROOM_RATE", "ROOM_DEVICE_RATE", "INVITE_DEVICE_RATE", "WAITLIST_RATE"]));
   });
 
-  it("limits both REST and MCP room routing, invitations and upgrades before selecting a room", async () => {
+  it("limits anonymous REST and MCP room routing and invitations before selecting a room", async () => {
     const h = host();
     const room = deny();
     expect((await h.call(req("/v1/pair", "POST", PAIR), { ROOM_RATE: room })).status).toBe(429);
     expect((await h.call(req("/mcp", "POST", rpc(1)), { ROOM_RATE: room })).status).toBe(429);
-    expect((await h.call(req(`/v1/device?id=${DEVICE}`, "GET", undefined, { upgrade: "websocket" }), { SOCKET_RATE: deny() })).status).toBe(429);
     const perIp = pass(), perDevice = deny();
     const limits = { INVITE_IP_RATE: perIp, INVITE_DEVICE_RATE: perDevice };
     expect((await h.call(req("/v1/pair", "POST", PAIR), limits)).status).toBe(429);
@@ -89,23 +88,95 @@ describe("public launch configuration and admission", () => {
     expect(h.DEVICE.get).not.toHaveBeenCalled();
   });
 
-  it("limits waitlist POSTs before D1 or Turnstile, and fails closed without the public secret", async () => {
+  it("opens signup without a secret and verifies tokens and hostnames with a secret", async () => {
     const h = host();
-    const prepare = vi.fn();
+    const first = vi.fn(async () => ({ hits: 1 }));
+    const run = vi.fn(async () => ({ meta: { changes: 1 } }));
+    const prepare = vi.fn(() => ({ bind: () => ({ first, run }) }));
     const callSiteverify = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected network call"));
     try {
-      const body = { email: "agent@example.org", turnstile: "example" };
+      const body = { email: "agent@example.org" };
       const bindings = { WAITLIST: { prepare }, TURNSTILE_HOSTNAME: "molty.uno" };
-      expect((await h.call(req("/waitlist", "POST", body), { ...bindings, TURNSTILE_SECRET: "example", WAITLIST_RATE: deny() })).status).toBe(429);
-      expect((await h.call(req("/waitlist", "POST", body), bindings)).status).toBe(503);
-      expect((await h.call(req("/waitlist", "POST", { email: "invalid" }), { ...bindings, TURNSTILE_SECRET: "example" })).status).toBe(400);
+      const protectedBindings = { ...bindings, TURNSTILE_SECRET: "example" };
+      expect((await h.call(req("/waitlist", "POST", { ...body, turnstile: "example" }), { ...protectedBindings, WAITLIST_RATE: deny() })).status).toBe(429);
+      expect((await h.call(req("/waitlist", "POST", { email: "invalid" }), protectedBindings)).status).toBe(400);
+      expect((await h.call(req("/waitlist", "POST", body), protectedBindings)).status).toBe(403);
       expect(prepare).not.toHaveBeenCalled();
       expect(callSiteverify).not.toHaveBeenCalled();
+      expect((await h.call(req("/waitlist", "POST", body), bindings)).status).toBe(200);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(callSiteverify).not.toHaveBeenCalled();
       callSiteverify.mockResolvedValueOnce(Response.json({ success: true, hostname: "other.example" }));
-      expect(await turnstileCheck("example", "molty.uno")("token", undefined)).toBe(false);
+      expect((await h.call(req("/waitlist", "POST", { ...body, turnstile: "token" }), protectedBindings)).status).toBe(403);
       callSiteverify.mockResolvedValueOnce(Response.json({ success: true, hostname: "molty.uno" }));
-      expect(await turnstileCheck("example", "molty.uno")("token", undefined)).toBe(true);
+      expect((await h.call(req("/waitlist", "POST", { ...body, turnstile: "token" }), protectedBindings)).status).toBe(200);
+      expect(run).toHaveBeenCalledTimes(2);
     } finally { callSiteverify.mockRestore(); }
+  });
+
+  it("admits credentialed owner and agent calls independently behind a saturated IP", async () => {
+    const agent = `${DEVICE}.${"a".repeat(43)}`;
+    const ownerActivity = vi.fn(async () => ({ ok: true, result: {} }));
+    const command = vi.fn(async () => ({ ok: true, result: {} }));
+    const events = vi.fn(async () => ({ ok: true, result: { events: [] } }));
+    const h = host({ ownerActivity, command, events });
+    const room = { limit: vi.fn(async ({ key }: { key: string }) => ({ success: !key.startsWith("ip:") })) };
+    const device = pass();
+    const env = { ROOM_RATE: room, ROOM_DEVICE_RATE: device };
+    expect((await h.call(req("/v1/pair", "POST", PAIR), env)).status).toBe(429);
+    expect((await h.call(req(`/v1/devices/${DEVICE}/activity`, "GET", undefined, { "x-molty-owner-key": OWNER }), env)).status).toBe(200);
+    expect((await h.call(req(`/v1/devices/${DEVICE}/cmd`, "POST", { name: "status" }, { authorization: `Bearer ${agent}` }), env)).status).toBe(200);
+    expect(await (await h.call(req("/mcp", "POST", rpc(1, "tools/call", { name: "molty_status" }), { authorization: `Bearer ${agent}` }), env)).json()).toMatchObject({ result: { isError: false } });
+    expect(device.limit).toHaveBeenCalledTimes(3);
+    expect(device.limit).toHaveBeenCalledWith({ key: `unknown|${DEVICE}` });
+    expect(room.limit).toHaveBeenCalledWith({ key: `credential:${await sha256Hex(OWNER)}` });
+    expect(room.limit).toHaveBeenCalledWith({ key: `credential:${await sha256Hex(agent)}` });
+    device.limit.mockResolvedValueOnce({ success: false });
+    expect((await h.call(req(`/v1/devices/${DEVICE}/cmd`, "POST", { name: "status" }, { authorization: `Bearer ${agent}` }), env)).status).toBe(429);
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares the device call budget across its authenticated agents and keeps owner access separate", async () => {
+    const admitDevice = vi.fn(async (_role: string) => true);
+    const w = makeRoom({ admitDevice });
+    const sock = await connect(w.room, w.host);
+    autoCommands(w, sock);
+    const first = await claim(w, await pair(w, sock));
+    const second = await claim(w, await pair(w, sock, NEXT, "CODE2345"));
+    admitDevice.mockImplementation(async (role) => role === "owner");
+    expect(await w.room.command(`${DEVICE}.${"z".repeat(43)}`, "status", {})).toMatchObject({ error: "unauthorized" });
+    expect(admitDevice).not.toHaveBeenCalled();
+    for (const token of [first, second]) {
+      expect(await w.room.command(token, "show", { text: "hello" })).toMatchObject({ error: "rate_limited" });
+    }
+    expect(await w.room.agents(OWNER, { action: "list" })).toMatchObject({ ok: true });
+    expect(admitDevice.mock.calls).toEqual([["agent"], ["agent"], ["owner"]]);
+    expect(sock.last("cmd")).toBeUndefined();
+  });
+
+  it("does not charge pinned board upgrades to the enrollment socket budget", async () => {
+    vi.stubGlobal("WebSocketRequestResponsePair", class {});
+    const accepted = new Error("reached WebSocket allocation");
+    vi.stubGlobal("WebSocketPair", class { constructor() { throw accepted; } });
+    let count = 0;
+    const SOCKET_RATE = { limit: vi.fn(async () => ({ success: count++ < 10 })) };
+    const key_hash = await sha256Hex(b64Decode(KEY)!);
+    const pin = { key_hash, claimed_at: 0 };
+    try {
+      const stub = (pinned: boolean) => new MoltyDevice({
+        storage: { get: async () => pinned ? pin : undefined },
+        setWebSocketAutoResponse() {},
+      } as never, { SOCKET_RATE } as never);
+      const h = host(stub(false));
+      const upgrade = (id: string) => req(`/v1/device?id=${id}`, "GET", undefined, { upgrade: "websocket" });
+      for (let i = 0; i < 10; i++) await expect(h.call(upgrade(DEVICE), { SOCKET_RATE })).rejects.toBe(accepted);
+      expect((await h.call(upgrade(DEVICE), { SOCKET_RATE })).status).toBe(429);
+      for (let i = 0; i < 12; i++) {
+        const board = host(stub(true));
+        await expect(board.call(upgrade(`molty-aaaaaaa${String(i + 222).replace(/[01]/g, "a")}`), { SOCKET_RATE })).rejects.toBe(accepted);
+      }
+      expect(SOCKET_RATE.limit).toHaveBeenCalledTimes(11);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("saturates the D1 hourly counter without writes on rejection and prunes via the indexed window", async () => {
@@ -331,6 +402,34 @@ describe("room launch safeguards", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("requires the matching device key on a disclosed new ID while welcoming legacy pins", async () => {
+    const key_hash = await sha256Hex(b64Decode(KEY)!);
+    const deviceId = `molty-${key_hash.slice(0, 32)}`;
+    const enroll = vi.fn(async () => true);
+    const w = makeRoom({ deviceId, enroll, requireBoundId: true });
+    const wrong = await connect(w.room, w.host, "a".repeat(43));
+    expect(wrong.closed?.code).toBe(4401);
+    expect(w.kv.data.size).toBe(0);
+    expect(enroll).not.toHaveBeenCalled();
+    const board = await connect(w.room, w.host);
+    expect(board.last("welcome")).toBeDefined();
+    const pair = await w.room.pair({ ...PAIR, device_id: deviceId });
+    if (!pair.ok || pair.result.status !== "pending") throw new Error(JSON.stringify(pair));
+    await w.room.socketMessage(board, JSON.stringify({ t: "pair.result", req: board.last("pair.request").req, ok: true }));
+    const approved = await w.room.pair({ device_id: deviceId, pair_id: pair.result.pair_id, wait_ms: 0 });
+    if (!approved.ok || approved.result.status !== "approved") throw new Error(JSON.stringify(approved));
+    const transport = host({ job: (id: string, token: string, job: string) => w.room.job(token, job, 0) });
+    const auth = { authorization: `Bearer ${approved.result.agent_token}` };
+    const job = await transport.call(req(`/v1/jobs/${deviceId}.j_missing0`, "GET", undefined, auth));
+    expect(await job.json()).toMatchObject({ error: "not_found" });
+    expect(transport.DEVICE.idFromName).toHaveBeenCalledWith(deviceId);
+    const legacy = makeRoom({ enroll, requireBoundId: true });
+    expect((await connect(legacy.room, legacy.host)).closed?.code).toBe(4403);
+    await legacy.kv.put("device", { key_hash, claimed_at: 0 });
+    expect((await connect(legacy.room, legacy.host, KEY, LINK, { owner_key: undefined })).last("welcome")).toBeDefined();
+    expect(enroll).toHaveBeenCalledTimes(1);
+  });
+
   it("caps the shared enrollment budget independently of the per-client limit", async () => {
     const kv = new MemoryKV();
     for (let i = 0; i < 3; i++) expect(await admitEnrollment(kv, "first", 0)).toBe(true);
@@ -396,8 +495,8 @@ describe("room launch safeguards", () => {
     const w = makeRoom({ voice, clock: { ...realClock, now: () => now } });
     const s = await connect(w.room, w.host);
     const token = await claim(w, await pair(w, s));
-    for (let i = 0; i < 39; i++) await w.room.socketMessage(s, '{"t":"ping"}');
-    expect(s.frames().filter((f) => f.t === "pong")).toHaveLength(39);
+    for (let i = 0; i < 40; i++) await w.room.socketMessage(s, '{"t":"ping"}');
+    expect(s.frames().filter((f) => f.t === "pong")).toHaveLength(40);
     await w.room.socketMessage(s, '{"t":"evt","name":"tap","data":{"x":0,"y":1}}');
     expect((await w.kv.list("ev:")).size).toBe(0);
     now += 50;
@@ -421,6 +520,74 @@ describe("room launch safeguards", () => {
     autoCommands(w, s);
     expect(await w.room.command(token, "show", { text: "recovered" })).toMatchObject({ ok: true });
   });
+  it("approves a real invitation, rotates codes, finishes a command and revokes tokens with no event capacity", async () => {
+    const voice = new FakeVoice();
+    voice.name = "none";
+    const w = makeRoom({ voice, clock: { ...realClock, now: () => 100_000 } });
+    const s = await connect(w.room, w.host);
+    for (let i = 0; i < 40; i++) await w.room.socketMessage(s, '{"t":"ping"}');
+    await w.room.socketMessage(s, JSON.stringify({ t: "link_code", link_code: NEXT }));
+    const token = await claim(w, await pair(w, s, NEXT, "CODE2345"));
+    autoCommands(w, s);
+    expect(await w.room.command(token, "show", { text: "hello" })).toMatchObject({ ok: true });
+    await w.room.socketMessage(s, '{"t":"forget"}');
+    expect(s.closed?.code).toBe(4410);
+    expect((await w.kv.list("tok:")).size).toBe(0);
+    expect(await w.room.command(token, "status", {})).toMatchObject({ error: "unauthorized" });
+    expect((await connect(w.room, w.host)).closed?.code).toBe(4410);
+  });
+
+  it("returns pickup IDs at wait capacity through REST and MCP and prompts only once", async () => {
+    const w = makeRoom();
+    const s = await connect(w.room, w.host, KEY, LINK, { caps: ["pkg"] });
+    const runningJob = `${DEVICE}.j_install0`;
+    const callers = Array.from({ length: 8 }, (_, i) => `${DEVICE}.${String(i).repeat(43)}`);
+    for (const token of callers) await w.kv.put(`tok:${await sha256Hex(token)}`, { agent_name: "Test", claimed: true });
+    const stop = new AbortController();
+    const waits = callers.flatMap((token) => [0, 0].map(() => w.room.events(token, { wait_ms: 10_000, signal: stop.signal })));
+    const token = callers[0];
+    const auth = { authorization: `Bearer ${token}` };
+    await vi.waitFor(async () => expect(await w.room.job(token, runningJob, 1000)).toMatchObject({ error: "too_many_polls" }));
+    await w.room.revoke(callers[7]);
+    autoCommands(w, s);
+    const h = host({
+      pair: (_: string, data: Parameters<typeof w.room.pair>[0]) => w.room.pair(data),
+      command: (_: string, t: string, name: string, args: unknown) => w.room.command(t, name, args),
+      job: (_: string, t: string, id: string, wait: number) => w.room.job(t, id, wait),
+      events: (_: string, t: string) => w.room.events(t, { wait_ms: 0 }),
+    });
+    try {
+      const start = await h.call(req("/v1/pair", "POST", { ...PAIR, wait_s: 8 }));
+      expect(start.status).toBe(202);
+      const data = await start.json() as { pair_id: string };
+      expect(data.pair_id).toMatch(/^p_/);
+      const pickup = rpc(1, "tools/call", { name: "molty_pair", arguments: { device_id: DEVICE, pair_id: data.pair_id, wait_s: 8 } });
+      expect(await (await h.call(req("/mcp", "POST", pickup))).json()).toMatchObject({ result: { structuredContent: { status: "pending", pair_id: data.pair_id } } });
+      expect(s.frames().filter((f) => f.t === "pair.request")).toHaveLength(1);
+      await w.room.socketMessage(s, JSON.stringify({ t: "pair.result", req: s.last("pair.request").req, ok: true, link_code: NEXT }));
+      expect(await (await h.call(req("/mcp", "POST", pickup))).json()).toMatchObject({ result: { structuredContent: { status: "approved", agent_token: expect.any(String) } } });
+
+      const args = { id: "example", name: "Example", size: 20, sha256: "a".repeat(64), url: "https://raw.githubusercontent.com/example/packages/main/example.json" };
+      const install = await h.call(req(`/v1/devices/${DEVICE}/cmd`, "POST", { name: "pkg.install", args, wait: true }, auth));
+      expect(install.status).toBe(202);
+      const { result } = await install.json() as { result: { job: string } };
+      expect(result).toMatchObject({ job: expect.stringContaining(".j_"), status: "pending" });
+      await w.room.socketMessage(s, JSON.stringify({ t: "evt", name: "pkg", data: { job: result.job, state: "installed", id: args.id, version: "1.0.0" } }));
+      expect(await (await h.call(req(`/v1/jobs/${result.job}`, "GET", undefined, auth))).json()).toMatchObject({
+        job: result.job, status: "done", result: { installed: args.id },
+      });
+
+      const askInstall = rpc(2, "tools/call", { name: "molty_package", arguments: { op: "install", ...args, wait: true } });
+      expect(await (await h.call(req("/mcp", "POST", askInstall, auth))).json()).toMatchObject({
+        result: { isError: false, structuredContent: { job: expect.stringContaining(".j_"), status: "pending" } },
+      });
+      expect(s.frames().filter((f) => f.t === "cmd" && f.name === "pkg.install")).toHaveLength(2);
+    } finally {
+      stop.abort();
+      await Promise.all(waits);
+    }
+  });
+
   it("enforces 60 commands per token per minute across room reloads", async () => {
     let now = 100_000;
     const clock = { ...realClock, now: () => now };
