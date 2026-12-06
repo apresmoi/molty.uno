@@ -8,7 +8,7 @@ a full model round trip on your side). The human hears your latency as silence.
 - **Act on the event payload directly.** An `utterance` (webhook body, ride-along or pull) holds
   everything: `text`, `turn_id`, `reason`, timings, Molty's state. No confirming `events` /
   `status` call, no lock files or bookkeeping before you answer.
-- **One call per turn: `molty_talk`** (REST `POST …/talk`, helper `talk.sh`). It speaks your
+- **One call per turn: `molty_talk`** (REST `POST …/talk`, command `npx -y molty-uno talk`). It speaks your
   reply, listens, and returns what the human said. Don't chain `mood` → `say` → `molty_wait` →
   `listen` → `molty_wait`.
 - **Use your fastest model for conversation.** Escalate to a bigger model or tools only for real
@@ -141,7 +141,7 @@ covers it (the device's `thinking` lasts 30 s).
 
 **Before you start reasoning, play a quick phrase**: `quick {id}` (REST
 `POST …/cmd {"name":"quick","args":{"id":"hmm","in_reply_to":"<turn_id>"}}`, MCP `molty_quick`,
-helper `quick.sh hmm --reply <turn_id>`). Its audio is cached in Molty's voice: it starts at
+command `quick hmm --reply <turn_id>`). Its audio is cached in Molty's voice: it starts at
 once and the call returns at once. Then think, and answer with talk as usual — your talk queues
 behind the phrase and follows it seamlessly (its speech is synthesised while the phrase plays).
 

@@ -16,34 +16,34 @@ Helpers live in `<skill-dir>/scripts/` (this skill's directory inside the plugin
 ## Connect
 
 1. **Paired?** `~/.config/molty/token` exists → yes. If not, ask the human for the setup message
-   (console → agent page) and run `"<skill-dir>/scripts/pair.sh" <DEVICE> <CODE> "Claude Code"`;
+   (console → agent page) and run `npx -y molty-uno pair <DEVICE> <CODE> "Claude Code"`;
    tell them which code Molty shows; they tap. (An older install's `~/.config/molty-claude` is
    copied over by the helpers on first use.)
 2. **Start the event watcher with Monitor** (persistent, one notification per event):
-   `python3 "<skill-dir>/scripts/watch.py"` — description "Molty events". Lines:
+   `npx -y molty-uno watch` — description "Molty events". Lines:
    - `MOLTY utterance: '…' (reason …, turn <turn_id>)` — the human shook Molty and spoke; Molty
      already listened.
    - `MOLTY shake/tap/button/answer: {…}` — ignore a `shake` with `"listening": true` (its
      `utterance` follows).
    No Monitor? Run it with the Bash tool's `run_in_background` and read its output between turns,
-   or call `watch.py --once` at the start of each turn.
-3. **Say hello once**, short: `"<skill-dir>/scripts/talk.sh" "Claude here, connected." --no-listen`.
+   or call `watch --once` at the start of each turn.
+3. **Say hello once**, short: `npx -y molty-uno talk "Claude here, connected." --no-listen`.
 
 ## Converse
 
-- **Answer an `utterance` with one call:** `talk.sh "<reply>" --reply <turn_id>` — it speaks your
+- **Answer an `utterance` with one call:** `talk "<reply>" --reply <turn_id>` — it speaks your
   reply and hears their next turn (`HEARD: '…' | reason …`). Keep going turn by turn with
-  `talk.sh "<reply>"`; when they're done (or `reason no_speech`), end with `--no-listen`.
-- **Blocked or need a decision →** `ask.sh "question" yes no later` instead of waiting in the
-  terminal. Finished something they're waiting for → one short `talk.sh … --no-listen`.
-- **Emote with intent:** `mood.sh happy`, not around talking.
+  `talk "<reply>"`; when they're done (or `reason no_speech`), end with `--no-listen`.
+- **Blocked or need a decision →** `ask "question" yes no later` instead of waiting in the
+  terminal. Finished something they're waiting for → one short `talk … --no-listen`.
+- **Emote with intent:** `mood happy`, not around talking.
 - `ERROR … | job <id>` → [activity.md](../activity.md) with that job id.
 
 The rules that matter are in SKILL.md (Key rules) and [talking-fast.md](../talking-fast.md).
 
 ## Disconnect
 
-When the session's work is done or they say stop: `talk.sh "Signing off." --no-listen`, then stop
+When the session's work is done or they say stop: `talk "Signing off." --no-listen`, then stop
 the Monitor (TaskStop). Leave the token in place for next time.
 
 ## MCP instead of the helpers

@@ -22,10 +22,10 @@ The human's setup message gives you a **Device** id (`molty-xxxxxxxxxx`) and an
 default relay `https://relay.molty.uno` unless the message also names a **Relay** (a private one, see
 [self-hosting](references/self-hosting.md)).
 
-1. **Pair once.** With a shell (macOS/Linux, `zsh`/`bash`, `node` 20+):
+1. **Pair once.** With a shell and `node` 20+:
 
    ```sh
-   "<skill-dir>/scripts/pair.sh" <DEVICE> <CODE> "<your name>"
+   npx -y molty-uno pair <DEVICE> <CODE> "<your name>"
    ```
 
    Legacy pairings print Molty's 4-digit code: tell your human "Molty shows 1234, tap to accept."
@@ -33,28 +33,30 @@ default relay `https://relay.molty.uno` unless the message also names a **Relay*
    Custom Relay? Prefix `MOLTY_RELAY=<relay>`. Without a shell, pair legacy over REST/MCP: [api.md](references/api.md#pair).
 2. **The agent token is a secret.** Never print, echo or paste it — not in chat, logs,
    commits or on the device.
-3. **Say hello once**, short: `"<skill-dir>/scripts/talk.sh" "Hi, I'm here." --no-listen`,
+3. **Say hello once**, short: `npx -y molty-uno talk "Hi, I'm here." --no-listen`,
    then tell your human it worked.
 4. **Hear Molty.** Pick how you receive events from your harness:
    [Claude Code](references/harnesses/claude-code.md),
    [Codex](references/harnesses/codex.md), [Grok](references/harnesses/grok.md),
    [OpenClaw and other long-lived agents](references/harnesses/openclaw.md).
 
-## Helpers (`<skill-dir>/scripts/`)
+## Commands (`npx -y molty-uno <command>`)
 
-| Script | Does | Prints |
+The `molty-uno` npm package; offline, `node <skill-dir>/scripts/molty.mjs` is the same.
+
+| Command | Does | Prints |
 |---|---|---|
-| `pair.sh <DEVICE> <CODE\|INVITE> [name]` | pair (code or `mi1.` invite), store creds | code, then `paired` |
-| `talk.sh "text"` | speak, then listen until the human finishes | `HEARD: '…' \| reason …` |
-| `talk.sh "text" --no-listen` | speak only | — |
-| `talk.sh "text" --reply <turn_id>` | answer an `utterance` (claims the turn) | `HEARD: …` |
-| `quick.sh <id> [--reply <turn_id>]` | play a cached quick phrase now | the job |
-| `ask.sh "question" yes no later` | speak + show it, 1–5 tap answers (labels ≤ 14 chars, 10 for 3, 8 for 4–5) | `ANSWER: yes \| index 0` |
-| `mood.sh happy [hold_s]` | set a mood | the result |
-| `act.sh eat` | a gesture from `device.creature.gestures` (cat: `eat`) | the result |
-| `buzz.sh double` | buzz once | the result |
-| `progress.sh 40 "step"` / `progress.sh done` | ring fills to 40% / finishes | the result |
-| `watch.py` / `watch.py --once [wait_s]` | events, forever / unread (needs `node`) | `MOLTY utterance: '…'` |
+| `pair <DEVICE> <CODE\|INVITE> [name]` | pair (code or `mi1.` invite), store creds | code, then `paired` |
+| `talk "text"` | speak, then listen until the human finishes | `HEARD: '…' \| reason …` |
+| `talk "text" --no-listen` | speak only | — |
+| `talk "text" --reply <turn_id>` | answer an `utterance` (claims the turn) | `HEARD: …` |
+| `quick <id> [--reply <turn_id>]` | play a cached quick phrase now | the job |
+| `ask "question" yes no later` | speak + show it, 1–5 tap answers (labels ≤ 14 chars, 10 for 3, 8 for 4–5) | `ANSWER: yes \| index 0` |
+| `mood happy [hold_s]` | set a mood | the result |
+| `act eat` | a gesture from `device.creature.gestures` (cat: `eat`) | the result |
+| `buzz double` | buzz once | the result |
+| `progress 40 "step"` / `progress done` | ring fills to 40% / finishes | the result |
+| `watch` / `watch --once [wait_s]` | events, forever / unread | `MOLTY utterance: '…'` |
 
 ## Key rules
 

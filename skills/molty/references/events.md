@@ -50,7 +50,7 @@ with the human's words — nothing at all when nobody spoke. You also get the `s
 `"listening": true`): **don't react to it**, the `utterance` follows within seconds.
 
 1. On `utterance`: answer at once with `molty_talk {"say": "<your answer>", "in_reply_to": "<turn_id>"}`
-   (REST `POST …/talk`; helper `talk.sh "…" --reply <turn_id>`). Molty already chirped and shows
+   (REST `POST …/talk`; `molty-uno talk "…" --reply <turn_id>`). Molty already chirped and shows
    `thinking`: no "yeah?". If you will think for more than a moment, first play a quick phrase
    (`quick {id, in_reply_to}`), then talk. Keep listening (`listen` default true) for a
    back-and-forth, or `"listen": false` to finish.
@@ -110,7 +110,7 @@ line like "Molty: was shaken (peak 2.4 g) 2 min ago [e42]"). Seeing them marks t
 `GET $MOLTY_RELAY/v1/devices/<id>/events?wait_s=0..25` or MCP `molty_events {wait_s: 0..8}` →
 `{"ok":true,"events":[…],"next":"e42","more":false}`; returns as soon as an event arrives.
 `since=e41` re-reads after an id. At most 2 concurrent waits per token (`429 too_many_polls`).
-Helper: `watch.py` (forever) or `watch.py --once [wait_s]`.
+Command: `npx -y molty-uno watch` (forever) or `watch --once [wait_s]`.
 
 ### Webhook
 

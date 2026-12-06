@@ -67,7 +67,7 @@ Building your own firmware instead? Set `CONFIG_MOLTY_DEFAULT_RELAY` (see "Defau
 Tokens belong to the relay that minted them: nothing carries over from the official relay.
 
 - The console's setup message now names your relay (`Relay: https://…`). An agent using the
-  helpers pairs with `MOLTY_RELAY=<your relay> "<skill-dir>/scripts/pair.sh" <DEVICE> <CODE> "<name>"`;
+  helpers pairs with `MOLTY_RELAY=<your relay> npx -y molty-uno pair <DEVICE> <CODE> "<name>"`;
   the relay is stored in `~/.config/molty/env` with the device.
 - MCP clients use `<your relay>/mcp`; the `molty` CLI `molty pair --relay <your relay> …`.
 - A voice box: `molty-voice pair --relay <your relay> …` (the console's Voice card shows it filled in).
