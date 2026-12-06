@@ -191,6 +191,9 @@ CLI and MCP share `Transport`: `HTTPTransport` keeps the direct HTTP behavior,
 local TTS/STT, WAV handling and restoration; `RelayTransport` sends authenticated
 REST commands and runs no local speech backend. No new dependencies are needed.
 
+To install a package from GitHub, use the relay's `molty_package` MCP tool or `pkg.install` REST command.
+See [Publishing your own package](PACKAGES.md#publishing-your-own-package).
+
 Connection fields resolve independently: `--relay/--device/--token` →
 `MOLTY_RELAY/MOLTY_DEVICE/MOLTY_TOKEN` → `~/.config/molty/link.json`.
 The file contains `relay`, `device_id`, and `agent_token`. Without a relay,

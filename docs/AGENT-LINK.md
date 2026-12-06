@@ -952,7 +952,7 @@ What the screen does between commands (`device/firmware/main/fluid/fluid_directo
 | `progress` | `{pct? 0..100, step? (at most 80 bytes), done?}` | none | cap `progress`: a ring on the rim fills clockwise to `pct` while the creature works ([Inline cues and actions](#inline-cues-and-actions)) |
 | `gestures` | `{bindings?}` | `{bindings}` | cap `gestures`: what tap, double tap and the two buttons do (`none`, `talk`, `event`, `stop`, `screen`, `hold`); no args reads them |
 | `pkg.available` (relay) | none | `{ref, device, packages}` | the package catalog with ready install args ([PACKAGES.md](PACKAGES.md#6-relay)) |
-| `pkg.install` | `{id, url, sha256, size, name}` | a job; done `{installed, version}` | cap `pkg`: the owner taps `install` on the screen, a ring shows the download ([PACKAGES.md](PACKAGES.md#2-commands-agent---relay---device)) |
+| `pkg.install` | `{id, url, sha256, size, name}` | a job; done `{installed, version}` | cap `pkg`: accepts raw JSON URLs from public GitHub repos. The owner taps `install` on the screen, a ring shows the download ([PACKAGES.md](PACKAGES.md#2-commands-agent---relay---device)) |
 | `pkg.remove`, `pkg.list` | `{id}`, none | `{removed}`, `{packages}` | cap `pkg` |
 | `scene.play`, `scene.queue` | `{pkg, layout, params?, ttl_s? 1..600 =60}` | `{pkg, layout, ttl_s}` | cap `scene`: a package's layout on screen; `scene.clear` melts back to the creature |
 | `creature.select`, `creature.list` | `{id}`, none | `{id, name}`, `{current, creatures}` | cap `creatures`: which built-in or installed creature Molty is |

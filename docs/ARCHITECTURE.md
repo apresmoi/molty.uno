@@ -132,7 +132,7 @@ runtime from the board's display (412×412 on the 1.46: 52×32 cells; 466×466 o
   players; `device/firmware/main/creature` reproduces them in C from the same package data, checked
   against goldens the JS players write. The console imports the JS engine for its animated preview.
 - **Packages are data, never code.** The firmware knows how to play a package, not what a cat or a
-  planet is. A package comes from the project repo only, after one tap from the owner, and its
-  SHA-256 is checked on the device.
+  planet is. A package can come from any public GitHub repository. The owner taps to approve the install,
+  and the device downloads the file and checks its SHA-256.
 Protocol details: [AGENT-LINK.md](AGENT-LINK.md). CLI: [CLI.md](CLI.md). Hardware, build
 and flashing: [HARDWARE.md](HARDWARE.md).

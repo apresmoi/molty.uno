@@ -469,12 +469,45 @@ static const char *parse_root(arena_t *a, pkg_t *p, const cJSON *j) {
     return NULL;
 }
 
+/* Bound the tree before cJSON allocates nodes or recurses on the device's stack.
+ * A value is either the root or follows a colon, comma or opening bracket. */
+static bool json_budget(const char *json, size_t len) {
+    unsigned depth = 0, nodes = 1;
+    bool string = false;
+    for (size_t i = 0; i < len; i++) {
+        char c = json[i];
+        if (!c) return false;
+        if (string) {
+            if (c == '"') string = false;
+            if (c == '\\') {
+                if (++i == len || !json[i]) return false;
+                /* cJSON strings are NUL-terminated. Disallow truncating a key or value. */
+                if (len - i >= 5 && !memcmp(json + i, "u0000", 5)) return false;
+            } else if ((unsigned char)c < ' ') return false;
+            continue;
+        }
+        if (c == '"') string = true;
+        if (c == '{' || c == '[') {
+            if (++depth > PKG_JSON_DEPTH) return false;
+        } else if (c == '}' || c == ']') {
+            if (!depth) return false;
+            depth--;
+        }
+        if ((c == ':' || c == ',' || c == '[') && ++nodes > PKG_JSON_NODES) return false;
+    }
+    return depth == 0 && !string;
+}
+
 pkg_t *pkg_parse(const char *json, size_t len, const char **err) {
     const char *e = NULL;
     *err = NULL;
     if (!json || len == 0 || len > PKG_FILE_MAX) { *err = "package: size"; return NULL; }
-    cJSON *j = cJSON_ParseWithLength(json, len);
+    if (!json_budget(json, len)) { *err = "package: JSON limits"; return NULL; }
+    const char *end;
+    cJSON *j = cJSON_ParseWithLengthOpts(json, len, &end, false);
     if (!j) { *err = "package: not JSON"; return NULL; }
+    while (end < json + len && strchr(" \t\r\n", *end)) end++;
+    if (end != json + len) { cJSON_Delete(j); *err = "package: trailing JSON"; return NULL; }
     arena_t a = { 0 };
     pkg_t *p = aalloc(&a, sizeof(pkg_t));
     if (!p) e = "oom";

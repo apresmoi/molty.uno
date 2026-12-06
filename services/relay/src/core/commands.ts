@@ -61,7 +61,8 @@ export const CREATURES_CAP = "creatures";
 export const PKG_ID_RE = /^[a-z0-9-]{1,32}$/;
 /** A package file's ceiling; the device downloads it straight from the url: its bytes never pass through the relay. */
 export const MAX_PKG_BYTES = 262144;
-export const MAX_PKG_URL_BYTES = 512;
+export const MAX_PKG_URL_BYTES = 383; // PKG_URL_MAX includes the terminator on the device.
+export const PKG_URL_PREFIX = "https://raw.githubusercontent.com/";
 /** A scene's params, as JSON: a few hundred bytes for a drawing; a layout with spots carries their readings (the device holds 4096 characters of them). */
 export const MAX_SCENE_PARAMS_BYTES = 8192;
 export const DEFAULT_SCENE_TTL_S = 60;
@@ -219,6 +220,15 @@ function int(value: unknown, field: string, min: number, max: number, fallback?:
 function pkgId(v: unknown, field: string): string {
   if (typeof v !== "string" || !PKG_ID_RE.test(v)) throw invalid(`${field} must be 1..32 of a-z 0-9 -`);
   return v;
+}
+
+export function pkgInstallUrlOk(url: string): boolean {
+  if (url.length > MAX_PKG_URL_BYTES || !url.startsWith(PKG_URL_PREFIX)) return false;
+  const path = url.slice(PKG_URL_PREFIX.length);
+  if (/[^A-Za-z0-9._/-]/.test(path) || path.includes("..")) return false;
+  const segments = path.split("/");
+  const file = segments[segments.length - 1];
+  return segments.length >= 4 && segments.every((s) => s && s !== ".") && file.endsWith(".json");
 }
 
 function voiceId(v: unknown): string {
@@ -474,8 +484,7 @@ export function validateCommand(name: unknown, rawArgs: unknown): Validated {
       // The device asks its owner with one tap, then downloads, verifies and stores: a job (room.ts runPkgInstall).
       only(args, ["id", "url", "sha256", "size", "name"]);
       const url = text(args.url, "url", MAX_PKG_URL_BYTES);
-      // the host allowlist is the firmware's (one constant there); the relay only checks the shape
-      if (!/^https:\/\/[\x21-\x7e]+$/.test(url)) throw invalid("url must be an https URL without spaces");
+      if (!pkgInstallUrlOk(url)) throw invalid("url must be an HTTPS raw.githubusercontent.com/owner/repo/ref/path.json URL");
       if (typeof args.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(args.sha256)) throw invalid("sha256 must be 64 lower-case hex digits");
       if (typeof args.name !== "string" || !/^[\x20-\x7e]{1,32}$/.test(args.name)) throw invalid("name must be 1..32 printable ASCII characters (it is shown on Molty)");
       return { name: n, args: { id: pkgId(args.id, "id"), url, sha256: args.sha256, size: int(args.size, "size", 1, MAX_PKG_BYTES), name: args.name }, job: true };

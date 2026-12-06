@@ -23,6 +23,9 @@
 
 #define CC_CUT_BLEND 0.7f   /* s: the crossfade home from a gesture cut short (clip-player.js CUT_BLEND) */
 #define EPS 1e-5   /* a clip's end, against float clocks (clip-player.js EPS) */
+#define CC_FRAMES_MAX 4096
+#define CC_CHANNELS_MAX (CC_NODES_MAX * 3)  /* translation, rotation and scale */
+#define CC_CLIP_BYTES_MAX (2 * 1024 * 1024)  /* all decoded key frames and values */
 static const char *const MOODS[7] = { "idle", "listening", "thinking", "speaking", "happy", "sleepy", "surprised" };
 static const char *const GROUPS[CG_COUNT] = { "torso", "hindL", "hindR", "head", "legF.L", "legF.R", "tail", "bowl", "yarn",
                                               "eye", "earIn", "nose", "maw", "tongue", "whisker", "chest", "milk", "yarnline" };
@@ -143,13 +146,24 @@ static uint32_t get_bits(bits_t *r, int n) {
     }
     return v;
 }
-static const char *unpack_clip(clip_t *k, const char *pk, const float scale[3]) {
+static const char *alloc_keys(chan_t *x, size_t per, size_t *left) {
+    const size_t bytes = (sizeof(*x->keys) + per * sizeof(*x->out)) * x->nk;
+    if (bytes > *left) return "rig: decoded clips too large";
+    *left -= bytes;
+    x->keys = CC_MALLOC(sizeof(*x->keys) * x->nk);
+    x->out = CC_MALLOC(sizeof(*x->out) * per * x->nk);
+    return x->keys && x->out ? NULL : "oom";
+}
+
+static const char *unpack_clip(clip_t *k, const char *pk, const float scale[3], size_t *left) {
     size_t nb;
     uint8_t *b = b64(pk, &nb);
     if (!b) return "oom";
     bits_t r = { b, nb, 0, false };
+    const int nch = (int)get_bits(&r, 16);
+    if (r.bad || nch > CC_CHANNELS_MAX) { CC_FREE(b); return "rig: packed channels"; }
     const char *e = NULL;
-    k->nch = (int)get_bits(&r, 16);
+    k->nch = nch;
     k->ch = CC_MALLOC(sizeof(chan_t) * (size_t)(k->nch ? k->nch : 1));
     if (!k->ch) { CC_FREE(b); return "oom"; }
     memset(k->ch, 0, sizeof(chan_t) * (size_t)(k->nch ? k->nch : 1));
@@ -159,20 +173,23 @@ static const char *unpack_clip(clip_t *k, const char *pk, const float scale[3]) 
         x->path = (uint8_t)get_bits(&r, 2);
         const uint32_t ip = get_bits(&r, 2), b8 = get_bits(&r, 1);
         x->nk = (uint16_t)get_bits(&r, 16);
-        if (r.bad || x->path > 2 || ip > 2 || !x->nk || (b8 && x->path != 1)) { e = "rig: packed channel"; break; }
+        if (r.bad || x->path > 2 || ip > 2 || !x->nk || x->nk > k->frames + 1 ||
+            (b8 && x->path != 1)) { e = "rig: packed channel"; break; }
         x->cubic = ip == 2; x->linear = ip == 1; x->w = x->path == 1 ? 4 : 3;
         const int per = x->w * (x->cubic ? 3 : 1);
-        x->keys = (uint16_t *)CC_MALLOC(sizeof(uint16_t) * x->nk);
-        x->out = (float *)CC_MALLOC(sizeof(float) * (size_t)per * x->nk);
-        if (!x->keys || !x->out) { e = "oom"; break; }
+        if ((e = alloc_keys(x, (size_t)per, left))) break;
         x->keys[0] = (uint16_t)get_bits(&r, 16);
         if (x->nk > 1) { const int w = (int)get_bits(&r, 5); for (int q = 1; q < x->nk; q++) x->keys[q] = (uint16_t)(x->keys[q - 1] + get_bits(&r, w) + 1); }
         for (int cpt = 0; cpt < per; cpt++) {
-            int32_t v = (int32_t)get_bits(&r, b8 ? 8 : 16);
-            v = b8 ? (int32_t)(int8_t)(uint8_t)v : (int32_t)(int16_t)(uint16_t)v;
+            const uint32_t first = get_bits(&r, b8 ? 8 : 16);
+            int64_t v = b8 ? (int8_t)first : (int16_t)first;
             const int w = x->nk > 1 ? (int)get_bits(&r, 5) : 0;
             for (int q = 0; q < x->nk; q++) {
-                if (q) { const uint32_t z = get_bits(&r, w); v += z & 1 ? -(int32_t)((z + 1) >> 1) : (int32_t)(z >> 1); }
+                if (q) { const uint32_t z = get_bits(&r, w); v += z & 1 ? -(int64_t)((z + 1) >> 1) : (int64_t)(z >> 1); }
+                if (v < (b8 ? INT8_MIN : INT16_MIN) || v > (b8 ? INT8_MAX : INT16_MAX)) {
+                    e = "rig: packed component";
+                    break;
+                }
                 x->out[(size_t)q * (size_t)per + (size_t)cpt] = b8 ? (float)v / 127.f : (float)v / scale[x->path];
             }
         }
@@ -183,7 +200,7 @@ static const char *unpack_clip(clip_t *k, const char *pk, const float scale[3]) 
     return e;
 }
 
-static const char *parse_clip(cc_t *c, clip_t *k, const cJSON *j, const float scale[3]) {
+static const char *parse_clip(cc_t *c, clip_t *k, const cJSON *j, const float scale[3], size_t *left) {
     const cJSON *d = cJSON_GetObjectItemCaseSensitive(j, "dur"), *lp = cJSON_GetObjectItemCaseSensitive(j, "loop"),
                 *fr = cJSON_GetObjectItemCaseSensitive(j, "from"), *to = cJSON_GetObjectItemCaseSensitive(j, "to"),
                 *vw = cJSON_GetObjectItemCaseSensitive(j, "view"), *nf = cJSON_GetObjectItemCaseSensitive(j, "frames"),
@@ -192,14 +209,16 @@ static const char *parse_clip(cc_t *c, clip_t *k, const cJSON *j, const float sc
         !cJSON_IsNumber(nf) || !(cJSON_IsArray(ch) ^ cJSON_IsString(pk)) || (ch && pk)) return "rig: clip fields";
     k->dur = (float)d->valuedouble; k->loop = cJSON_IsTrue(lp); k->view = (float)vw->valuedouble; k->frames = nf->valueint;
     k->from = (int8_t)fam_of(c, fr->valuestring); k->to = (int8_t)fam_of(c, to->valuestring);
-    if (k->from < 0 || k->to < 0 || k->dur <= 0.f || k->frames < 1) return "rig: clip family or length";
+    if (k->from < 0 || k->to < 0 || !isfinite(k->dur) || k->dur <= 0.f ||
+        k->frames < 1 || k->frames > CC_FRAMES_MAX || k->frames != nf->valuedouble) return "rig: clip family or length";
     if (pk) {
-        const char *e = unpack_clip(k, pk->valuestring, scale);
+        const char *e = unpack_clip(k, pk->valuestring, scale, left);
         if (e) return e;
         for (int i = 0; i < k->nch; i++) if (k->ch[i].node >= c->nn) return "rig: channel node";
         return NULL;
     }
     k->nch = cJSON_GetArraySize(ch);
+    if (k->nch > CC_CHANNELS_MAX) return "rig: channels";
     k->ch = CC_MALLOC(sizeof(chan_t) * (size_t)(k->nch ? k->nch : 1));
     if (!k->ch) return "oom";
     memset(k->ch, 0, sizeof(chan_t) * (size_t)(k->nch ? k->nch : 1));
@@ -227,12 +246,13 @@ static const char *parse_clip(cc_t *c, clip_t *k, const cJSON *j, const float sc
         uint8_t *kb = b64(in->valuestring, &nb), *ob = b64(out->valuestring, &no);
         if (!kb || !ob) { CC_FREE(kb); CC_FREE(ob); return "oom"; }
         const bool k8 = k->frames < 256;                    /* key frames: one byte each under 256 frames */
-        x->nk = (uint16_t)(k8 ? nb : nb / 2);
+        const size_t keys = k8 ? nb : nb / 2;
         const size_t per = (size_t)x->w * (x->cubic ? 3 : 1), vb = b8 ? 1 : 2;
-        if (!x->nk || no / vb != per * x->nk || no % vb) { CC_FREE(kb); CC_FREE(ob); return "rig: channel size"; }
-        x->keys = (uint16_t *)CC_MALLOC(sizeof(uint16_t) * x->nk);
-        x->out = (float *)CC_MALLOC(sizeof(float) * per * x->nk);
-        if (!x->keys || !x->out) { CC_FREE(kb); CC_FREE(ob); return "oom"; }
+        if (!keys || keys > (size_t)k->frames + 1 || (!k8 && nb % 2) ||
+            no / vb != per * keys || no % vb) { CC_FREE(kb); CC_FREE(ob); return "rig: channel size"; }
+        x->nk = (uint16_t)keys;
+        const char *e = alloc_keys(x, per, left);
+        if (e) { CC_FREE(kb); CC_FREE(ob); return e; }
         for (int q = 0; q < x->nk; q++) x->keys[q] = k8 ? kb[q] : (uint16_t)(kb[2 * q] | kb[2 * q + 1] << 8);
         for (size_t q = 0; q < per * x->nk; q++)
             x->out[q] = b8 ? (float)(int8_t)ob[q] / 127.f : (float)(int16_t)(ob[2 * q] | ob[2 * q + 1] << 8) / scale[x->path];
@@ -247,6 +267,7 @@ static const char *parse_moments(cc_t *c, const cJSON *a);
 static const char *parse_table(cc_t *c, const cJSON *graph) {
     const cJSON *moods = cJSON_GetObjectItemCaseSensitive(graph, "moods"), *gest = cJSON_GetObjectItemCaseSensitive(graph, "gestures"),
                 *hold = cJSON_GetObjectItemCaseSensitive(graph, "hold");
+    if (gest && !cJSON_IsObject(gest)) return "rig: gestures";
     for (int m = 0; m < 7; m++) {
         const cJSON *v = moods ? cJSON_GetObjectItemCaseSensitive(moods, MOODS[m]) : NULL;
         int k = cc_clip_find(c, cJSON_IsString(v) ? v->valuestring : c->T == c->tab ? MOODS[m] : "");
@@ -261,6 +282,7 @@ static const char *parse_table(cc_t *c, const cJSON *graph) {
         c->T->gest[c->T->ngest++].hold = cJSON_IsNumber(h) ? (float)h->valuedouble : 0.f;
     }
     const cJSON *chains = cJSON_GetObjectItemCaseSensitive(graph, "chains");
+    if (chains && !cJSON_IsObject(chains)) return "rig: chain";
     if (chains) for (const cJSON *h = chains->child; h; h = h->next) {
         static const char *const PART[3] = { "first", "then", "last" };
         chain_t *x = &c->T->chain[c->T->nchain];
@@ -354,7 +376,7 @@ static const char *parse(cc_t *c, const cJSON *rig) {
     }
     /* the graph, before the clips (they name its families) */
     const cJSON *fams = cJSON_GetObjectItemCaseSensitive(graph, "families");
-    if (!cJSON_IsArray(fams) || cJSON_GetArraySize(fams) > CC_FAMS_MAX) return "rig: families";
+    if (!cJSON_IsArray(fams) || !fams->child || cJSON_GetArraySize(fams) > CC_FAMS_MAX) return "rig: families";
     for (const cJSON *f = fams->child; f; f = f->next) {
         if (!cJSON_IsString(f) || strlen(f->valuestring) > 11) return "rig: family";
         strcpy(c->fam[c->nfam++], f->valuestring);
@@ -367,11 +389,12 @@ static const char *parse(cc_t *c, const cJSON *rig) {
         sv[0] = (float)t->valuedouble; sv[1] = (float)r->valuedouble; sv[2] = (float)s->valuedouble;
         (void)scale;
     }
+    size_t clip_bytes_left = CC_CLIP_BYTES_MAX;
     for (const cJSON *k = clips->child; k; k = k->next) {
         if (c->nclip >= CC_CLIPS_MAX || strlen(k->string) > CC_NAME_MAX) return "rig: clips";
         clip_t *x = &c->clip[c->nclip++];
         strcpy(x->name, k->string);
-        const char *e = parse_clip(c, x, k, sv);
+        const char *e = parse_clip(c, x, k, sv, &clip_bytes_left);
         if (e) return e;
     }
     const cJSON *edges = cJSON_GetObjectItemCaseSensitive(graph, "edges"), *rest = cJSON_GetObjectItemCaseSensitive(graph, "rest"),
@@ -394,12 +417,13 @@ static const char *parse(cc_t *c, const cJSON *rig) {
         if (c->rest_clip[f] < 0) return "rig: a family without its rest";
     }
     const cJSON *enter = cJSON_GetObjectItemCaseSensitive(graph, "enter"), *sync = cJSON_GetObjectItemCaseSensitive(graph, "sync");
+    if ((enter && !cJSON_IsObject(enter)) || (sync && !cJSON_IsObject(sync))) return "rig: enter or sync";
     c->T = c->tab; c->has_floor[0] = true;
     const char *te = parse_table(c, graph);
     if (te) return te;
     if (enter) for (const cJSON *t = enter->child; t; t = t->next)
         for (const cJSON *f = t->child; f; f = f->next) {
-            if (c->nenter >= 8 || !cJSON_IsString(f)) return "rig: enter";
+            if (c->nenter >= 8 || !cJSON_IsObject(t) || !cJSON_IsString(f)) return "rig: enter";
             const int tg = cc_clip_find(c, t->string), fm = fam_of(c, f->string), cl = cc_clip_find(c, f->valuestring);
             if (tg < 0 || fm < 0 || cl < 0) return "rig: enter names";
             c->enter[c->nenter++] = (enter_t){ (int16_t)tg, (int16_t)fm, (int16_t)cl };
@@ -906,7 +930,7 @@ cc_t *cc_create(const void *crv, const char **err) {
 void cc_destroy(cc_t *c) {
     if (!c) return;
     for (int i = 0; i < c->nclip; i++) {
-        for (int k = 0; k < c->clip[i].nch; k++) { CC_FREE(c->clip[i].ch[k].keys); CC_FREE(c->clip[i].ch[k].out); }
+        for (int k = 0; c->clip[i].ch && k < c->clip[i].nch; k++) { CC_FREE(c->clip[i].ch[k].keys); CC_FREE(c->clip[i].ch[k].out); }
         CC_FREE(c->clip[i].ch);
     }
     for (int i = 0; i < c->nlay; i++) { CC_FREE(c->lay[i].at); CC_FREE(c->lay[i].ref); }
