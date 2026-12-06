@@ -1346,7 +1346,6 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
     get blob() { return sealed.blob; },
     get sent() { return sent; },
     get done() { return done; },
-    markSent() { sent = true; },
     blobForSend(nowMs = Date.now()) {
       if (done) throw new SealError("bad_seal", "request already completed");
       if (!scIsFresh(curScAt, nowMs)) {

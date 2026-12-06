@@ -247,7 +247,8 @@ func DecodeLink(raw []byte) (Link, error) {
 	return l, nil
 }
 
-func (l Link) MarshalJSON() ([]byte, error) {
+// EncodeLink is the only way to save a link: encoding/json would HTML-escape it, so Link refuses json.Marshal.
+func EncodeLink(l Link) ([]byte, error) {
 	if l.V == 0 {
 		l.V = 1
 	} else if l.V != 1 {
@@ -262,7 +263,9 @@ func (l Link) MarshalJSON() ([]byte, error) {
 	})
 }
 
-func EncodeLink(link Link) ([]byte, error)      { return link.MarshalJSON() }
+func (l Link) MarshalJSON() ([]byte, error) {
+	return nil, newErr(CodeBadSeal, "save links with EncodeLink")
+}
 func (l *Link) UnmarshalJSON(data []byte) error { return unmarshalWith(l, data, DecodeLink) }
 
 func parseLink(link Link, code string) (devBytes, kidBytes, rootBytes []byte, err error) {
@@ -438,6 +441,12 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 			return nil, err
 		}
 		return appendCanonicalFloat(dst, f)
+	case Link:
+		raw, err := EncodeLink(x)
+		if err != nil {
+			return nil, err
+		}
+		return appendCanonicalJSONBytes(dst, raw, depth, seen)
 	case json.Marshaler:
 		raw, err := x.MarshalJSON()
 		if err != nil {
@@ -2026,7 +2035,14 @@ func (s *SeqTracker) Accept(sc string, seq int64) error {
 	return nil
 }
 
-func (s *SeqTracker) Highest(sc string) int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.highest[sc] }
+func (s *SeqTracker) Highest(sc string) (int64, error) {
+	if _, err := decodeFixedB64(sc, 16, CodeBadSeal); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.highest[sc], nil
+}
 
 func NewSubscription(link Link, rid string, seq *SeqTracker) (*Subscription, error) {
 	if _, err := decodeFixedB64(rid, 16, CodeBadSeal); err != nil {

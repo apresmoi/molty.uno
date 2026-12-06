@@ -16,41 +16,41 @@ import (
 )
 
 type diffCase struct {
-	ID          string `json:"id"`
-	Op          string `json:"op"`
-	Handle      string `json:"handle,omitempty"`
-	RawHex      string `json:"raw_hex,omitempty"`
-	RawHex2     string `json:"raw_hex2,omitempty"`
-	RawHex3     string `json:"raw_hex3,omitempty"`
-	RawHex4     string `json:"raw_hex4,omitempty"`
-	Name        string `json:"name,omitempty"`
-	ArgsHex     string `json:"args_hex,omitempty"`
-	LayoutHex   string `json:"layout_hex,omitempty"`
-	Blob        string `json:"blob,omitempty"`
-	Cmd         string `json:"cmd,omitempty"`
-	Kind        string `json:"kind,omitempty"`
-	ReplyName   string `json:"reply_name,omitempty"`
-	EventName   string `json:"event_name,omitempty"`
-	M1          string `json:"m1,omitempty"`
-	M2          string `json:"m2,omitempty"`
-	Receipt     string `json:"receipt,omitempty"`
-	Record      string `json:"record,omitempty"`
-	Text        string `json:"text,omitempty"`
-	SC          string `json:"sc,omitempty"`
-	RID         string `json:"rid,omitempty"`
-	Num         int64  `json:"num,omitempty"`
-	T1          int64  `json:"t1,omitempty"`
-	T2          int64  `json:"t2,omitempty"`
-	Flag        bool   `json:"flag,omitempty"`
-	OmitData    bool   `json:"omit_data,omitempty"`
-	LinkV       int    `json:"link_v,omitempty"`
-	LinkDev     string `json:"link_dev,omitempty"`
-	LinkKid     string `json:"link_kid,omitempty"`
-	LinkRoot    string `json:"link_root,omitempty"`
-	LinkName    string `json:"link_name,omitempty"`
-	LinkRelay   string `json:"link_relay,omitempty"`
-	LinkPaired  string `json:"link_paired_at,omitempty"`
-	HasLink     bool   `json:"has_link,omitempty"`
+	ID         string `json:"id"`
+	Op         string `json:"op"`
+	Handle     string `json:"handle,omitempty"`
+	RawHex     string `json:"raw_hex,omitempty"`
+	RawHex2    string `json:"raw_hex2,omitempty"`
+	RawHex3    string `json:"raw_hex3,omitempty"`
+	RawHex4    string `json:"raw_hex4,omitempty"`
+	Name       string `json:"name,omitempty"`
+	ArgsHex    string `json:"args_hex,omitempty"`
+	LayoutHex  string `json:"layout_hex,omitempty"`
+	Blob       string `json:"blob,omitempty"`
+	Cmd        string `json:"cmd,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	ReplyName  string `json:"reply_name,omitempty"`
+	EventName  string `json:"event_name,omitempty"`
+	M1         string `json:"m1,omitempty"`
+	M2         string `json:"m2,omitempty"`
+	Receipt    string `json:"receipt,omitempty"`
+	Record     string `json:"record,omitempty"`
+	Text       string `json:"text,omitempty"`
+	SC         string `json:"sc,omitempty"`
+	RID        string `json:"rid,omitempty"`
+	Num        int64  `json:"num,omitempty"`
+	T1         int64  `json:"t1,omitempty"`
+	T2         int64  `json:"t2,omitempty"`
+	Flag       bool   `json:"flag,omitempty"`
+	OmitData   bool   `json:"omit_data,omitempty"`
+	LinkV      int    `json:"link_v,omitempty"`
+	LinkDev    string `json:"link_dev,omitempty"`
+	LinkKid    string `json:"link_kid,omitempty"`
+	LinkRoot   string `json:"link_root,omitempty"`
+	LinkName   string `json:"link_name,omitempty"`
+	LinkRelay  string `json:"link_relay,omitempty"`
+	LinkPaired string `json:"link_paired_at,omitempty"`
+	HasLink    bool   `json:"has_link,omitempty"`
 }
 
 type diffResult struct {
@@ -422,8 +422,11 @@ func TestDifferentialHarness(t *testing.T) {
 				}
 				saved, eErr := EncodeLink(dec)
 				cjson, cErr := CanonicalJSON(dec)
-				mjson, mErr := json.Marshal(dec)
-				if eErr != nil || cErr != nil || mErr != nil || string(saved) != string(cjson) || string(saved) != string(mjson) {
+				if _, mErr := json.Marshal(dec); mErr == nil {
+					res.Error = "MARSHAL_NOT_REFUSED"
+					break
+				}
+				if eErr != nil || cErr != nil || string(saved) != string(cjson) {
 					res.Error = "ENCODE_MISMATCH"
 					break
 				}
@@ -933,8 +936,12 @@ func TestDifferentialHarness(t *testing.T) {
 			}
 
 		case "seq_highest":
-			res.Accept = true
-			res.Out = strconv.FormatInt(seqTrackers[tc.Handle].Highest(tc.SC), 10)
+			if h, err := seqTrackers[tc.Handle].Highest(tc.SC); err != nil {
+				res.Error = sealErrCode(err)
+			} else {
+				res.Accept = true
+				res.Out = strconv.FormatInt(h, 10)
+			}
 
 		case "sub_new":
 			var tr *SeqTracker

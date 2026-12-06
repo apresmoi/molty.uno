@@ -2219,9 +2219,8 @@ func TestSavedLinkBytesAndNonPositiveTimestamps(t *testing.T) {
 		if err != nil || string(cjson) != want {
 			t.Fatalf("CanonicalJSON(dec) = %q, %v; want %q", cjson, err, want)
 		}
-		mjson, err := json.Marshal(dec)
-		if err != nil || string(mjson) != want {
-			t.Fatalf("json.Marshal(dec) = %q, %v; want %q", mjson, err, want)
+		if _, err := json.Marshal(dec); err == nil {
+			t.Fatal("json.Marshal(Link) must refuse; links are saved with EncodeLink")
 		}
 		reopened, err := DecodeLink(enc)
 		if err != nil || reopened != dec {
@@ -2276,5 +2275,11 @@ func TestSavedLinkBytesAndNonPositiveTimestamps(t *testing.T) {
 	}
 	if _, err := SCVerify(link, q, rep, time.UnixMilli(0)); !errors.Is(err, ErrBadSeal) {
 		t.Fatalf("SCVerify with UnixMilli(0) now expected ErrBadSeal, got %v", err)
+	}
+}
+
+func TestLinkRefusesJSONMarshal(t *testing.T) {
+	if _, err := json.Marshal(Link{V: 1, Name: "R&D"}); err == nil {
+		t.Fatal("json.Marshal(Link) must refuse: it HTML-escapes; links are saved with EncodeLink")
 	}
 }

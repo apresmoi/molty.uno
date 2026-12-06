@@ -787,6 +787,7 @@ push({ id: "notesad:ok", op: "build_notes_ad", raw_hex: DEV_BYTES.toString("hex"
 const explicitLinks = [
   ["omit_v", { device_id: LINK.device_id, kid: LINK.kid, root: LINK.root }],
   ["empty_name", { v: 1, device_id: LINK.device_id, kid: LINK.kid, root: LINK.root, name: "" }],
+  ["html_chars", { v: 1, device_id: LINK.device_id, kid: LINK.kid, root: LINK.root, name: "R&D <a>", relay: "https://example.com/?a=1&b=2" }],
   ["empty_relay", { v: 1, device_id: LINK.device_id, kid: LINK.kid, root: LINK.root, relay: "" }],
   ["empty_paired_at", { v: 1, device_id: LINK.device_id, kid: LINK.kid, root: LINK.root, paired_at: "" }],
   ["omit_v_empty_opts", { device_id: LINK.device_id, kid: LINK.kid, root: LINK.root, name: "", relay: "", paired_at: "" }],
@@ -1392,6 +1393,7 @@ try {
       { id: "seq:sc2_1", op: "seq_accept", handle: "s1", sc: SC2_B64, num: 1 },
       { id: "seq:hi_sc2", op: "seq_highest", handle: "s1", sc: SC2_B64 },
       { id: "seq:hi_sc1", op: "seq_highest", handle: "s1", sc: SC_B64 },
+      { id: "seq:hi_short", op: "seq_highest", handle: "s1", sc: "short" },
       { id: "seq:max_safe", op: "seq_accept", handle: "s1", sc: SC_B64, num: seal.MAX_SAFE_JSON_INT },
       { id: "seq:over_safe", op: "seq_accept", handle: "s1", sc: SC2_B64, num: seal.MAX_SAFE_JSON_INT + 1 },
     ];
@@ -1401,7 +1403,7 @@ try {
       try {
         if (s.op === "seq_new") { trackers.set(s.handle, seal.createSeqTracker()); r.accept = true; }
         else if (s.op === "seq_accept") { trackers.get(s.handle).accept(s.sc, s.num); r.accept = true; }
-        else if (s.op === "seq_highest") { r.accept = true; r.out = String(trackers.get(s.handle).highest(s.sc)); }
+        else if (s.op === "seq_highest") { r.out = String(trackers.get(s.handle).highest(s.sc)); r.accept = true; }
       } catch (e) { r.error = e instanceof seal.SealError ? e.code : "bad_seal"; }
       return r;
     });
