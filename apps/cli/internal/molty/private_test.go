@@ -6,6 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1183,6 +1186,17 @@ func TestStrictGuardExemptionValidation(t *testing.T) {
 		{"activity_bad_since", "GET", "/v1/activity?since=CANARY", nil},
 		{"activity_bad_limit", "GET", "/v1/activity?limit=999", nil},
 		{"post_cmd_with_query", "POST", "/v1/devices/" + privDev + "/cmd?secret=CANARY", Result{"name": "status", "args": Result{}}},
+		{"events_get_object_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", Result{"text": "CANARY"}},
+		{"events_get_empty_object_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", Result{}},
+		{"events_get_string_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", "CANARY_STRING"},
+		{"events_get_array_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", []string{"CANARY"}},
+		{"events_get_number_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", 42},
+		{"events_get_bool_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", true},
+		{"events_get_null_body", "GET", "/v1/devices/" + privDev + "/events?wait_s=0", json.RawMessage("null")},
+		{"events_head_string_body", "HEAD", "/v1/devices/" + privDev + "/events?wait_s=0", "CANARY"},
+		{"updates_get_body", "GET", "/v1/devices/" + privDev + "/updates", "CANARY"},
+		{"job_get_body", "GET", "/v1/jobs/" + privDev + ".j_abc123?wait_s=0", Result{"secret": "CANARY"}},
+		{"activity_get_body", "GET", "/v1/activity?limit=10", "CANARY"},
 	}
 	for _, tc := range blocked {
 		t.Run("block_"+tc.name, func(t *testing.T) {
@@ -1225,5 +1239,170 @@ func TestStrictGuardExemptionValidation(t *testing.T) {
 				t.Fatalf("%s: expected allowed, got %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestSelectedTargetBothDirectionsAndPrivatePrecedence(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+
+	devA := "molty-aaaaaaaaaa"
+	devB := "molty-bbbbbbbbbb"
+	tokA := devA + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	tokALeg := devA + ".CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+	tokB := devB + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	kidA := "0123456789abcdef"
+	linkA := seal.Link{
+		V: 1, Relay: "https://relay.example", DeviceID: devA, Kid: kidA,
+		Root: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", Name: "agent-a", PairedAt: "2026-12-06T00:00:00Z",
+	}
+
+	// Direction 1: Private A saved, then Legacy B saved -> unqualified resolves Legacy B.
+	if err := SavePrivateLink(linkA, tokA, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLink(Link{Relay: "https://relay-b.example", Device: devB, Token: tokB}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveTarget(TargetInput{ConfigDir: cfgDir, IgnoreEnv: true})
+	if err != nil {
+		t.Fatalf("direction 1 resolveTarget: %v", err)
+	}
+	if got.Device != devB || got.Token != tokB || got.PrivateLink != nil {
+		t.Fatalf("direction 1 expected legacy B, got %+v", got)
+	}
+
+	// Direction 2: Now Private A saved again -> unqualified resolves Private A.
+	if err := SavePrivateLink(linkA, tokA, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveTarget(TargetInput{ConfigDir: cfgDir, IgnoreEnv: true})
+	if err != nil {
+		t.Fatalf("direction 2 resolveTarget: %v", err)
+	}
+	if got.Device != devA || got.Token != tokA || got.PrivateLink == nil || got.PrivateLink.Kid != kidA {
+		t.Fatalf("direction 2 expected private A, got %+v", got)
+	}
+
+	// Same-device private precedence: saving legacy link for A still resolves Private A.
+	if err := SaveLink(Link{Relay: "https://relay.example", Device: devA, Token: tokALeg}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveTarget(TargetInput{ConfigDir: cfgDir, IgnoreEnv: true})
+	if err != nil {
+		t.Fatalf("same-device resolveTarget: %v", err)
+	}
+	if got.Device != devA || got.Token != tokA || got.PrivateLink == nil {
+		t.Fatalf("same-device expected private A precedence, got %+v", got)
+	}
+}
+
+func scanGoSourceForUnapprovedHTTP(filename, src string) []string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return []string{"parse error: " + err.Error()}
+	}
+	var violations []string
+	httpAliases := map[string]bool{}
+	dotHTTP := false
+	for _, imp := range file.Imports {
+		path := strings.Trim(imp.Path.Value, `"`)
+		if path == "net/http" {
+			if imp.Name == nil {
+				httpAliases["http"] = true
+			} else if imp.Name.Name == "." {
+				dotHTTP = true
+				violations = append(violations, "dot-import of net/http")
+			} else if imp.Name.Name != "_" {
+				httpAliases[imp.Name.Name] = true
+			}
+		}
+	}
+	forbiddenDotCalls := map[string]bool{
+		"Get": true, "Post": true, "PostForm": true, "Head": true,
+		"NewRequest": true, "NewRequestWithContext": true,
+		"DefaultClient": true, "DefaultTransport": true,
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			if id, ok := node.X.(*ast.Ident); ok && httpAliases[id.Name] {
+				sel := node.Sel.Name
+				// Allow only *http.Client type references and http.Status* constants outside approved transports.
+				if sel != "Client" && !strings.HasPrefix(sel, "Status") {
+					violations = append(violations, id.Name+"."+sel)
+				}
+			}
+			if node.Sel.Name == "Do" {
+				violations = append(violations, "method .Do()")
+			}
+		case *ast.CallExpr:
+			if dotHTTP {
+				if id, ok := node.Fun.(*ast.Ident); ok && forbiddenDotCalls[id.Name] {
+					violations = append(violations, "dot-imported "+id.Name+"()")
+				}
+			}
+		}
+		return true
+	})
+	return violations
+}
+
+func TestGoAstNoUnapprovedHTTPHelpers(t *testing.T) {
+	// Self-test: aliased net/http helpers and dot-imports must be caught structurally.
+	aliasedSrc := `package p
+import h "net/http"
+func f() { _, _ = h.Post("https://example.org", "application/json", nil) }
+`
+	if got := scanGoSourceForUnapprovedHTTP("aliased.go", aliasedSrc); len(got) == 0 {
+		t.Fatal("expected aliased net/http Post to be flagged")
+	}
+	dotSrc := `package p
+import . "net/http"
+func f() { _, _ = Get("https://example.org") }
+`
+	if got := scanGoSourceForUnapprovedHTTP("dot.go", dotSrc); len(got) == 0 {
+		t.Fatal("expected dot-imported net/http Get to be flagged")
+	}
+
+	cliRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := map[string]bool{
+		"internal/molty/relay.go":     true,
+		"internal/device/client.go":   true,
+		"internal/device/harness.go":  true,
+	}
+	err = filepath.WalkDir(cliRoot, func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(cliRoot, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "internal/testdevice/") {
+			return nil
+		}
+		if approved[rel] {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if violations := scanGoSourceForUnapprovedHTTP(rel, string(raw)); len(violations) > 0 {
+			t.Errorf("unapproved net/http usage in %s: %v", rel, violations)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

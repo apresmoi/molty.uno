@@ -199,7 +199,15 @@ func SaveLink(link Link) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	if isValidDeviceID(link.Device) {
+		if err := saveSelectedDevice(filepath.Dir(path), link.Device); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PairAndSave waits for approval and saves credentials without printing the token.

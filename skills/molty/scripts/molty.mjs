@@ -99,7 +99,7 @@ async function postAndPoll(target, path, body, { timeoutMs = 40_000 } = {}) {
   if (!target.device || !target.token) {
     throw new ClientError("not_paired", "not paired: pair with molty.mjs pair first");
   }
-  let res = await relayJson(globalThis.fetch, relay, path, {
+  let res = await relayJson(undefined, relay, path, {
     method: "POST",
     token: target.token,
     deviceId: target.device,
@@ -113,7 +113,7 @@ async function postAndPoll(target, path, body, { timeoutMs = 40_000 } = {}) {
     if (st !== "pending" && st !== "running" && st !== "queued") break;
     const job = r.job || out.job;
     if (typeof job !== "string" || !job) break;
-    res = await relayJson(globalThis.fetch, relay, `/v1/jobs/${encodeURIComponent(job)}?wait_s=8`, {
+    res = await relayJson(undefined, relay, `/v1/jobs/${encodeURIComponent(job)}?wait_s=8`, {
       method: "GET",
       token: target.token,
       deviceId: target.device,
@@ -197,7 +197,7 @@ async function main() {
   }
 
   if (cmd === "watch") {
-    const session = createSkillSession({ userAgent: "molty-skill" });
+    const session = createSkillSession({ userAgent: "molty-skill", bufferInbox: false });
     const showEvents = (events) => {
       for (const e of events || []) {
         const t = e?.type;

@@ -1,5 +1,9 @@
 # Simulated Molty (`tools/sim`)
 
+**Dev-only simulation harness:** `tools/sim` is not shipped to end users, runs against an ephemeral
+local relay (`127.0.0.1`) with synthetic `molty-sim*` device IDs and ephemeral in-memory credentials,
+and never reads `~/.config/molty` or user private links.
+
 Measure and tune the conversation loop without the physical device:
 
 ```

@@ -1,9 +1,10 @@
 // Worker entry: routing + the Durable Object-backed RelayBackend. The MCP and
 // REST surfaces run here (stateless); per-device state lives in MoltyDevice.
-import { type AgentApi, type OwnerApi, type RelayBackend, bearer, tokenDevice } from "./core/api.js";
+import { type AgentApi, type OwnerApi, type RelayBackend, type TokenInfo, bearer, tokenDevice } from "./core/api.js";
 import { windowStart } from "./core/waitlist.js";
 import { sha256Hex } from "./core/crypto.js";
-import { DEVICE_ID_RE, OWNER_KEY_RE } from "./core/protocol.js";
+import { classifyWorkerRoute, enforceCentralPrivatePolicy } from "./core/private-policy.js";
+import { DEVICE_ID_RE, OWNER_KEY_RE, parseE2EMode } from "./core/protocol.js";
 import { healthResponse } from "./core/version.js";
 import { type Env, MoltyDevice } from "./device-object.js";
 import { handleMcp } from "./surfaces/mcp.js";
@@ -55,14 +56,19 @@ interface DeviceRpc {
   speechStats(id: string, ownerKey: string, req: Parameters<OwnerApi["speechStats"]>[1]): ReturnType<OwnerApi["speechStats"]>;
   phrases(id: string, token: string, req: unknown): ReturnType<AgentApi["phrases"]>;
   burnInvite?(id: string, inviteId: string): Promise<void>;
-  tokenInfo(id: string, token: string): Promise<{ private: boolean; kid?: string } | undefined>;
+  tokenInfo(id: string, token: string): Promise<TokenInfo | undefined>;
 }
 
 function backendFor(env: Env): RelayBackend {
+  const stubs = new Map<string, DeviceRpc>();
   return {
     device(id: string): AgentApi & OwnerApi {
       // Typed as the plain RPC shape: the generated DO stub type recurses too deep for tsc.
-      const stub = env.DEVICE.get(env.DEVICE.idFromName(id)) as unknown as DeviceRpc;
+      let stub = stubs.get(id);
+      if (!stub) {
+        stub = env.DEVICE.get(env.DEVICE.idFromName(id)) as unknown as DeviceRpc;
+        stubs.set(id, stub);
+      }
       return {
         pair: (req) => stub.pair(id, req),
         command: (token, name, args) => stub.command(id, token, name, args),
@@ -111,6 +117,30 @@ export default {
     const socketBudget = async (id: string) =>
       await allowed(env.SOCKET_RATE, `${ip}|${id}`) && await allowed(env.ROOM_RATE, `socket:${ip}`);
     const invite = async (id: string) => await allowed(env.INVITE_IP_RATE) && await allowed(env.INVITE_DEVICE_RATE, `${ip}|${id}`);
+    const backend = backendFor(env);
+    const path = url.pathname;
+    const workerRouteClass = classifyWorkerRoute(request.method, path, [WAITLIST_PATH, RELEASES_PATH, ...SKILL_PATHS]);
+    let roomBudgetChecked = false;
+    if (request.method !== "OPTIONS" && token && workerRouteClass === "plaintext-content") {
+      if (path === "/v1/voice" && (env.VOICE_PROVIDER === "none" || (!env.VOICE_PROVIDER && !env.AI))) {
+        return Response.json({ ok: false, error: "voice_off" }, { status: 409 });
+      }
+      if (path.startsWith("/v1/") && path !== "/v1/voice") {
+        roomBudgetChecked = true;
+        if (!(await roomBudget())) {
+          const response = limited();
+          response.headers.set("access-control-allow-origin", "*");
+          return response;
+        }
+      }
+      const denied = await enforceCentralPrivatePolicy(workerRouteClass, token, backend, {
+        e2eMode: parseE2EMode(env.E2E),
+        allowVoiceRole: path === "/v1/voice",
+      });
+      if (denied) {
+        return Response.json({ ok: false, error: denied.error, ...(denied.message ? { message: denied.message } : {}) }, { status: denied.status });
+      }
+    }
     if (url.pathname === WAITLIST_PATH) {
       if (!env.WAITLIST) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
       return handleWaitlist(request, {
@@ -140,16 +170,16 @@ export default {
       return env.DEVICE.get(env.DEVICE.idFromName(id)).fetch(request);
     }
     if (SKILL_PATHS.includes(url.pathname)) return handleSkill(request);
-    if (url.pathname === "/mcp") return handleMcp(request, backendFor(env), { call: roomBudget, invite });
+    if (url.pathname === "/mcp") return handleMcp(request, backend, { call: roomBudget, invite });
     if (url.pathname === "/v1/health") return healthResponse();
     if (url.pathname === RELEASES_PATH) return publicRelease(request, env, ctx);
     if (url.pathname.startsWith("/v1/")) {
-      if (request.method !== "OPTIONS" && !(await roomBudget())) {
+      if (request.method !== "OPTIONS" && !roomBudgetChecked && !(await roomBudget())) {
         const response = limited();
         response.headers.set("access-control-allow-origin", "*");
         return response;
       }
-      return handleRest(request, backendFor(env), invite);
+      return handleRest(request, backend, invite);
     }
     if (url.pathname === "/" || url.pathname === "/healthz") {
       return new Response("molty-relay ok\n", { headers: { "content-type": "text/plain" } });

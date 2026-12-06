@@ -325,6 +325,32 @@ export function stateFilePath(deviceId, kid, env = process.env) {
   return join(linksDir(env), `${deviceId}-${kid}.state.json`);
 }
 
+export function selectedTargetPath(env = process.env) {
+  return join(configDir(env), "target.json");
+}
+
+export function saveSelectedDevice(deviceId, opts = {}) {
+  const env = opts.env || process.env;
+  validateDeviceId(deviceId);
+  atomicWrite0600(selectedTargetPath(env), JSON.stringify({ device_id: deviceId }) + "\n");
+}
+
+function readSelectedDevice(env = process.env) {
+  const raw = readOptionalFileUtf8(selectedTargetPath(env));
+  if (raw === null) return "";
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new ClientError("invalid_link", `read selected target: ${err?.message || err}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.device_id !== "string") {
+    throw new ClientError("invalid_link", "read selected target: expected JSON object with device_id");
+  }
+  validateDeviceId(parsed.device_id);
+  return parsed.device_id;
+}
+
 export function savePrivateLink(link, agentToken, initialSc = null, opts = {}) {
   const env = opts.env || process.env;
   const toSave = { ...link };
@@ -338,6 +364,7 @@ export function savePrivateLink(link, agentToken, initialSc = null, opts = {}) {
   validateToken(agentToken);
   atomicWrite0600(linkFilePath(parsed.device_id, parsed.kid, env), canonical + "\n");
   atomicWrite0600(tokenFilePath(parsed.device_id, parsed.kid, env), agentToken + "\n");
+  saveSelectedDevice(parsed.device_id, { env });
   if (initialSc && typeof initialSc.sc === "string") {
     saveLinkState(parsed.device_id, parsed.kid, {
       sc: initialSc.sc,
@@ -357,6 +384,7 @@ export function saveLegacyShellLink(relay, deviceId, agentToken, opts = {}) {
   const lines = [`MOLTY_DEVICE=${deviceId}`];
   if (canonRelay !== DEFAULT_RELAY) lines.push(`MOLTY_RELAY=${canonRelay}`);
   atomicWrite0600(join(dir, "env"), lines.join("\n") + "\n");
+  saveSelectedDevice(deviceId, { env });
 }
 
 export function saveLinkState(deviceId, kid, state, opts = {}) {
@@ -683,6 +711,7 @@ export function resolveTarget(opts = {}) {
   if (explicitKid) validateKid(explicitKid);
 
   const legacyLink = readLegacyLink(env);
+  const selectedDevice = readSelectedDevice(env);
   const records = scanPrivateMaterial(linksDir(env));
   const complete = sortCompleteRecords(records.filter(isRecordComplete));
 
@@ -692,25 +721,48 @@ export function resolveTarget(opts = {}) {
   let token = explicitToken;
   const kid = explicitKid;
 
-  const defaultPrivate = complete.find((r) => {
-    if (explicitDevice && r.link.device_id !== explicitDevice) return false;
-    if (explicitToken && r.token !== explicitToken) return false;
-    if (explicitKid && r.link.kid !== explicitKid) return false;
-    return true;
-  });
-
-  if (defaultPrivate) {
-    if (!relay) relay = defaultPrivate.link.relay;
-    if (!device) device = defaultPrivate.link.device_id;
-    if (!token) token = defaultPrivate.token;
-  } else if (!explicitKid) {
-    if (legacyLink) {
+  let selectedApplied = false;
+  if (!explicitDevice && !explicitToken && !explicitKid && selectedDevice) {
+    // Honor the persisted selected shell device before falling back to an unrelated private link,
+    // while preserving private precedence whenever private material exists for that SAME device.
+    const selectedPrivate = complete.find((r) => r.link.device_id === selectedDevice);
+    if (selectedPrivate) {
+      if (!relay) relay = selectedPrivate.link.relay;
+      device = selectedPrivate.link.device_id;
+      token = selectedPrivate.token;
+      selectedApplied = true;
+    } else if (records.some((r) => recordMatchesDevice(r, selectedDevice))) {
+      device = selectedDevice;
+      selectedApplied = true;
+    } else if (legacyLink && legacyLink.device === selectedDevice) {
       if (!relay) relay = legacyLink.relay;
-      if (!device) device = legacyLink.device;
-      if (!token) token = legacyLink.token;
-    } else if (!device && complete.length > 0) {
-      if (!relay) relay = complete[0].link.relay;
-      device = complete[0].link.device_id;
+      device = legacyLink.device;
+      token = legacyLink.token;
+      selectedApplied = true;
+    }
+  }
+
+  if (!selectedApplied) {
+    const defaultPrivate = complete.find((r) => {
+      if (explicitDevice && r.link.device_id !== explicitDevice) return false;
+      if (explicitToken && r.token !== explicitToken) return false;
+      if (explicitKid && r.link.kid !== explicitKid) return false;
+      return true;
+    });
+
+    if (defaultPrivate) {
+      if (!relay) relay = defaultPrivate.link.relay;
+      if (!device) device = defaultPrivate.link.device_id;
+      if (!token) token = defaultPrivate.token;
+    } else if (!explicitKid) {
+      if (legacyLink) {
+        if (!relay) relay = legacyLink.relay;
+        if (!device) device = legacyLink.device;
+        if (!token) token = legacyLink.token;
+      } else if (!device && complete.length > 0) {
+        if (!relay) relay = complete[0].link.relay;
+        device = complete[0].link.device_id;
+      }
     }
   }
 
@@ -1025,9 +1077,13 @@ function deviceFromRelayPath(cleanPath) {
   }
 }
 
-function isPlaintextExempt(method, rawPath, body) {
+function isPlaintextExempt(method, rawPath, body, hasBody = body !== undefined) {
   const m = String(method || "GET").toUpperCase();
-  if (m === "GET" || m === "HEAD") return isMetadataReadRequest(rawPath);
+  if (m === "GET" || m === "HEAD") {
+    // Reject nonempty serialized bodies on reads (including non-object JSON) before granting exemption.
+    if (hasBody || body !== undefined) return false;
+    return isMetadataReadRequest(rawPath);
+  }
   const parsed = parseStrictPathAndQuery(rawPath);
   if (!parsed || !isPlainObject(body)) return false;
   const { cleanPath, params } = parsed;
@@ -1082,6 +1138,7 @@ function guardPlaintextRequest({
   method = "GET",
   path = "",
   body = undefined,
+  hasBody = body !== undefined,
   deviceId = "",
   token = "",
   guardDevice = "",
@@ -1091,7 +1148,7 @@ function guardPlaintextRequest({
 }) {
   const rawPath = String(path);
   const cleanPath = rawPath.split(/[?#]/, 1)[0];
-  if (isPlaintextExempt(method, rawPath, body)) return;
+  if (isPlaintextExempt(method, rawPath, body, hasBody)) return;
   let records;
   try {
     records = scanPrivateMaterial(linksDir(env));
@@ -1149,15 +1206,31 @@ export async function relayJson(
     env = process.env,
   } = {},
 ) {
+  const doFetch = fetchImpl ?? globalThis.fetch;
   const base = canonicalizeRelayUrl(relay);
   if (deviceId) validateDeviceId(deviceId);
   if (guardDevice) validateDeviceId(guardDevice);
   if (token) validateToken(token);
   if (guardToken) validateToken(guardToken);
   if (guardKid) validateKid(guardKid);
-  guardPlaintextRequest({ method, path, body, deviceId, token, guardDevice, guardToken, guardKid, env });
+  // Serialize once BEFORE guarding so guard and fetch inspect identical bytes (no TOCTOU, covers non-object JSON).
+  const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+  const hasBody = body !== undefined || (serializedBody !== undefined && serializedBody.length > 0);
+  let inspectedBody = undefined;
+  if (serializedBody !== undefined) {
+    try {
+      inspectedBody = JSON.parse(serializedBody);
+    } catch {
+      inspectedBody = undefined;
+    }
+  }
+  guardPlaintextRequest({ method, path, body: inspectedBody, hasBody, deviceId, token, guardDevice, guardToken, guardKid, env });
+  const upperMethod = String(method || "GET").toUpperCase();
+  if ((upperMethod === "GET" || upperMethod === "HEAD") && hasBody) {
+    throw new ClientError("invalid_args", `${upperMethod} ${path} must not carry a request body`);
+  }
   const headers = {};
-  if (body !== undefined) headers["content-type"] = "application/json";
+  if (serializedBody !== undefined) headers["content-type"] = "application/json";
   if (token) headers.authorization = `Bearer ${token}`;
   if (userAgent) headers["user-agent"] = userAgent;
   const controller = new AbortController();
@@ -1172,10 +1245,10 @@ export async function relayJson(
     else signal.addEventListener("abort", onAbort, { once: true });
   }
   try {
-    const res = await fetchImpl(`${base}${path}`, {
+    const res = await doFetch(`${base}${path}`, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: serializedBody,
       redirect: "manual",
       signal: controller.signal,
     });
@@ -1806,6 +1879,7 @@ export function createSkillSession({
   userAgent = "molty-skill",
   env = process.env,
   fetchImpl = globalThis.fetch,
+  bufferInbox = true,
 } = {}) {
   let cachedTarget = null;
   let privateClient = null;
@@ -1849,7 +1923,7 @@ export function createSkillSession({
       env,
     });
     let out = res.json || {};
-    if (Array.isArray(out.events)) inbox.push(...out.events);
+    if (bufferInbox && Array.isArray(out.events)) inbox.push(...out.events);
     for (let i = 0; i < 40 && out.ok && ["pending", "queued", "running"].includes(out.result?.status); i++) {
       const jobRes = await relayJson(fetchImpl, t.relay, `/v1/jobs/${encodeURIComponent(out.result.job)}?wait_s=8`, {
         method: "GET",
@@ -1861,7 +1935,7 @@ export function createSkillSession({
         env,
       });
       const job = jobRes.json || {};
-      if (Array.isArray(job.events)) inbox.push(...job.events);
+      if (bufferInbox && Array.isArray(job.events)) inbox.push(...job.events);
       out = job.status === "done"
         ? { ok: true, result: job.result ?? {} }
         : job.status === "failed"
@@ -1888,7 +1962,7 @@ export function createSkillSession({
       env,
     });
     const out = res.json || {};
-    if (Array.isArray(out.events)) inbox.push(...out.events);
+    if (bufferInbox && Array.isArray(out.events)) inbox.push(...out.events);
     return out;
   }
 

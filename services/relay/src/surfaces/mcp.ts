@@ -10,7 +10,7 @@ import { BodyTooLarge, readBody } from "./body.js";
 // Uses only the Fetch API (Request/Response) -- no Cloudflare imports -- so a
 // Node host can serve it unchanged.
 
-import { type AgentApi, type FirmwareNotice, type Inbox, type JobView, type Outcome, type RelayBackend, bearer, tokenDevice } from "../core/api.js";
+import { type AgentApi, type FirmwareNotice, type Inbox, type JobView, type Outcome, type RelayBackend, bearer, jobDevice, tokenDevice } from "../core/api.js";
 import { BUILTIN_PHRASES, FILLER_DEFAULT_MS, PHRASE_LIMITS } from "../core/phrases.js";
 import { ACK_THINK_S, ACTIONS, GESTURE_INPUTS, COLORS, MAX_BUZZ_MS, MAX_BUZZ_SEGS, MAX_PROGRESS_STEP, DEFAULT_ASK_COLORS, DEFAULT_ASK_TIMEOUT_S, DEFAULT_LISTEN_MS, LISTEN_CEILING_MS, MAX_ASK_OPTIONS, MAX_ASK_TIMEOUT_S, MAX_ASK_TITLE, MAX_DRAFTS_PER_TURN, MAX_DRAFT_NEW_WORDS, MAX_LISTEN_MS, MAX_MOOD_HOLD_S, MAX_OPENER_WORDS, MAX_SCENE_PARAMS_BYTES, MAX_SCENE_TTL_S, MOODS, REACT_ACTIONS, REACT_MIN_GAP_MS, REACT_MOODS, TALK_BUDGET_MS, THINK_HOLD_S, VAD_LIMITS } from "../core/commands.js";
 import { NOTES_LIMITS } from "../core/notes.js";
@@ -23,7 +23,7 @@ const LISTEN_MS_DOC = `Listen window ceiling in ms: 1..${MAX_LISTEN_MS}, or 0 = 
 import { AGENT_EVENT_TYPES, type AgentEvent, INBOX_LIMITS, eventsLine, seqOf } from "../core/events.js";
 import { DEVICE_ID_RE, findMisplacedInvite, isRecord, type JsonObject } from "../core/protocol.js";
 import { inviteIdFromSecret } from "../core/crypto.js";
-import { MCP_TOOL_POLICY, classifyMcpTool, ownPolicyLookup } from "../core/private-policy.js";
+import { MCP_TOOL_POLICY, classifyMcpTool, ownPolicyLookup, privateSurfaceRefusal } from "../core/private-policy.js";
 import { API_VERSION, RELAY_VERSION } from "../core/version.js";
 
 /** Where agents read the skill (the relay does not serve it). */
@@ -439,7 +439,13 @@ export const TOOLS: ToolDef[] = [
     async run(api, t, a): Promise<Outcome<JsonObject>> {
       const s = a.timeout_s === undefined ? 8 : (a.timeout_s as number);
       if (!Number.isInteger(s) || s < 0 || s > 8) return { ok: false, error: "invalid_args", message: "timeout_s must be 0..8" };
-      return jobOutcome(await api.job(t, a.job as string, s * 1000));
+      if (typeof a.job !== "string" || jobDevice(a.job) !== tokenDevice(t)) {
+        if (typeof api.tokenInfo === "function" && !(await api.tokenInfo(t))) {
+          return { ok: false, error: "unauthorized" };
+        }
+        return { ok: false, error: "not_found" };
+      }
+      return jobOutcome(await api.job(t, a.job, s * 1000));
     },
   },
   {
@@ -606,7 +612,9 @@ async function isCallerPrivate(backend: RelayBackend, token: string | undefined)
   const api = backend.device(devId);
   if (typeof api.tokenInfo !== "function") return true; // Fail closed when token-info provider is absent.
   const info = await api.tokenInfo(token);
-  return info?.private === true;
+  // Unknown / revoked tokens (undefined) and voice-box tokens count as unverified and fail closed.
+  if (!info) return true;
+  return info.private === true || info.role === "voice";
 }
 
 function toolViewForCaller(t: ToolDef, privateCaller: boolean): { name: string; description: string; inputSchema: Schema } {
@@ -650,15 +658,28 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
   let reusedApi: AgentApi | undefined;
   if (needsPrivateCheck && token) {
     const tokDev = tokenDevice(token);
-    if (tokDev) {
-      const apiForCheck = tokDev === deviceId ? (reusedApi = backend.device(deviceId)) : backend.device(tokDev);
-      if (typeof apiForCheck.tokenInfo !== "function") {
-        return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} requires token privacy verification` }) };
-      }
-      const info = await apiForCheck.tokenInfo(token);
-      if (info?.private === true) {
-        return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} is disabled on private links` }) };
-      }
+    if (!tokDev) {
+      return { result: toolResult({ ok: false, error: "unauthorized", message: "malformed bearer agent_token" }) };
+    }
+    const apiForCheck = tokDev === deviceId ? (reusedApi = backend.device(deviceId)) : backend.device(tokDev);
+    if (typeof apiForCheck.tokenInfo !== "function") {
+      return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} requires token privacy verification` }) };
+    }
+    const info = await apiForCheck.tokenInfo(token);
+    if (!info) {
+      return { result: toolResult({ ok: false, error: "unauthorized", message: "unverified or revoked bearer token" }) };
+    }
+    if (info.role === "voice") {
+      return { result: toolResult({ ok: false, error: "forbidden", message: "this is a voice box token: it only opens the voice socket (GET /v1/voice), never agent calls" }) };
+    }
+    const refusal = privateSurfaceRefusal(classifyMcpTool(tool.name, args), {
+      privateToken: info.private === true,
+      boardPrivate: info.boardPrivate === true,
+      e2eMode: info.e2eMode ?? "optional",
+      boardHasE2eCap: info.boardHasE2eCap,
+    });
+    if (refusal) {
+      return { result: toolResult({ ok: false, error: refusal, message: `${tool.name} is disabled on private links` }) };
     }
   }
   if (!tool.auth && args.pair_id === undefined && invite && !(await invite(deviceId))) {

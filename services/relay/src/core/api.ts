@@ -1,10 +1,9 @@
 // Surface-neutral agent API. Surfaces (REST, MCP, later OpenClaw node) speak
 // only this; hosts (Durable Object, Node) implement RelayBackend.
 
-import { DEVICE_ID_PATTERN } from "./protocol.js";
+import { DEVICE_ID_PATTERN, type E2EMode, type JsonObject } from "./protocol.js";
 import type { AgentEvent } from "./events.js";
 import type { NotesRequest } from "./notes.js";
-import type { JsonObject } from "./protocol.js";
 
 export type { NotesRequest };
 
@@ -127,6 +126,16 @@ export type PairResult =
   | { status: "offered"; pair_id: string; m2: string; expires_in_s: number }
   | { status: "pending"; pair_id: string; code?: string; expires_in_s: number };
 
+/** Side-effect-free view of an authenticated token for central surface enforcement. */
+export interface TokenInfo {
+  private: boolean;
+  kid?: string;
+  role?: "voice";
+  boardPrivate?: boolean;
+  e2eMode?: E2EMode;
+  boardHasE2eCap?: boolean;
+}
+
 export interface AgentApi {
   pair(req: PairRequest): Promise<Outcome<PairResult>>;
   command(token: string, name: string, args: unknown): Promise<Outcome>;
@@ -190,7 +199,7 @@ export interface AgentApi {
   /** Burns a misplaced invite on the device without logging or storing the invite secret. */
   burnInvite?(inviteId: string): Promise<void>;
   /** Returns whether the caller token is a private (kid) token, without logging or side effects. */
-  tokenInfo?(token: string): Promise<{ private: boolean; kid?: string } | undefined>;
+  tokenInfo?(token: string): Promise<TokenInfo | undefined>;
 }
 
 /** off: text only. Molty shows what agents say and never listens. */

@@ -2,6 +2,7 @@
 // for private (kid) token enforcement. Every route, command, and MCP tool MUST appear here.
 
 import { ACTIONS, MAX_MOOD_HOLD_S, MOODS } from "./commands.js";
+import { type RelayBackend, tokenDevice } from "./api.js";
 import { isRecord, type E2EMode, type JsonObject } from "./protocol.js";
 
 export type SurfaceClass = "sealed" | "metadata-only" | "plaintext-content";
@@ -278,6 +279,104 @@ export function privateSurfaceRefusal(
   }
   if (opts.e2eMode === "required") {
     return opts.boardHasE2eCap ? "e2e_required" : "firmware_too_old";
+  }
+  return undefined;
+}
+
+const REST_ROUTE_MATCHERS: ReadonlyArray<{ pattern: RegExp; key: (method: string, m: RegExpExecArray) => string }> = [
+  { pattern: /^\/v1\/pair$/, key: (m) => `${m} /v1/pair` },
+  { pattern: /^\/v1\/devices\/[^/]+\/cmd$/, key: (m) => `${m} /v1/devices/:id/cmd` },
+  { pattern: /^\/v1\/devices\/[^/]+\/(talk|ask|draft|react)$/, key: (m, match) => `${m} /v1/devices/:id/${match[1]}` },
+  { pattern: /^\/v1\/devices\/[^/]+\/updates$/, key: (m) => `${m} /v1/devices/:id/updates` },
+  { pattern: /^\/v1\/devices\/[^/]+\/update$/, key: (m) => `${m} /v1/devices/:id/update` },
+  { pattern: /^\/v1\/devices\/[^/]+\/phrases$/, key: (m) => `${m} /v1/devices/:id/phrases` },
+  { pattern: /^\/v1\/devices\/[^/]+\/events$/, key: (m) => `${m} /v1/devices/:id/events` },
+  { pattern: /^\/v1\/webhook$/, key: (m) => `${m} /v1/webhook` },
+  { pattern: /^\/v1\/notes$/, key: (m) => `${m} /v1/notes` },
+  { pattern: /^\/v1\/devices\/[^/]+\/agents$/, key: (m) => `${m} /v1/devices/:id/agents` },
+  { pattern: /^\/v1\/devices\/[^/]+\/agents\/[0-9a-f]{64}$/, key: (m) => `${m} /v1/devices/:id/agents/:agent` },
+  { pattern: /^\/v1\/devices\/[^/]+\/speech$/, key: (m) => `${m} /v1/devices/:id/speech` },
+  { pattern: /^\/v1\/devices\/[^/]+\/voice$/, key: (m) => `${m} /v1/devices/:id/voice` },
+  { pattern: /^\/v1\/devices\/[^/]+\/activity\/audio\/[^/]+$/, key: (m) => `${m} /v1/devices/:id/activity/audio/:job` },
+  { pattern: /^\/v1\/devices\/[^/]+\/activity$/, key: (m) => `${m} /v1/devices/:id/activity` },
+  { pattern: /^\/v1\/activity$/, key: (m) => `${m} /v1/activity` },
+  { pattern: /^\/v1\/jobs\/[^/]+$/, key: (m) => `${m} /v1/jobs/:job` },
+  { pattern: /^\/v1\/token$/, key: (m) => `${m} /v1/token` },
+];
+
+export type WorkerRouteClass = SurfaceClass | "public";
+
+/**
+ * Classifies any incoming Worker HTTP request before route dispatch.
+ * Unrecognized authenticated /v1/* paths fail closed as "plaintext-content".
+ */
+export function classifyWorkerRoute(
+  method: string,
+  pathname: string,
+  publicPaths: readonly string[] = [],
+): WorkerRouteClass {
+  if (
+    pathname === "/" ||
+    pathname === "/healthz" ||
+    pathname === "/v1/health" ||
+    pathname === "/v1/device" ||
+    publicPaths.includes(pathname)
+  ) {
+    return "public";
+  }
+  if (pathname === "/mcp") return "sealed";
+  if (pathname === "/v1/voice") return "plaintext-content";
+  const m = method.toUpperCase();
+  for (const r of REST_ROUTE_MATCHERS) {
+    const match = r.pattern.exec(pathname);
+    if (!match) continue;
+    const cls = ownPolicyLookup(REST_ROUTE_POLICY, r.key(m, match));
+    if (cls) return cls;
+    // Known REST path with a method outside REST_ROUTE_POLICY: let the surface answer 405,
+    // except non-OPTIONS authenticated calls fail closed if they aren't metadata-only.
+    return "plaintext-content";
+  }
+  if (pathname.startsWith("/v1/")) return "plaintext-content";
+  return "public";
+}
+
+export interface CentralPolicyDenial {
+  status: number;
+  error: "unauthorized" | "forbidden" | "private_mode" | "e2e_required" | "firmware_too_old";
+  message?: string;
+}
+
+/**
+ * Enforces private-mode refusal centrally for any surface classified as "plaintext-content"
+ * before any route handler or persistence runs.
+ */
+export async function enforceCentralPrivatePolicy(
+  surfaceClass: SurfaceClass,
+  token: string | undefined,
+  backend: RelayBackend,
+  opts: { e2eMode?: E2EMode; allowVoiceRole?: boolean } = {},
+): Promise<CentralPolicyDenial | undefined> {
+  if (PERMITTED_PRIVATE_CLASSES.has(surfaceClass)) return undefined;
+  if (!token) return undefined;
+  const dev = tokenDevice(token);
+  if (!dev) return { status: 401, error: "unauthorized" };
+  const api = backend.device(dev);
+  if (typeof api.tokenInfo !== "function") {
+    return { status: 409, error: "private_mode", message: "token privacy verification unavailable" };
+  }
+  const info = await api.tokenInfo(token);
+  if (!info) return { status: 401, error: "unauthorized" };
+  if (info.role === "voice" && !opts.allowVoiceRole) {
+    return { status: 403, error: "forbidden", message: "this is a voice box token: it only opens the voice socket (GET /v1/voice), never agent calls" };
+  }
+  const refusal = privateSurfaceRefusal(surfaceClass, {
+    privateToken: info.private === true,
+    boardPrivate: info.boardPrivate === true,
+    e2eMode: info.e2eMode ?? opts.e2eMode ?? "optional",
+    boardHasE2eCap: info.boardHasE2eCap,
+  });
+  if (refusal) {
+    return { status: 409, error: refusal };
   }
   return undefined;
 }

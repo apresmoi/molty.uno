@@ -47,6 +47,7 @@ import {
   type OwnerApi,
   type PairRequest,
   type PairResult,
+  type TokenInfo,
   TERMINAL,
   VOICE_MODES,
   type VoiceMode,
@@ -61,7 +62,7 @@ import { FIRST_WORDS_MODES, type FirstWordsMode, type LineState, OPENER, lineCut
 import { PcmFeed, estimateSpeechMs, speechWords, splitSpeech, synthesize } from "./speech.js";
 import { DRAFT_DROPPED_EVENT, DRAFT_USED_EVENT, type DropReason, PARTIAL_EVENT, PartialChunker, PauseTracker, judgeDraft, words } from "./partials.js";
 import { CALIBRATION, type DraftOutcome, type SpeechStats, addOutcome, addTurn, emptyStats, markMisfire, policyFor, speechSummary } from "./calibration.js";
-import { NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from "./notes.js";
+import { NOTE_KEY_RE, NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from "./notes.js";
 import { b64Decode, b64urlEncode, randomBytes, safeEqual, sha256Hex } from "./crypto.js";
 import {
   B64URL_RE,
@@ -70,6 +71,7 @@ import {
   CLOSE_PROTOCOL,
   CLOSE_REPLACED,
   CLOSE_UNAUTHORIZED,
+  DEVICE_ID_PATTERN,
   type E2EMode,
   INVITE_ID_RE,
   KID_RE,
@@ -128,7 +130,18 @@ import {
   signatureHeader,
 } from "./webhook.js";
 import type { SttStream, VoiceProvider } from "../voice/types.js";
-import { ACTIVITY_LIMITS, ACTIVITY_PREFIX, ActivityLog, type Who, jobDraft, parseActivityQuery } from "./activity.js";
+import {
+  ACTIVITY_LIMITS,
+  ACTIVITY_PREFIX,
+  ActivityLog,
+  type ValidatedActivityArgs,
+  type Who,
+  jobDraft,
+  legacyActivityArgs,
+  metadataActivityArgs,
+  parseActivityQuery,
+  sealedActivityArgs,
+} from "./activity.js";
 import { BOX_OFFLINE, type FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
 import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, voiced, absorbedOr, frontFollow, SAY_TEXT_CAP } from "./front.js";
 import {
@@ -1524,14 +1537,22 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   /** Activity attribution of an authenticated token. */
   private who(a: { rec: TokenRecord; hash: string }): Who {
-    return { who: a.hash.slice(0, 16), agent: a.rec.agent_name };
+    return { who: a.hash.slice(0, 16), agent: a.rec.agent_name, ...(isPrivateTokenRecord(a.rec) ? { private: true } : {}) };
   }
 
   /** Returns whether the caller token is a private (kid) token without logging or side effects. */
-  async tokenInfo(token: string): Promise<{ private: boolean; kid?: string } | undefined> {
+  async tokenInfo(token: string): Promise<TokenInfo | undefined> {
     const a = await this.auth(token);
-    if (!a || a.rec.role) return undefined;
-    return { private: isPrivateTokenRecord(a.rec), ...(a.rec.kid ? { kid: a.rec.kid } : {}) };
+    if (!a) return undefined;
+    const m = this.liveSocket()?.getMeta();
+    return {
+      private: isPrivateTokenRecord(a.rec),
+      ...(a.rec.kid ? { kid: a.rec.kid } : {}),
+      ...(a.rec.role ? { role: a.rec.role } : {}),
+      boardPrivate: m?.mode === "private",
+      e2eMode: this.e2eMode,
+      boardHasE2eCap: m?.caps?.includes("e2e"),
+    };
   }
 
   private policyRefusal(agent: TokenRecord, surfaceClass: SurfaceClass, meta?: SocketMeta): ReturnType<typeof fail> | undefined {
@@ -1549,8 +1570,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async logged<T extends Outcome<any>>(
     token: string,
     op: string,
-    validatedArgs: JsonObject | undefined,
-    run: (setLoggedArgs: (args: JsonObject | undefined) => void) => Promise<T>,
+    validatedArgs: ValidatedActivityArgs | undefined,
+    run: (setLoggedArgs: (args: ValidatedActivityArgs | undefined) => void) => Promise<T>,
     surfaceClass: SurfaceClass,
   ): Promise<T> {
     const t0 = this.clock.now();
@@ -1570,8 +1591,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       });
       if (!admitted) return fail("rate_limited", "at most 60 commands per agent per minute") as T;
     }
-    let loggedArgs: JsonObject | undefined = validatedArgs;
-    const setLoggedArgs = (next: JsonObject | undefined) => {
+    let loggedArgs: ValidatedActivityArgs | undefined = validatedArgs;
+    const setLoggedArgs = (next: ValidatedActivityArgs | undefined) => {
       loggedArgs = next;
     };
     const waits = op === "talk" || op === "ask" || op === "update";
@@ -1613,17 +1634,21 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const sealed = validateSealedCommand(name, args);
     const meta = sealed ? undefined : validatePrivateMetadataCommand(name, args);
     const surfaceClass: SurfaceClass = sealed ? "sealed" : meta ? "metadata-only" : "plaintext-content";
-    const validatedArgs: JsonObject | undefined = sealed ? { sealed_bytes: sealed.sealed.length } : meta;
+    const validatedArgs: ValidatedActivityArgs | undefined = sealed
+      ? sealedActivityArgs(sealed.sealed.length)
+      : meta
+        ? metadataActivityArgs(meta)
+        : undefined;
     return this.logged(token, op, validatedArgs, (setLoggedArgs) => this.commandNow(token, name, args, setLoggedArgs), surfaceClass);
   }
 
-  private async commandNow(token: string, name: string, args: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async commandNow(token: string, name: string, args: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     return this.ride(a, await this.runCommand(a.rec, name, args, a.hash, this.who(a), setLoggedArgs));
   }
 
-  private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who, setLoggedArgs?: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who, setLoggedArgs?: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     if (isRecord(args) && typeof args.sealed === "string") {
       if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
       if (Object.keys(args).some((k) => k !== "sealed")) {
@@ -1658,7 +1683,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
     if (setLoggedArgs) {
       const wrappedState = cmd.name === "state" && isRecord(args) && Object.keys(args).length === 1 && Object.hasOwn(args, "state");
-      setLoggedArgs(wrappedState ? { state: cmd.args } : cmd.args);
+      const metaValidated = validatePrivateMetadataCommand(cmd.name, cmd.args);
+      setLoggedArgs(metaValidated ? metadataActivityArgs(metaValidated) : legacyActivityArgs(wrappedState ? { state: cmd.args } : cmd.args));
     }
     const late = cmd.name === "say" ? await this.ft.lateAnswer("say", hash, by, cmd.in_reply_to, cmd.args.text as string, cmd.args.exact === true, isWorking(cmd.args.marks as SayMarks | undefined)) : undefined;
     if (late?.result.job) return late;
@@ -1822,7 +1848,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // ---------------- jobs ----------------
 
   async job(token: string, jobId: string, waitMs: number): Promise<Outcome<JobView>> {
-    return this.logged(token, "wait", { job: jobId, wait_ms: waitMs }, () => this.jobNow(token, jobId, waitMs), REST_ROUTE_POLICY["GET /v1/jobs/:job"]);
+    const a = await this.agentAuth(token);
+    if ("ok" in a) return a;
+    const m = typeof jobId === "string" ? new RegExp(`^(${DEVICE_ID_PATTERN})\\.j_[A-Za-z0-9_-]{1,32}$`).exec(jobId) : null;
+    if (!m || m[1] !== this.deviceId) return fail("not_found");
+    const safeWaitMs = typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, Math.min(Math.floor(waitMs), 60_000)) : 0;
+    return this.logged(token, "wait", metadataActivityArgs({ wait_ms: safeWaitMs }), () => this.jobNow(token, jobId, safeWaitMs), REST_ROUTE_POLICY["GET /v1/jobs/:job"]);
   }
 
   private async jobNow(token: string, jobId: string, waitMs: number): Promise<Outcome<JobView>> {
@@ -1846,7 +1877,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     return this.logged(token, "talk", undefined, (setLoggedArgs) => this.talkNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/talk"]);
   }
 
-  private async talkNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async talkNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
@@ -1859,7 +1890,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
-    setLoggedArgs(args as unknown as JsonObject);
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const late = await this.ft.lateAnswer("talk", a.hash, this.who(a), args.in_reply_to, args.say, args.exact === true, isWorking(args.marks));
     let job = (late?.result.job as string) ?? "";
     if (!job) {
@@ -1913,13 +1944,13 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   async ask(token: string, req: unknown): Promise<Outcome> {
     const sealed = validateSealedAsk(req);
     const surfaceClass: SurfaceClass = sealed ? "sealed" : "plaintext-content";
-    const validatedArgs: JsonObject | undefined = sealed
-      ? { sealed_bytes: sealed.sealed.length, ...(sealed.timeout_s !== undefined ? { timeout_s: sealed.timeout_s } : {}) }
+    const validatedArgs: ValidatedActivityArgs | undefined = sealed
+      ? sealedActivityArgs(sealed.sealed.length, sealed.timeout_s !== undefined ? { timeout_s: sealed.timeout_s } : undefined)
       : undefined;
     return this.logged(token, "ask", validatedArgs, (setLoggedArgs) => this.askNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async askNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async askNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
@@ -1964,7 +1995,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
-    setLoggedArgs(args as unknown as JsonObject);
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const hush = this.humanSpeaking() ?? (await this.disturbs(args.in_reply_to));
     if (hush) return hush;
     const live = this.liveSocket();
@@ -3960,7 +3991,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * now, while the human still talks. One draft per agent per turn (a new one replaces it), at most
    * MAX_DRAFTS_PER_TURN made. Settled in endTurn.
    */
-  private async draftNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async draftNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/draft"], this.liveSocket()?.getMeta());
@@ -3972,7 +4003,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
-    setLoggedArgs(args as unknown as JsonObject);
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const turn = this.openTurn;
     if (!turn || turn.id !== args.turn_id || !this.turnLive(turn)) return this.turnClosed(args.turn_id);
     const caps = this.liveSocket()?.getMeta()?.caps;
@@ -4023,7 +4054,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * `mood {react:true}` never counts as an explicit mood, so the turn's acknowledgement stays),
    * back to listening after reactShowMs, at most one per REACT_MIN_GAP_MS per Molty.
    */
-  private async reactNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async reactNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/react"], this.liveSocket()?.getMeta());
@@ -4035,7 +4066,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
-    setLoggedArgs(args as unknown as JsonObject);
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const turn = this.openTurn;
     if (!turn || turn.id !== args.turn_id || !this.turnLive(turn)) return this.turnClosed(args.turn_id);
     // a mood needs firmware that shows it without counting it (cap react); a gesture is the device's
@@ -4174,8 +4205,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (blocked) return blocked;
       if (!isRecord(req) || !["list", "get", "put", "delete"].includes(req.action as string)) return fail("invalid_args", "action must be list, get, put or delete");
       const summary: JsonObject = { action: req.action as string };
-      if ("key" in req && typeof req.key === "string") summary.key = req.key;
-      setLoggedArgs(summary);
+      if ("key" in req && typeof req.key === "string" && NOTE_KEY_RE.test(req.key)) summary.key = req.key;
+      setLoggedArgs(legacyActivityArgs(summary));
       const out = await notesOp(this.kv, a.hash, req, this.clock.now());
       return out.ok ? this.ride(a, out) : fail(out.error, out.message);
     }, surfaceClass);
@@ -4681,7 +4712,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async events(token: string, req: EventsRequest): Promise<Outcome> {
-    return this.logged(token, "events", { since: req.since ?? null, wait_ms: req.wait_ms }, () => this.eventsNow(token, req), REST_ROUTE_POLICY["GET /v1/devices/:id/events"]);
+    const safeSince = typeof req?.since === "number" && Number.isInteger(req.since) && req.since >= 0 ? req.since : null;
+    const safeWaitMs = typeof req?.wait_ms === "number" && Number.isFinite(req.wait_ms) ? Math.max(0, Math.min(Math.floor(req.wait_ms), INBOX_LIMITS.restWaitS * 1000)) : 0;
+    return this.logged(token, "events", metadataActivityArgs({ since: safeSince, wait_ms: safeWaitMs }), () => this.eventsNow(token, req), REST_ROUTE_POLICY["GET /v1/devices/:id/events"]);
   }
 
   private async eventsNow(token: string, req: EventsRequest): Promise<Outcome> {
@@ -4735,16 +4768,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     return this.logged(token, "webhook", undefined, (setLoggedArgs) => this.webhookNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async webhookNow(token: string, req: WebhookRequest, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async webhookNow(token: string, req: WebhookRequest, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const key = K.token(a.hash);
     if (req.action === "get") {
-      setLoggedArgs({ action: "get" });
+      setLoggedArgs(legacyActivityArgs({ action: "get" }));
       return this.ride(a, { ok: true, result: { webhook: a.rec.webhook ? (redactWebhook(a.rec.webhook) as JsonObject) : null } });
     }
     if (req.action === "delete") {
-      setLoggedArgs({ action: "delete" });
+      setLoggedArgs(legacyActivityArgs({ action: "delete" }));
       const had = await this.kv.update<TokenRecord, boolean | undefined>(key, (cur) => {
         if (!cur) return { result: undefined };
         const { webhook, ...rest } = cur;
@@ -4763,7 +4796,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       ...(parsed.value.body !== undefined ? { body: parsed.value.body } : {}),
       ...(parsed.value.events ? { events: parsed.value.events } : {}),
     };
-    setLoggedArgs({ action: "set", spec: loggedSpec });
+    setLoggedArgs(legacyActivityArgs({ action: "set", spec: loggedSpec }));
     // Revision this registration was based on; compared atomically when writing.
     const revision = a.rec.wh_rev ?? 0;
     // Dry run against every event type the webhook will receive, to URLs that pass the guard.
@@ -4965,7 +4998,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     return this.logged(token, "phrases", undefined, (setLoggedArgs) => this.phrasesNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async phrasesNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
+  private async phrasesNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/phrases"]);
@@ -4977,7 +5010,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
-    setLoggedArgs(r as unknown as JsonObject);
+    setLoggedArgs(legacyActivityArgs(r as unknown as JsonObject));
     const key = K.phrases(a.hash);
     if (r.action === "set") {
       const add = r.phrases;

@@ -107,7 +107,7 @@ func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []by
 			obj = nil
 		}
 	}
-	exempt, err := isPlaintextExempt(method, path, obj)
+	exempt, err := isPlaintextExempt(method, path, rawBody, obj)
 	if err != nil {
 		return err
 	}
@@ -213,11 +213,19 @@ func (r *RelayTransport) request(ctx context.Context, method, path string, body 
 	if err := r.guardPlaintextRequest(method, path, data); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, r.base+path, bytes.NewReader(data))
+	upperMethod := strings.ToUpper(method)
+	if (upperMethod == "GET" || upperMethod == "HEAD") && len(data) > 0 {
+		return nil, &ResolveError{Code: "invalid_args", Message: fmt.Sprintf("%s %s must not carry a request body", upperMethod, path)}
+	}
+	var bodyReader io.Reader
+	if len(data) > 0 {
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.base+path, bodyReader)
 	if err != nil {
 		return nil, err
 	}
-	if body != nil {
+	if len(data) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if auth {

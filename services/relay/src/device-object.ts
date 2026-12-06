@@ -3,7 +3,7 @@
 // storage, sockets and RPC. Hibernation rule: the authenticated-device flag
 // lives in each socket's serialized attachment (SocketMeta), never here.
 import { DurableObject } from "cloudflare:workers";
-import { type ActivityOwnerRequest, type AgentOwnerRequest, type EventsRequest, type JobView, type NotesRequest, type Outcome, type PairRequest, type PairResult, type VoiceOwnerRequest, type WebhookRequest, bearer } from "./core/api.js";
+import { type ActivityOwnerRequest, type AgentOwnerRequest, type EventsRequest, type JobView, type NotesRequest, type Outcome, type PairRequest, type PairResult, type TokenInfo, type VoiceOwnerRequest, type WebhookRequest, bearer } from "./core/api.js";
 import { sha256Hex } from "./core/crypto.js";
 import { admitEnrollment } from "./core/enrollment.js";
 import { githubMetadata, type GithubMetadata } from "./core/github.js";
@@ -293,7 +293,7 @@ export class MoltyDevice extends DurableObject<Env> {
   burnInvite(deviceId: string, inviteId: string): Promise<void> {
     return this.room(deviceId).burnInvite(inviteId);
   }
-  tokenInfo(deviceId: string, token: string): Promise<{ private: boolean; kid?: string } | undefined> {
+  tokenInfo(deviceId: string, token: string): Promise<TokenInfo | undefined> {
     return this.room(deviceId).tokenInfo(token);
   }
 

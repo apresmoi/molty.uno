@@ -445,15 +445,20 @@ func isMetadataReadRequest(rawPath string) bool {
 	return false
 }
 
-func isPlaintextExempt(method, rawPath string, obj map[string]any) (bool, error) {
-	if method == "GET" || method == "HEAD" {
+func isPlaintextExempt(method, rawPath string, rawBody []byte, obj map[string]any) (bool, error) {
+	m := strings.ToUpper(method)
+	if m == "GET" || m == "HEAD" {
+		// Reject any nonempty serialized body on reads (including non-object JSON) before granting exemption.
+		if len(rawBody) > 0 {
+			return false, nil
+		}
 		return isMetadataReadRequest(rawPath), nil
 	}
 	cleanPath, params, ok := parseStrictPathAndQuery(rawPath)
 	if !ok || obj == nil {
 		return false, nil
 	}
-	if method == "POST" && cleanPath == "/v1/pair" {
+	if m == "POST" && cleanPath == "/v1/pair" {
 		if rawCode, hasCode := obj["link_code"]; hasCode {
 			code, _ := rawCode.(string)
 			if !isValidLegacyCode(code) {
@@ -472,7 +477,7 @@ func isPlaintextExempt(method, rawPath string, obj map[string]any) (bool, error)
 	if params != nil {
 		return false, nil
 	}
-	if method == "POST" && devCmdRe.MatchString(cleanPath) {
+	if m == "POST" && devCmdRe.MatchString(cleanPath) {
 		if !onlyAllowedKeys(obj, map[string]bool{"name": true, "args": true}) {
 			return false, nil
 		}
@@ -507,7 +512,7 @@ func isPlaintextExempt(method, rawPath string, obj map[string]any) (bool, error)
 		}
 		return isValidUnsealedMetadataCmd(name, args), nil
 	}
-	if method == "POST" && devAskRe.MatchString(cleanPath) {
+	if m == "POST" && devAskRe.MatchString(cleanPath) {
 		if !onlyAllowedKeys(obj, map[string]bool{"sealed": true, "timeout_s": true}) {
 			return false, nil
 		}

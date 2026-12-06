@@ -92,6 +92,34 @@ export type ActivityDraft = Omit<ActivityEntry, "id">;
 export interface Who {
   who: string;
   agent: string;
+  private?: boolean;
+}
+
+const VALIDATED_ACTIVITY_ARGS: unique symbol = Symbol("validated_activity_args");
+export type ActivityArgOrigin = "sealed" | "metadata" | "legacy";
+
+/**
+ * Typed, validated call arguments accepted by ActivityLog.call().
+ * Raw caller objects and unvalidated strings cannot satisfy this type.
+ */
+export interface ValidatedActivityArgs {
+  readonly [VALIDATED_ACTIVITY_ARGS]: true;
+  readonly origin: ActivityArgOrigin;
+  readonly fields: JsonObject;
+}
+
+export function sealedActivityArgs(sealedBytes: number, extra?: { timeout_s?: number }): ValidatedActivityArgs {
+  const fields: JsonObject = { sealed_bytes: sealedBytes };
+  if (extra?.timeout_s !== undefined) fields.timeout_s = extra.timeout_s;
+  return Object.freeze({ [VALIDATED_ACTIVITY_ARGS]: true as const, origin: "sealed" as const, fields });
+}
+
+export function metadataActivityArgs(fields: JsonObject): ValidatedActivityArgs {
+  return Object.freeze({ [VALIDATED_ACTIVITY_ARGS]: true as const, origin: "metadata" as const, fields });
+}
+
+export function legacyActivityArgs(fields: JsonObject): ValidatedActivityArgs {
+  return Object.freeze({ [VALIDATED_ACTIVITY_ARGS]: true as const, origin: "legacy" as const, fields });
 }
 
 export interface ActivityQuery {
@@ -360,7 +388,7 @@ export class ActivityLog {
   }
 
   /** One authenticated agent call: `t0` its start, `out` its outcome (returned unchanged). */
-  async call<T extends { ok: boolean; error?: string; message?: string; result?: unknown; details?: JsonObject }>(by: Who, op: string, args: unknown, t0: number, out: T): Promise<T> {
+  async call<T extends { ok: boolean; error?: string; message?: string; result?: unknown; details?: JsonObject }>(by: Who, op: string, args: ValidatedActivityArgs | undefined, t0: number, out: T): Promise<T> {
     if (QUIET_OPS.has(op) && out.ok) return out;
     const result = out.ok && isRecord(out.result) ? out.result : undefined;
     // the job this call MADE (relay-generated: its result, or a failed talk/ask/update's details);
@@ -372,7 +400,19 @@ export class ActivityLog {
       // status: what the device reported about its link (rssi) and itself
       if (op === "status") for (const k of ["rssi", "uptime", "fps", "mood", "state", "fw"]) if (typeof result[k] === "number" || typeof result[k] === "string") data[k] = result[k] as string | number;
     }
-    const summary = summarizeArgs(op, args);
+    let validatedFields: JsonObject | undefined;
+    if (args && args[VALIDATED_ACTIVITY_ARGS] === true) {
+      // Private tokens may only persist sealed or metadata-validated fields, never legacy caller args.
+      if (!by.private || args.origin === "sealed" || args.origin === "metadata") {
+        if (op === "wait") {
+          const { job: _ignoredJob, ...rest } = args.fields;
+          validatedFields = rest;
+        } else {
+          validatedFields = args.fields;
+        }
+      }
+    }
+    const summary = validatedFields ? summarizeArgs(op, validatedFields) : undefined;
     await this.record({
       ts: t0,
       kind: "call",
@@ -383,7 +423,7 @@ export class ActivityLog {
       ...(summary && Object.keys(summary).length ? { args: summary } : {}),
       ok: out.ok,
       ...(!out.ok && out.error ? { error: out.error } : {}),
-      ...(!out.ok && out.message ? { message: clip(printable(out.message), 200) } : {}),
+      ...(!out.ok && !by.private && out.message ? { message: clip(printable(out.message), 200) } : {}),
       ms: Math.max(0, this.clock.now() - t0),
       ...(Object.keys(data).length ? { data } : {}),
     });

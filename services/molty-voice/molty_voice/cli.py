@@ -8,11 +8,8 @@ import contextlib
 import json
 import logging
 import os
-import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -20,69 +17,34 @@ from . import __version__
 
 from .bridge import Bridge, Fatal
 from .config import Config, default_path, load, save
-
-DEVICE_RE = re.compile(r"^molty-(?:[a-z2-9]{10}|[0-9a-f]{32})$")
-LINK_RE = re.compile(r"^[A-Z2-9]{8}$")
-
-
-def http_base(relay: str) -> str:
-    return re.sub(r"^ws(s?)://", r"http\1://", relay.strip().rstrip("/"))
-
-
-def post_json(url: str, body: dict, timeout: float, method: str = "POST", token: str | None = None) -> tuple[int, dict]:
-    data = json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data if method not in ("GET", "DELETE") else None, method=method, headers={"content-type": "application/json", "user-agent": f"molty-voice/{__version__}"})
-    if token:
-        req.add_header("authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read() or b"{}")
-        except ValueError:
-            return e.code, {"ok": False, "error": f"http_{e.code}"}
-
+from .relay_transport import (
+    DEVICE_ID_RE as DEVICE_RE,
+    LINK_CODE_RE as LINK_RE,
+    PAIR_READ_S,
+    PAIR_WAIT_S,
+    PairError,
+    PrivateGuardError,
+    http_base,
+    pair_token as _pair_token,
+    post_json,
+)
 
 # The box's engines (docs/VOICE-TIERS.md): kyutai and haru on a GPU, laptop on a Mac, realtime with the owner's key.
 ENGINES = ("kyutai", "laptop", "realtime", "haru")
 LIVE_DRIVE_S = 300  # a live drive is stopped after this long, whatever is left of the script (the talker: ~90 s)
 
 
-class PairError(RuntimeError):
-    pass
-
-
-PAIR_WAIT_S = 25  # each resume long-polls this long on the relay (docs/AGENT-LINK.md: POST /v1/pair, pair_id)
-PAIR_READ_S = 45  # ...and is read this long at most; a slower answer is polled again, never an error
-
-
-def pair_token(base: str, device: str, code: str, name: str, role: str | None = None) -> str:
-    """Pairs with the device's link code (Molty shows a code: tap it): the new token. Raises PairError, also when
-    nobody taps within the code's window (expires_in_s); a slow or dropped poll is polled again until then."""
-    try:
-        status, out = post_json(f"{base}/v1/pair", {"device_id": device, "link_code": code, "agent_name": name, **({"role": role} if role else {}), "wait_s": 0}, 30)
-    except OSError as e:
-        raise PairError(f"pairing failed: the relay did not answer ({type(e).__name__})") from e
-    shown, deadline = False, None
-    while True:
-        if not out.get("ok"):
-            raise PairError(f"pairing failed: {out.get('error', status)}{': ' + out['message'] if out.get('message') else ''}")
-        if out.get("agent_token"):
-            return out["agent_token"]
-        if out.get("status") != "pending":
-            raise PairError(f"unexpected answer from the relay (HTTP {status})")
-        if not shown:
-            print(f"Molty shows {out.get('code')}: tap Molty to accept the {name} (expires in {out.get('expires_in_s', 120)} s)...", flush=True)
-            shown, deadline = True, time.monotonic() + float(out.get("expires_in_s") or 120) + 5
-        pending = out
-        while True:
-            try:
-                status, out = post_json(f"{base}/v1/pair", {"device_id": device, "pair_id": pending["pair_id"], "wait_s": PAIR_WAIT_S}, PAIR_READ_S)
-                break
-            except OSError as e:  # a read timeout or a dropped connection: the window is still open
-                if time.monotonic() >= deadline:
-                    raise PairError(f"pairing failed: no tap on Molty within its window ({type(e).__name__})") from e
+def pair_token(
+    base: str,
+    device: str,
+    code: str,
+    name: str,
+    role: str | None = None,
+    *,
+    extra_links_dirs: list[Path] | None = None,
+) -> str:
+    """Pairs with the device's link code through the guarded relay transport."""
+    return _pair_token(base, device, code, name, role, wait_s=PAIR_WAIT_S, read_s=PAIR_READ_S, extra_links_dirs=extra_links_dirs)
 
 
 def cmd_pair(a: argparse.Namespace) -> int:
@@ -113,7 +75,7 @@ def cmd_unpair(a: argparse.Namespace) -> int:
     if not cfg.token:
         print("not paired", file=sys.stderr)
         return 1
-    status, out = post_json(f"{http_base(cfg.relay)}/v1/token", {}, 20, method="DELETE", token=cfg.token)
+    status, out = post_json(f"{http_base(cfg.relay)}/v1/token", None, 20, method="DELETE", token=cfg.token)
     if not out.get("ok") and status != 401:
         print(f"the relay said: {out.get('error', status)}", file=sys.stderr)
         return 1
@@ -303,7 +265,14 @@ async def run_rig(cfg: Config, folder: Path, a: argparse.Namespace) -> None:
             lg.info("live drive: the %s (%s): %d scripted turns, then its session closes",
                     "haru engine on this box" if cfg.engine == "haru" else "real provider", cfg.haru_llm_model if cfg.engine == "haru" else
                     f"{cfg.realtime_model}, {cfg.realtime_url}", len(turns))
-        agent = fake_agent.FakeAgent(cfg.relay, cfg.device_id, tok, turns, note) if tok else None
+        agent = fake_agent.FakeAgent(
+            cfg.relay,
+            cfg.device_id,
+            tok,
+            turns,
+            note,
+            extra_links_dirs=([Path(a.fake_agent_dir).expanduser() / "links"] if a.fake_agent_dir else []) + [folder / "links"],
+        ) if tok else None
         jobs = [asyncio.ensure_future(bridge.run_forever())] + ([asyncio.ensure_future(agent.run())] if agent else [])
         if not a.drive:
             return await asyncio.gather(*jobs)

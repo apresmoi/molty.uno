@@ -9,7 +9,7 @@ import { TALK_BUDGET_MS } from "../core/commands.js";
 import { INBOX_LIMITS, seqOf } from "../core/events.js";
 import { DEVICE_ID_RE, findMisplacedInvite, isRecord } from "../core/protocol.js";
 import { inviteIdFromSecret } from "../core/crypto.js";
-import { requireRestRoutePolicy, type SurfaceClass } from "../core/private-policy.js";
+import { enforceCentralPrivatePolicy, requireRestRoutePolicy, type SurfaceClass } from "../core/private-policy.js";
 
 const STATUS: Record<string, number> = {
   unauthorized: 401,
@@ -600,6 +600,13 @@ async function dispatchRest(request: Request, backend: RelayBackend, invite?: (i
     }
     const routeKey = route.routeKey(request.method, match);
     const surfaceClass = requireRestRoutePolicy(routeKey);
+    if (surfaceClass === "plaintext-content" && token) {
+      const denied = await enforceCentralPrivatePolicy(surfaceClass, token, backend);
+      if (denied) {
+        const res = failure({ error: denied.error, message: denied.message });
+        return route.ownerCors ? ownerCors(res) : res;
+      }
+    }
     const res = await route.handle({ request, url, match, token, backend, invite, extra, failed, surfaceClass });
     return route.ownerCors ? ownerCors(res) : res;
   }

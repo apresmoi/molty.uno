@@ -83,6 +83,39 @@ func privateLinkPaths(deviceID, kid string) (linkPath, tokenPath, statePath stri
 	return base + ".json", base + ".token", base + ".state.json", nil
 }
 
+type selectedTargetFile struct {
+	DeviceID string `json:"device_id"`
+}
+
+func saveSelectedDevice(cfgDir, deviceID string) error {
+	if err := validateDeviceID(deviceID); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(selectedTargetFile{DeviceID: deviceID})
+	if err != nil {
+		return err
+	}
+	return atomicWrite0600(filepath.Join(cfgDir, "target.json"), append(raw, '\n'))
+}
+
+func readSelectedDevice(cfgDir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(cfgDir, "target.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	var st selectedTargetFile
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return "", &ResolveError{Code: "invalid_link", Message: fmt.Sprintf("read selected target: %v", err)}
+	}
+	if err := validateDeviceID(st.DeviceID); err != nil {
+		return "", &ResolveError{Code: "invalid_link", Message: fmt.Sprintf("read selected target: %v", err)}
+	}
+	return st.DeviceID, nil
+}
+
 // SavePrivateLink atomically saves a verified private link (0600) and its sibling agent token.
 func SavePrivateLink(link seal.Link, token, initialSC string, verifiedAt time.Time) error {
 	if link.Relay != "" {
@@ -114,6 +147,11 @@ func SavePrivateLink(link seal.Link, token, initialSC string, verifiedAt time.Ti
 	}
 	if err := atomicWrite0600(tp, []byte(token+"\n")); err != nil {
 		return err
+	}
+	if cfgDir, cerr := configDir(); cerr == nil {
+		if err := saveSelectedDevice(cfgDir, link.DeviceID); err != nil {
+			return err
+		}
 	}
 	if initialSC != "" {
 		st := privateLinkState{SC: initialSC, SCVerifiedAtMS: verifiedAt.UnixMilli()}
@@ -491,6 +529,10 @@ func resolveTarget(in TargetInput) (ResolvedTarget, error) {
 	if err != nil {
 		return ResolvedTarget{}, err
 	}
+	selectedDevice, err := readSelectedDevice(cfgDir)
+	if err != nil {
+		return ResolvedTarget{}, err
+	}
 	records, err := scanPrivateMaterial(filepath.Join(cfgDir, "links"))
 	if err != nil {
 		return ResolvedTarget{}, err
@@ -507,47 +549,85 @@ func resolveTarget(in TargetInput) (ResolvedTarget, error) {
 	// Step 1: Resolve effective target (relay, device, token, explicit kid) ONCE.
 	relay, device, token, kid := explicitRelay, explicitDevice, explicitToken, explicitKid
 
-	var defaultPrivate *privateRecord
-	for i := range complete {
-		r := &complete[i]
-		if explicitDevice != "" && r.link.DeviceID != explicitDevice {
-			continue
+	selectedApplied := false
+	if explicitDevice == "" && explicitToken == "" && explicitKid == "" && selectedDevice != "" {
+		var selectedPrivate *privateRecord
+		for i := range complete {
+			if complete[i].link.DeviceID == selectedDevice {
+				selectedPrivate = &complete[i]
+				break
+			}
 		}
-		if explicitToken != "" && r.token != explicitToken {
-			continue
+		hasPrivateMaterial := false
+		for _, r := range records {
+			if r.matchesDevice(selectedDevice) {
+				hasPrivateMaterial = true
+				break
+			}
 		}
-		if explicitKid != "" && r.link.Kid != explicitKid {
-			continue
-		}
-		defaultPrivate = r
-		break
-	}
-	if defaultPrivate != nil {
-		if relay == "" {
-			relay = defaultPrivate.link.Relay
-		}
-		if device == "" {
-			device = defaultPrivate.link.DeviceID
-		}
-		if token == "" {
-			token = defaultPrivate.token
-		}
-	} else if explicitKid == "" {
-		if legacyLink != nil {
+		if selectedPrivate != nil {
+			if relay == "" {
+				relay = selectedPrivate.link.Relay
+			}
+			device = selectedPrivate.link.DeviceID
+			token = selectedPrivate.token
+			selectedApplied = true
+		} else if hasPrivateMaterial {
+			device = selectedDevice
+			selectedApplied = true
+		} else if legacyLink != nil && legacyLink.Device == selectedDevice {
 			if relay == "" {
 				relay = legacyLink.Relay
 			}
+			device = legacyLink.Device
+			token = legacyLink.Token
+			selectedApplied = true
+		}
+	}
+
+	if !selectedApplied {
+		var defaultPrivate *privateRecord
+		for i := range complete {
+			r := &complete[i]
+			if explicitDevice != "" && r.link.DeviceID != explicitDevice {
+				continue
+			}
+			if explicitToken != "" && r.token != explicitToken {
+				continue
+			}
+			if explicitKid != "" && r.link.Kid != explicitKid {
+				continue
+			}
+			defaultPrivate = r
+			break
+		}
+		if defaultPrivate != nil {
+			if relay == "" {
+				relay = defaultPrivate.link.Relay
+			}
 			if device == "" {
-				device = legacyLink.Device
+				device = defaultPrivate.link.DeviceID
 			}
 			if token == "" {
-				token = legacyLink.Token
+				token = defaultPrivate.token
 			}
-		} else if device == "" && len(complete) > 0 {
-			if relay == "" {
-				relay = complete[0].link.Relay
+		} else if explicitKid == "" {
+			if legacyLink != nil {
+				if relay == "" {
+					relay = legacyLink.Relay
+				}
+				if device == "" {
+					device = legacyLink.Device
+				}
+				if token == "" {
+					token = legacyLink.Token
+				}
+			} else if device == "" && len(complete) > 0 {
+				if relay == "" {
+					relay = complete[0].link.Relay
+				}
+				device = complete[0].link.DeviceID
 			}
-			device = complete[0].link.DeviceID
 		}
 	}
 

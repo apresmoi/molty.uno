@@ -3,12 +3,13 @@
 // - Actual shell wrapper scripts (*.sh) over molty.mjs against a mock HTTP relay
 // - Real molty.mjs CLI legacy pair selector propagation & unreadable config dir fail-closed
 // - Node strict guard exemption validation
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import ts from "typescript";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import type { RelayBackend } from "../src/core/api.js";
@@ -25,6 +26,7 @@ import {
 } from "../src/core/private-policy.js";
 import { REST_DISPATCH_KEYS, handleRest } from "../src/surfaces/rest.js";
 import { TOOLS, handleMcp } from "../src/surfaces/mcp.js";
+import worker from "../src/worker.js";
 import { FakeSocket, makeRoom } from "./helpers.js";
 import {
   formatInvite,
@@ -37,11 +39,20 @@ import {
   scAnswer,
 } from "../../../skills/molty/scripts/lib/seal.mjs";
 import {
+  createSkillSession,
   privatePair,
   relayJson,
+  resolveTarget,
+  saveLegacyShellLink,
   savePrivateLink,
   linkFilePath,
 } from "../../../skills/molty/scripts/lib/client.mjs";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    constructor(readonly ctx: unknown, readonly env: unknown) {}
+  },
+}));
 
 const execFileAsync = promisify(execFile);
 
@@ -953,11 +964,11 @@ describe("Review 5 fixes: activity persistence, MCP fail-closed, companion skill
     }
   });
 
-  it("Repo-wide guardrail: no raw fetch, curl, urllib, or HTTP client outside approved transport modules in skills/ and apps/cli/", () => {
+  it("Repo-wide structural guardrail: no raw HTTP clients outside approved transport modules in skills/, apps/cli/, and services/molty-voice/", () => {
     const repoRoot = resolve(import.meta.dirname, "../../..");
     const walkFiles = (dir: string, out: string[] = []): string[] => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
-        if (ent.name === "node_modules" || ent.name === "dist" || ent.name === ".git" || ent.name === "__pycache__") continue;
+        if (ent.name === "node_modules" || ent.name === "dist" || ent.name === ".git" || ent.name === "__pycache__" || ent.name === ".venv") continue;
         const full = join(dir, ent.name);
         if (ent.isDirectory()) walkFiles(full, out);
         else out.push(full);
@@ -965,47 +976,249 @@ describe("Review 5 fixes: activity persistence, MCP fail-closed, companion skill
       return out;
     };
 
-    // 1. skills/: ONLY skills/molty/scripts/lib/client.mjs is an approved transport module.
-    const approvedSkillTransports = new Set(["skills/molty/scripts/lib/client.mjs"]);
-    const skillRawHttpRe = /\bfetch\s*\(|\bcurl\b|\bwget\b|\burllib\b|\bhttp\.client\b|\brequests\b|\bhttpx\b|\bnode:https?\b|\bhttps?\.(?:request|get)\s*\(|\bnew\s+WebSocket\b/;
-    const skillViolations: string[] = [];
-    for (const full of walkFiles(join(repoRoot, "skills"))) {
-      const rel = relative(repoRoot, full);
-      if (!/\.(?:mjs|js|cjs|ts|sh|bash|zsh|py)$/.test(rel)) continue;
-      if (/\.test\./.test(rel)) continue;
-      if (approvedSkillTransports.has(rel)) continue;
-      const src = readFileSync(full, "utf8");
-      if (skillRawHttpRe.test(src)) {
-        skillViolations.push(rel);
-      }
-    }
-    expect(skillViolations, `unapproved raw HTTP sender(s) under skills/: ${skillViolations.join(", ")}`).toEqual([]);
+    const FORBIDDEN_JS_MODULES = /^(?:node:)?(?:https?|http2|net|tls|undici|node-fetch|axios|got|ws|superagent|cross-fetch|isomorphic-fetch)(?:\/|$)/;
+    const scanJsAst = (filename: string, src: string): string[] => {
+      const sf = ts.createSourceFile(filename, src, ts.ScriptTarget.Latest, true);
+      const hits: string[] = [];
+      const visit = (node: ts.Node) => {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+          const spec = node.moduleSpecifier;
+          if (spec && ts.isStringLiteral(spec) && FORBIDDEN_JS_MODULES.test(spec.text)) {
+            hits.push(`import ${spec.text}`);
+          }
+        }
+        if (ts.isCallExpression(node)) {
+          if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+            hits.push("dynamic import()");
+          }
+          if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+            hits.push("require()");
+          }
+          if (ts.isIdentifier(node.expression) && node.expression.text === "createRequire") {
+            const parent = node.parent;
+            const isStaticRelativeVendor =
+              ts.isCallExpression(parent) &&
+              parent.expression === node &&
+              parent.arguments.length === 1 &&
+              ts.isStringLiteral(parent.arguments[0]) &&
+              /^\.\.?\/.+\.(?:js|cjs|json)$/.test(parent.arguments[0].text);
+            if (!isStaticRelativeVendor) hits.push("createRequire()");
+          }
+          if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "getBuiltinModule") {
+            hits.push("process.getBuiltinModule()");
+          }
+        }
+        if (ts.isIdentifier(node)) {
+          const name = node.text;
+          if (name === "fetch" || name === "WebSocket" || name === "XMLHttpRequest") {
+            // Skip non-shorthand property keys like `{ fetch: 1 }`, but catch shorthand `{ fetch }` and destructuring `const { fetch: f } = globalThis`.
+            const parent = node.parent;
+            const isObjLiteralKey = ts.isPropertyAssignment(parent) && parent.name === node;
+            if (!isObjLiteralKey) hits.push(`identifier ${name}`);
+          }
+        }
+        if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
+          const prop = node.argumentExpression.text;
+          if (prop === "fetch" || prop === "WebSocket" || prop === "XMLHttpRequest") {
+            hits.push(`element access [${prop}]`);
+          }
+        }
+        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+          if (/^(?:curl|wget)$/.test(node.text.trim())) {
+            hits.push(`exec literal ${node.text}`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      return hits;
+    };
 
-    // 2. apps/cli/: ONLY internal/molty/relay.go (relay) and internal/device/{client,harness}.go (local LAN device only).
-    const approvedCliHttp = new Set([
+    const scanGoSource = (src: string): string[] => {
+      // Strip block and line comments before structural import & alias analysis.
+      const noComments = src
+        .replace(/\/\*[\s\S]*?\*\//g, " ")
+        .replace(/\/\/[^\n]*/g, "");
+      const hits: string[] = [];
+      const httpAliases = new Set<string>();
+      let dotHttp = false;
+      const singleImpRe = /\bimport\s+(?:([A-Za-z_][A-Za-z0-9_]*|\.|_)\s+)?"([^"]+)"/g;
+      for (const m of noComments.matchAll(singleImpRe)) {
+        if (m[2] === "net/http") {
+          if (m[1] === ".") dotHttp = true;
+          else if (m[1] !== "_") httpAliases.add(m[1] || "http");
+        }
+      }
+      const blockImpRe = /\bimport\s*\(([\s\S]*?)\)/g;
+      for (const bm of noComments.matchAll(blockImpRe)) {
+        for (const line of bm[1].split("\n")) {
+          const lm = /^\s*(?:([A-Za-z_][A-Za-z0-9_]*|\.|_)\s+)?"([^"]+)"/.exec(line);
+          if (lm && lm[2] === "net/http") {
+            if (lm[1] === ".") dotHttp = true;
+            else if (lm[1] !== "_") httpAliases.add(lm[1] || "http");
+          }
+        }
+      }
+      if (dotHttp) hits.push("dot-import net/http");
+      for (const alias of httpAliases) {
+        const selRe = new RegExp(`\\b${alias}\\.([A-Za-z_][A-Za-z0-9_]*)`, "g");
+        for (const sm of noComments.matchAll(selRe)) {
+          const member = sm[1];
+          if (member !== "Client" && !member.startsWith("Status")) {
+            hits.push(`${alias}.${member}`);
+          }
+        }
+      }
+      if (/\.Do\s*\(/.test(noComments)) hits.push(".Do()");
+      return hits;
+    };
+
+    const scanPythonAst = (files: Array<{ label: string; src: string }>): Record<string, string[]> => {
+      const pyScript = `
+import ast, json, sys
+items = json.loads(sys.stdin.read())
+FORBIDDEN_MODS = {"urllib", "urllib.request", "urllib.error", "http", "http.client", "requests", "httpx", "aiohttp", "urllib3", "pycurl"}
+out = {}
+for item in items:
+    label, src = item["label"], item["src"]
+    hits = []
+    tree = ast.parse(src, filename=label)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name
+                if name in FORBIDDEN_MODS or name.startswith(("urllib.request", "http.client", "requests.", "httpx.", "aiohttp.", "urllib3.")):
+                    hits.append(f"import {name}")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod in ("urllib.request", "urllib.error", "http.client", "requests", "httpx", "aiohttp", "urllib3", "pycurl") or mod.startswith(("urllib.request.", "http.client.", "requests.", "httpx.", "aiohttp.", "urllib3.")):
+                hits.append(f"from {mod} import ...")
+            elif mod == "urllib":
+                for alias in node.names:
+                    if alias.name in ("request", "error", "*"):
+                        hits.append(f"from urllib import {alias.name}")
+            elif mod == "http":
+                for alias in node.names:
+                    if alias.name in ("client", "*"):
+                        hits.append(f"from http import {alias.name}")
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name) and fn.id in ("__import__", "eval", "exec"):
+                hits.append(f"dynamic {fn.id}()")
+            elif isinstance(fn, ast.Attribute) and fn.attr == "import_module":
+                hits.append("importlib.import_module()")
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.strip() in ("curl", "wget"):
+                    hits.append(f"exec {arg.value}")
+                elif isinstance(arg, (ast.List, ast.Tuple)) and arg.elts:
+                    first = arg.elts[0]
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str) and first.value.strip() in ("curl", "wget"):
+                        hits.append(f"exec {first.value}")
+    if hits:
+        out[label] = hits
+print(json.dumps(out))
+`;
+      const raw = execFileSync("python3", ["-c", pyScript], {
+        input: JSON.stringify(files),
+        encoding: "utf8",
+      });
+      return JSON.parse(raw);
+    };
+
+    // Self-check structural detectors against synthetic evasion techniques.
+    expect(scanJsAst("evasion1.mjs", `const f = fetch; f("https://x.test");`).length).toBeGreaterThan(0);
+    expect(scanJsAst("evasion2.mjs", `const { fetch: f } = globalThis; f("https://x.test");`).length).toBeGreaterThan(0);
+    expect(scanJsAst("evasion3.mjs", `globalThis["fetch"]("https://x.test");`).length).toBeGreaterThan(0);
+    expect(scanJsAst("evasion4.mjs", `const m = "node:" + "http"; const h = await import(m);`).length).toBeGreaterThan(0);
+    expect(scanJsAst("evasion5.mjs", `import { createRequire } from "node:module"; const r = createRequire(import.meta.url); r("node:http");`).length).toBeGreaterThan(0);
+    expect(scanGoSource(`package p\nimport h "net/http"\nfunc f(){ h.Post("https://x.test", "", nil) }`).length).toBeGreaterThan(0);
+    expect(scanGoSource(`package p\nimport . "net/http"\nfunc f(){ Get("https://x.test") }`).length).toBeGreaterThan(0);
+    expect(
+      Object.keys(
+        scanPythonAst([
+          { label: "ev1.py", src: "from urllib import request as r\nr.urlopen('https://x.test')\n" },
+          { label: "ev2.py", src: "import requests as rq\nrq.post('https://x.test')\n" },
+          { label: "ev3.py", src: "import http.client as hc\nhc.HTTPSConnection('x.test')\n" },
+          { label: "ev4.py", src: "import importlib\nimportlib.import_module('urllib.request')\n" },
+        ]),
+      ).sort(),
+    ).toEqual(["ev1.py", "ev2.py", "ev3.py", "ev4.py"]);
+
+    // Approved transport modules across all three shipped roots.
+    const approvedJsTransports = new Set(["skills/molty/scripts/lib/client.mjs"]);
+    const approvedGoTransports = new Set([
       "apps/cli/internal/molty/relay.go",
       "apps/cli/internal/device/client.go",
       "apps/cli/internal/device/harness.go",
     ]);
-    const goRawHttpRe = /\bhttp\.(?:NewRequest|NewRequestWithContext|Get|Post|PostForm|Head|DefaultClient)\b|\.Do\s*\(/;
-    const cliViolations: string[] = [];
-    for (const full of walkFiles(join(repoRoot, "apps/cli"))) {
-      const rel = relative(repoRoot, full);
-      if (!rel.endsWith(".go") || rel.endsWith("_test.go") || rel.startsWith("apps/cli/internal/testdevice/")) continue;
-      const src = readFileSync(full, "utf8");
-      if (approvedCliHttp.has(rel)) {
-        // Local device modules must NEVER send relay paths or Bearer tokens.
-        if (rel.startsWith("apps/cli/internal/device/")) {
-          expect(src, `${rel} must not target relay /v1/ endpoints`).not.toMatch(/\/v1\//);
-          expect(src, `${rel} must not send Authorization headers`).not.toMatch(/Authorization/);
+    const approvedPyRelayTransports = new Set(["services/molty-voice/molty_voice/relay_transport.py"]);
+    const approvedPyLocalLlm = new Set([
+      "services/molty-voice/molty_voice/opener.py",
+      "services/molty-voice/molty_voice/haru.py",
+    ]);
+
+    const shippedRoots = ["skills", "apps/cli", "services/molty-voice"];
+    const jsViolations: string[] = [];
+    const goViolations: string[] = [];
+    const shViolations: string[] = [];
+    const pyInputs: Array<{ label: string; src: string }> = [];
+    const shellRawHttpRe = /\b(?:curl|wget|nc|ncat|socat)\b|\/dev\/tcp\/|\bfetch\s*\(|\burllib\b|\bhttp\.client\b|\bnode:https?\b/;
+
+    for (const rootName of shippedRoots) {
+      for (const full of walkFiles(join(repoRoot, rootName))) {
+        const rel = relative(repoRoot, full);
+        if (/\.test\.|_test\.go$|\/tests\/|^services\/molty-voice\/tests\/|^apps\/cli\/internal\/testdevice\//.test(rel)) continue;
+        if (/\.(?:md|txt|json|yaml|yml|toml|lock|png|jpg|jpeg|gif|webp|wav|svg|ico|swift|service)$/.test(rel) || rel.endsWith("Dockerfile")) continue;
+        const src = readFileSync(full, "utf8");
+        const firstLine = src.split("\n", 1)[0] || "";
+        const isJs = /\.(?:mjs|js|cjs|ts|mts|cts)$/.test(rel) || (firstLine.startsWith("#!") && /\bnode\b/.test(firstLine));
+        const isGo = rel.endsWith(".go");
+        const isPy = rel.endsWith(".py") || (firstLine.startsWith("#!") && /\bpython/.test(firstLine));
+        const isSh = /\.(?:sh|bash|zsh)$/.test(rel) || (firstLine.startsWith("#!") && /\b(?:sh|bash|zsh)\b/.test(firstLine));
+
+        if (isJs) {
+          if (approvedJsTransports.has(rel)) continue;
+          const hits = scanJsAst(rel, src);
+          if (hits.length > 0) jsViolations.push(`${rel} (${hits.join(", ")})`);
+        } else if (isGo) {
+          if (approvedGoTransports.has(rel)) {
+            if (rel.startsWith("apps/cli/internal/device/")) {
+              expect(src, `${rel} must not target relay /v1/ endpoints`).not.toMatch(/\/v1\//);
+              expect(src, `${rel} must not send Authorization headers`).not.toMatch(/Authorization/);
+            }
+            continue;
+          }
+          const hits = scanGoSource(src);
+          if (hits.length > 0) goViolations.push(`${rel} (${hits.join(", ")})`);
+        } else if (isPy) {
+          if (approvedPyRelayTransports.has(rel)) continue;
+          if (approvedPyLocalLlm.has(rel)) {
+            // Local Ollama LLM clients must never touch relay /v1/ paths, Bearer tokens, or invites.
+            expect(src, `${rel} must not target relay /v1/ endpoints`).not.toMatch(/\/v1\//);
+            expect(src, `${rel} must not send Authorization headers`).not.toMatch(/Authorization|Bearer/i);
+            expect(src, `${rel} must not handle link_code or invites`).not.toMatch(/link_code|mi1\./);
+            continue;
+          }
+          pyInputs.push({ label: rel, src });
+        } else if (isSh) {
+          const uncommented = src
+            .split("\n")
+            .filter((ln) => !ln.trim().startsWith("#"))
+            .join("\n");
+          if (shellRawHttpRe.test(uncommented)) {
+            shViolations.push(rel);
+          }
         }
-        continue;
-      }
-      if (goRawHttpRe.test(src)) {
-        cliViolations.push(rel);
       }
     }
-    expect(cliViolations, `unapproved raw HTTP sender(s) under apps/cli/: ${cliViolations.join(", ")}`).toEqual([]);
+
+    const pyViolationsMap = pyInputs.length > 0 ? scanPythonAst(pyInputs) : {};
+    const pyViolations = Object.entries(pyViolationsMap).map(([f, h]) => `${f} (${h.join(", ")})`);
+
+    expect(jsViolations, `unapproved JS/TS HTTP senders: ${jsViolations.join("; ")}`).toEqual([]);
+    expect(goViolations, `unapproved Go HTTP senders: ${goViolations.join("; ")}`).toEqual([]);
+    expect(pyViolations, `unapproved Python HTTP senders: ${pyViolations.join("; ")}`).toEqual([]);
+    expect(shViolations, `unapproved shell HTTP senders: ${shViolations.join("; ")}`).toEqual([]);
   });
 
   it("P1 #3, #4 & P2 #7: two-board shell pairing preserves target over link.json, uses saved relay, prints 4-digit code, preserves flag-like talk text, and migrates molty-claude", async () => {
@@ -1111,6 +1324,335 @@ describe("Review 5 fixes: activity persistence, MCP fail-closed, companion skill
       expect(requests[requests.length - 1].url).toBe(`/v1/devices/${boardB}/cmd`);
     } finally {
       server.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Review 6 fixes: worker central refusal, job-id persistence, MCP unknown token, shell target, read bodies, watcher memory", () => {
+  it("P0 #2 + P2 worker/MCP: failed MCP wait, central worker refusals, and unknown MCP tokens persist ZERO synthetic phrases across KV, DO storage, and activity", async () => {
+    const { room, kv, privToken, legToken } = await setupPrivateAndLegacyTokens({ webhooksEnabled: true });
+
+    // Build a real WorkerEnv whose DO stub delegates every RPC to the real DeviceRoom and counts handler invocations.
+    const spyCalls: string[] = [];
+    const doStub = {
+      pair: (_id: string, req: any) => { spyCalls.push("pair"); return room.pair(req); },
+      command: (_id: string, tok: string, name: string, args: unknown) => { spyCalls.push(`command:${name}`); return room.command(tok, name, args); },
+      job: (_id: string, tok: string, job: string, waitMs: number) => { spyCalls.push("job"); return room.job(tok, job, waitMs); },
+      revoke: (_id: string, tok: string) => { spyCalls.push("revoke"); return room.revoke(tok); },
+      events: (_id: string, tok: string, req: any) => { spyCalls.push("events"); return room.events(tok, req); },
+      webhook: (_id: string, tok: string, req: any) => { spyCalls.push("webhook"); return room.webhook(tok, req); },
+      talk: (_id: string, tok: string, req: unknown) => { spyCalls.push("talk"); return room.talk(tok, req); },
+      ask: (_id: string, tok: string, req: unknown) => { spyCalls.push("ask"); return room.ask(tok, req); },
+      updates: (_id: string, tok: string) => { spyCalls.push("updates"); return room.updates(tok); },
+      update: (_id: string, tok: string, req: unknown) => { spyCalls.push("update"); return room.update(tok, req); },
+      activityLog: (_id: string, tok: string, req: unknown) => { spyCalls.push("activityLog"); return room.activityLog(tok, req); },
+      draft: (_id: string, tok: string, req: unknown) => { spyCalls.push("draft"); return room.draft(tok, req); },
+      react: (_id: string, tok: string, req: unknown) => { spyCalls.push("react"); return room.react(tok, req); },
+      notes: (_id: string, tok: string, req: any) => { spyCalls.push("notes"); return room.notes(tok, req); },
+      phrases: (_id: string, tok: string, req: unknown) => { spyCalls.push("phrases"); return room.phrases(tok, req); },
+      burnInvite: (_id: string, invId: string) => room.burnInvite(invId),
+      tokenInfo: (_id: string, tok: string) => room.tokenInfo(tok),
+      fetch: (_req: Request) => { spyCalls.push("do.fetch"); return Promise.resolve(new Response("upgraded", { status: 200 })); },
+    };
+    const workerEnv = {
+      DEVICE: { idFromName: (id: string) => id, get: () => doStub },
+      VOICE_PROVIDER: "box",
+    } as any;
+    const ctx = { waitUntil: () => {} } as unknown as ExecutionContext;
+    const callWorker = (path: string, init: RequestInit = {}) =>
+      worker.fetch(new Request(`https://relay.test${path}`, init), workerEnv, ctx);
+
+    const canaryPhrase = "SYNTHETIC_PRIVATE_PHRASE_REVIEW6_CANARY";
+    const jobCanaryShort = "CANARYJOBPHRASE99";
+
+    // 1. Failed private MCP molty_wait with unrestricted caller string AND syntactically valid nonexistent job ID.
+    const waitBad = await callWorker("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${privToken}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "molty_wait", arguments: { job: canaryPhrase, timeout_s: 0 } },
+      }),
+    });
+    const waitBadBody = (await waitBad.json()) as any;
+    expect(waitBadBody.result.isError).toBe(true);
+    expect(waitBadBody.result.structuredContent.error).toBe("not_found");
+
+    const waitValidSyntaxMissing = await callWorker("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${privToken}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "molty_wait", arguments: { job: `${DEVICE}.j_${jobCanaryShort}`, timeout_s: 0 } },
+      }),
+    });
+    const waitMissingBody = (await waitValidSyntaxMissing.json()) as any;
+    expect(waitMissingBody.result.isError).toBe(true);
+    expect(waitMissingBody.result.structuredContent.error).toBe("not_found");
+
+    // Also hit room.job directly with unrestricted string and nonexistent valid job ID.
+    expect(await room.job(privToken, canaryPhrase, 0)).toMatchObject({ ok: false, error: "not_found" });
+    expect(await room.job(privToken, `${DEVICE}.j_${jobCanaryShort}`, 0)).toMatchObject({ ok: false, error: "not_found" });
+
+    // 2. Central worker private refusal BEFORE any route handler or DO room handler runs.
+    spyCalls.length = 0;
+    const workerRefusals: Array<{ path: string; method: string; body?: unknown; headers?: Record<string, string> }> = [
+      { path: `/v1/devices/${DEVICE}/talk`, method: "POST", body: { say: canaryPhrase } },
+      { path: `/v1/devices/${DEVICE}/draft`, method: "POST", body: { turn_id: "t1", based_on: 1, opener: canaryPhrase } },
+      { path: `/v1/devices/${DEVICE}/react`, method: "POST", body: { turn_id: "t1", mood: "happy" } },
+      { path: `/v1/devices/${DEVICE}/phrases`, method: "POST", body: { phrases: [{ id: "p1", text: canaryPhrase }] } },
+      { path: "/v1/webhook", method: "PUT", body: { url: "https://example.org/hook", body: canaryPhrase } },
+      { path: "/v1/notes", method: "PUT", body: { key: "k", value: canaryPhrase } },
+      { path: `/v1/voice?device_id=${DEVICE}`, method: "GET", headers: { upgrade: "websocket" } },
+      { path: `/v1/unclassified-route/${canaryPhrase}`, method: "POST", body: { text: canaryPhrase } },
+    ];
+    for (const tc of workerRefusals) {
+      const r = await callWorker(tc.path, {
+        method: tc.method,
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${privToken}`,
+          ...(tc.headers ?? {}),
+        },
+        ...(tc.body !== undefined ? { body: JSON.stringify(tc.body) } : {}),
+      });
+      expect(r.status, `${tc.method} ${tc.path} must be refused centrally with 409`).toBe(409);
+      const j = (await r.json()) as any;
+      expect(j.error, `${tc.method} ${tc.path} error`).toBe("private_mode");
+    }
+    // NONE of the room handlers or DO fetch may have been invoked!
+    expect(spyCalls, "central worker refusal must block before any room/DO handler runs").toEqual([]);
+
+    // 3. Unknown / revoked MCP token counts as unverified in BOTH discovery and execution.
+    const unknownToken = `${DEVICE}.${"Q".repeat(43)}`;
+    const unknownListRes = await callWorker("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${unknownToken}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    });
+    const unknownList = (await unknownListRes.json()) as any;
+    const expectedMetaTools = Object.entries(MCP_TOOL_POLICY)
+      .filter(([, cls]) => cls === "metadata-only")
+      .map(([name]) => name)
+      .sort();
+    expect((unknownList.result.tools as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(expectedMetaTools);
+
+    spyCalls.length = 0;
+    const unknownTalkRes = await callWorker("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${unknownToken}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "molty_talk", arguments: { say: canaryPhrase } },
+      }),
+    });
+    const unknownTalk = (await unknownTalkRes.json()) as any;
+    expect(unknownTalk.result.isError).toBe(true);
+    expect(unknownTalk.result.structuredContent.error).toBe("unauthorized");
+    expect(spyCalls, "unknown MCP token must not reach room talk handler").toEqual([]);
+
+    // Revoke legToken and assert it now ALSO fails closed in discovery and execution.
+    await room.revoke(legToken);
+    const revokedListRes = await callWorker("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${legToken}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }),
+    });
+    const revokedList = (await revokedListRes.json()) as any;
+    expect((revokedList.result.tools as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(expectedMetaTools);
+
+    // 4. Assert synthetic phrases are absent from EVERY persisted row (KV, DO storage dump, and activity log).
+    const allKv = await kv.list("");
+    for (const [k, v] of allKv.entries()) {
+      const serialized = JSON.stringify({ k, v });
+      expect(serialized, `KV key ${k} leaked canaryPhrase`).not.toContain(canaryPhrase);
+      expect(serialized, `KV key ${k} leaked jobCanaryShort`).not.toContain(jobCanaryShort);
+    }
+    const act = await room.activityLog(privToken, {});
+    expect(JSON.stringify(act)).not.toContain(canaryPhrase);
+    expect(JSON.stringify(act)).not.toContain(jobCanaryShort);
+  });
+
+  it("P1 #3: selected shell device is persisted and honored in both directions while preserving private precedence for the same device", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "molty-shell-target-"));
+    const requests: Array<{ method: string; url: string; body: any; auth: string }> = [];
+    const boardA = DEVICE;
+    const boardB = OTHER_DEV;
+    const tokAPriv = `${boardA}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
+    const tokALeg = `${boardA}.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC`;
+    const tokBLeg = `${boardB}.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
+    const kidA = "0123456789abcdef";
+
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const parsed = raw ? JSON.parse(raw) : {};
+      requests.push({
+        method: req.method || "GET",
+        url: req.url || "/",
+        body: parsed,
+        auth: String(req.headers.authorization || ""),
+      });
+      res.setHeader("content-type", "application/json");
+      if (req.url === `/v1/devices/${boardB}/ask`) {
+        res.end(JSON.stringify({ ok: true, result: { answer: "yes", index: 0 } }));
+        return;
+      }
+      if (req.url === `/v1/devices/${boardB}/talk`) {
+        res.end(JSON.stringify({ ok: true, result: { status: "done", heard: "ok", reason: "silence", ms: {} } }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, result: {} }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const relay = `http://127.0.0.1:${(server.address() as any).port}`;
+
+    try {
+      const cfgDir = join(tmp, "cfg");
+      const env: NodeJS.ProcessEnv = { ...process.env, MOLTY_CONFIG_DIR: cfgDir };
+      delete env.MOLTY_RELAY;
+      delete env.MOLTY_DEVICE;
+      delete env.MOLTY_TOKEN;
+      delete env.MOLTY_KID;
+
+      const linkA = {
+        v: 1,
+        relay,
+        device_id: boardA,
+        kid: kidA,
+        root: Buffer.alloc(32, 7).toString("base64url"),
+        name: "priv-a",
+        paired_at: "2026-12-06T00:00:00Z",
+      };
+
+      // Direction 1: Private A saved, then Legacy B saved -> unqualified resolves Legacy B, NOT Private A.
+      savePrivateLink(linkA, tokAPriv, null, { env });
+      saveLegacyShellLink(relay, boardB, tokBLeg, { env });
+
+      const t1 = resolveTarget({ env });
+      expect(t1.device).toBe(boardB);
+      expect(t1.token).toBe(tokBLeg);
+      expect(t1.privateLink).toBeNull();
+
+      // ask.sh and talk.sh both target Board B (never Private A!).
+      const askB = await execFileAsync(join(SCRIPTS_DIR, "ask.sh"), ["Ship it?", "yes", "no"], { env });
+      expect(askB.stdout).toContain("ANSWER: yes");
+      expect(requests[requests.length - 1].url).toBe(`/v1/devices/${boardB}/ask`);
+      expect(requests[requests.length - 1].auth).toBe(`Bearer ${tokBLeg}`);
+
+      const talkB = await execFileAsync(join(SCRIPTS_DIR, "talk.sh"), ["hello B", "--no-listen"], { env });
+      expect(talkB.stdout).toContain("HEARD:");
+      expect(requests[requests.length - 1].url).toBe(`/v1/devices/${boardB}/talk`);
+
+      // Direction 2: Now Private A saved again -> unqualified resolves Private A; talk.sh refuses with zero sends.
+      savePrivateLink(linkA, tokAPriv, null, { env });
+      const t2 = resolveTarget({ env });
+      expect(t2.device).toBe(boardA);
+      expect(t2.token).toBe(tokAPriv);
+      expect(t2.privateLink?.kid).toBe(kidA);
+
+      const beforePrivTalk = requests.length;
+      let talkFailed = false;
+      try {
+        await execFileAsync(join(SCRIPTS_DIR, "talk.sh"), ["should not send", "--no-listen"], { env });
+      } catch (e: any) {
+        talkFailed = true;
+        expect(String(e.stderr || e.message)).toContain("private_mode");
+      }
+      expect(talkFailed).toBe(true);
+      expect(requests.length).toBe(beforePrivTalk);
+
+      // Same-device private precedence: saving legacy shell link for A STILL resolves Private A.
+      saveLegacyShellLink(relay, boardA, tokALeg, { env });
+      const tSame = resolveTarget({ env });
+      expect(tSame.device).toBe(boardA);
+      expect(tSame.token).toBe(tokAPriv);
+      expect(tSame.privateLink?.kid).toBe(kidA);
+    } finally {
+      server.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("P1 #4 & P2 watcher: Node relayJson rejects nonempty GET/HEAD bodies (including non-object JSON) and watch disables inbox buffering", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "molty-readbody-watch-"));
+    try {
+      const cfgDir = join(tmp, "cfg");
+      const env: NodeJS.ProcessEnv = { ...process.env, MOLTY_CONFIG_DIR: cfgDir };
+      const privTok = `${DEVICE}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
+      const legTok = `${OTHER_DEV}.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
+      const relay = "https://relay.example";
+      savePrivateLink(
+        {
+          v: 1,
+          relay,
+          device_id: DEVICE,
+          kid: "0123456789abcdef",
+          root: Buffer.alloc(32, 3).toString("base64url"),
+          name: "priv",
+          paired_at: "2026-12-06T00:00:00Z",
+        },
+        privTok,
+        null,
+        { env },
+      );
+
+      let fetchCalls = 0;
+      const countingFetch: typeof fetch = async () => {
+        fetchCalls++;
+        return new Response(JSON.stringify({ ok: true, events: [{ id: "e1", type: "tap", data: {} }], next: "e1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+
+      // Every nonempty body (object, empty object, string, array, number, bool, null) on GET/HEAD is refused with zero fetch calls.
+      const badBodies: unknown[] = [{ text: "CANARY" }, {}, "CANARY", ["CANARY"], 42, true, null];
+      for (const method of ["GET", "HEAD"] as const) {
+        for (const body of badBodies) {
+          await expect(
+            relayJson(countingFetch, relay, `/v1/devices/${DEVICE}/events?wait_s=0`, {
+              method,
+              token: privTok,
+              deviceId: DEVICE,
+              body,
+              env,
+            }),
+          ).rejects.toMatchObject({ code: "private_guard" });
+          await expect(
+            relayJson(countingFetch, relay, `/v1/devices/${OTHER_DEV}/events?wait_s=0`, {
+              method,
+              token: legTok,
+              deviceId: OTHER_DEV,
+              body,
+              env,
+            }),
+          ).rejects.toMatchObject({ code: "invalid_args" });
+        }
+      }
+      expect(fetchCalls).toBe(0);
+
+      // Watcher memory (P2): bufferInbox: false never accumulates events across polls; default true still does.
+      const unbuffered = createSkillSession({ env, fetchImpl: countingFetch, bufferInbox: false });
+      for (let i = 0; i < 5; i++) {
+        const page = await unbuffered.pollEvents({ waitS: 0 });
+        expect(page.events.length).toBe(1);
+      }
+      expect(unbuffered.inbox.length).toBe(0);
+
+      const buffered = createSkillSession({ env, fetchImpl: countingFetch });
+      await buffered.pollEvents({ waitS: 0 });
+      await buffered.pollEvents({ waitS: 0 });
+      expect(buffered.inbox.length).toBe(2);
+    } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
