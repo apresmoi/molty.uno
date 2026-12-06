@@ -3,8 +3,15 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void lj_zeroize(void *p, size_t n)
+{
+    volatile uint8_t *vp = (volatile uint8_t *)p;
+    while (n--) *vp++ = 0;
+}
 
 /* ---- UTF-8 & JS whitespace helpers ---- */
 
@@ -401,6 +408,7 @@ static size_t dragon4_non_int(double v, bool neg, char *out)
 
 bool lj_format_double(double f, char *out, size_t out_cap, size_t *out_len)
 {
+    if (out_len) *out_len = 0;
     if (isnan(f) || isinf(f) || fabs(f) > (double)LINK_JSON_MAX_SAFE_INT) return false;
     char buf[32];
     size_t len;
@@ -412,11 +420,11 @@ bool lj_format_double(double f, char *out, size_t out_cap, size_t *out_len)
     } else {
         len = dragon4_non_int(fabs(f), f < 0.0, buf);
     }
-    if (out_len) *out_len = len;
     if (out) {
         if (len > out_cap) return false;
         memcpy(out, buf, len);
     }
+    if (out_len) *out_len = len;
     return true;
 }
 
@@ -425,9 +433,14 @@ bool lj_format_double(double f, char *out, size_t out_cap, size_t *out_len)
 bool lj_format_string(const uint8_t *s, size_t s_len, uint8_t *out, size_t out_cap, size_t *out_len)
 {
     static const char hex[] = "0123456789abcdef";
-    if (!lj_utf8_valid(s, s_len)) return false;
+    if (out_len) *out_len = 0;
+    if ((s_len > 0 && !s) || !lj_utf8_valid(s, s_len)) return false;
     size_t pos = 0;
-#define EMIT_B(ch) do { if (out) { if (pos >= out_cap) return false; out[pos] = (uint8_t)(ch); } pos++; } while (0)
+#define EMIT_B(ch) do { \
+    if (out) { if (pos >= out_cap) return false; out[pos] = (uint8_t)(ch); } \
+    if (pos == SIZE_MAX) return false; \
+    pos++; \
+} while (0)
     EMIT_B('"');
     for (size_t i = 0; i < s_len; i++) {
         uint8_t c = s[i];
@@ -523,7 +536,7 @@ static int hex_val(uint8_t c)
 
 static bool read_hex4(const uint8_t *raw, size_t len, size_t *pos, uint32_t *out)
 {
-    if (*pos + 4 > len) return false;
+    if (len - *pos < 4u) return false;
     uint32_t v = 0;
     for (int i = 0; i < 4; i++) {
         int h = hex_val(raw[(*pos)++]);
@@ -583,7 +596,7 @@ static bool parse_string(const uint8_t *raw, size_t len, size_t *pos,
             if (u >= 0xDC00u && u <= 0xDFFFu) return false;
             uint32_t cp = u;
             if (u >= 0xD800u && u <= 0xDBFFu) {
-                if (*pos + 2 > len || raw[*pos] != '\\' || raw[*pos + 1] != 'u') return false;
+                if (len - *pos < 2u || raw[*pos] != '\\' || raw[*pos + 1] != 'u') return false;
                 *pos += 2;
                 uint32_t lo;
                 if (!read_hex4(raw, len, pos, &lo)) return false;
@@ -592,7 +605,7 @@ static bool parse_string(const uint8_t *raw, size_t len, size_t *pos,
             }
             uint8_t enc[4];
             size_t en = utf8_encode(cp, enc);
-            if (doc->str_len + en > doc->str_cap) return false;
+            if (en > doc->str_cap - doc->str_len) return false;
             memcpy(doc->str_buf + doc->str_len, enc, en);
             doc->str_len += en;
             continue;
@@ -606,7 +619,7 @@ static bool parse_string(const uint8_t *raw, size_t len, size_t *pos,
     return false;
 }
 
-static bool parse_number(const uint8_t *raw, size_t len, size_t *pos, lj_val_t *v)
+static bool parse_number(const uint8_t *raw, size_t len, size_t *pos, lj_doc_t *doc, lj_val_t *v)
 {
     size_t start = *pos;
     bool neg = false;
@@ -650,8 +663,9 @@ static bool parse_number(const uint8_t *raw, size_t len, size_t *pos, lj_val_t *
         v->u.ival = (acc == 0) ? 0 : (neg ? -(int64_t)acc : (int64_t)acc);
         return true;
     }
-    char nbuf[128];
-    if (nlen >= sizeof(nbuf)) return false;
+    /* str_buf has raw_len + 1 bytes and doc->str_len <= start, so nlen + 1 fits in the tail. */
+    if (nlen > doc->str_cap - doc->str_len) return false;
+    char *nbuf = (char *)(doc->str_buf + doc->str_len);
     memcpy(nbuf, raw + start, nlen);
     nbuf[nlen] = '\0';
     errno = 0;
@@ -673,11 +687,34 @@ static bool parse_number(const uint8_t *raw, size_t len, size_t *pos, lj_val_t *
     return true;
 }
 
+static bool ws_align(uint8_t **ptr, size_t *rem, size_t align)
+{
+    uintptr_t addr = (uintptr_t)(*ptr);
+    size_t mis = (size_t)(addr & (align - 1u));
+    size_t pad = mis ? (align - mis) : 0u;
+    if (pad > *rem) return false;
+    *ptr += pad;
+    *rem -= pad;
+    return true;
+}
+
+static uint8_t *ws_take(uint8_t **ptr, size_t *rem, size_t bytes, size_t align)
+{
+    if (!ws_align(ptr, rem, align) || bytes > *rem) return NULL;
+    uint8_t *out = *ptr;
+    *ptr += bytes;
+    *rem -= bytes;
+    return out;
+}
+
 static uint32_t alloc_val(lj_doc_t *doc, size_t val_region_end)
 {
+    if (doc->val_count >= doc->val_cap) return LINK_JSON_NONE;
     size_t used_bytes = (size_t)(doc->val_count + 1u) * sizeof(lj_val_t);
     size_t elem_bytes = (size_t)doc->elem_used * sizeof(uint32_t);
-    if (used_bytes + elem_bytes > val_region_end) return LINK_JSON_NONE;
+    if (used_bytes > val_region_end || elem_bytes > val_region_end - used_bytes) {
+        return LINK_JSON_NONE;
+    }
     uint32_t idx = doc->val_count++;
     memset(&doc->vals[idx], 0, sizeof(lj_val_t));
     doc->vals[idx].next = LINK_JSON_NONE;
@@ -692,9 +729,11 @@ static bool finalize_container(lj_doc_t *doc, parse_frame_t *fr, size_t val_regi
         cv->u.list.count = 0;
         return true;
     }
+    if (fr->count > doc->elem_cap - doc->elem_used) return false;
     size_t used_bytes = (size_t)doc->val_count * sizeof(lj_val_t);
     size_t new_elem_used = (size_t)doc->elem_used + (size_t)fr->count;
-    if (used_bytes + new_elem_used * sizeof(uint32_t) > val_region_end) return false;
+    size_t elem_bytes = new_elem_used * sizeof(uint32_t);
+    if (used_bytes > val_region_end || elem_bytes > val_region_end - used_bytes) return false;
     uint32_t base = doc->elem_cap - (uint32_t)new_elem_used;
     doc->elem_used = (uint32_t)new_elem_used;
     uint32_t cur = fr->head;
@@ -715,34 +754,57 @@ static bool finalize_container(lj_doc_t *doc, parse_frame_t *fr, size_t val_regi
     return true;
 }
 
+void lj_doc_release(lj_doc_t *doc)
+{
+    if (!doc) return;
+    if (doc->str_buf) lj_zeroize(doc->str_buf, doc->str_cap + 1u);
+    if (doc->vals && doc->val_count > 0) {
+        lj_zeroize(doc->vals, (size_t)doc->val_count * sizeof(lj_val_t));
+    }
+    if (doc->elems && doc->elem_used > 0 && doc->elem_used <= doc->elem_cap) {
+        lj_zeroize(doc->elems + (doc->elem_cap - doc->elem_used),
+                   (size_t)doc->elem_used * sizeof(uint32_t));
+    }
+    memset(doc, 0, sizeof(*doc));
+    doc->root = LINK_JSON_NONE;
+}
+
 bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc)
 {
-    if (!raw || !workspace || !doc || raw_len == 0) return false;
+    _Static_assert(alignof(lj_val_t) >= alignof(uint32_t), "lj_val_t align");
+    _Static_assert((alignof(lj_val_t) % alignof(uint32_t)) == 0, "lj_val_t align mult");
+
+    if (!raw || !workspace || !doc || raw_len == 0 || raw_len > UINT32_MAX - 1u) return false;
     if (raw_len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) return false;
     if (!lj_utf8_valid(raw, raw_len)) return false;
 
-    /* Workspace layout:
-     *   [0 .. parse_frames):   parse_frame_t frames[LINK_JSON_MAX_DEPTH]
-     *   [str_off .. +raw_len): unescaped string pool (always <= raw_len)
-     *   [val_off .. ws_end):   lj_val_t[] growing up, uint32_t elems[] growing down */
-    uintptr_t base_addr = (uintptr_t)workspace;
-    uintptr_t p = (base_addr + 7u) & ~(uintptr_t)7u;
-    size_t align_pad = (size_t)(p - base_addr);
+    /* Workspace layout (every typed region aligned by absolute address):
+     *   parse_frame_t frames[LINK_JSON_MAX_DEPTH]
+     *   uint8_t str_buf[raw_len + 1] (decoded strings + NUL-terminated float scratch)
+     *   aligned lj_val_t[] growing up, uint32_t elems[] growing down */
+    uint8_t *cur = (uint8_t *)workspace;
+    size_t rem = ws_cap;
     size_t frames_bytes = sizeof(parse_frame_t) * LINK_JSON_MAX_DEPTH;
-    size_t str_start = align_pad + frames_bytes;
-    size_t val_start = (str_start + raw_len + 7u) & ~(size_t)7u;
-    size_t ws_end = ws_cap & ~(size_t)3u;
-    if (val_start >= ws_end) return false;
+    parse_frame_t *frames = (parse_frame_t *)ws_take(&cur, &rem, frames_bytes, alignof(parse_frame_t));
+    if (!frames) return false;
+    uint8_t *str_buf = ws_take(&cur, &rem, raw_len + 1u, 1u);
+    if (!str_buf) return false;
+    if (!ws_align(&cur, &rem, alignof(lj_val_t))) return false;
+    size_t val_region_bytes = rem - (rem % sizeof(uint32_t));
+    if (val_region_bytes < sizeof(lj_val_t)) return false;
 
-    parse_frame_t *frames = (parse_frame_t *)((uint8_t *)workspace + align_pad);
+    size_t val_cap_sz = val_region_bytes / sizeof(lj_val_t);
+    size_t elem_cap_sz = val_region_bytes / sizeof(uint32_t);
+    if (val_cap_sz > UINT32_MAX) val_cap_sz = UINT32_MAX;
+    if (elem_cap_sz > UINT32_MAX) elem_cap_sz = UINT32_MAX;
+
     memset(doc, 0, sizeof(*doc));
-    doc->str_buf = (uint8_t *)workspace + str_start;
+    doc->str_buf = str_buf;
     doc->str_cap = raw_len;
-    doc->vals = (lj_val_t *)((uint8_t *)workspace + val_start);
-    size_t val_region_bytes = ws_end - val_start;
-    doc->val_cap = (uint32_t)(val_region_bytes / sizeof(lj_val_t));
-    doc->elems = (uint32_t *)((uint8_t *)workspace + val_start);
-    doc->elem_cap = (uint32_t)(val_region_bytes / sizeof(uint32_t));
+    doc->vals = (lj_val_t *)cur;
+    doc->val_cap = (uint32_t)val_cap_sz;
+    doc->elems = (uint32_t *)cur;
+    doc->elem_cap = (uint32_t)elem_cap_sz;
     doc->root = LINK_JSON_NONE;
 
     size_t pos = 0;
@@ -758,10 +820,10 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
     for (;;) {
         if (st == ST_VAL) {
             skip_ws(raw, raw_len, &pos);
-            if (pos >= raw_len) return false;
+            if (pos >= raw_len) goto fail;
             uint8_t c = raw[pos];
             uint32_t idx = alloc_val(doc, val_region_bytes);
-            if (idx == LINK_JSON_NONE) return false;
+            if (idx == LINK_JSON_NONE) goto fail;
             if (have_pend_key) {
                 doc->vals[idx].key_off = pend_koff;
                 doc->vals[idx].key_len = pend_klen;
@@ -778,7 +840,7 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
             }
 
             if (c == '{' || c == '[') {
-                if (depth >= LINK_JSON_MAX_DEPTH) return false;
+                if (depth >= LINK_JSON_MAX_DEPTH) goto fail;
                 bool is_obj = (c == '{');
                 doc->vals[idx].type = is_obj ? LJ_OBJECT : LJ_ARRAY;
                 pos++;
@@ -797,9 +859,9 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
                 frames[depth].is_obj = is_obj ? 1u : 0u;
                 depth++;
                 if (is_obj) {
-                    if (!parse_string(raw, raw_len, &pos, doc, &pend_koff, &pend_klen)) return false;
+                    if (!parse_string(raw, raw_len, &pos, doc, &pend_koff, &pend_klen)) goto fail;
                     skip_ws(raw, raw_len, &pos);
-                    if (pos >= raw_len || raw[pos] != ':') return false;
+                    if (pos >= raw_len || raw[pos] != ':') goto fail;
                     pos++;
                     have_pend_key = true;
                 }
@@ -810,56 +872,69 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
                 doc->vals[idx].type = LJ_STRING;
                 if (!parse_string(raw, raw_len, &pos, doc, &doc->vals[idx].u.str.off,
                                   &doc->vals[idx].u.str.len)) {
-                    return false;
+                    goto fail;
                 }
             } else if (c == '-' || (c >= '0' && c <= '9')) {
-                if (!parse_number(raw, raw_len, &pos, &doc->vals[idx])) return false;
-            } else if (c == 't' && pos + 4 <= raw_len && memcmp(raw + pos, "true", 4) == 0) {
+                if (!parse_number(raw, raw_len, &pos, doc, &doc->vals[idx])) goto fail;
+            } else if (c == 't' && raw_len - pos >= 4u && memcmp(raw + pos, "true", 4) == 0) {
                 pos += 4;
                 doc->vals[idx].type = LJ_BOOL;
                 doc->vals[idx].bval = 1;
-            } else if (c == 'f' && pos + 5 <= raw_len && memcmp(raw + pos, "false", 5) == 0) {
+            } else if (c == 'f' && raw_len - pos >= 5u && memcmp(raw + pos, "false", 5) == 0) {
                 pos += 5;
                 doc->vals[idx].type = LJ_BOOL;
                 doc->vals[idx].bval = 0;
-            } else if (c == 'n' && pos + 4 <= raw_len && memcmp(raw + pos, "null", 4) == 0) {
+            } else if (c == 'n' && raw_len - pos >= 4u && memcmp(raw + pos, "null", 4) == 0) {
                 pos += 4;
                 doc->vals[idx].type = LJ_NULL;
             } else {
-                return false;
+                goto fail;
             }
             st = ST_AFTER_VAL;
         } else {
             skip_ws(raw, raw_len, &pos);
-            if (depth == 0) return pos == raw_len;
-            if (pos >= raw_len) return false;
+            if (depth == 0) {
+                if (pos != raw_len) goto fail;
+                lj_zeroize(frames, frames_bytes);
+                return true;
+            }
+            if (pos >= raw_len) goto fail;
             parse_frame_t *pf = &frames[depth - 1];
             uint8_t sep = raw[pos++];
             if (sep == (pf->is_obj ? '}' : ']')) {
-                if (!finalize_container(doc, pf, val_region_bytes)) return false;
+                if (!finalize_container(doc, pf, val_region_bytes)) goto fail;
                 depth--;
                 st = ST_AFTER_VAL;
             } else if (sep == ',') {
                 if (pf->is_obj) {
                     skip_ws(raw, raw_len, &pos);
-                    if (!parse_string(raw, raw_len, &pos, doc, &pend_koff, &pend_klen)) return false;
+                    if (!parse_string(raw, raw_len, &pos, doc, &pend_koff, &pend_klen)) goto fail;
                     skip_ws(raw, raw_len, &pos);
-                    if (pos >= raw_len || raw[pos] != ':') return false;
+                    if (pos >= raw_len || raw[pos] != ':') goto fail;
                     pos++;
                     have_pend_key = true;
                 }
                 st = ST_VAL;
             } else {
-                return false;
+                goto fail;
             }
         }
     }
+
+fail:
+    lj_zeroize(frames, frames_bytes);
+    lj_doc_release(doc);
+    return false;
 }
 
 bool lj_parse_object(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc)
 {
     if (!lj_parse(raw, raw_len, workspace, ws_cap, doc)) return false;
-    return doc->root != LINK_JSON_NONE && doc->vals[doc->root].type == LJ_OBJECT;
+    if (doc->root == LINK_JSON_NONE || doc->vals[doc->root].type != LJ_OBJECT) {
+        lj_doc_release(doc);
+        return false;
+    }
+    return true;
 }
 
 /* ---- Iterative canonical JSON serializer (O(1) stack) ---- */
@@ -872,6 +947,7 @@ typedef struct {
 static bool write_canonical_impl(const lj_doc_t *doc, uint32_t root_idx,
                                  uint8_t *out, size_t out_cap, size_t *out_len)
 {
+    if (out_len) *out_len = 0;
     if (!doc || root_idx == LINK_JSON_NONE || root_idx >= doc->val_count) return false;
     write_frame_t stk[LINK_JSON_MAX_DEPTH]; /* 64 * 8 = 512 bytes */
     int depth = 0;
@@ -879,11 +955,13 @@ static bool write_canonical_impl(const lj_doc_t *doc, uint32_t root_idx,
 
 #define EMIT_BYTES(ptr, n) do { \
     size_t _n = (n); \
-    if (out) { if (pos + _n > out_cap) return false; memcpy(out + pos, (ptr), _n); } \
+    if (out) { if (_n > out_cap - pos) return false; memcpy(out + pos, (ptr), _n); } \
+    if (_n > SIZE_MAX - pos) return false; \
     pos += _n; \
 } while (0)
 #define EMIT_CH(ch) do { \
     if (out) { if (pos >= out_cap) return false; out[pos] = (uint8_t)(ch); } \
+    if (pos == SIZE_MAX) return false; \
     pos++; \
 } while (0)
 
@@ -922,6 +1000,7 @@ static bool write_canonical_impl(const lj_doc_t *doc, uint32_t root_idx,
                                       out && pos <= out_cap ? out_cap - pos : 0, &n)) {
                     return false;
                 }
+                if (n > SIZE_MAX - pos) return false;
                 pos += n;
                 break;
             }
@@ -963,6 +1042,7 @@ static bool write_canonical_impl(const lj_doc_t *doc, uint32_t root_idx,
                                   out && pos <= out_cap ? out_cap - pos : 0, &kn)) {
                 return false;
             }
+            if (kn > SIZE_MAX - pos) return false;
             pos += kn;
             EMIT_CH(':');
         }
@@ -995,7 +1075,9 @@ bool lj_canonicalize(const uint8_t *raw, size_t raw_len, bool require_object,
     bool ok = require_object ? lj_parse_object(raw, raw_len, workspace, ws_cap, &doc)
                              : lj_parse(raw, raw_len, workspace, ws_cap, &doc);
     if (!ok) return false;
-    return lj_write_canonical(&doc, doc.root, out, out_cap, out_len);
+    ok = lj_write_canonical(&doc, doc.root, out, out_cap, out_len);
+    lj_doc_release(&doc);
+    return ok;
 }
 
 /* ---- Lookup helpers ---- */

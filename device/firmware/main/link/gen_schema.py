@@ -145,54 +145,6 @@ def generate(schema_path: Path) -> str:
     groups = []
     fields_pool = []
 
-    def add_rule(r):
-        rtype = RULE_TYPE_ENUM[r["type"]]
-        flags = 0
-        if r.get("required"):
-            flags |= 1 << 0
-        if r.get("mustBeTrue"):
-            flags |= 1 << 1
-        if r.get("noNul"):
-            flags |= 1 << 2
-        if r.get("tooLarge"):
-            flags |= 1 << 3
-        if r.get("trim"):
-            flags |= 1 << 4
-        if "min" in r:
-            flags |= 1 << 5
-        if "max" in r:
-            flags |= 1 << 6
-
-        sub_idx = 0
-        sub_count = 0
-        if "items" in r:
-            sub_idx = add_rule(r["items"])
-            sub_count = 1
-        elif "tuple" in r:
-            # Reserve contiguous indices for tuple children
-            children = [None] * len(r["tuple"])
-            # To keep children contiguous, build them recursively first? No: nested rules could
-            # append to `rules`. Only flat children are needed here; verify no nested sub-rules
-            # break contiguity by allocating slots first!
-            sub_idx = len(rules)
-            sub_count = len(r["tuple"])
-            for _ in range(sub_count):
-                rules.append(None)
-            for idx_off, child in enumerate(r["tuple"]):
-                fill_rule(sub_idx + idx_off, child)
-        elif "anyOf" in r:
-            sub_idx = len(rules)
-            sub_count = len(r["anyOf"])
-            for _ in range(sub_count):
-                rules.append(None)
-            for idx_off, child in enumerate(r["anyOf"]):
-                fill_rule(sub_idx + idx_off, child)
-
-        slot = len(rules)
-        rules.append(None)
-        fill_rule_entry(slot, r, rtype, flags, sub_idx, sub_count)
-        return slot
-
     def fill_rule(slot, r):
         rtype = RULE_TYPE_ENUM[r["type"]]
         flags = 0
@@ -210,28 +162,20 @@ def generate(schema_path: Path) -> str:
             flags |= 1 << 5
         if "max" in r:
             flags |= 1 << 6
+
         sub_idx = 0
         sub_count = 0
         if "items" in r:
             sub_idx = add_rule(r["items"])
             sub_count = 1
-        elif "tuple" in r:
+        elif "tuple" in r or "anyOf" in r:
+            children = r["tuple"] if "tuple" in r else r["anyOf"]
             sub_idx = len(rules)
-            sub_count = len(r["tuple"])
-            for _ in range(sub_count):
-                rules.append(None)
-            for idx_off, child in enumerate(r["tuple"]):
+            sub_count = len(children)
+            rules.extend([None] * sub_count)
+            for idx_off, child in enumerate(children):
                 fill_rule(sub_idx + idx_off, child)
-        elif "anyOf" in r:
-            sub_idx = len(rules)
-            sub_count = len(r["anyOf"])
-            for _ in range(sub_count):
-                rules.append(None)
-            for idx_off, child in enumerate(r["anyOf"]):
-                fill_rule(sub_idx + idx_off, child)
-        fill_rule_entry(slot, r, rtype, flags, sub_idx, sub_count)
 
-    def fill_rule_entry(slot, r, rtype, flags, sub_idx, sub_count):
         mbc_idx = 0
         mbc_len = 0
         if "maxByCount" in r:
@@ -261,6 +205,12 @@ def generate(schema_path: Path) -> str:
             "mbc_idx": mbc_idx,
             "mbc_len": mbc_len,
         }
+
+    def add_rule(r):
+        slot = len(rules)
+        rules.append(None)
+        fill_rule(slot, r)
+        return slot
 
     def add_groups(grps):
         start = len(groups)

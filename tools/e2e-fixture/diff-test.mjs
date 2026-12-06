@@ -109,6 +109,8 @@ const ODD_NUMBERS = [
   "9007199254740992.0", "18446744073709551615", "999999999999999999999999999999",
   "-0", "-0.0", "-0e0", "0.0", "1e-400", "-1e-400", "5e-324", "1e-7", "1e-6",
   "1e20", "1e309", "-1e309", "1.5", "-1", "0", "01", "+1", ".5", "1.", "1e", "0x1.ep0", "NaN", "Infinity",
+  "0.5" + "0".repeat(125), "0.5" + "0".repeat(500), "9007199254740991." + "0".repeat(150),
+  "-0." + "0".repeat(150), "0." + "0".repeat(150) + "5e151",
 ];
 
 const EXTRA_KEYS = [
@@ -313,10 +315,14 @@ const C_STATELESS_OPS = new Set([
 ]);
 
 function prepCaseForC(tc) {
-  if (tc.op === "build_prologue" && typeof tc.text === "string" && tc.text.includes("\x00")) {
-    return { ...tc, text_hex: Buffer.from(tc.text, "utf8").toString("hex") };
+  let out = null;
+  for (const [k, v] of Object.entries(tc)) {
+    if (typeof v === "string" && v.includes("\x00")) {
+      if (!out) out = { ...tc };
+      out[`${k}_hex`] = Buffer.from(v, "utf8").toString("hex");
+    }
   }
-  return tc;
+  return out || tc;
 }
 
 function startCHarness() {
@@ -324,7 +330,9 @@ function startCHarness() {
   const tmpDir = fs.mkdtempSync(path.join(baseTmp, "molty-cdiff-"));
   const binPath = path.join(tmpDir, "link_seal_diff");
   const buildScript = path.join(ROOT, "device/firmware/test/host/seal_build.sh");
-  const built = spawnSync("bash", [buildScript, "--diff", binPath], {
+  const useSan = process.env.MOLTY_DIFF_SANITIZE === "1" || process.argv.includes("--sanitize");
+  const buildArgs = useSan ? [buildScript, "--sanitize", "--diff", binPath] : [buildScript, "--diff", binPath];
+  const built = spawnSync("bash", buildArgs, {
     cwd: ROOT,
     env: { ...process.env, TMPDIR: process.env.TMPDIR || "/tmp" },
     encoding: "utf8",
@@ -767,8 +775,8 @@ for (const hex of ["01020304ff", "deadbeef00112233445566778899aabb"]) {
 for (const hex of ["", "00", "0102", "010203", "fbef", "ff".repeat(32)]) {
   push({ id: `b64enc:${hex.length}`, op: "b64url_encode", raw_hex: hex });
 }
-for (const s of ["", "AA", "AAA", "AAAA", "AB", "A=", "AA==", "ab+c", "ab/c", "A", VEC.root_b64, SC_B64]) {
-  push({ id: `b64dec:${s.slice(0, 8)}`, op: "b64url_decode", text: s });
+for (const s of ["", "AA", "AAA", "AAAA", "AB", "A=", "AA==", "ab+c", "ab/c", "A", "AAAA\x00x", VEC.root_b64, SC_B64]) {
+  push({ id: `b64dec:${s.replace(/\x00/g, "NUL").slice(0, 12)}`, op: "b64url_decode", text: s });
 }
 for (const kind of ["valid_complex", "unsafe_pos", "unsafe_neg", "nan", "inf", "neg_inf", "depth65", "bad_str"]) {
   push({ id: `cenc:${kind}`, op: "canonical_encode", kind });
@@ -804,6 +812,7 @@ for (const [tag, inv] of [
   ["ok", FX.invite], ["empty", ""], ["legacy", "ABCDEF12"], ["short", "mi1.short"],
   ["v2", "mi2." + "A".repeat(43)], ["badchar", "mi1." + "!".repeat(43)],
   ["padded", "mi1." + "A".repeat(42) + "="], ["noncanon", "mi1." + "A".repeat(42) + "B"],
+  ["nul_suffix", FX.invite + "\x00extra"],
 ]) {
   push({ id: `parseinv:${tag}`, op: "parse_invite", text: inv });
 }
@@ -911,6 +920,8 @@ for (const [tag, extra, q, scHex] of [
   ["bad_q_empty", {}, "", FX.sc],
   ["bad_q_short", {}, "AAAA", FX.sc],
   ["bad_q_noncanon", {}, "A".repeat(21) + "B", FX.sc],
+  ["bad_q_nul_suffix", {}, VEC.sc_get.q + "\x00extra", FX.sc],
+  ["bad_dev_nul", { has_link: true, link_v: 1, link_dev: "molty\x00x", link_kid: LINK.kid, link_root: LINK.root }, VEC.sc_get.q, FX.sc],
   ["bad_sc_empty", {}, VEC.sc_get.q, ""],
   ["bad_sc_15", {}, VEC.sc_get.q, "00".repeat(15)],
   ["bad_sc_17", {}, VEC.sc_get.q, "00".repeat(17)],
@@ -929,9 +940,10 @@ for (const [tag, t1, t2] of [
 }
 
 // Command/reply/layout helpers (direct checks).
-for (const name of ["status", "creature.list", "pkg.list", "imu", "show", "ask", "mood", "act", "pkg.install", "scene.play", "scene.queue", "pkg.remove", "unpair", "sc.get", "pair", "notes.set", "", "unknown"]) {
-  push({ id: `ismut:${name || "empty"}`, op: "is_mutation", name });
-  push({ id: `ispriv:${name || "empty"}`, op: "is_private_allowed", name });
+for (const name of ["status", "creature.list", "pkg.list", "imu", "show", "ask", "mood", "act", "pkg.install", "scene.play", "scene.queue", "pkg.remove", "unpair", "sc.get", "pair", "notes.set", "", "unknown", "status\x00x", "show\x00x"]) {
+  const tag = name ? name.replace(/\x00/g, "_nul_") : "empty";
+  push({ id: `ismut:${tag}`, op: "is_mutation", name });
+  push({ id: `ispriv:${tag}`, op: "is_private_allowed", name });
 }
 for (const [tag, raw] of [
   ["atlas", '{"items":[{"k":"atlas","r":1}]}'],
@@ -1027,6 +1039,8 @@ for (const [tag, buf] of mutateJsonObject({ items: [{ k: "atlas", r: 1 }] }, 60,
   });
 }
 for (const c of cmdCases) push({ ...c, id: `cmdv:${c.id}`, op: "private_command_validate" });
+push({ id: "cmdv:nul_show", op: "private_command_validate", name: "show\x00extra", args_hex: Buffer.from('{"text":"hi"}', "utf8").toString("hex") });
+push({ id: "cmdv:nul_status", op: "private_command_validate", name: "status\x00extra", args_hex: Buffer.from("{}", "utf8").toString("hex") });
 
 // Mutated sealed_request, open_reply, subscription_event, notes_open.
 for (const [tag, buf] of mutateJsonObject({ rid: RID_B64, args: { text: "hello", wpm: 250 } }, 220, "sealed_req")) {
@@ -1036,6 +1050,8 @@ for (const [tag, buf] of mutateJsonObject({ rid: RID_B64, args: { text: "hello",
 const sampleReqBlob = seal.seal(LINK, SC_B64, "show", { text: "hi" }).blob;
 const sampleRepBlob = seal.sealReply(LINK, SC_B64, "result", "show", RID_B64, { ok: true }).blob;
 push({ id: "sealed_req:wrong_name", op: "sealed_request", name: "status", blob: sampleReqBlob });
+push({ id: "sealed_req:nul_name", op: "sealed_request", name: "show\x00extra", blob: sampleReqBlob });
+push({ id: "sealed_req:nul_dev", op: "sealed_request", name: "show", blob: sampleReqBlob, has_link: true, link_v: 1, link_dev: "molty\x00x", link_kid: LINK.kid, link_root: LINK.root });
 push({ id: "sealed_req:d2a_blob", op: "sealed_request", name: "show", blob: sampleRepBlob });
 push({ id: "sealed_req:bad_link", op: "sealed_request", name: "show", blob: sampleReqBlob, has_link: true, link_v: 1, link_dev: "molty-other", link_kid: LINK.kid, link_root: LINK.root });
 
@@ -1604,6 +1620,11 @@ try {
       { id: "seq:max_safe", op: "seq_accept", handle: "s1", sc: SC_B64, num: seal.MAX_SAFE_JSON_INT },
       { id: "seq:over_safe", op: "seq_accept", handle: "s1", sc: SC2_B64, num: seal.MAX_SAFE_JSON_INT + 1 },
     ];
+    for (let i = 3; i <= 20; i++) {
+      const b = Buffer.alloc(16, i);
+      const scI = seal.b64urlEncode(b);
+      steps.push({ id: `seq:sess_${i}`, op: "seq_accept", handle: "s1", sc: scI, num: 1 });
+    }
     const trackers = new Map();
     const nodeRes = steps.map((s) => {
       const r = { id: s.id, accept: false, error: "", out: "" };
@@ -1614,10 +1635,9 @@ try {
       } catch (e) { r.error = e instanceof seal.SealError ? e.code : "bad_seal"; }
       return r;
     });
-    const [goRes, cRes] = await Promise.all([go.callBatch(steps), cMod.callBatch(steps)]);
+    const goRes = await go.callBatch(steps);
     for (let i = 0; i < steps.length; i++) {
       recordComparison("seq_tracker", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], goRes[i], "go");
-      recordComparison("seq_tracker", steps[i].id, JSON.stringify(steps[i]), nodeRes[i], cRes[i], "c");
     }
   }
 

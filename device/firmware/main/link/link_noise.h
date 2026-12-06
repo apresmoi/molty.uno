@@ -48,68 +48,27 @@ link_seal_err_t link_aes_gcm_decrypt(const uint8_t key[32], const uint8_t nonce[
                                      const uint8_t *ct, size_t ct_len,
                                      const uint8_t tag[16], uint8_t *pt_out);
 
-link_seal_err_t link_x25519_public_key(const uint8_t priv[32], uint8_t pub_out[32]);
-link_seal_err_t link_x25519_dh(const uint8_t priv[32], const uint8_t pub[32],
-                               uint8_t shared_out[32]);
-
 /* ---- Canonical Base64URL and lowercase hex (zero heap) ---- */
 
-size_t link_b64url_encoded_len(size_t raw_len);
 bool link_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap, size_t *out_len);
 bool link_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len);
 
-void link_hex_encode(const uint8_t *in, size_t in_len, char *out);
+bool link_hex_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap);
 bool link_hex_decode_lower(const char *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len);
 
 bool link_validate_ascii(const char *s, size_t len);
 bool link_validate_agent_name(const char *s, size_t len);
 
-/* ---- Invite & prologue helpers ---- */
+/* ---- Invite & key derivation helpers ---- */
 
 link_seal_err_t link_invite_format(const uint8_t psk[32], char out[LINK_NOISE_INVITE_STR_LEN + 1]);
-link_seal_err_t link_invite_parse(const char *invite, size_t invite_len, uint8_t psk_out[32]);
 link_seal_err_t link_invite_derive_id(const uint8_t psk[32], uint8_t id_out[LINK_NOISE_INVITE_ID_BYTES]);
-link_seal_err_t link_noise_build_prologue(const char *device_id, size_t device_id_len,
-                                          const uint8_t invite_id[LINK_NOISE_INVITE_ID_BYTES],
-                                          uint8_t *out, size_t out_cap, size_t *out_len);
 
-/* ---- Key derivations ---- */
-
-typedef struct {
-    uint8_t root[32];
-    uint8_t kid[8];
-    char    kid_hex[17];
-    uint8_t k_conf[32];
-    uint8_t k_rcpt[32];
-    uint8_t k_sc[32];
-    uint8_t k_notes[32];
-} link_derived_keys_t;
-
-link_seal_err_t link_seal_derive_root(const uint8_t h[32], const uint8_t k1[32],
-                                      const uint8_t k2[32], link_derived_keys_t *out);
 link_seal_err_t link_seal_derive_session_keys(const uint8_t root[32], const uint8_t sc[16],
                                               uint8_t k_a2d[32], uint8_t k_d2a[32]);
 link_seal_err_t link_seal_derive_msg_key(const uint8_t k_dir[32], const uint8_t n[16],
                                          uint8_t k_msg[32]);
 link_seal_err_t link_seal_derive_sc_key(const uint8_t root[32], uint8_t k_sc[32]);
-
-/* ---- Noise AEAD (4 zero bytes + 8-byte BE counter; exposed for fixture verification) ---- */
-
-link_seal_err_t link_noise_aead_encrypt(const uint8_t key[32], uint64_t nonce,
-                                        const uint8_t *ad, size_t ad_len,
-                                        const uint8_t *pt, size_t pt_len,
-                                        uint8_t *out_ct_tag);
-
-/* ---- Low-level Noise NNpsk0 responder handshake (for byte-exact fixture replay) ---- */
-
-link_seal_err_t link_noise_resp_handshake_raw(const uint8_t psk[32],
-                                              const uint8_t *prologue, size_t prologue_len,
-                                              const uint8_t *m1, size_t m1_len,
-                                              uint8_t *m1_pt_out, size_t m1_pt_cap, size_t *m1_pt_len,
-                                              const uint8_t *m2_pt, size_t m2_pt_len,
-                                              const uint8_t *e_priv_opt,
-                                              uint8_t *m2_out, size_t m2_cap, size_t *m2_len,
-                                              uint8_t h_out[32], uint8_t k1_out[32], uint8_t k2_out[32]);
 
 /* ---- High-level board responder pairing state machine ---- */
 
@@ -133,13 +92,13 @@ typedef struct {
 } link_noise_resp_t;
 
 /* Accept m1, validate agent name, produce m2, derive pairing keys.
- * If e_priv_opt is NULL, draws 32 random bytes from link_rand_fill. */
+ * Draws a fresh 32-byte ephemeral key from link_rand_fill.
+ * Caller must reject a second pending offer before calling this; it clears resp first. */
 link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
                                        const char *invite, size_t invite_len,
                                        const char *device_id, size_t device_id_len,
                                        const char *m1_b64, size_t m1_b64_len,
                                        const uint8_t sc[LINK_SEAL_SC_BYTES],
-                                       const uint8_t *e_priv_opt,
                                        link_seal_scratch_t *scratch,
                                        char *out_m2_b64, size_t out_m2_cap, size_t *out_m2_len);
 
@@ -153,3 +112,50 @@ link_seal_err_t link_noise_resp_receipt(link_noise_resp_t *resp, bool approved,
 
 /* Abort pending pairing and zeroize all secrets. */
 void link_noise_resp_abort(link_noise_resp_t *resp);
+
+#ifdef LINK_SEAL_HOST_TEST
+/* ---- Host fixture & differential-test-only entry points ---- */
+
+typedef struct {
+    uint8_t root[32];
+    uint8_t kid[8];
+    char    kid_hex[17];
+    uint8_t k_conf[32];
+    uint8_t k_rcpt[32];
+    uint8_t k_sc[32];
+    uint8_t k_notes[32];
+} link_derived_keys_t;
+
+link_seal_err_t link_x25519_public_key(const uint8_t priv[32], uint8_t pub_out[32]);
+link_seal_err_t link_x25519_dh(const uint8_t priv[32], const uint8_t pub[32],
+                               uint8_t shared_out[32]);
+link_seal_err_t link_invite_parse(const char *invite, size_t invite_len, uint8_t psk_out[32]);
+link_seal_err_t link_noise_build_prologue(const char *device_id, size_t device_id_len,
+                                          const uint8_t invite_id[LINK_NOISE_INVITE_ID_BYTES],
+                                          uint8_t *out, size_t out_cap, size_t *out_len);
+link_seal_err_t link_seal_derive_root(const uint8_t h[32], const uint8_t k1[32],
+                                      const uint8_t k2[32], link_derived_keys_t *out);
+link_seal_err_t link_noise_aead_encrypt(const uint8_t key[32], uint64_t nonce,
+                                        const uint8_t *ad, size_t ad_len,
+                                        const uint8_t *pt, size_t pt_len,
+                                        uint8_t *out_ct_tag);
+link_seal_err_t link_noise_resp_handshake_raw(const uint8_t psk[32],
+                                              const uint8_t *prologue, size_t prologue_len,
+                                              const uint8_t *m1, size_t m1_len,
+                                              uint8_t *m1_pt_out, size_t m1_pt_cap, size_t *m1_pt_len,
+                                              const uint8_t *m2_pt, size_t m2_pt_len,
+                                              const uint8_t *e_priv_opt,
+                                              uint8_t *m2_out, size_t m2_cap, size_t *m2_len,
+                                              uint8_t h_out[32], uint8_t k1_out[32], uint8_t k2_out[32]);
+link_seal_err_t link_noise_resp_accept_det(link_noise_resp_t *resp,
+                                           const char *invite, size_t invite_len,
+                                           const char *device_id, size_t device_id_len,
+                                           const char *m1_b64, size_t m1_b64_len,
+                                           const uint8_t sc[LINK_SEAL_SC_BYTES],
+                                           const uint8_t *e_priv_opt,
+                                           link_seal_scratch_t *scratch,
+                                           char *out_m2_b64, size_t out_m2_cap, size_t *out_m2_len);
+
+/* Inject HMAC failure after n successful calls (-1 disables injection). */
+void link_noise_set_hmac_fail_after(int n);
+#endif

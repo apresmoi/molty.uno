@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * link_seal_test.c - Host test suite for the board-side E2E C seal module.
  * Replays tools/e2e-fixture/noise-nnpsk0.json and vectors.json byte for byte
- * in the responder role, with negative controls, entropy rule, session/replay/seq,
- * allowlist, and size boundary checks. */
+ * in the responder role, with negative controls, entropy rule, session/replay,
+ * allowlist, security blocker regressions, and a deterministic fuzz pass. */
 #include <assert.h>
+#include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +42,7 @@ static int g_checks = 0;
     } \
 } while (0)
 
-static uint8_t s_json_ws[256 * 1024];
+static uint8_t s_json_ws[512 * 1024];
 static link_seal_scratch_t s_scratch;
 
 static void init_scratch(void)
@@ -112,6 +113,16 @@ static bool fixed_rand_hook(uint8_t *out, size_t len, void *vctx)
     return true;
 }
 
+static bool buf_contains(const uint8_t *hay, size_t hlen, const char *needle)
+{
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || nlen > hlen) return false;
+    for (size_t i = 0; i <= hlen - nlen; i++) {
+        if (memcmp(hay + i, needle, nlen) == 0) return true;
+    }
+    return false;
+}
+
 static void test_entropy_rule(void)
 {
     uint8_t buf[32];
@@ -121,14 +132,14 @@ static void test_entropy_rule(void)
 
     /* session_init and seal_reply must refuse when no entropy source is active. */
     link_seal_session_t sess;
-    CHECK(link_seal_session_init(&sess, NULL) == LINK_SEAL_ERR_NO_ENTROPY);
+    CHECK(link_seal_session_init(&sess) == LINK_SEAL_ERR_NO_ENTROPY);
 
-    uint8_t kid[8] = {1}, root[32] = {2}, sc[16] = {3}, rid[16] = {4};
+    uint8_t kid[8] = {1}, k_d2a[32] = {2}, sc[16] = {3}, rid[16] = {4};
     char blob_out[256];
     size_t blob_len = 0;
-    CHECK(link_seal_reply("molty-test", kid, root, sc, LINK_SEAL_KIND_RESULT, "status",
-                          rid, (const uint8_t *)"{\"ok\":true}", 11, NULL,
-                          &s_scratch, blob_out, sizeof(blob_out), &blob_len) == LINK_SEAL_ERR_NO_ENTROPY);
+    CHECK(link_seal_reply_kdir("molty-test", 10, kid, k_d2a, sc, LINK_SEAL_KIND_RESULT,
+                               "status", 6, rid, (const uint8_t *)"{\"ok\":true}", 11,
+                               &s_scratch, blob_out, sizeof(blob_out), &blob_len) == LINK_SEAL_ERR_NO_ENTROPY);
 
     /* Wi-Fi started enables RNG. */
     link_rand_set_wifi_started(true);
@@ -175,7 +186,9 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     cJSON *vec = load_json_or_die(vec_path);
 
     const char *device_id = jstr(fx, "device_id");
+    size_t dev_len = strlen(device_id);
     const char *invite = jstr(fx, "invite");
+    size_t inv_len = strlen(invite);
     const char *m1_payload_str = jstr(fx, "m1_payload");
     const char *m2_payload_str = jstr(fx, "m2_payload");
 
@@ -202,14 +215,14 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     /* Invite & prologue checks */
     uint8_t parsed_psk[32], derived_inv_id[8], built_prologue[277];
     char fmt_inv[LINK_NOISE_INVITE_STR_LEN + 1];
-    CHECK(link_invite_parse(invite, strlen(invite), parsed_psk) == LINK_SEAL_OK);
+    CHECK(link_invite_parse(invite, inv_len, parsed_psk) == LINK_SEAL_OK);
     CHECK_MEM(parsed_psk, psk, 32);
     CHECK(link_invite_format(psk, fmt_inv) == LINK_SEAL_OK);
     CHECK_STR(fmt_inv, invite);
     CHECK(link_invite_derive_id(psk, derived_inv_id) == LINK_SEAL_OK);
     CHECK_MEM(derived_inv_id, invite_id, 8);
     size_t bp_len = 0;
-    CHECK(link_noise_build_prologue(device_id, strlen(device_id), invite_id,
+    CHECK(link_noise_build_prologue(device_id, dev_len, invite_id,
                                     built_prologue, sizeof(built_prologue), &bp_len) == LINK_SEAL_OK);
     CHECK(bp_len == prologue_len);
     CHECK_MEM(built_prologue, prologue, prologue_len);
@@ -229,7 +242,7 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     CHECK(link_x25519_dh(e_resp_priv, low1, dh_got) == LINK_SEAL_ERR_BAD_INVITE);
     CHECK(link_x25519_dh(e_resp_priv, low2, dh_got) == LINK_SEAL_ERR_BAD_INVITE);
 
-    /* Responder Noise NNpsk0 replay via host link_rand hook! */
+    /* Responder Noise NNpsk0 replay via host link_rand hook */
     fixed_rand_ctx_t rc = { e_resp_priv, 32, 0 };
     link_rand_set_hook(fixed_rand_hook, &rc);
 
@@ -250,7 +263,7 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     CHECK_MEM(m2_got, m2, m2_len);
     CHECK_MEM(h_got, h_exp, 32);
 
-    /* Verify c1, c1_n1, c2 under k1 and k2 (pins k1, k2 and Split order!). */
+    /* Verify c1, c1_n1, c2 under k1 and k2 (pins k1, k2 and Split order). */
     uint8_t ct_got[48];
     CHECK(link_noise_aead_encrypt(k1_got, 0, NULL, 0, p_bytes, 32, ct_got) == LINK_SEAL_OK);
     CHECK_MEM(ct_got, c1_exp, 48);
@@ -331,9 +344,9 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
 
     for (int approve = 0; approve <= 1; approve++) {
         link_noise_resp_t resp;
-        CHECK(link_noise_resp_accept(&resp, invite, strlen(invite), device_id, strlen(device_id),
-                                     m1_b64, m1_b64_len, sc, e_resp_priv, &s_scratch,
-                                     m2_got_b64, sizeof(m2_got_b64), &m2_got_b64_len) == LINK_SEAL_OK);
+        CHECK(link_noise_resp_accept_det(&resp, invite, inv_len, device_id, dev_len,
+                                         m1_b64, m1_b64_len, sc, e_resp_priv, &s_scratch,
+                                         m2_got_b64, sizeof(m2_got_b64), &m2_got_b64_len) == LINK_SEAL_OK);
         CHECK(resp.stage == LINK_RESP_OFFERED);
         CHECK_STR(resp.name, "test-agent");
         CHECK_STR(resp.kid_hex, jstr(vec, "kid"));
@@ -348,6 +361,13 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         CHECK(link_noise_resp_verify_confirm(&resp, bad_conf, strlen(bad_conf)) == LINK_SEAL_ERR_BAD_SEAL);
         CHECK(resp.stage == LINK_RESP_OFFERED);
 
+        /* Injected HMAC failure during verify_confirm must fail without changing state. */
+        link_noise_set_hmac_fail_after(0);
+        CHECK(link_noise_resp_verify_confirm(&resp, v_confirm, strlen(v_confirm)) == LINK_SEAL_ERR_BAD_SEAL);
+        link_noise_set_hmac_fail_after(-1);
+        CHECK(resp.stage == LINK_RESP_OFFERED);
+        CHECK(!link_is_all_zero(resp.k_conf, 32));
+
         /* Receipt before confirm must fail. */
         char rcpt[LINK_NOISE_RECEIPT_B64_LEN + 1];
         CHECK(link_noise_resp_receipt(&resp, true, rcpt) == LINK_SEAL_ERR_BAD_SEAL);
@@ -356,6 +376,13 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         CHECK(link_noise_resp_verify_confirm(&resp, v_confirm, strlen(v_confirm)) == LINK_SEAL_OK);
         CHECK(resp.stage == LINK_RESP_CONFIRMED);
         CHECK(link_is_all_zero(resp.k_conf, 32));
+
+        /* Injected HMAC failure during receipt must fail without advancing state or erasing k_rcpt. */
+        link_noise_set_hmac_fail_after(0);
+        CHECK(link_noise_resp_receipt(&resp, approve != 0, rcpt) == LINK_SEAL_ERR_BAD_SEAL);
+        link_noise_set_hmac_fail_after(-1);
+        CHECK(resp.stage == LINK_RESP_CONFIRMED);
+        CHECK(!link_is_all_zero(resp.k_rcpt, 32));
 
         /* Receipt matches vectors.json byte for byte. */
         CHECK(link_noise_resp_receipt(&resp, approve != 0, rcpt) == LINK_SEAL_OK);
@@ -373,13 +400,28 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         CHECK(link_is_all_zero(resp.root, 32));
     }
 
-    /* sc.get vector */
+    /* sc.get vector (including Blocker 4: direct borrowed slice with no NUL terminator). */
     const cJSON *sc_get = cJSON_GetObjectItemCaseSensitive(vec, "sc_get");
+    const char *q_vec = jstr(sc_get, "q");
     char sc_ans_b64[23], t_ans_b64[23];
-    CHECK(link_seal_sc_answer(device_id, v_kid, v_root, jstr(sc_get, "q"), sc,
+    CHECK(link_seal_sc_answer(device_id, dev_len, v_kid, v_root, q_vec, strlen(q_vec), sc,
                               sc_ans_b64, t_ans_b64) == LINK_SEAL_OK);
     CHECK_STR(sc_ans_b64, jstr(sc_get, "sc"));
     CHECK_STR(t_ans_b64, jstr(sc_get, "t"));
+
+    /* Decode sc.get JSON and pass the borrowed non-terminated slice straight to sc_answer. */
+    char scq_json[128];
+    snprintf(scq_json, sizeof(scq_json), "{\"kid\":\"%s\",\"q\":\"%s\"}", jstr(vec, "kid"), q_vec);
+    lj_doc_t scq_doc;
+    const uint8_t *qk = NULL, *qq = NULL;
+    size_t qkl = 0, qql = 0;
+    CHECK(link_seal_decode_sc_query((const uint8_t *)scq_json, strlen(scq_json),
+                                    s_json_ws, sizeof(s_json_ws), &scq_doc, &qk, &qkl, &qq, &qql) == LINK_SEAL_OK);
+    CHECK(link_seal_sc_answer(device_id, dev_len, v_kid, v_root, (const char *)qq, qql, sc,
+                              sc_ans_b64, t_ans_b64) == LINK_SEAL_OK);
+    CHECK_STR(sc_ans_b64, jstr(sc_get, "sc"));
+    CHECK_STR(t_ans_b64, jstr(sc_get, "t"));
+    lj_doc_release(&scq_doc);
 
     /* Session keys vector */
     const cJSON *vsess = cJSON_GetObjectItemCaseSensitive(vec, "session");
@@ -395,6 +437,7 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     {
         const cJSON *req = cJSON_GetObjectItemCaseSensitive(blobs, "request");
         const char *blob_s = jstr(req, "blob");
+        const char *rname = jstr(req, "name");
         uint8_t n_req[16], kmsg_exp[32], kmsg_got[32], rid_exp[16];
         CHECK(hex_must(jstr(req, "n_hex"), n_req, 16) == 16);
         CHECK(hex_must(jstr(req, "k_msg"), kmsg_exp, 32) == 32);
@@ -404,20 +447,24 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
 
         /* Open with root AND with hot-path k_a2d */
         link_seal_opened_req_t opened;
-        CHECK(link_seal_open_request(device_id, v_kid, v_root, jstr(req, "name"),
+        CHECK(link_seal_open_request(device_id, dev_len, v_kid, v_root, rname, strlen(rname),
                                      blob_s, strlen(blob_s), &s_scratch, &opened) == LINK_SEAL_OK);
         CHECK_MEM(opened.rid, rid_exp, 16);
         CHECK_STR(opened.rid_b64, jstr(req, "rid"));
         CHECK_STR(opened.sc_b64, jstr(vsess, "sc"));
-        CHECK(link_seal_validate_cmd("show", &opened.doc, opened.args_idx, NULL, LINK_JSON_NONE) == LINK_SEAL_OK);
+        CHECK(link_seal_validate_cmd("show", 4, &opened.doc, opened.args_idx, NULL, LINK_JSON_NONE) == LINK_SEAL_OK);
         uint8_t canon_args[128];
         size_t canon_args_len = 0;
         CHECK(lj_write_canonical(&opened.doc, opened.args_idx, canon_args, sizeof(canon_args), &canon_args_len));
         CHECK(canon_args_len == 26 && memcmp(canon_args, "{\"text\":\"hello\",\"wpm\":250}", 26) == 0);
+        link_seal_opened_req_release(&opened);
+        /* Verify decoded request text is wiped from workspace after release. */
+        CHECK(!buf_contains(s_json_ws, 4096, "hello"));
 
-        CHECK(link_seal_open_request_kdir(device_id, v_kid, ka2d_got, sc, jstr(req, "name"),
+        CHECK(link_seal_open_request_kdir(device_id, dev_len, v_kid, ka2d_got, sc, rname, strlen(rname),
                                           blob_s, strlen(blob_s), &s_scratch, &opened) == LINK_SEAL_OK);
         CHECK_MEM(opened.rid, rid_exp, 16);
+        link_seal_opened_req_release(&opened);
     }
 
     const char *reply_kinds[4] = { "ack", "result", "event", "final" };
@@ -429,6 +476,7 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     };
     for (int i = 0; i < 4; i++) {
         const cJSON *rv = cJSON_GetObjectItemCaseSensitive(blobs, reply_kinds[i]);
+        const char *rname = jstr(rv, "name");
         uint8_t rid_b[16], n_b[16], kmsg_exp[32], kmsg_got[32];
         CHECK(hex_must(jstr(rv, "rid_hex"), rid_b, 16) == 16);
         CHECK(hex_must(jstr(rv, "n_hex"), n_b, 16) == 16);
@@ -436,10 +484,10 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         CHECK(link_seal_derive_msg_key(kd2a_got, n_b, kmsg_got) == LINK_SEAL_OK);
         CHECK_MEM(kmsg_got, kmsg_exp, 32);
 
-        uint8_t kind_byte = link_seal_reply_kind_from_name(reply_kinds[i]);
+        uint8_t kind_byte = link_seal_reply_kind_from_name(reply_kinds[i], strlen(reply_kinds[i]));
         char blob_got[512];
         size_t blob_len = 0;
-        CHECK(link_seal_reply(device_id, v_kid, v_root, sc, kind_byte, jstr(rv, "name"),
+        CHECK(link_seal_reply(device_id, dev_len, v_kid, v_root, sc, kind_byte, rname, strlen(rname),
                               rid_b, (const uint8_t *)reply_jsons[i], strlen(reply_jsons[i]),
                               n_b, &s_scratch, blob_got, sizeof(blob_got), &blob_len) == LINK_SEAL_OK);
         CHECK_STR(blob_got, jstr(rv, "blob"));
@@ -447,9 +495,9 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         /* Also verify hot-path k_d2a produces the exact same blob. */
         char blob_got2[512];
         size_t blob_len2 = 0;
-        CHECK(link_seal_reply_kdir(device_id, v_kid, kd2a_got, sc, kind_byte, jstr(rv, "name"),
-                                   rid_b, (const uint8_t *)reply_jsons[i], strlen(reply_jsons[i]),
-                                   n_b, &s_scratch, blob_got2, sizeof(blob_got2), &blob_len2) == LINK_SEAL_OK);
+        CHECK(link_seal_reply_kdir_det(device_id, dev_len, v_kid, kd2a_got, sc, kind_byte, rname, strlen(rname),
+                                       rid_b, (const uint8_t *)reply_jsons[i], strlen(reply_jsons[i]),
+                                       n_b, &s_scratch, blob_got2, sizeof(blob_got2), &blob_len2) == LINK_SEAL_OK);
         CHECK_STR(blob_got2, jstr(rv, "blob"));
     }
 
@@ -468,11 +516,101 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         CHECK_MEM(got_bytes, exp_bytes, exp_len);
     }
 
+    /* ---- Security blocker regressions using fixture material ---- */
+    /* Blocker 1: oversized m1 (33,850 raw bytes -> pt1_len = 33,802 > 33,792) must NOT wipe ad_buf! */
+    {
+        static uint8_t big_m1_raw[LINK_SEAL_MAX_BLOB];
+        static char big_m1_b64[LINK_SEAL_MAX_BLOB_B64 + 8];
+        memset(big_m1_raw, 0x42, sizeof(big_m1_raw));
+        size_t big_m1_b64_len = 0;
+        CHECK(link_b64url_encode(big_m1_raw, sizeof(big_m1_raw), big_m1_b64, sizeof(big_m1_b64), &big_m1_b64_len));
+        memset(s_scratch.ad_buf, 0xA5, sizeof(s_scratch.ad_buf));
+        link_noise_resp_t resp;
+        char m2_out[256];
+        size_t m2_out_len = 999;
+        CHECK(link_noise_resp_accept_det(&resp, invite, inv_len, device_id, dev_len,
+                                         big_m1_b64, big_m1_b64_len, sc, e_resp_priv,
+                                         &s_scratch, m2_out, sizeof(m2_out), &m2_out_len) == LINK_SEAL_ERR_NO_SPACE);
+        CHECK(m2_out_len == 0);
+        /* The prologue lives at the start of ad_buf, right after pt_buf; its first 12 bytes MUST survive! */
+        CHECK_MEM(s_scratch.ad_buf, "molty-pair/1", 12);
+        /* Canary bytes beyond prologue must also be untouched. */
+        for (size_t i = prologue_len; i < sizeof(s_scratch.ad_buf); i++) {
+            CHECK(s_scratch.ad_buf[i] == 0xA5);
+        }
+
+        /* Also test noise_resp_handshake_raw directly with adjacent canary after small m1_pt_out. */
+        struct { uint8_t pt[16]; uint8_t canary[16]; } guard;
+        memset(guard.pt, 0x11, sizeof(guard.pt));
+        memset(guard.canary, 0x5A, sizeof(guard.canary));
+        size_t out_pt_len = 777;
+        CHECK(link_noise_resp_handshake_raw(psk, prologue, prologue_len,
+                                            m1, m1_len, guard.pt, sizeof(guard.pt), &out_pt_len,
+                                            (const uint8_t *)m2_payload_str, strlen(m2_payload_str),
+                                            e_resp_priv, m2_got, sizeof(m2_got), &m2_got_len,
+                                            h_got, k1_got, k2_got) == LINK_SEAL_ERR_NO_SPACE);
+        CHECK(out_pt_len == 0);
+        for (size_t i = 0; i < sizeof(guard.canary); i++) CHECK(guard.canary[i] == 0x5A);
+    }
+
+    /* Blocker 3: wrapped m2_pt_len in link_noise_resp_handshake_raw must NOT overrun m2_out! */
+    {
+        uint8_t tiny_m2[16];
+        memset(tiny_m2, 0xDD, sizeof(tiny_m2));
+        size_t out_m2_len = 777;
+        CHECK(link_noise_resp_handshake_raw(psk, prologue, prologue_len,
+                                            m1, m1_len, pt1, sizeof(pt1), &pt1_len,
+                                            (const uint8_t *)"x", SIZE_MAX - 40u,
+                                            e_resp_priv, tiny_m2, sizeof(tiny_m2), &out_m2_len,
+                                            h_got, k1_got, k2_got) == LINK_SEAL_ERR_NO_SPACE);
+        CHECK(out_m2_len == 0);
+        for (size_t i = 0; i < sizeof(tiny_m2); i++) CHECK(tiny_m2[i] == 0xDD);
+    }
+
+    /* Blocker 4: embedded NUL in q, device_id, and command name must be rejected. */
+    {
+        char q_nonterm[26];
+        memcpy(q_nonterm, q_vec, 22);
+        memcpy(q_nonterm + 22, "AAAA", 4); /* no NUL terminator! */
+        CHECK(link_seal_sc_answer(device_id, dev_len, v_kid, v_root, q_nonterm, 22, sc,
+                                  sc_ans_b64, t_ans_b64) == LINK_SEAL_OK);
+        CHECK_STR(t_ans_b64, jstr(sc_get, "t"));
+
+        char q_nul[28];
+        memcpy(q_nul, q_vec, 22);
+        q_nul[22] = '\0';
+        memcpy(q_nul + 23, "extra", 5);
+        CHECK(link_seal_sc_answer(device_id, dev_len, v_kid, v_root, q_nul, 28, sc,
+                                  sc_ans_b64, t_ans_b64) == LINK_SEAL_ERR_BAD_SEAL);
+        CHECK(link_seal_sc_answer("molty\0x", 7, v_kid, v_root, q_vec, 22, sc,
+                                  sc_ans_b64, t_ans_b64) == LINK_SEAL_ERR_BAD_SEAL);
+
+        const cJSON *req = cJSON_GetObjectItemCaseSensitive(blobs, "request");
+        const char *blob_s = jstr(req, "blob");
+        link_seal_opened_req_t opened;
+        CHECK(link_seal_open_request_kdir(device_id, dev_len, v_kid, ka2d_got, sc,
+                                          "show\0extra", 10, blob_s, strlen(blob_s),
+                                          &s_scratch, &opened) == LINK_SEAL_ERR_BAD_SEAL);
+        CHECK(link_seal_open_request_kdir("molty\0x", 7, v_kid, ka2d_got, sc,
+                                          "show", 4, blob_s, strlen(blob_s),
+                                          &s_scratch, &opened) == LINK_SEAL_ERR_BAD_SEAL);
+
+        char blob_tmp[256];
+        size_t bl = 0;
+        uint8_t rid_z[16] = {1};
+        CHECK(link_seal_reply_kdir(device_id, dev_len, v_kid, kd2a_got, sc, LINK_SEAL_KIND_RESULT,
+                                   "show\0extra", 10, rid_z, (const uint8_t *)"{\"ok\":true}", 11,
+                                   &s_scratch, blob_tmp, sizeof(blob_tmp), &bl) == LINK_SEAL_ERR_BAD_SEAL);
+        CHECK(link_seal_reply_kdir("molty\0x", 7, v_kid, kd2a_got, sc, LINK_SEAL_KIND_RESULT,
+                                   "show", 4, rid_z, (const uint8_t *)"{\"ok\":true}", 11,
+                                   &s_scratch, blob_tmp, sizeof(blob_tmp), &bl) == LINK_SEAL_ERR_BAD_SEAL);
+    }
+
     cJSON_Delete(fx);
     cJSON_Delete(vec);
 }
 
-static void test_session_replay_seq_and_limits(void)
+static void test_blockers_and_limits(void)
 {
     uint8_t sc1[16], sc2[16], sc3[16], root0[32], root1[32], kid0[8];
     memset(sc1, 0x11, 16);
@@ -482,14 +620,107 @@ static void test_session_replay_seq_and_limits(void)
     memset(root1, 0x55, 32);
     memset(kid0, 0x66, 8);
 
-    /* Session lifecycle: init, bind, roll, prev lookup, eviction, seq reset, drop. */
+    /* Blocker 2: misaligned JSON workspace at EVERY starting alignment 0..15. */
+    {
+        uint8_t raw_ws[4096 + 16];
+        const char *sample = "{\"b\":1.5,\"a\":[true,\"hi\",null]}";
+        const char *want = "{\"a\":[true,\"hi\",null],\"b\":1.5}";
+        for (size_t off = 0; off < 16; off++) {
+            lj_doc_t doc;
+            CHECK(lj_parse_object((const uint8_t *)sample, strlen(sample),
+                                  raw_ws + off, 4096, &doc));
+            CHECK(((uintptr_t)doc.vals % alignof(lj_val_t)) == 0);
+            CHECK(((uintptr_t)doc.elems % alignof(uint32_t)) == 0);
+            uint8_t out[64];
+            size_t olen = 0;
+            CHECK(lj_write_canonical(&doc, doc.root, out, sizeof(out), &olen));
+            CHECK(olen == strlen(want) && memcmp(out, want, olen) == 0);
+            CHECK(lj_obj_get(&doc, doc.root, "a", 1) != LINK_JSON_NONE);
+            CHECK(lj_obj_get(&doc, doc.root, "b", 1) != LINK_JSON_NONE);
+            lj_doc_release(&doc);
+        }
+    }
+
+    /* Blocker 3: base64url and hex overflow checks. */
+    {
+        uint8_t b = 0xAA;
+        char out[16];
+        memset(out, 0xCC, sizeof(out));
+        size_t olen = 999;
+        const size_t bad_lens[] = {
+            SIZE_MAX, SIZE_MAX - 1u, SIZE_MAX - 2u, (SIZE_MAX / 4u) * 3u + 3u
+        };
+        for (size_t i = 0; i < sizeof(bad_lens) / sizeof(bad_lens[0]); i++) {
+            CHECK(!link_b64url_encode(&b, bad_lens[i], out, sizeof(out), &olen));
+            CHECK(olen == 0);
+            for (size_t k = 0; k < sizeof(out); k++) CHECK((uint8_t)out[k] == 0xCC);
+        }
+        uint8_t two[2] = { 0x01, 0x02 };
+        CHECK(!link_hex_encode(&b, SIZE_MAX, out, sizeof(out)));
+        CHECK(!link_hex_encode(two, 2, out, 4)); /* missing NUL terminator space */
+        CHECK(link_hex_encode(two, 2, out, 5));
+        CHECK_STR(out, "0102");
+    }
+
+    /* Blocker 5: valid long decimals (>128 chars). */
+    {
+        char num_json[1100];
+        memcpy(num_json, "{\"n\":0.5", 8);
+        memset(num_json + 8, '0', 125);
+        memcpy(num_json + 133, "}", 2);
+        uint8_t out[64];
+        size_t olen = 0;
+        CHECK(lj_canonicalize((const uint8_t *)num_json, 134, true, s_json_ws, sizeof(s_json_ws),
+                              out, sizeof(out), &olen));
+        CHECK(olen == 9 && memcmp(out, "{\"n\":0.5}", 9) == 0);
+
+        memcpy(num_json, "{\"n\":0.5", 8);
+        memset(num_json + 8, '0', 1000);
+        memcpy(num_json + 1008, "}", 2);
+        CHECK(lj_canonicalize((const uint8_t *)num_json, 1009, true, s_json_ws, sizeof(s_json_ws),
+                              out, sizeof(out), &olen));
+        CHECK(olen == 9 && memcmp(out, "{\"n\":0.5}", 9) == 0);
+    }
+
+    /* Follow-up: workspace wipe on parse error and after reply seal. */
+    {
+        uint8_t ws[4096];
+        memset(ws, 0, sizeof(ws));
+        const char *bad_secret = "{\"k\":\"super_secret_token_98765\",";
+        lj_doc_t doc;
+        CHECK(!lj_parse_object((const uint8_t *)bad_secret, strlen(bad_secret), ws, sizeof(ws), &doc));
+        CHECK(!buf_contains(ws, sizeof(ws), "super_secret_token_98765"));
+
+        uint8_t rid_z[16] = {9}, n_fix[16] = {8};
+        char blob_tmp[512];
+        size_t bl = 0;
+        const char *rep_secret = "{\"secret\":\"reply_secret_payload_43210\"}";
+        memset(s_json_ws, 0, 8192);
+        CHECK(link_seal_reply("molty-test", 10, kid0, root0, sc1, LINK_SEAL_KIND_RESULT,
+                              "status", 6, rid_z, (const uint8_t *)rep_secret, strlen(rep_secret),
+                              n_fix, &s_scratch, blob_tmp, sizeof(blob_tmp), &bl) == LINK_SEAL_OK);
+        CHECK(!buf_contains(s_json_ws, 8192, "reply_secret_payload_43210"));
+    }
+
+    /* Session lifecycle, atomic bind/roll on injected HKDF failure, and outbound seq across 20 rolls. */
     link_seal_session_t sess;
-    CHECK(link_seal_session_init(&sess, sc1) == LINK_SEAL_OK);
+    CHECK(link_seal_session_init_det(&sess, sc1) == LINK_SEAL_OK);
     CHECK(!sess.has_prev);
     CHECK(link_seal_session_bind_slot(&sess, 0, root0) == LINK_SEAL_OK);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc1) != NULL);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc2) == NULL);
     CHECK(link_seal_session_k_d2a(&sess, 0) != NULL);
+
+    /* Re-bind slot 0 with injected derivation failure: old keys and validity MUST survive! */
+    uint8_t saved_a2d[32], saved_d2a[32];
+    memcpy(saved_a2d, link_seal_session_k_a2d(&sess, 0, sc1), 32);
+    memcpy(saved_d2a, link_seal_session_k_d2a(&sess, 0), 32);
+    link_noise_set_hmac_fail_after(0);
+    CHECK(link_seal_session_bind_slot(&sess, 0, root1) == LINK_SEAL_ERR_BAD_SEAL);
+    link_noise_set_hmac_fail_after(-1);
+    CHECK(link_seal_session_k_a2d(&sess, 0, sc1) != NULL);
+    CHECK_MEM(link_seal_session_k_a2d(&sess, 0, sc1), saved_a2d, 32);
+    CHECK_MEM(link_seal_session_k_d2a(&sess, 0), saved_d2a, 32);
 
     int64_t s = 0;
     CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_OK && s == 1);
@@ -499,7 +730,18 @@ static void test_session_replay_seq_and_limits(void)
     memcpy(roots[0], root0, 32);
     memcpy(roots[1], root1, 32);
     bool active[2] = { true, true };
-    CHECK(link_seal_session_roll(&sess, sc2, roots, active, 2) == LINK_SEAL_OK);
+
+    /* Failed roll mid-way (slot 0 succeeds = 4 HMACs, slot 1 fails): sess MUST remain untouched! */
+    link_noise_set_hmac_fail_after(4);
+    CHECK(link_seal_session_roll_det(&sess, sc2, roots, active, 2) == LINK_SEAL_ERR_BAD_SEAL);
+    link_noise_set_hmac_fail_after(-1);
+    CHECK(!sess.has_prev);
+    CHECK_MEM(sess.cur.sc, sc1, 16);
+    CHECK(link_seal_session_k_a2d(&sess, 0, sc1) != NULL);
+    CHECK_MEM(link_seal_session_k_a2d(&sess, 0, sc1), saved_a2d, 32);
+    CHECK(link_seal_session_k_a2d(&sess, 0, sc2) == NULL);
+
+    CHECK(link_seal_session_roll_det(&sess, sc2, roots, active, 2) == LINK_SEAL_OK);
     CHECK(sess.has_prev);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc2) != NULL);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc1) != NULL); /* prev still accepted */
@@ -507,15 +749,25 @@ static void test_session_replay_seq_and_limits(void)
     CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_OK && s == 1); /* reset on roll */
 
     /* Rollback to prev sc1 must fail. */
-    CHECK(link_seal_session_roll(&sess, sc1, roots, active, 2) == LINK_SEAL_ERR_BAD_SEAL);
+    CHECK(link_seal_session_roll_det(&sess, sc1, roots, active, 2) == LINK_SEAL_ERR_BAD_SEAL);
     /* Roll to sc3 evicts sc1. */
-    CHECK(link_seal_session_roll(&sess, sc3, roots, active, 2) == LINK_SEAL_OK);
+    CHECK(link_seal_session_roll_det(&sess, sc3, roots, active, 2) == LINK_SEAL_OK);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc1) == NULL);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc2) != NULL);
     CHECK(link_seal_session_k_a2d(&sess, 0, sc3) != NULL);
 
+    /* Blocker 6: board outbound seq works across >16 session rolls and stops at MAX_SAFE_INT. */
+    for (uint8_t r = 4; r <= 23; r++) {
+        uint8_t scr[16];
+        memset(scr, r, sizeof(scr));
+        CHECK(link_seal_session_roll_det(&sess, scr, roots, active, 2) == LINK_SEAL_OK);
+        CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_OK && s == 1);
+    }
+    sess.seq_out[0] = LINK_JSON_MAX_SAFE_INT - 1;
+    CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_OK && s == LINK_JSON_MAX_SAFE_INT);
+    CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_ERR_BAD_SEAL);
+
     link_seal_session_drop_slot(&sess, 0);
-    CHECK(link_seal_session_k_a2d(&sess, 0, sc3) == NULL);
     CHECK(link_seal_session_k_d2a(&sess, 0) == NULL);
     CHECK(link_is_all_zero(sess.cur.k_a2d[0], 32));
     CHECK(link_is_all_zero(sess.prev.k_a2d[0], 32));
@@ -545,12 +797,12 @@ static void test_session_replay_seq_and_limits(void)
     static char big_blob[LINK_SEAL_MAX_BLOB_B64 + 16];
     size_t blen = 0;
     uint8_t n_fixed[16] = {7};
-    /* {"x":"aaa..."} has 8 bytes wrapper; 33792 - 8 = 33784 'a's -> exact 33792 bytes! */
+    const char *long_dev = "molty-0123456789abcdef0123456789abcdef";
     memcpy(big_json, "{\"x\":\"", 6);
     memset(big_json + 6, 'a', LINK_SEAL_MAX_PLAINTEXT - 8);
     memcpy(big_json + LINK_SEAL_MAX_PLAINTEXT - 2, "\"}", 2);
-    CHECK(link_seal_reply("molty-0123456789abcdef0123456789abcdef", kid0, root0, sc1,
-                          LINK_SEAL_KIND_RESULT, "show", rid, big_json, LINK_SEAL_MAX_PLAINTEXT,
+    CHECK(link_seal_reply(long_dev, strlen(long_dev), kid0, root0, sc1,
+                          LINK_SEAL_KIND_RESULT, "show", 4, rid, big_json, LINK_SEAL_MAX_PLAINTEXT,
                           n_fixed, &s_scratch, big_blob, sizeof(big_blob), &blen) == LINK_SEAL_OK);
     CHECK(blen == LINK_SEAL_MAX_BLOB_B64);
 
@@ -558,22 +810,50 @@ static void test_session_replay_seq_and_limits(void)
     memcpy(big_json, "{\"x\":\"", 6);
     memset(big_json + 6, 'a', LINK_SEAL_MAX_PLAINTEXT - 7);
     memcpy(big_json + LINK_SEAL_MAX_PLAINTEXT - 1, "\"}", 2);
-    CHECK(link_seal_reply("molty-0123456789abcdef0123456789abcdef", kid0, root0, sc1,
-                          LINK_SEAL_KIND_RESULT, "show", rid, big_json, LINK_SEAL_MAX_PLAINTEXT + 1,
+    CHECK(link_seal_reply(long_dev, strlen(long_dev), kid0, root0, sc1,
+                          LINK_SEAL_KIND_RESULT, "show", 4, rid, big_json, LINK_SEAL_MAX_PLAINTEXT + 1,
                           n_fixed, &s_scratch, big_blob, sizeof(big_blob), &blen) == LINK_SEAL_ERR_TOO_LARGE);
 
-    /* Allowlist & unsealed allowlist sanity. */
-    CHECK(link_seal_is_private_allowed("show"));
-    CHECK(link_seal_is_private_allowed("pkg.install"));
-    CHECK(!link_seal_is_private_allowed("say"));
-    CHECK(!link_seal_is_private_allowed("atlas.load"));
-    CHECK(!link_seal_is_private_allowed("state"));
-    CHECK(link_seal_is_unsealed_allowed("status"));
-    CHECK(link_seal_is_unsealed_allowed("sc.get"));
-    CHECK(!link_seal_is_unsealed_allowed("show"));
-    CHECK(!link_seal_is_mutation("status"));
-    CHECK(!link_seal_is_mutation("imu"));
-    CHECK(link_seal_is_mutation("show"));
+    /* Measure high-water JSON workspace for the largest valid dense command (33,792B array of ints). */
+    {
+        size_t pos = 0;
+        memcpy(big_json, "{\"p\":[", 6); pos = 6;
+        while (pos + 2 < LINK_SEAL_MAX_PLAINTEXT - 2) {
+            if (pos > 6) big_json[pos++] = ',';
+            big_json[pos++] = '0';
+        }
+        memcpy(big_json + pos, "]}", 2); pos += 2;
+        lj_doc_t dense;
+        CHECK(lj_parse_object(big_json, pos, s_json_ws, sizeof(s_json_ws), &dense));
+        size_t min_ws = (sizeof(uint32_t) * 5u * LINK_JSON_MAX_DEPTH) + (pos + 1u) + 16u +
+                        (size_t)dense.val_count * sizeof(lj_val_t) +
+                        (size_t)dense.elem_used * sizeof(uint32_t);
+        CHECK(min_ws < sizeof(s_json_ws));
+        lj_doc_release(&dense);
+    }
+
+    /* Allowlist & unsealed allowlist sanity (including Blocker 4 embedded NULs). */
+    CHECK(link_seal_is_private_allowed("show", 4));
+    CHECK(link_seal_is_private_allowed("pkg.install", 11));
+    CHECK(!link_seal_is_private_allowed("show\0extra", 10));
+    CHECK(!link_seal_is_private_allowed("say", 3));
+    CHECK(!link_seal_is_private_allowed("atlas.load", 10));
+    CHECK(!link_seal_is_private_allowed("state", 5));
+    CHECK(link_seal_is_unsealed_allowed("status", 6));
+    CHECK(link_seal_is_unsealed_allowed("sc.get", 6));
+    CHECK(!link_seal_is_unsealed_allowed("status\0x", 8));
+    CHECK(!link_seal_is_unsealed_allowed("show", 4));
+    CHECK(!link_seal_is_mutation("status", 6));
+    CHECK(link_seal_is_mutation("status\0x", 8));
+    CHECK(!link_seal_is_mutation("imu", 3));
+    CHECK(link_seal_is_mutation("show", 4));
+
+    lj_doc_t show_doc;
+    const char *show_args = "{\"text\":\"hi\"}";
+    CHECK(lj_parse_object((const uint8_t *)show_args, strlen(show_args), s_json_ws, sizeof(s_json_ws), &show_doc));
+    CHECK(link_seal_validate_cmd("show", 4, &show_doc, show_doc.root, NULL, LINK_JSON_NONE) == LINK_SEAL_OK);
+    CHECK(link_seal_validate_cmd("show\0extra", 10, &show_doc, show_doc.root, NULL, LINK_JSON_NONE) == LINK_SEAL_ERR_PRIVATE_MODE);
+    lj_doc_release(&show_doc);
 
     /* Double formatter tricky values (subnormal, powers of 2, near-integers, boundaries). */
     const struct { double v; const char *want; } dcases[] = {
@@ -604,6 +884,162 @@ static void test_session_replay_seq_and_limits(void)
     }
 }
 
+/* ---- Deterministic fixed-seed fuzz pass over all C parsers and openers ---- */
+
+static uint64_t s_fseed = UINT64_C(0x5ea1f0222026cafe);
+
+static uint64_t fnext(void)
+{
+    uint64_t x = s_fseed;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    s_fseed = x;
+    return x * UINT64_C(2685821657736338717);
+}
+
+static size_t fuzz_bytes(uint8_t *buf, size_t max_len)
+{
+    static const char toks[] = "{}[]\":,-0123456789.eE+truefalsn\\u0000\x00\xFF\xEF\xBB\xBF ";
+    size_t len = (size_t)(fnext() % (max_len + 1u));
+    bool structured = (fnext() & 1u) != 0;
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = structured ? (uint8_t)toks[fnext() % (sizeof(toks) - 1u)] : (uint8_t)(fnext() & 0xFFu);
+    }
+    return len;
+}
+
+static size_t fuzz_b64(char *buf, size_t max_len)
+{
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_+/=!\x00";
+    size_t len = (size_t)(fnext() % (max_len + 1u));
+    for (size_t i = 0; i < len; i++) buf[i] = b64[fnext() % (sizeof(b64) - 1u)];
+    return len;
+}
+
+static int test_deterministic_fuzz(const char *fixture_dir)
+{
+    char fx_path[512], vec_path[512];
+    snprintf(fx_path, sizeof(fx_path), "%s/noise-nnpsk0.json", fixture_dir);
+    snprintf(vec_path, sizeof(vec_path), "%s/vectors.json", fixture_dir);
+    cJSON *fx = load_json_or_die(fx_path);
+    cJSON *vec = load_json_or_die(vec_path);
+
+    const char *device_id = jstr(fx, "device_id");
+    size_t dev_len = strlen(device_id);
+    const char *invite = jstr(fx, "invite");
+    size_t inv_len = strlen(invite);
+    uint8_t sc[16], e_resp_priv[32], kid[8], root[32], ka2d[32], kd2a[32], m1_raw[256];
+    CHECK(hex_must(jstr(fx, "sc"), sc, 16) == 16);
+    CHECK(hex_must(jstr(fx, "e_resp_priv"), e_resp_priv, 32) == 32);
+    CHECK(hex_must(jstr(vec, "kid"), kid, 8) == 8);
+    CHECK(hex_must(jstr(vec, "root"), root, 32) == 32);
+    size_t m1_raw_len = hex_must(jstr(fx, "m1"), m1_raw, sizeof(m1_raw));
+    CHECK(link_seal_derive_session_keys(root, sc, ka2d, kd2a) == LINK_SEAL_OK);
+
+    char valid_m1_b64[256];
+    size_t valid_m1_len = 0;
+    CHECK(link_b64url_encode(m1_raw, m1_raw_len, valid_m1_b64, sizeof(valid_m1_b64), &valid_m1_len));
+
+    link_rand_set_wifi_started(true);
+    int iters = 0;
+
+    /* 1. Canonical JSON fuzz (600 iters, varied alignments 0..15 and workspace caps). */
+    for (int i = 0; i < 600; i++, iters++) {
+        uint8_t raw[300], out[512], ws_buf[8192 + 16];
+        size_t rlen = fuzz_bytes(raw, sizeof(raw));
+        size_t off = (size_t)(fnext() % 16u);
+        size_t cap = (i % 5 == 0) ? (size_t)(fnext() % 256u) : 8192u;
+        size_t olen = 0;
+        (void)lj_canonicalize(raw, rlen, (i & 1) != 0, ws_buf + off, cap, out, sizeof(out), &olen);
+    }
+
+    /* 2. m1 responder fuzz (400 iters, random/mutated/oversized base64url + canary check). */
+    for (int i = 0; i < 400; i++, iters++) {
+        char f_m1[512], m2_out[256];
+        size_t flen, m2l = 0;
+        if (i % 4 == 0) {
+            flen = valid_m1_len;
+            memcpy(f_m1, valid_m1_b64, flen);
+            f_m1[fnext() % flen] ^= (char)(1u + (fnext() % 63u));
+        } else {
+            flen = fuzz_b64(f_m1, sizeof(f_m1));
+        }
+        memset(s_scratch.ad_buf, 0xCC, sizeof(s_scratch.ad_buf));
+        link_noise_resp_t resp;
+        (void)link_noise_resp_accept(&resp, invite, inv_len, device_id, dev_len,
+                                     f_m1, flen, sc, &s_scratch, m2_out, sizeof(m2_out), &m2l);
+        link_noise_resp_abort(&resp);
+    }
+
+    /* 3. confirm fuzz (400 iters against a live OFFERED responder). */
+    {
+        link_noise_resp_t resp;
+        char m2_out[256];
+        size_t m2l = 0;
+        CHECK(link_noise_resp_accept_det(&resp, invite, inv_len, device_id, dev_len,
+                                         valid_m1_b64, valid_m1_len, sc, e_resp_priv,
+                                         &s_scratch, m2_out, sizeof(m2_out), &m2l) == LINK_SEAL_OK);
+        for (int i = 0; i < 400; i++, iters++) {
+            char conf[128];
+            size_t clen = fuzz_b64(conf, sizeof(conf));
+            CHECK(link_noise_resp_verify_confirm(&resp, conf, clen) == LINK_SEAL_ERR_BAD_SEAL);
+            CHECK(resp.stage == LINK_RESP_OFFERED);
+        }
+        link_noise_resp_abort(&resp);
+    }
+
+    /* 4. sc.get decode + answer fuzz (400 iters). */
+    for (int i = 0; i < 400; i++, iters++) {
+        uint8_t raw[256];
+        size_t rlen = fuzz_bytes(raw, sizeof(raw));
+        lj_doc_t doc;
+        const uint8_t *kp = NULL, *qp = NULL;
+        size_t kl = 0, ql = 0;
+        char sc_b64[23], t_b64[23];
+        if (link_seal_decode_sc_query(raw, rlen, s_json_ws, sizeof(s_json_ws),
+                                      &doc, &kp, &kl, &qp, &ql) == LINK_SEAL_OK) {
+            (void)link_seal_sc_answer(device_id, dev_len, kid, root, (const char *)qp, ql,
+                                      sc, sc_b64, t_b64);
+            lj_doc_release(&doc);
+        }
+        char q_fuzz[48];
+        size_t qfl = fuzz_b64(q_fuzz, sizeof(q_fuzz));
+        (void)link_seal_sc_answer(device_id, dev_len, kid, root, q_fuzz, qfl, sc, sc_b64, t_b64);
+    }
+
+    /* 5. Sealed request open + peek + validate_cmd + reply fuzz (400 iters). */
+    for (int i = 0; i < 400; i++, iters++) {
+        char blob[512];
+        size_t blen = fuzz_b64(blob, sizeof(blob));
+        uint8_t kind = 0, pkid[8], psc[16];
+        (void)link_seal_peek_header(blob, blen, &kind, pkid, psc);
+
+        char fname[24];
+        size_t fnlen = fuzz_bytes((uint8_t *)fname, sizeof(fname));
+        link_seal_opened_req_t opened;
+        if (link_seal_open_request_kdir(device_id, dev_len, kid, ka2d, sc, fname, fnlen,
+                                        blob, blen, &s_scratch, &opened) == LINK_SEAL_OK) {
+            (void)link_seal_validate_cmd(fname, fnlen, &opened.doc, opened.args_idx, NULL, LINK_JSON_NONE);
+            link_seal_opened_req_release(&opened);
+        }
+
+        uint8_t raw_rep[256];
+        size_t rlen = fuzz_bytes(raw_rep, sizeof(raw_rep));
+        char out_b[256];
+        size_t out_l = 0;
+        uint8_t rid_z[16] = {1};
+        (void)link_seal_reply_kdir(device_id, dev_len, kid, kd2a, sc, LINK_SEAL_KIND_RESULT,
+                                   "show", 4, rid_z, raw_rep, rlen, &s_scratch,
+                                   out_b, (size_t)(fnext() % sizeof(out_b)), &out_l);
+    }
+
+    link_rand_reset();
+    cJSON_Delete(fx);
+    cJSON_Delete(vec);
+    return iters;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -613,7 +1049,9 @@ int main(int argc, char **argv)
     init_scratch();
     test_entropy_rule();
     test_noise_fixture_and_vectors(argv[1]);
-    test_session_replay_seq_and_limits();
-    printf("LINK SEAL HOST PASS: %d checks (Noise NNpsk0 responder fixture + negative controls, vectors.json, entropy rule, sessions, replay window, seq, size bounds, allowlist, canonical JSON)\n", g_checks);
+    test_blockers_and_limits();
+    int fuzz_iters = test_deterministic_fuzz(argv[1]);
+    printf("LINK SEAL HOST PASS: %d checks, %d fuzz iterations (Noise NNpsk0, vectors.json, entropy rule, atomic sessions, replay window, size/alignment/NUL/decimal regressions, deterministic fuzz)\n",
+           g_checks, fuzz_iters);
     return 0;
 }

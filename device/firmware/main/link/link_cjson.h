@@ -61,6 +61,9 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
 /* Same as lj_parse, also requiring the root value to be a JSON object. */
 bool lj_parse_object(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc);
 
+/* Wipe decoded strings, values, and indices from doc's workspace and reset doc. */
+void lj_doc_release(lj_doc_t *doc);
+
 /* Serialize value node idx in doc to canonical JSON into out[0..out_cap-1].
  * Returns false if out_cap is too small or value is invalid. */
 bool lj_write_canonical(const lj_doc_t *doc, uint32_t idx, uint8_t *out, size_t out_cap, size_t *out_len);

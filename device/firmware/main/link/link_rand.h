@@ -18,7 +18,7 @@ bool link_rand_ready(void);
 /* Fill out[0..len-1] with random bytes. Returns false if no entropy source is active. */
 bool link_rand_fill(uint8_t *out, size_t len);
 
-/* mbedTLS f_rng callback backed by link_rand_fill (for Curve25519 blinding). */
+/* mbedTLS f_rng callback backed by the locked entropy source (for Curve25519 blinding). */
 int link_rand_mbedtls_cb(void *ctx, unsigned char *buf, size_t len);
 
 #ifdef LINK_SEAL_HOST_TEST

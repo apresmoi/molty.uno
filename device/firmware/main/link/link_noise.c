@@ -12,16 +12,18 @@
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
 
-#ifdef ESP_PLATFORM
-#include "esp_random.h"
-#else
-#include <stdio.h>
-#endif
-
 #if defined(__GNUC__) || defined(__clang__)
 #define NOINLINE __attribute__((noinline))
 #else
 #define NOINLINE
+#endif
+
+#ifdef LINK_SEAL_HOST_TEST
+#define HOST_VIS
+static int s_hmac_fail_after = -1;
+void link_noise_set_hmac_fail_after(int n) { s_hmac_fail_after = n; }
+#else
+#define HOST_VIS static
 #endif
 
 /* ---- Primitives ---- */
@@ -64,6 +66,10 @@ bool link_hmac_sha256_parts(const uint8_t *key, size_t key_len,
                             const uint8_t *const *parts, const size_t *lens, size_t nparts,
                             uint8_t out[32])
 {
+#ifdef LINK_SEAL_HOST_TEST
+    if (s_hmac_fail_after == 0) return false;
+    if (s_hmac_fail_after > 0) s_hmac_fail_after--;
+#endif
     uint8_t kblock[64];
     uint8_t pad[64];
     uint8_t inner[32];
@@ -123,6 +129,7 @@ bool link_hkdf_sha256(const uint8_t *salt, size_t salt_len,
         ok = link_hmac_sha256_parts(prk, 32, parts, lens, 2, out);
     }
     link_zeroize(prk, sizeof(prk));
+    if (!ok) link_zeroize(out, 32);
     return ok;
 }
 
@@ -162,23 +169,6 @@ NOINLINE link_seal_err_t link_aes_gcm_decrypt(const uint8_t key[32], const uint8
     return LINK_SEAL_OK;
 }
 
-/* Side-channel blinding RNG for mbedtls_ecp_mul; on host does not touch ephemeral test hook. */
-static int x25519_blinding_rng(void *ctx, unsigned char *buf, size_t len)
-{
-    (void)ctx;
-#ifdef ESP_PLATFORM
-    if (!link_rand_ready()) return -0x003C;
-    esp_fill_random(buf, len);
-    return 0;
-#else
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (!f) return -0x003C;
-    size_t got = fread(buf, 1, len, f);
-    fclose(f);
-    return got == len ? 0 : -0x003C;
-#endif
-}
-
 static int read_x25519_scalar(mbedtls_mpi *d, const uint8_t priv[32])
 {
     uint8_t clamped[32];
@@ -191,7 +181,7 @@ static int read_x25519_scalar(mbedtls_mpi *d, const uint8_t priv[32])
     return rc;
 }
 
-NOINLINE link_seal_err_t link_x25519_public_key(const uint8_t priv[32], uint8_t pub_out[32])
+HOST_VIS NOINLINE link_seal_err_t link_x25519_public_key(const uint8_t priv[32], uint8_t pub_out[32])
 {
     if (!priv || !pub_out) return LINK_SEAL_ERR_BAD_INVITE;
     mbedtls_ecp_group grp;
@@ -204,7 +194,7 @@ NOINLINE link_seal_err_t link_x25519_public_key(const uint8_t priv[32], uint8_t 
     size_t olen = 0;
     int rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_CURVE25519);
     if (rc == 0) rc = read_x25519_scalar(&d, priv);
-    if (rc == 0) rc = mbedtls_ecp_mul(&grp, &Q, &d, &grp.G, x25519_blinding_rng, NULL);
+    if (rc == 0) rc = mbedtls_ecp_mul(&grp, &Q, &d, &grp.G, link_rand_mbedtls_cb, NULL);
     if (rc == 0) {
         rc = mbedtls_ecp_point_write_binary(&grp, &Q, MBEDTLS_ECP_PF_UNCOMPRESSED,
                                             &olen, pub_out, 32);
@@ -219,8 +209,8 @@ NOINLINE link_seal_err_t link_x25519_public_key(const uint8_t priv[32], uint8_t 
     return LINK_SEAL_OK;
 }
 
-NOINLINE link_seal_err_t link_x25519_dh(const uint8_t priv[32], const uint8_t pub[32],
-                                        uint8_t shared_out[32])
+HOST_VIS NOINLINE link_seal_err_t link_x25519_dh(const uint8_t priv[32], const uint8_t pub[32],
+                                                 uint8_t shared_out[32])
 {
     if (!priv || !pub || !shared_out) return LINK_SEAL_ERR_BAD_INVITE;
     mbedtls_ecp_group grp;
@@ -234,7 +224,7 @@ NOINLINE link_seal_err_t link_x25519_dh(const uint8_t priv[32], const uint8_t pu
     int rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_CURVE25519);
     if (rc == 0) rc = read_x25519_scalar(&d, priv);
     if (rc == 0) rc = mbedtls_ecp_point_read_binary(&grp, &Q, pub, 32);
-    if (rc == 0) rc = mbedtls_ecdh_compute_shared(&grp, &z, &Q, &d, x25519_blinding_rng, NULL);
+    if (rc == 0) rc = mbedtls_ecdh_compute_shared(&grp, &z, &Q, &d, link_rand_mbedtls_cb, NULL);
     if (rc == 0) rc = mbedtls_mpi_write_binary_le(&z, shared_out, 32);
 
     mbedtls_ecp_point_free(&Q);
@@ -251,20 +241,29 @@ NOINLINE link_seal_err_t link_x25519_dh(const uint8_t priv[32], const uint8_t pu
 
 /* ---- Canonical Base64URL & hex ---- */
 
-size_t link_b64url_encoded_len(size_t raw_len)
+static bool b64url_calc_encoded_len(size_t raw_len, size_t *out_need)
 {
-    return ((raw_len / 3u) * 4u) + ((raw_len % 3u) ? (raw_len % 3u) + 1u : 0u);
+    size_t groups = raw_len / 3u;
+    size_t rem = raw_len % 3u;
+    size_t tail = rem ? (rem + 1u) : 0u;
+    if (groups > SIZE_MAX / 4u) return false;
+    size_t base = groups * 4u;
+    if (tail > SIZE_MAX - base) return false;
+    *out_need = base + tail;
+    return true;
 }
 
 bool link_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap, size_t *out_len)
 {
     static const char tbl[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    size_t need = link_b64url_encoded_len(in_len);
-    if (out_len) *out_len = need;
-    if (!out || out_cap < need) return false;
+    if (out_len) *out_len = 0;
+    if (!out || (in_len > 0 && !in)) return false;
+    size_t need = 0;
+    if (!b64url_calc_encoded_len(in_len, &need) || need > out_cap) return false;
+
     size_t i = 0, o = 0;
-    while (i + 3u <= in_len) {
+    while (in_len - i >= 3u) {
         uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
         out[o++] = tbl[(v >> 18) & 63u];
         out[o++] = tbl[(v >> 12) & 63u];
@@ -284,6 +283,7 @@ bool link_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t out_
         out[o++] = tbl[(v >> 6) & 63u];
     }
     if (o < out_cap) out[o] = '\0';
+    if (out_len) *out_len = o;
     return true;
 }
 
@@ -299,19 +299,22 @@ static int b64url_val(uint8_t c)
 
 bool link_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len)
 {
-    if (!in || in_len == 0 || (in_len & 3u) == 1u) return false;
+    if (out_len) *out_len = 0;
+    if (!in || !out || in_len == 0 || (in_len & 3u) == 1u) return false;
     size_t rem = in_len & 3u;
     size_t dec_len = (in_len / 4u) * 3u + (rem ? rem - 1u : 0u);
-    if (out_len) *out_len = dec_len;
-    if (!out || out_cap < dec_len) return false;
+    if (dec_len > out_cap) return false;
 
     size_t i = 0, o = 0;
-    while (i + 4u <= in_len) {
+    while (in_len - i >= 4u) {
         int a = b64url_val((uint8_t)in[i]);
         int b = b64url_val((uint8_t)in[i + 1]);
         int c = b64url_val((uint8_t)in[i + 2]);
         int d = b64url_val((uint8_t)in[i + 3]);
-        if ((a | b | c | d) < 0) return false;
+        if ((a | b | c | d) < 0) {
+            link_zeroize(out, o);
+            return false;
+        }
         uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
         out[o++] = (uint8_t)(v >> 16);
         out[o++] = (uint8_t)(v >> 8);
@@ -321,44 +324,58 @@ bool link_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_
     if (rem == 2u) {
         int a = b64url_val((uint8_t)in[i]);
         int b = b64url_val((uint8_t)in[i + 1]);
-        if ((a | b) < 0 || (b & 0x0F) != 0) return false; /* canonical check */
+        if ((a | b) < 0 || (b & 0x0F) != 0) { /* canonical check */
+            link_zeroize(out, o);
+            return false;
+        }
         out[o++] = (uint8_t)(((uint32_t)a << 2) | ((uint32_t)b >> 4));
     } else if (rem == 3u) {
         int a = b64url_val((uint8_t)in[i]);
         int b = b64url_val((uint8_t)in[i + 1]);
         int c = b64url_val((uint8_t)in[i + 2]);
-        if ((a | b | c) < 0 || (c & 0x03) != 0) return false; /* canonical check */
+        if ((a | b | c) < 0 || (c & 0x03) != 0) { /* canonical check */
+            link_zeroize(out, o);
+            return false;
+        }
         uint32_t v = ((uint32_t)a << 10) | ((uint32_t)b << 4) | ((uint32_t)c >> 2);
         out[o++] = (uint8_t)(v >> 8);
         out[o++] = (uint8_t)v;
     }
+    if (out_len) *out_len = o;
     return true;
 }
 
-void link_hex_encode(const uint8_t *in, size_t in_len, char *out)
+bool link_hex_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap)
 {
     static const char hex[] = "0123456789abcdef";
+    if (!out || out_cap == 0 || (in_len > 0 && !in)) return false;
+    if (in_len > (out_cap - 1u) / 2u) return false;
     for (size_t i = 0; i < in_len; i++) {
         out[i * 2] = hex[in[i] >> 4];
         out[i * 2 + 1] = hex[in[i] & 0x0F];
     }
     out[in_len * 2] = '\0';
+    return true;
 }
 
 bool link_hex_decode_lower(const char *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len)
 {
-    if (!in || (in_len & 1u) != 0u) return false;
+    if (out_len) *out_len = 0;
+    if (!in || !out || (in_len & 1u) != 0u) return false;
     size_t n = in_len / 2u;
-    if (out_len) *out_len = n;
-    if (!out || out_cap < n) return false;
+    if (n > out_cap) return false;
     for (size_t i = 0; i < n; i++) {
         uint8_t hi = (uint8_t)in[i * 2];
         uint8_t lo = (uint8_t)in[i * 2 + 1];
         int hv = (hi >= '0' && hi <= '9') ? (hi - '0') : (hi >= 'a' && hi <= 'f') ? (hi - 'a' + 10) : -1;
         int lv = (lo >= '0' && lo <= '9') ? (lo - '0') : (lo >= 'a' && lo <= 'f') ? (lo - 'a' + 10) : -1;
-        if ((hv | lv) < 0) return false;
+        if ((hv | lv) < 0) {
+            link_zeroize(out, i);
+            return false;
+        }
         out[i] = (uint8_t)((hv << 4) | lv);
     }
+    if (out_len) *out_len = n;
     return true;
 }
 
@@ -397,7 +414,7 @@ link_seal_err_t link_invite_format(const uint8_t psk[32], char out[LINK_NOISE_IN
     return LINK_SEAL_OK;
 }
 
-link_seal_err_t link_invite_parse(const char *invite, size_t invite_len, uint8_t psk_out[32])
+HOST_VIS link_seal_err_t link_invite_parse(const char *invite, size_t invite_len, uint8_t psk_out[32])
 {
     if (!invite || !psk_out || invite_len != LINK_NOISE_INVITE_STR_LEN ||
         memcmp(invite, LINK_NOISE_INVITE_PREFIX, 4) != 0) {
@@ -423,15 +440,15 @@ link_seal_err_t link_invite_derive_id(const uint8_t psk[32], uint8_t id_out[LINK
     return LINK_SEAL_OK;
 }
 
-link_seal_err_t link_noise_build_prologue(const char *device_id, size_t device_id_len,
-                                          const uint8_t invite_id[LINK_NOISE_INVITE_ID_BYTES],
-                                          uint8_t *out, size_t out_cap, size_t *out_len)
+HOST_VIS link_seal_err_t link_noise_build_prologue(const char *device_id, size_t device_id_len,
+                                                   const uint8_t invite_id[LINK_NOISE_INVITE_ID_BYTES],
+                                                   uint8_t *out, size_t out_cap, size_t *out_len)
 {
+    if (out_len) *out_len = 0;
     if (!link_validate_ascii(device_id, device_id_len) || !invite_id || !out) {
         return LINK_SEAL_ERR_BAD_INVITE;
     }
     size_t need = 12u + 1u + device_id_len + 1u + LINK_NOISE_INVITE_ID_BYTES;
-    if (out_len) *out_len = need;
     if (out_cap < need) return LINK_SEAL_ERR_NO_SPACE;
     size_t p = 0;
     memcpy(out + p, "molty-pair/1", 12); p += 12;
@@ -439,6 +456,7 @@ link_seal_err_t link_noise_build_prologue(const char *device_id, size_t device_i
     memcpy(out + p, device_id, device_id_len); p += device_id_len;
     out[p++] = 0x00u;
     memcpy(out + p, invite_id, LINK_NOISE_INVITE_ID_BYTES);
+    if (out_len) *out_len = need;
     return LINK_SEAL_OK;
 }
 
@@ -468,6 +486,11 @@ static bool noise_hkdf(const uint8_t ck[32], const uint8_t *ikm, size_t ikm_len,
         ok = link_hmac_sha256_parts(temp_key, 32, p3, l3, 2, out3);
     }
     link_zeroize(temp_key, sizeof(temp_key));
+    if (!ok) {
+        link_zeroize(out1, 32);
+        link_zeroize(out2, 32);
+        if (out3) link_zeroize(out3, 32);
+    }
     return ok;
 }
 
@@ -477,10 +500,10 @@ static void noise_make_nonce(uint64_t n, uint8_t nonce[12])
     for (int i = 0; i < 8; i++) nonce[11 - i] = (uint8_t)(n >> (i * 8));
 }
 
-link_seal_err_t link_noise_aead_encrypt(const uint8_t key[32], uint64_t nonce,
-                                        const uint8_t *ad, size_t ad_len,
-                                        const uint8_t *pt, size_t pt_len,
-                                        uint8_t *out_ct_tag)
+HOST_VIS link_seal_err_t link_noise_aead_encrypt(const uint8_t key[32], uint64_t nonce,
+                                                 const uint8_t *ad, size_t ad_len,
+                                                 const uint8_t *pt, size_t pt_len,
+                                                 uint8_t *out_ct_tag)
 {
     uint8_t iv[12];
     noise_make_nonce(nonce, iv);
@@ -546,10 +569,10 @@ static link_seal_err_t noise_resp_read_m1(noise_hs_t *hs,
                                           const uint8_t *m1, size_t m1_len,
                                           uint8_t *m1_pt_out, size_t m1_pt_cap, size_t *m1_pt_len)
 {
-    if (!hs || !psk || !m1 || m1_len < 32u + 16u) return LINK_SEAL_ERR_BAD_INVITE;
+    if (m1_pt_len) *m1_pt_len = 0;
+    if (!hs || !psk || !m1 || m1_len < 48u) return LINK_SEAL_ERR_BAD_INVITE;
     size_t ct1_len = m1_len - 32u;
     size_t pt1_len = ct1_len - 16u;
-    if (m1_pt_len) *m1_pt_len = pt1_len;
     if (pt1_len > m1_pt_cap || (pt1_len > 0 && !m1_pt_out)) return LINK_SEAL_ERR_NO_SPACE;
 
     memset(hs, 0, sizeof(*hs));
@@ -570,10 +593,12 @@ static link_seal_err_t noise_resp_read_m1(noise_hs_t *hs,
         goto fail;
     }
     if (!noise_mix_hash(hs->h, m1 + 32, ct1_len)) goto fail;
+    if (m1_pt_len) *m1_pt_len = pt1_len;
     return LINK_SEAL_OK;
 
 fail:
     link_zeroize(hs, sizeof(*hs));
+    if (m1_pt_out && pt1_len > 0) link_zeroize(m1_pt_out, pt1_len);
     return LINK_SEAL_ERR_BAD_INVITE;
 }
 
@@ -583,13 +608,18 @@ static link_seal_err_t noise_resp_write_m2(noise_hs_t *hs,
                                            uint8_t *m2_out, size_t m2_cap, size_t *m2_len,
                                            uint8_t h_out[32], uint8_t k1_out[32], uint8_t k2_out[32])
 {
-    if (!hs || !m2_out || !h_out || !k1_out || !k2_out) return LINK_SEAL_ERR_BAD_INVITE;
-    if (m2_cap < 32u + m2_pt_len + 16u) {
+    if (m2_len) *m2_len = 0;
+    if (!hs || !m2_out || !h_out || !k1_out || !k2_out || (m2_pt_len > 0 && !m2_pt)) {
+        if (hs) link_zeroize(hs, sizeof(*hs));
+        return LINK_SEAL_ERR_BAD_INVITE;
+    }
+    if (m2_cap < 48u || m2_pt_len > m2_cap - 48u) {
         link_zeroize(hs, sizeof(*hs));
         return LINK_SEAL_ERR_NO_SPACE;
     }
 
     uint8_t e_priv[32], e_pub[32], dh[32];
+    bool m2_written = false;
     link_seal_err_t err = LINK_SEAL_ERR_BAD_INVITE;
 
     /* -> e, ee */
@@ -608,6 +638,7 @@ static link_seal_err_t noise_resp_write_m2(noise_hs_t *hs,
     link_zeroize(dh, sizeof(dh));
 
     memcpy(m2_out, e_pub, 32);
+    m2_written = true;
     if (link_noise_aead_encrypt(hs->k, hs->n++, hs->h, 32, m2_pt, m2_pt_len, m2_out + 32) != LINK_SEAL_OK) {
         goto cleanup;
     }
@@ -615,7 +646,7 @@ static link_seal_err_t noise_resp_write_m2(noise_hs_t *hs,
     if (!noise_hkdf(hs->ck, NULL, 0, k1_out, k2_out, NULL)) goto cleanup;
 
     memcpy(h_out, hs->h, 32);
-    if (m2_len) *m2_len = 32u + m2_pt_len + 16u;
+    if (m2_len) *m2_len = 48u + m2_pt_len;
     err = LINK_SEAL_OK;
 
 cleanup:
@@ -623,14 +654,15 @@ cleanup:
     link_zeroize(e_priv, sizeof(e_priv));
     link_zeroize(dh, sizeof(dh));
     if (err != LINK_SEAL_OK) {
+        link_zeroize(h_out, 32);
         link_zeroize(k1_out, 32);
         link_zeroize(k2_out, 32);
+        if (m2_written) link_zeroize(m2_out, 48u + m2_pt_len);
     }
     return err;
 }
 
-/* ---- Low-level responder handshake ---- */
-
+#ifdef LINK_SEAL_HOST_TEST
 link_seal_err_t link_noise_resp_handshake_raw(const uint8_t psk[32],
                                               const uint8_t *prologue, size_t prologue_len,
                                               const uint8_t *m1, size_t m1_len,
@@ -647,18 +679,20 @@ link_seal_err_t link_noise_resp_handshake_raw(const uint8_t psk[32],
     return noise_resp_write_m2(&hs, m2_pt, m2_pt_len, e_priv_opt,
                                m2_out, m2_cap, m2_len, h_out, k1_out, k2_out);
 }
+#endif
 
 /* ---- Key derivations ---- */
 
-link_seal_err_t link_seal_derive_root(const uint8_t h[32], const uint8_t k1[32],
-                                      const uint8_t k2[32], link_derived_keys_t *out)
+static bool derive_root_core(const uint8_t h[32], const uint8_t k1[32], const uint8_t k2[32],
+                             uint8_t root_out[32], uint8_t kid_out[8], char kid_hex_out[17],
+                             uint8_t k_conf_out[32], uint8_t k_rcpt_out[32],
+                             uint8_t *k_sc_opt, uint8_t *k_notes_opt)
 {
-    if (!h || !k1 || !k2 || !out) return LINK_SEAL_ERR_BAD_INVITE;
     uint8_t ikm[64], kid_hash[32];
     memcpy(ikm, k1, 32);
     memcpy(ikm + 32, k2, 32);
 
-    bool ok = link_hkdf_sha256(h, 32, ikm, 64, (const uint8_t *)"molty/1 root", 12, out->root);
+    bool ok = link_hkdf_sha256(h, 32, ikm, 64, (const uint8_t *)"molty/1 root", 12, root_out);
     link_zeroize(ikm, sizeof(ikm));
     if (ok) {
         const uint8_t *kp[2] = { (const uint8_t *)"molty/1 kid", h };
@@ -666,20 +700,41 @@ link_seal_err_t link_seal_derive_root(const uint8_t h[32], const uint8_t k1[32],
         ok = link_sha256_parts(kp, kl, 2, kid_hash);
     }
     if (ok) {
-        memcpy(out->kid, kid_hash, 8);
-        link_hex_encode(out->kid, 8, out->kid_hex);
-        ok = link_hkdf_sha256(NULL, 0, out->root, 32, (const uint8_t *)"molty/1 confirm", 15, out->k_conf) &&
-             link_hkdf_sha256(NULL, 0, out->root, 32, (const uint8_t *)"molty/1 receipt", 15, out->k_rcpt) &&
-             link_hkdf_sha256(NULL, 0, out->root, 32, (const uint8_t *)"molty/1 sc", 10, out->k_sc) &&
-             link_hkdf_sha256(NULL, 0, out->root, 32, (const uint8_t *)"molty/1 notes", 13, out->k_notes);
+        memcpy(kid_out, kid_hash, 8);
+        ok = link_hex_encode(kid_out, 8, kid_hex_out, 17) &&
+             link_hkdf_sha256(NULL, 0, root_out, 32, (const uint8_t *)"molty/1 confirm", 15, k_conf_out) &&
+             link_hkdf_sha256(NULL, 0, root_out, 32, (const uint8_t *)"molty/1 receipt", 15, k_rcpt_out);
+        if (ok && k_sc_opt) {
+            ok = link_hkdf_sha256(NULL, 0, root_out, 32, (const uint8_t *)"molty/1 sc", 10, k_sc_opt);
+        }
+        if (ok && k_notes_opt) {
+            ok = link_hkdf_sha256(NULL, 0, root_out, 32, (const uint8_t *)"molty/1 notes", 13, k_notes_opt);
+        }
     }
     link_zeroize(kid_hash, sizeof(kid_hash));
     if (!ok) {
-        link_zeroize(out, sizeof(*out));
-        return LINK_SEAL_ERR_BAD_INVITE;
+        link_zeroize(root_out, 32);
+        link_zeroize(kid_out, 8);
+        link_zeroize(kid_hex_out, 17);
+        link_zeroize(k_conf_out, 32);
+        link_zeroize(k_rcpt_out, 32);
+        if (k_sc_opt) link_zeroize(k_sc_opt, 32);
+        if (k_notes_opt) link_zeroize(k_notes_opt, 32);
     }
-    return LINK_SEAL_OK;
+    return ok;
 }
+
+#ifdef LINK_SEAL_HOST_TEST
+link_seal_err_t link_seal_derive_root(const uint8_t h[32], const uint8_t k1[32],
+                                      const uint8_t k2[32], link_derived_keys_t *out)
+{
+    if (!h || !k1 || !k2 || !out) return LINK_SEAL_ERR_BAD_INVITE;
+    return derive_root_core(h, k1, k2, out->root, out->kid, out->kid_hex,
+                            out->k_conf, out->k_rcpt, out->k_sc, out->k_notes)
+               ? LINK_SEAL_OK
+               : LINK_SEAL_ERR_BAD_INVITE;
+}
+#endif
 
 link_seal_err_t link_seal_derive_session_keys(const uint8_t root[32], const uint8_t sc[16],
                                               uint8_t k_a2d[32], uint8_t k_d2a[32])
@@ -698,66 +753,79 @@ link_seal_err_t link_seal_derive_msg_key(const uint8_t k_dir[32], const uint8_t 
                                          uint8_t k_msg[32])
 {
     if (!k_dir || !n || !k_msg) return LINK_SEAL_ERR_BAD_SEAL;
-    return link_hkdf_sha256(n, 16, k_dir, 32, (const uint8_t *)"molty/1 msg", 11, k_msg)
-               ? LINK_SEAL_OK
-               : LINK_SEAL_ERR_BAD_SEAL;
+    if (!link_hkdf_sha256(n, 16, k_dir, 32, (const uint8_t *)"molty/1 msg", 11, k_msg)) {
+        link_zeroize(k_msg, 32);
+        return LINK_SEAL_ERR_BAD_SEAL;
+    }
+    return LINK_SEAL_OK;
 }
 
 link_seal_err_t link_seal_derive_sc_key(const uint8_t root[32], uint8_t k_sc[32])
 {
     if (!root || !k_sc) return LINK_SEAL_ERR_BAD_SEAL;
-    return link_hkdf_sha256(NULL, 0, root, 32, (const uint8_t *)"molty/1 sc", 10, k_sc)
-               ? LINK_SEAL_OK
-               : LINK_SEAL_ERR_BAD_SEAL;
+    if (!link_hkdf_sha256(NULL, 0, root, 32, (const uint8_t *)"molty/1 sc", 10, k_sc)) {
+        link_zeroize(k_sc, 32);
+        return LINK_SEAL_ERR_BAD_SEAL;
+    }
+    return LINK_SEAL_OK;
 }
 
 /* ---- High-level board responder pairing ---- */
 
-static void compute_confirm_tag(const uint8_t k_conf[32], const uint8_t h[32],
+static bool compute_confirm_tag(const uint8_t k_conf[32], const uint8_t h[32],
                                 const uint8_t crid[16], uint8_t tag_out[32])
 {
     const uint8_t *parts[3] = { (const uint8_t *)"molty/1 confirm", h, crid };
     size_t lens[3] = { 15, 32, 16 };
-    link_hmac_sha256_parts(k_conf, 32, parts, lens, 3, tag_out);
+    return link_hmac_sha256_parts(k_conf, 32, parts, lens, 3, tag_out);
 }
 
-static void compute_receipt_tag(const uint8_t k_rcpt[32], const uint8_t h[32],
+static bool compute_receipt_tag(const uint8_t k_rcpt[32], const uint8_t h[32],
                                 const uint8_t crid[16], uint8_t decision,
                                 const uint8_t kid[8], uint8_t tag_out[32])
 {
     const uint8_t *parts[5] = { (const uint8_t *)"molty/1 receipt", h, crid, &decision, kid };
     size_t lens[5] = { 15, 32, 16, 1, 8 };
-    link_hmac_sha256_parts(k_rcpt, 32, parts, lens, 5, tag_out);
+    return link_hmac_sha256_parts(k_rcpt, 32, parts, lens, 5, tag_out);
 }
 
 /* Parse strict {"name": "<1..32 printable ASCII>"} using caller's JSON workspace. */
 static bool parse_m1_agent_name(const uint8_t *pt, size_t pt_len,
                                 void *json_ws, size_t json_ws_cap,
-                                char name_out[LINK_NOISE_AGENT_NAME_MAX + 1])
+                                char name_out[LINK_NOISE_AGENT_NAME_MAX + 1],
+                                size_t *name_len_out)
 {
     lj_doc_t doc;
     if (!lj_parse_object(pt, pt_len, json_ws, json_ws_cap, &doc)) return false;
+    bool ok = false;
     const lj_val_t *root = lj_val(&doc, doc.root);
-    if (!root || root->u.list.count != 1) return false;
-    uint32_t n_idx = lj_obj_get(&doc, doc.root, "name", 4);
-    const lj_val_t *nv = lj_val(&doc, n_idx);
-    if (!nv || nv->type != LJ_STRING) return false;
-    const char *np = (const char *)lj_str_ptr(&doc, nv->u.str.off);
-    if (!link_validate_agent_name(np, nv->u.str.len)) return false;
-    memcpy(name_out, np, nv->u.str.len);
-    name_out[nv->u.str.len] = '\0';
-    return true;
+    if (root && root->u.list.count == 1) {
+        uint32_t n_idx = lj_obj_get(&doc, doc.root, "name", 4);
+        const lj_val_t *nv = lj_val(&doc, n_idx);
+        if (nv && nv->type == LJ_STRING) {
+            const char *np = (const char *)lj_str_ptr(&doc, nv->u.str.off);
+            if (link_validate_agent_name(np, nv->u.str.len)) {
+                memcpy(name_out, np, nv->u.str.len);
+                name_out[nv->u.str.len] = '\0';
+                *name_len_out = nv->u.str.len;
+                ok = true;
+            }
+        }
+    }
+    lj_doc_release(&doc);
+    return ok;
 }
 
-link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
-                                       const char *invite, size_t invite_len,
-                                       const char *device_id, size_t device_id_len,
-                                       const char *m1_b64, size_t m1_b64_len,
-                                       const uint8_t sc[LINK_SEAL_SC_BYTES],
-                                       const uint8_t *e_priv_opt,
-                                       link_seal_scratch_t *scratch,
-                                       char *out_m2_b64, size_t out_m2_cap, size_t *out_m2_len)
+static link_seal_err_t resp_accept_impl(link_noise_resp_t *resp,
+                                        const char *invite, size_t invite_len,
+                                        const char *device_id, size_t device_id_len,
+                                        const char *m1_b64, size_t m1_b64_len,
+                                        const uint8_t sc[LINK_SEAL_SC_BYTES],
+                                        const uint8_t *e_priv_opt,
+                                        link_seal_scratch_t *scratch,
+                                        char *out_m2_b64, size_t out_m2_cap, size_t *out_m2_len)
 {
+    if (out_m2_len) *out_m2_len = 0;
     if (!resp || !sc || !scratch || !scratch->json_ws || !out_m2_b64) {
         return LINK_SEAL_ERR_BAD_INVITE;
     }
@@ -768,6 +836,8 @@ link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
     uint8_t h[32], k1[32], k2[32];
     char sc_b64[23];
     uint8_t m2_pt[31]; /* {"sc":"<22 chars>"} */
+    char agent_name[LINK_NOISE_AGENT_NAME_MAX + 1] = {0};
+    size_t agent_name_len = 0;
     noise_hs_t hs;
     size_t m1_pt_len = 0, m2_len = 0;
     memset(&hs, 0, sizeof(hs));
@@ -793,15 +863,17 @@ link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
                              scratch->pt_buf, sizeof(scratch->pt_buf), &m1_pt_len);
     if (err != LINK_SEAL_OK) goto cleanup;
 
-    char agent_name[LINK_NOISE_AGENT_NAME_MAX + 1];
     if (!parse_m1_agent_name(scratch->pt_buf, m1_pt_len, scratch->json_ws,
-                             scratch->json_ws_cap, agent_name)) {
+                             scratch->json_ws_cap, agent_name, &agent_name_len)) {
         err = LINK_SEAL_ERR_BAD_INVITE;
         goto cleanup;
     }
 
     size_t sc_b64_len = 0;
-    link_b64url_encode(sc, 16, sc_b64, sizeof(sc_b64), &sc_b64_len);
+    if (!link_b64url_encode(sc, 16, sc_b64, sizeof(sc_b64), &sc_b64_len) || sc_b64_len != 22) {
+        err = LINK_SEAL_ERR_BAD_INVITE;
+        goto cleanup;
+    }
     memcpy(m2_pt, "{\"sc\":\"", 7);
     memcpy(m2_pt + 7, sc_b64, 22);
     memcpy(m2_pt + 29, "\"}", 2);
@@ -810,28 +882,11 @@ link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
                               m2_raw, sizeof(m2_raw), &m2_len, h, k1, k2);
     if (err != LINK_SEAL_OK) goto cleanup;
 
-    /* Derive root, kid, k_conf, k_rcpt directly into resp (no 220-byte dk copy on stack). */
-    {
-        uint8_t ikm[64], kid_hash[32];
-        memcpy(ikm, k1, 32);
-        memcpy(ikm + 32, k2, 32);
-        bool ok = link_hkdf_sha256(h, 32, ikm, 64, (const uint8_t *)"molty/1 root", 12, resp->root);
-        link_zeroize(ikm, sizeof(ikm));
-        const uint8_t *kp[2] = { (const uint8_t *)"molty/1 kid", h };
-        size_t kl[2] = { 11, 32 };
-        if (ok) ok = link_sha256_parts(kp, kl, 2, kid_hash);
-        if (ok) {
-            memcpy(resp->kid, kid_hash, 8);
-            link_hex_encode(resp->kid, 8, resp->kid_hex);
-            ok = link_hkdf_sha256(NULL, 0, resp->root, 32, (const uint8_t *)"molty/1 confirm", 15, resp->k_conf) &&
-                 link_hkdf_sha256(NULL, 0, resp->root, 32, (const uint8_t *)"molty/1 receipt", 15, resp->k_rcpt);
-        }
-        link_zeroize(kid_hash, sizeof(kid_hash));
-        if (!ok) {
-            link_noise_resp_abort(resp);
-            err = LINK_SEAL_ERR_BAD_INVITE;
-            goto cleanup;
-        }
+    if (!derive_root_core(h, k1, k2, resp->root, resp->kid, resp->kid_hex,
+                          resp->k_conf, resp->k_rcpt, NULL, NULL)) {
+        link_noise_resp_abort(resp);
+        err = LINK_SEAL_ERR_BAD_INVITE;
+        goto cleanup;
     }
 
     size_t m2_b64_len = 0;
@@ -843,19 +898,52 @@ link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
     if (out_m2_len) *out_m2_len = m2_b64_len;
 
     resp->stage = LINK_RESP_OFFERED;
-    memcpy(resp->name, agent_name, sizeof(resp->name));
+    memcpy(resp->name, agent_name, agent_name_len + 1u);
     memcpy(resp->h, h, 32);
     err = LINK_SEAL_OK;
 
 cleanup:
     link_zeroize(&hs, sizeof(hs));
     link_zeroize(psk, sizeof(psk));
-    link_zeroize(scratch->pt_buf, m1_pt_len);
+    link_zeroize(agent_name, sizeof(agent_name));
+    link_zeroize(m2_pt, sizeof(m2_pt));
+    link_zeroize(m2_raw, sizeof(m2_raw));
+    size_t wipe_len = m1_pt_len <= sizeof(scratch->pt_buf) ? m1_pt_len : sizeof(scratch->pt_buf);
+    link_zeroize(scratch->pt_buf, wipe_len);
     link_zeroize(h, sizeof(h));
     link_zeroize(k1, sizeof(k1));
     link_zeroize(k2, sizeof(k2));
     return err;
 }
+
+link_seal_err_t link_noise_resp_accept(link_noise_resp_t *resp,
+                                       const char *invite, size_t invite_len,
+                                       const char *device_id, size_t device_id_len,
+                                       const char *m1_b64, size_t m1_b64_len,
+                                       const uint8_t sc[LINK_SEAL_SC_BYTES],
+                                       link_seal_scratch_t *scratch,
+                                       char *out_m2_b64, size_t out_m2_cap, size_t *out_m2_len)
+{
+    return resp_accept_impl(resp, invite, invite_len, device_id, device_id_len,
+                            m1_b64, m1_b64_len, sc, NULL, scratch,
+                            out_m2_b64, out_m2_cap, out_m2_len);
+}
+
+#ifdef LINK_SEAL_HOST_TEST
+link_seal_err_t link_noise_resp_accept_det(link_noise_resp_t *resp,
+                                           const char *invite, size_t invite_len,
+                                           const char *device_id, size_t device_id_len,
+                                           const char *m1_b64, size_t m1_b64_len,
+                                           const uint8_t sc[LINK_SEAL_SC_BYTES],
+                                           const uint8_t *e_priv_opt,
+                                           link_seal_scratch_t *scratch,
+                                           char *out_m2_b64, size_t out_m2_cap, size_t *out_m2_len)
+{
+    return resp_accept_impl(resp, invite, invite_len, device_id, device_id_len,
+                            m1_b64, m1_b64_len, sc, e_priv_opt, scratch,
+                            out_m2_b64, out_m2_cap, out_m2_len);
+}
+#endif
 
 link_seal_err_t link_noise_resp_verify_confirm(link_noise_resp_t *resp,
                                                const char *confirm_b64, size_t confirm_len)
@@ -868,12 +956,16 @@ link_seal_err_t link_noise_resp_verify_confirm(link_noise_resp_t *resp,
         return LINK_SEAL_ERR_BAD_SEAL;
     }
     uint8_t expected[32];
-    compute_confirm_tag(resp->k_conf, resp->h, raw, expected);
-    bool ok = link_ct_equal(raw + 16, expected, 32);
+    bool ok = compute_confirm_tag(resp->k_conf, resp->h, raw, expected) &&
+              link_ct_equal(raw + 16, expected, 32);
     link_zeroize(expected, sizeof(expected));
-    if (!ok) return LINK_SEAL_ERR_BAD_SEAL;
+    if (!ok) {
+        link_zeroize(raw, sizeof(raw));
+        return LINK_SEAL_ERR_BAD_SEAL;
+    }
 
     memcpy(resp->crid, raw, 16);
+    link_zeroize(raw, sizeof(raw));
     link_zeroize(resp->k_conf, sizeof(resp->k_conf));
     resp->stage = LINK_RESP_CONFIRMED;
     return LINK_SEAL_OK;
@@ -887,10 +979,15 @@ link_seal_err_t link_noise_resp_receipt(link_noise_resp_t *resp, bool approved,
     }
     uint8_t raw[LINK_NOISE_RECEIPT_BYTES];
     raw[0] = approved ? 0x01u : 0x00u;
-    compute_receipt_tag(resp->k_rcpt, resp->h, resp->crid, raw[0], resp->kid, raw + 1);
     size_t n = 0;
-    link_b64url_encode(raw, sizeof(raw), out_rcpt_b64, LINK_NOISE_RECEIPT_B64_LEN + 1, &n);
+    if (!compute_receipt_tag(resp->k_rcpt, resp->h, resp->crid, raw[0], resp->kid, raw + 1) ||
+        !link_b64url_encode(raw, sizeof(raw), out_rcpt_b64, LINK_NOISE_RECEIPT_B64_LEN + 1, &n) ||
+        n != LINK_NOISE_RECEIPT_B64_LEN) {
+        link_zeroize(raw, sizeof(raw));
+        return LINK_SEAL_ERR_BAD_SEAL;
+    }
     out_rcpt_b64[LINK_NOISE_RECEIPT_B64_LEN] = '\0';
+    link_zeroize(raw, sizeof(raw));
 
     link_zeroize(resp->k_rcpt, sizeof(resp->k_rcpt));
     link_zeroize(resp->h, sizeof(resp->h));

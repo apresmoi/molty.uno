@@ -116,14 +116,14 @@ extern const link_schema_group_t LINK_SCHEMA_GROUPS[];
 extern const link_schema_cmd_t LINK_SCHEMA_CMDS[];
 extern const size_t LINK_SCHEMA_CMDS_N;
 
-/* Public allowlist and validation API. */
-bool link_seal_is_mutation(const char *name);
-bool link_seal_is_private_allowed(const char *name);
-bool link_seal_is_unsealed_allowed(const char *name);
+/* Public allowlist and validation API (length-carried; rejects embedded NUL). */
+bool link_seal_is_mutation(const char *name, size_t name_len);
+bool link_seal_is_private_allowed(const char *name, size_t name_len);
+bool link_seal_is_unsealed_allowed(const char *name, size_t name_len);
 bool link_seal_layout_has_atlas(const lj_doc_t *doc, uint32_t layout_idx);
 
 /* Validate command name + parsed args (plus optional resolved layout for scene.play/queue).
  * Returns OK, PRIVATE_MODE, BAD_SEAL, or TOO_LARGE with exact parity to Node and Go. */
-link_seal_err_t link_seal_validate_cmd(const char *name,
+link_seal_err_t link_seal_validate_cmd(const char *name, size_t name_len,
                                        const lj_doc_t *args_doc, uint32_t args_idx,
                                        const lj_doc_t *layout_doc, uint32_t layout_idx);

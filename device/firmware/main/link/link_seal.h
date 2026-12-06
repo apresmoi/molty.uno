@@ -3,7 +3,7 @@
  *
  * Implements the board's role: wire format constants, error codes, per-boot
  * session keys, sc.get responder, sealed request open, sealed reply/event seal,
- * replay window, and event sequence counters. Zero heap allocation on hot path. */
+ * replay window, and outbound event sequence counters. Zero heap on hot path. */
 #pragma once
 
 #include <stdbool.h>
@@ -37,7 +37,6 @@
 #define LINK_SEAL_RID_BYTES       16u
 #define LINK_SEAL_REPLAY_SET_MAX  128u
 #define LINK_SEAL_MAX_SLOTS       8u
-#define LINK_SEAL_SEQ_TRACK_MAX   16u
 
 typedef enum {
     LINK_SEAL_OK = 0,
@@ -55,25 +54,6 @@ typedef enum {
 
 /* Canonical wire error code string ("bad_seal", "replay", ...). */
 const char *link_seal_err_str(link_seal_err_t err);
-
-/* Canonical kind name ("request", "ack", "result", "event", "final") or NULL. */
-const char *link_seal_kind_name(uint8_t kind);
-
-/* Parse reply kind string ("ack", "result", "event", "final") to kind byte, or 0 on error. */
-uint8_t link_seal_reply_kind_from_name(const char *kind_name);
-
-/* Header & AD builders (matching Node buildBlobHeader / buildBlobAd byte for byte). */
-void link_seal_build_header(uint8_t kind_byte, const uint8_t kid[LINK_SEAL_KID_BYTES],
-                            const uint8_t sc[LINK_SEAL_SC_BYTES],
-                            const uint8_t n[LINK_SEAL_NONCE_BYTES],
-                            uint8_t out[LINK_SEAL_HEADER_BYTES]);
-
-bool link_seal_build_ad(uint8_t dir_byte,
-                        const uint8_t *device_id, size_t device_id_len,
-                        const uint8_t *name, size_t name_len,
-                        const uint8_t bind[LINK_SEAL_RID_BYTES],
-                        const uint8_t header[LINK_SEAL_HEADER_BYTES],
-                        uint8_t *out, size_t out_cap, size_t *out_len);
 
 /* ---- Caller-owned reusable workspace (zero heap churn on hot path) ---- */
 
@@ -108,20 +88,18 @@ typedef struct {
     int64_t seq_out[LINK_SEAL_MAX_SLOTS]; /* per-slot outbound event seq in current session */
 } link_seal_session_t;
 
-/* Initialize session with a fresh random sc (or explicit sc_opt[16] for tests). */
-link_seal_err_t link_seal_session_init(link_seal_session_t *sess, const uint8_t *sc_opt);
+/* Initialize session with a fresh random sc from link_rand_fill. */
+link_seal_err_t link_seal_session_init(link_seal_session_t *sess);
 
-/* Derive and cache traffic keys for slot_idx under the current (and previous, if present) sc. */
+/* Derive and atomically install traffic keys for slot_idx under cur (and prev, if present). */
 link_seal_err_t link_seal_session_bind_slot(link_seal_session_t *sess, size_t slot_idx,
                                             const uint8_t root[LINK_SEAL_KEY_BYTES]);
 
 /* Clear and zeroize cached keys and sequence counter for a revoked/removed slot. */
 void link_seal_session_drop_slot(link_seal_session_t *sess, size_t slot_idx);
 
-/* Roll session: cur -> prev, generate/set new cur sc, re-derive keys for all active slots
- * from roots[i] (for slots where slot_active[i] is true), zeroize evicted prev keys,
- * and reset outbound sequence counters to 0. */
-link_seal_err_t link_seal_session_roll(link_seal_session_t *sess, const uint8_t *new_sc_opt,
+/* Atomically roll session: derive all active slots for a fresh sc before installing cur -> prev. */
+link_seal_err_t link_seal_session_roll(link_seal_session_t *sess,
                                        const uint8_t roots[][LINK_SEAL_KEY_BYTES],
                                        const bool slot_active[], size_t slot_count);
 
@@ -141,7 +119,7 @@ void link_seal_session_zeroize(link_seal_session_t *sess);
 /* ---- sc.get responder ---- */
 
 /* Strictly decode sc.get JSON {"kid": "...", "q": "..."} (exact two string keys).
- * Output pointers borrow from doc (inside json_ws); no NUL termination assumed. */
+ * Output pointers borrow from out_doc (inside json_ws); caller releases out_doc with lj_doc_release. */
 link_seal_err_t link_seal_decode_sc_query(const uint8_t *raw, size_t raw_len,
                                           void *json_ws, size_t json_ws_cap,
                                           lj_doc_t *out_doc,
@@ -149,11 +127,11 @@ link_seal_err_t link_seal_decode_sc_query(const uint8_t *raw, size_t raw_len,
                                           const uint8_t **out_q, size_t *out_q_len);
 
 /* Compute authenticated sc.get answer {sc, t} for a slot.
- * q_b64 must be canonical 16-byte base64url; out_sc_b64 and out_t_b64 are 22 chars + NUL. */
-link_seal_err_t link_seal_sc_answer(const char *device_id,
+ * q_b64[0..q_b64_len-1] must be canonical 16-byte base64url; out_sc_b64/out_t_b64 are 22 chars + NUL. */
+link_seal_err_t link_seal_sc_answer(const char *device_id, size_t device_id_len,
                                     const uint8_t kid[LINK_SEAL_KID_BYTES],
                                     const uint8_t root[LINK_SEAL_KEY_BYTES],
-                                    const char *q_b64,
+                                    const char *q_b64, size_t q_b64_len,
                                     const uint8_t sc[LINK_SEAL_SC_BYTES],
                                     char out_sc_b64[23], char out_t_b64[23]);
 
@@ -175,50 +153,30 @@ link_seal_err_t link_seal_peek_header(const char *blob_b64, size_t blob_b64_len,
                                       uint8_t out_kid[LINK_SEAL_KID_BYTES],
                                       uint8_t out_sc[LINK_SEAL_SC_BYTES]);
 
-/* Open a sealed agent->device request blob using root (derives k_a2d from root + blob's sc). */
-link_seal_err_t link_seal_open_request(const char *device_id,
-                                       const uint8_t kid[LINK_SEAL_KID_BYTES],
-                                       const uint8_t root[LINK_SEAL_KEY_BYTES],
-                                       const char *name,
-                                       const char *blob_b64, size_t blob_b64_len,
-                                       link_seal_scratch_t *scratch,
-                                       link_seal_opened_req_t *out);
-
-/* Hot-path open using pre-derived session k_a2d (1 HKDF + 1 GCM per message). */
-link_seal_err_t link_seal_open_request_kdir(const char *device_id,
+/* Hot-path open using pre-derived live-session k_a2d (1 HKDF + 1 GCM per message).
+ * Caller must call link_seal_opened_req_release(out) after consuming out->doc. */
+link_seal_err_t link_seal_open_request_kdir(const char *device_id, size_t device_id_len,
                                             const uint8_t kid[LINK_SEAL_KID_BYTES],
                                             const uint8_t k_a2d[LINK_SEAL_KEY_BYTES],
                                             const uint8_t expected_sc[LINK_SEAL_SC_BYTES],
-                                            const char *name,
+                                            const char *name, size_t name_len,
                                             const char *blob_b64, size_t blob_b64_len,
                                             link_seal_scratch_t *scratch,
                                             link_seal_opened_req_t *out);
 
-/* Seal a board->agent reply or event (kind: ACK, RESULT, EVENT, FINAL).
- * data_json must be a valid JSON object (strictly parsed and canonicalized).
- * If n_opt is NULL, draws 16 random bytes from link_rand_fill. */
-link_seal_err_t link_seal_reply(const char *device_id,
-                                const uint8_t kid[LINK_SEAL_KID_BYTES],
-                                const uint8_t root[LINK_SEAL_KEY_BYTES],
-                                const uint8_t sc[LINK_SEAL_SC_BYTES],
-                                uint8_t kind_byte,
-                                const char *name,
-                                const uint8_t rid[LINK_SEAL_RID_BYTES],
-                                const uint8_t *data_json, size_t data_json_len,
-                                const uint8_t *n_opt,
-                                link_seal_scratch_t *scratch,
-                                char *out_blob_b64, size_t out_cap, size_t *out_len);
+/* Wipe decoded request text from workspace and clear opened request struct. */
+void link_seal_opened_req_release(link_seal_opened_req_t *req);
 
-/* Hot-path reply seal using pre-derived session k_d2a (1 HKDF + 1 GCM per message). */
-link_seal_err_t link_seal_reply_kdir(const char *device_id,
+/* Hot-path board->agent reply/event seal using pre-derived session k_d2a.
+ * Draws fresh 16-byte message salt from link_rand_fill and wipes JSON workspace before return. */
+link_seal_err_t link_seal_reply_kdir(const char *device_id, size_t device_id_len,
                                      const uint8_t kid[LINK_SEAL_KID_BYTES],
                                      const uint8_t k_d2a[LINK_SEAL_KEY_BYTES],
                                      const uint8_t sc[LINK_SEAL_SC_BYTES],
                                      uint8_t kind_byte,
-                                     const char *name,
+                                     const char *name, size_t name_len,
                                      const uint8_t rid[LINK_SEAL_RID_BYTES],
                                      const uint8_t *data_json, size_t data_json_len,
-                                     const uint8_t *n_opt,
                                      link_seal_scratch_t *scratch,
                                      char *out_blob_b64, size_t out_cap, size_t *out_len);
 
@@ -242,19 +200,57 @@ link_seal_err_t link_replay_check_and_reserve(link_replay_window_t *w,
                                               const uint8_t sc[LINK_SEAL_SC_BYTES],
                                               const uint8_t rid[LINK_SEAL_RID_BYTES]);
 
-/* ---- Sequence counter / tracker (per session, 1..MAX_SAFE_JSON_INT) ---- */
+#ifdef LINK_SEAL_HOST_TEST
+/* ---- Host fixture & differential-test-only entry points ---- */
 
-typedef struct {
-    struct {
-        uint8_t sc[LINK_SEAL_SC_BYTES];
-        int64_t highest;
-        bool used;
-    } entries[LINK_SEAL_SEQ_TRACK_MAX];
-} link_seq_tracker_t;
+uint8_t link_seal_reply_kind_from_name(const char *kind_name, size_t kind_len);
 
-void link_seq_tracker_init(link_seq_tracker_t *t);
-link_seal_err_t link_seq_tracker_accept(link_seq_tracker_t *t,
-                                        const uint8_t sc[LINK_SEAL_SC_BYTES],
-                                        int64_t seq);
-int64_t link_seq_tracker_highest(const link_seq_tracker_t *t,
-                                 const uint8_t sc[LINK_SEAL_SC_BYTES]);
+void link_seal_build_header(uint8_t kind_byte, const uint8_t kid[LINK_SEAL_KID_BYTES],
+                            const uint8_t sc[LINK_SEAL_SC_BYTES],
+                            const uint8_t n[LINK_SEAL_NONCE_BYTES],
+                            uint8_t out[LINK_SEAL_HEADER_BYTES]);
+
+bool link_seal_build_ad(uint8_t dir_byte,
+                        const uint8_t *device_id, size_t device_id_len,
+                        const uint8_t *name, size_t name_len,
+                        const uint8_t bind[LINK_SEAL_RID_BYTES],
+                        const uint8_t header[LINK_SEAL_HEADER_BYTES],
+                        uint8_t *out, size_t out_cap, size_t *out_len);
+
+link_seal_err_t link_seal_session_init_det(link_seal_session_t *sess, const uint8_t *sc_opt);
+link_seal_err_t link_seal_session_roll_det(link_seal_session_t *sess, const uint8_t *new_sc_opt,
+                                           const uint8_t roots[][LINK_SEAL_KEY_BYTES],
+                                           const bool slot_active[], size_t slot_count);
+
+link_seal_err_t link_seal_open_request(const char *device_id, size_t device_id_len,
+                                       const uint8_t kid[LINK_SEAL_KID_BYTES],
+                                       const uint8_t root[LINK_SEAL_KEY_BYTES],
+                                       const char *name, size_t name_len,
+                                       const char *blob_b64, size_t blob_b64_len,
+                                       link_seal_scratch_t *scratch,
+                                       link_seal_opened_req_t *out);
+
+link_seal_err_t link_seal_reply(const char *device_id, size_t device_id_len,
+                                const uint8_t kid[LINK_SEAL_KID_BYTES],
+                                const uint8_t root[LINK_SEAL_KEY_BYTES],
+                                const uint8_t sc[LINK_SEAL_SC_BYTES],
+                                uint8_t kind_byte,
+                                const char *name, size_t name_len,
+                                const uint8_t rid[LINK_SEAL_RID_BYTES],
+                                const uint8_t *data_json, size_t data_json_len,
+                                const uint8_t *n_opt,
+                                link_seal_scratch_t *scratch,
+                                char *out_blob_b64, size_t out_cap, size_t *out_len);
+
+link_seal_err_t link_seal_reply_kdir_det(const char *device_id, size_t device_id_len,
+                                         const uint8_t kid[LINK_SEAL_KID_BYTES],
+                                         const uint8_t k_d2a[LINK_SEAL_KEY_BYTES],
+                                         const uint8_t sc[LINK_SEAL_SC_BYTES],
+                                         uint8_t kind_byte,
+                                         const char *name, size_t name_len,
+                                         const uint8_t rid[LINK_SEAL_RID_BYTES],
+                                         const uint8_t *data_json, size_t data_json_len,
+                                         const uint8_t *n_opt,
+                                         link_seal_scratch_t *scratch,
+                                         char *out_blob_b64, size_t out_cap, size_t *out_len);
+#endif

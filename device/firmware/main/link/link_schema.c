@@ -3,33 +3,38 @@
 
 #include <string.h>
 
+static int cmp_cstr_slice(const char *cstr, const uint8_t *s, size_t slen)
+{
+    size_t clen = strlen(cstr);
+    size_t mlen = clen < slen ? clen : slen;
+    int r = mlen ? memcmp(cstr, s, mlen) : 0;
+    if (r != 0) return r;
+    if (clen < slen) return -1;
+    if (clen > slen) return 1;
+    return 0;
+}
+
 static bool sorted_cstr_contains(const char *const *list, size_t n, const char *s, size_t slen)
 {
+    if (!s) return false;
     size_t lo = 0, hi = n;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        const char *cand = list[mid];
-        size_t clen = strlen(cand);
-        size_t mlen = clen < slen ? clen : slen;
-        int r = mlen ? memcmp(cand, s, mlen) : 0;
-        if (r == 0) {
-            if (clen < slen) r = -1;
-            else if (clen > slen) r = 1;
-            else return true;
-        }
+        int r = cmp_cstr_slice(list[mid], (const uint8_t *)s, slen);
+        if (r == 0) return true;
         if (r < 0) lo = mid + 1;
         else hi = mid;
     }
     return false;
 }
 
-static const link_schema_cmd_t *find_cmd(const char *name)
+static const link_schema_cmd_t *find_cmd(const char *name, size_t name_len)
 {
-    if (!name) return NULL;
+    if (!name || name_len == 0) return NULL;
     size_t lo = 0, hi = LINK_SCHEMA_CMDS_N;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        int r = strcmp(LINK_SCHEMA_CMDS[mid].name, name);
+        int r = cmp_cstr_slice(LINK_SCHEMA_CMDS[mid].name, (const uint8_t *)name, name_len);
         if (r == 0) return &LINK_SCHEMA_CMDS[mid];
         if (r < 0) lo = mid + 1;
         else hi = mid;
@@ -301,15 +306,8 @@ static bool field_exists_in_cmd(const link_schema_cmd_t *cmd, const uint8_t *k, 
     size_t lo = 0, hi = cmd->fields_count;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        const char *fname = LINK_SCHEMA_FIELDS[cmd->fields_idx + mid].name;
-        size_t flen = strlen(fname);
-        size_t mlen = flen < klen ? flen : klen;
-        int r = mlen ? memcmp(fname, k, mlen) : 0;
-        if (r == 0) {
-            if (flen < klen) r = -1;
-            else if (flen > klen) r = 1;
-            else return true;
-        }
+        int r = cmp_cstr_slice(LINK_SCHEMA_FIELDS[cmd->fields_idx + mid].name, k, klen);
+        if (r == 0) return true;
         if (r < 0) lo = mid + 1;
         else hi = mid;
     }
@@ -327,22 +325,22 @@ static uint32_t count_group_present(const lj_doc_t *doc, uint32_t obj_idx, const
     return n;
 }
 
-bool link_seal_is_mutation(const char *name)
+bool link_seal_is_mutation(const char *name, size_t name_len)
 {
     if (!name) return true;
-    return !sorted_cstr_contains(LINK_SCHEMA_READ_CMDS, LINK_SCHEMA_READ_CMDS_N, name, strlen(name));
+    return !sorted_cstr_contains(LINK_SCHEMA_READ_CMDS, LINK_SCHEMA_READ_CMDS_N, name, name_len);
 }
 
-bool link_seal_is_private_allowed(const char *name)
+bool link_seal_is_private_allowed(const char *name, size_t name_len)
 {
-    return find_cmd(name) != NULL;
+    return find_cmd(name, name_len) != NULL;
 }
 
-bool link_seal_is_unsealed_allowed(const char *name)
+bool link_seal_is_unsealed_allowed(const char *name, size_t name_len)
 {
     if (!name) return false;
     return sorted_cstr_contains(LINK_SCHEMA_UNSEALED_CMDS, LINK_SCHEMA_UNSEALED_CMDS_N,
-                                name, strlen(name));
+                                name, name_len);
 }
 
 bool link_seal_layout_has_atlas(const lj_doc_t *doc, uint32_t layout_idx)
@@ -363,12 +361,12 @@ bool link_seal_layout_has_atlas(const lj_doc_t *doc, uint32_t layout_idx)
     return false;
 }
 
-link_seal_err_t link_seal_validate_cmd(const char *name,
+link_seal_err_t link_seal_validate_cmd(const char *name, size_t name_len,
                                        const lj_doc_t *args_doc, uint32_t args_idx,
                                        const lj_doc_t *layout_doc, uint32_t layout_idx)
 {
     /* Stage 1: allowlist */
-    const link_schema_cmd_t *cmd = find_cmd(name);
+    const link_schema_cmd_t *cmd = find_cmd(name, name_len);
     if (!cmd) return LINK_SEAL_ERR_PRIVATE_MODE;
 
     /* Stage 2: strict argument object & field rules */
