@@ -1,0 +1,455 @@
+{
+  "device_id": "molty-0123456789abcdef0123456789abcdef",
+  "invite": "mi1.AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+  "psk": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "invite_id": "1c652d51e6430cd1",
+  "prologue": "6d6f6c74792d706169722f31006d6f6c74792d3031323334353637383961626364656630313233343536373839616263646566001c652d51e6430cd1",
+  "h": "1e28ca5d63665597fcddc1641dfdf4480af7cee96114666d1f301a7cd0ed3e7d",
+  "k1": "3649cc08f389f584b654c4535b5ad3f0525174cdcdf55c6e3e6e53b5012ec1e5",
+  "k2": "ab631b5b5419bd932046553abf067ff4ea4a2bdc406c96c3949f71717c209d93",
+  "root": "cded9141c85d90b9858ae722029142ef073abd520e07748517c7bd3818784651",
+  "root_b64": "ze2RQchdkLmFiuciApFC7wc6vVIOB3SFF8e9OBh4RlE",
+  "kid": "4099fec2187a3e91",
+  "k_conf": "3e082f57561f3e985079885dde6a824a03760f44623137dbf5f09e7dbfd93383",
+  "k_rcpt": "ec8d7ce766cd3cc0780b3544e4cbdb1573b614d2f368cdcae9bcd71e631b908a",
+  "k_sc": "c308eae31c026076fe8207956f1b47e6173e67cfbafa3a9a99d7549159bb35ec",
+  "k_notes": "dd84f0db05be76688c6f38ee76dc53c024ca9ca0fb1b91df7ed8487429cd3ff9",
+  "crid": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "confirm": "sLGys7S1tre4ubq7vL2-vzem5DORDa-R9ESxovuM9bOvUrL46XbTGS5Q9tZN2U7Y",
+  "receipt_ok": "ATfwA-GMBAoOBCj7-JJBnqtkyNJOsa576-C8Ab-J0u_i",
+  "receipt_reject": "AEXlN5fYttJ-zjKdAC8zgqGOhRhVtRKc63rYnVlYt_Vt",
+  "sc_get": {
+    "kid": "4099fec2187a3e91",
+    "q_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "q": "wMHCw8TFxsfIycrLzM3Ozw",
+    "sc_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "sc": "oKGio6SlpqeoqaqrrK2urw",
+    "t": "oIV_dd5u1BHwxlQSrsK48Q"
+  },
+  "session": {
+    "sc_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "sc": "oKGio6SlpqeoqaqrrK2urw",
+    "k_a2d": "9b06caeda6c381f858fae6d7e33f3cef2da99579eb59e9eb9389f67c0ba71022",
+    "k_d2a": "57625ae5cb64e7cfffaddb8ab3d0cd583d4910022dd089347cf1488d8555ce48"
+  },
+  "blobs": {
+    "request": {
+      "name": "show",
+      "kind": "request",
+      "kind_byte": 1,
+      "rid_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "rid": "0NHS09TV1tfY2drb3N3e3w",
+      "n_hex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+      "args": {
+        "text": "hello",
+        "wpm": 250
+      },
+      "k_msg": "9f5a46c03f7ce336b60219eb93a9a14ebb81781585bea72e5c7e7ced3e264912",
+      "ad": "6d6f6c74792f3101266d6f6c74792d30313233343536373839616263646566303132333435363738396162636465660473686f770000000000000000000000000000000001014099fec2187a3e91a0a1a2a3a4a5a6a7a8a9aaabacadaeafe0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+      "plaintext": "7b2261726773223a7b2274657874223a2268656c6c6f222c2277706d223a3235307d2c22726964223a22304e4853303954563174665932647262334e33653377227d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "blob": "AQFAmf7CGHo-kaChoqOkpaanqKmqq6ytrq_g4eLj5OXm5-jp6uvs7e7vFp9OzPrcX56O99b9qaHaDn8EYT05aNGmj4n-i-k0Ny9hJ9we35kDnB6nFJNcFYEEw_ckBK_0WwRBsUd79Ut-IhCaGfYbgWoHwdAmny2CXwZkoAFimbxAUZZBOyrwOJDugjN2CNgR50nlIP-lBDOYNLN3dW7pCDrNZDXFJ9B5mLXTj6Cjh7ZYcIjKeVgVs6_s"
+    },
+    "ack": {
+      "name": "ask",
+      "kind": "ack",
+      "kind_byte": 2,
+      "rid_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "rid": "0NHS09TV1tfY2drb3N3e3w",
+      "n_hex": "e1e2e3e4e5e6e7e8e9eaebecedeeeff0",
+      "data": {
+        "id": "a1"
+      },
+      "k_msg": "abceb0eac0d451103145c4145305d58a68b54ae13ad0bb46f7a8b42664de2b98",
+      "ad": "6d6f6c74792f3102266d6f6c74792d30313233343536373839616263646566303132333435363738396162636465660361736bd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01024099fec2187a3e91a0a1a2a3a4a5a6a7a8a9aaabacadaeafe1e2e3e4e5e6e7e8e9eaebecedeeeff0",
+      "plaintext": "7b226964223a226131227d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "blob": "AQJAmf7CGHo-kaChoqOkpaanqKmqq6ytrq_h4uPk5ebn6Onq6-zt7u_woSynTTjbOIb_TUmMkH6qm4ZNmcVByPfdC-POxgKIkiWBFkAdcrb0ER9l1Tpym47GmqS1QnZJKu4FoQumLKp7xIYmrjjTI2EOPcV8ghqP9U8"
+    },
+    "result": {
+      "name": "show",
+      "kind": "result",
+      "kind_byte": 3,
+      "rid_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "rid": "0NHS09TV1tfY2drb3N3e3w",
+      "n_hex": "e2e3e4e5e6e7e8e9eaebecedeeeff0f1",
+      "data": {
+        "ok": true,
+        "result": {}
+      },
+      "k_msg": "73154edda93e5b9dadbe392382ba5b6c4fd99669ac7bdcc7f8c22f11899de710",
+      "ad": "6d6f6c74792f3102266d6f6c74792d30313233343536373839616263646566303132333435363738396162636465660473686f77d0d1d2d3d4d5d6d7d8d9dadbdcdddedf01034099fec2187a3e91a0a1a2a3a4a5a6a7a8a9aaabacadaeafe2e3e4e5e6e7e8e9eaebecedeeeff0f1",
+      "plaintext": "7b226f6b223a747275652c22726573756c74223a7b7d7d0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "blob": "AQNAmf7CGHo-kaChoqOkpaanqKmqq6ytrq_i4-Tl5ufo6err7O3u7_DxTfRQfc3dEYFKYZcRVLKxMIHs1r60-eMny8GBPCgV6VyaAhpwg5eVgVNi4QqziPPAw5gKzg7xbmZXPT3BACNjI15o380wErmNNOK9QdlbOAw"
+    },
+    "event": {
+      "name": "ring",
+      "kind": "event",
+      "kind_byte": 4,
+      "rid_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "rid": "0NHS09TV1tfY2drb3N3e3w",
+      "n_hex": "e3e4e5e6e7e8e9eaebecedeeeff0f1f2",
+      "data": {
+        "delta": 1,
+        "seq": 1
+      },
+      "k_msg": "9da74c681f44a1cf8a4bc931a9aaae0d1a034dc315348b130b95cc2b0226faee",
+      "ad": "6d6f6c74792f3102266d6f6c74792d30313233343536373839616263646566303132333435363738396162636465660472696e67d0d1d2d3d4d5d6d7d8d9dadbdcdddedf01044099fec2187a3e91a0a1a2a3a4a5a6a7a8a9aaabacadaeafe3e4e5e6e7e8e9eaebecedeeeff0f1f2",
+      "plaintext": "7b2264656c7461223a312c22736571223a317d000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "blob": "AQRAmf7CGHo-kaChoqOkpaanqKmqq6ytrq_j5OXm5-jp6uvs7e7v8PHyZU6vIyBBgigvQ293aL45FQ0QqDL9y4IXGwSGzRLwUw0xM6-KJ6Rbk1a7vTAuzCnb_igfaS_SWvYBs0T33kKv3PoPiF1bGvY2sf4SC94b_Vk"
+    },
+    "final": {
+      "name": "answer",
+      "kind": "final",
+      "kind_byte": 5,
+      "rid_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "rid": "0NHS09TV1tfY2drb3N3e3w",
+      "n_hex": "e4e5e6e7e8e9eaebecedeeeff0f1f2f3",
+      "data": {
+        "index": 0
+      },
+      "k_msg": "cfcfb76383b3cdc8dd399e588c232b01944fc456cbc16f913dbefed6c3e829d1",
+      "ad": "6d6f6c74792f3102266d6f6c74792d303132333435363738396162636465663031323334353637383961626364656606616e73776572d0d1d2d3d4d5d6d7d8d9dadbdcdddedf01054099fec2187a3e91a0a1a2a3a4a5a6a7a8a9aaabacadaeafe4e5e6e7e8e9eaebecedeeeff0f1f2f3",
+      "plaintext": "7b22696e646578223a307d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "blob": "AQVAmf7CGHo-kaChoqOkpaanqKmqq6ytrq_k5ebn6Onq6-zt7u_w8fLzbldjCRkZe_IcX5ugCXvGcmJUxuOmX04ALfAzAYclv2Aju3OxZodq2PbXDamsFUFguEpsUkjGeUhb0ah4x_KPnJ0q1wFtWhLgJfw-mMIqw1g"
+    }
+  },
+  "notes": {
+    "doc": {
+      "greeting": "hello",
+      "theme": "calm"
+    },
+    "n_hex": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "k_msg": "a110c34f5b42212289b1c442a5ffa017fc817d370ff1f5ae8dd4b3e6b93f0fd2",
+    "ad": "6d6f6c74792f31206e6f746573266d6f6c74792d30313233343536373839616263646566303132333435363738396162636465664099fec2187a3e91",
+    "plaintext": "7b226772656574696e67223a2268656c6c6f222c227468656d65223a2263616c6d227d0000000000000000000000000000000000000000000000000000000000",
+    "record": "AfDx8vP09fb3-Pn6-_z9_v-Wz-VlmUF9DnD7LLsTMrmMrVEkFD9bD4EfKuEt9tRo__nUQrbC3jLyS3H1hYFY2pDMS_6VsGGhGbeUKe1C-KBtXtJ305ELNuNVaQzLa3WNWg"
+  },
+  "cues": [
+    {
+      "input": "[happy] Build passed! [thinking] Three tests were flaky… [surprised] wait, one is new.",
+      "text": "Build passed! Three tests were flaky… wait, one is new.",
+      "marks": [
+        [
+          0,
+          "happy"
+        ],
+        [
+          2,
+          "thinking"
+        ],
+        [
+          6,
+          "surprised"
+        ]
+      ]
+    },
+    {
+      "input": "[nod] a b c",
+      "text": "a b c",
+      "marks": [
+        [
+          0,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "a b [nod] c",
+      "text": "a b c",
+      "marks": [
+        [
+          2,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "great[happy]! go",
+      "text": "great! go",
+      "marks": [
+        [
+          1,
+          "happy"
+        ]
+      ]
+    },
+    {
+      "input": "gr[happy]eat go",
+      "text": "great go",
+      "marks": [
+        [
+          1,
+          "happy"
+        ]
+      ]
+    },
+    {
+      "input": "a b c [yawn]",
+      "text": "a b c",
+      "marks": [
+        [
+          3,
+          "yawn"
+        ]
+      ]
+    },
+    {
+      "input": "a [happy] [nod] [wiggle]b",
+      "text": "a b",
+      "marks": [
+        [
+          1,
+          "happy"
+        ],
+        [
+          1,
+          "nod"
+        ],
+        [
+          1,
+          "wiggle"
+        ]
+      ]
+    },
+    {
+      "input": "[happy]Hi",
+      "text": "Hi",
+      "marks": [
+        [
+          0,
+          "happy"
+        ]
+      ]
+    },
+    {
+      "input": "Hi [laughs] there [music]",
+      "text": "Hi there",
+      "marks": []
+    },
+    {
+      "input": "[ ] x",
+      "text": "x",
+      "marks": []
+    },
+    {
+      "input": "a [b c",
+      "text": "a b c",
+      "marks": []
+    },
+    {
+      "input": "a ] b",
+      "text": "a b",
+      "marks": []
+    },
+    {
+      "input": "[]x",
+      "text": "x",
+      "marks": []
+    },
+    {
+      "input": "a [abc[nod] b",
+      "text": "a abc b",
+      "marks": [
+        [
+          2,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "x [aaaaaaaaaaaaaaaaaaaaaaaaa] y",
+      "text": "x aaaaaaaaaaaaaaaaaaaaaaaaa y",
+      "marks": []
+    },
+    {
+      "input": "x [aaaaaaaaaaaaaaaaaaaaaaaa] y",
+      "text": "x y",
+      "marks": []
+    },
+    {
+      "input": "a [nod\n] b",
+      "text": "a nod\nb",
+      "marks": []
+    },
+    {
+      "input": "  [happy] Hello there",
+      "text": "Hello there",
+      "marks": [
+        [
+          0,
+          "happy"
+        ]
+      ]
+    },
+    {
+      "input": " a [nod] b",
+      "text": "a b",
+      "marks": [
+        [
+          1,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "say \\[happy\\] literally",
+      "text": "say [happy] literally",
+      "marks": []
+    },
+    {
+      "input": "a\\b \\n [nod] c",
+      "text": "a\\b \\n c",
+      "marks": [
+        [
+          2,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "[nod\\] x",
+      "text": "nod] x",
+      "marks": []
+    },
+    {
+      "input": "passed! [thinking] Three",
+      "text": "passed! Three",
+      "marks": [
+        [
+          1,
+          "thinking"
+        ]
+      ]
+    },
+    {
+      "input": "a  [nod]  b",
+      "text": "a  b",
+      "marks": [
+        [
+          1,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "one [nod]\ntwo\n\nthree",
+      "text": "one\ntwo\n\nthree",
+      "marks": [
+        [
+          1,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "no cues  here\n ok",
+      "text": "no cues  here\n ok",
+      "marks": []
+    },
+    {
+      "input": "[Shake Head] a [shake-head] b [ HAPPY ] c [glance - left] d",
+      "text": "a b c d",
+      "marks": [
+        [
+          0,
+          "shake_head"
+        ],
+        [
+          1,
+          "shake_head"
+        ],
+        [
+          2,
+          "happy"
+        ],
+        [
+          3,
+          "glance_left"
+        ]
+      ]
+    },
+    {
+      "input": "[nod][nod] [Nod] x [nod] y",
+      "text": "x y",
+      "marks": [
+        [
+          0,
+          "nod"
+        ],
+        [
+          1,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "[nod] w0 [nod] w1 [nod] w2 [nod] w3 [nod] w4 [nod] w5 [nod] w6 [nod] w7 [nod] w8 [nod] w9 [nod] w10 [nod] w11 [nod] w12 [nod] w13 [nod] w14 [nod] w15 [nod] w16 [nod] w17 [nod] w18 [nod] w19",
+      "text": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19",
+      "marks": [
+        [
+          0,
+          "nod"
+        ],
+        [
+          1,
+          "nod"
+        ],
+        [
+          2,
+          "nod"
+        ],
+        [
+          3,
+          "nod"
+        ],
+        [
+          4,
+          "nod"
+        ],
+        [
+          5,
+          "nod"
+        ],
+        [
+          6,
+          "nod"
+        ],
+        [
+          7,
+          "nod"
+        ],
+        [
+          8,
+          "nod"
+        ],
+        [
+          9,
+          "nod"
+        ],
+        [
+          10,
+          "nod"
+        ],
+        [
+          11,
+          "nod"
+        ],
+        [
+          12,
+          "nod"
+        ],
+        [
+          13,
+          "nod"
+        ],
+        [
+          14,
+          "nod"
+        ],
+        [
+          15,
+          "nod"
+        ]
+      ]
+    }
+  ]
+}

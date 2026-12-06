@@ -6,7 +6,7 @@ export IDF_PATH
 
 .PHONY: help all test console console-test console-e2e firmware firmware-all firmware-test \
         firmware-size relay relay-test cli cli-test creatures creatures-test packages display-test molty-test hygiene version \
-        waitlist-export waitlist-delete sim sim-test sim-env voice-test web-molty web-molty-test alive-rig alive-rig-test
+        waitlist-export waitlist-delete sim sim-test sim-env voice-test web-molty web-molty-test alive-rig alive-rig-test e2e-fixture
 
 help:
 	@echo "build:"
@@ -43,6 +43,7 @@ help:
 	@echo "checks:"
 	@echo "  make firmware-size  app image vs its OTA slot (after 'make firmware'; fails > 90%)"
 	@echo "  make hygiene        no secrets/local paths committed, licences present, versions agree"
+	@echo "  make e2e-fixture    reproduce tools/e2e-fixture/noise-nnpsk0.json and vectors.json offline and verify byte for byte"
 	@echo "  make version        print the product version (VERSION; bump: node tools/scripts/version.mjs bump)"
 	@echo "waitlist (the relay's D1 database on YOUR Cloudflare account; services/relay/README.md):"
 	@echo "  make waitlist-export             every signup -> waitlist.csv (gitignored)"
@@ -141,6 +142,18 @@ alive-rig-test:
 
 hygiene:
 	tools/scripts/hygiene.sh
+
+# Reproduce the committed Noise NNpsk0 fixture offline against the Go module cache
+# (run `cd tools/e2e-fixture/gen && go mod download` once beforehand if uncached),
+# plus the reference vectors and Python stdlib derivation check.
+e2e-fixture:
+	@tmp_fx=$$(mktemp) && tmp_vec=$$(mktemp) && trap 'rm -f "$$tmp_fx" "$$tmp_vec"' EXIT && \
+	  (cd tools/e2e-fixture/gen && GOPROXY=off GOFLAGS=-mod=readonly go run . -out "$$tmp_fx") && \
+	  cmp -s "$$tmp_fx" tools/e2e-fixture/noise-nnpsk0.json && \
+	  node tools/e2e-fixture/gen-vectors.mjs --out "$$tmp_vec" && \
+	  cmp -s "$$tmp_vec" tools/e2e-fixture/vectors.json && \
+	  python3 tools/e2e-fixture/verify_vectors.py && \
+	  echo "e2e-fixture: ok"
 
 version:
 	@node tools/scripts/version.mjs
