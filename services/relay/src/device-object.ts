@@ -293,6 +293,9 @@ export class MoltyDevice extends DurableObject<Env> {
   burnInvite(deviceId: string, inviteId: string): Promise<void> {
     return this.room(deviceId).burnInvite(inviteId);
   }
+  tokenInfo(deviceId: string, token: string): Promise<{ private: boolean; kid?: string } | undefined> {
+    return this.room(deviceId).tokenInfo(token);
+  }
 
   // ---- the `releases` singleton (never a device room) ----
   releaseLookup(mode: LookupMode): Promise<ReleaseLookup> {

@@ -44,6 +44,7 @@ func New(cfg Config) (*Client, error) {
 		var relay *RelayTransport
 		relay, err = NewRelayTransport(cfg.Relay, cfg.Device, cfg.Token, cfg.HTTPClient)
 		if err == nil {
+			relay.kid = cfg.Kid
 			relay.Warn = cfg.Warn
 			if cfg.PrivateLink != nil {
 				relay.SetPrivateLink(*cfg.PrivateLink, true)

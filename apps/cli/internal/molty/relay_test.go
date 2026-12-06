@@ -16,11 +16,21 @@ import (
 	"github.com/molty/cli/internal/testdevice"
 )
 
+const (
+	testRelayDev   = "molty-k7m2q9xa4c"
+	testRelayTok   = testRelayDev + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	testRelayTok2  = testRelayDev + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	testRelayDevB  = "molty-m8n3p2yb5d"
+	testRelayTokB  = testRelayDevB + ".CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+	testRelayDevC  = "molty-q9r4s3zc6f"
+	testRelayTokC  = testRelayDevC + ".DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+)
+
 func relayClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	server := testdevice.NewServer(handler)
 	t.Cleanup(server.Close)
-	c, err := New(Config{Relay: server.URL, Device: "molty-test", Token: "secret", HTTPClient: server.Client(), TTS: forbiddenSpeech{t}, STT: forbiddenSpeech{t}})
+	c, err := New(Config{Relay: server.URL, Device: testRelayDev, Token: testRelayTok, HTTPClient: server.Client(), TTS: forbiddenSpeech{t}, STT: forbiddenSpeech{t}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,11 +52,11 @@ func TestRelayRoutingAndAudio(t *testing.T) {
 	var calls []string
 	var polls atomic.Int32
 	c := relayClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer secret" {
+		if r.Header.Get("Authorization") != "Bearer "+testRelayTok {
 			t.Error("missing bearer")
 		}
 		switch {
-		case r.URL.Path == "/v1/devices/molty-test/cmd" && r.Method == "POST":
+		case r.URL.Path == "/v1/devices/"+testRelayDev+"/cmd" && r.Method == "POST":
 			var cmd struct {
 				Name string
 				Args Result
@@ -114,15 +124,15 @@ func TestRelayPairApprovalAndSave(t *testing.T) {
 		}
 		var args Result
 		_ = json.NewDecoder(r.Body).Decode(&args)
-		if args["device_id"] != "molty-test" || args["link_code"] != "ABCDEFG2" || args["agent_name"] != "Tester" {
+		if args["device_id"] != testRelayDev || args["link_code"] != "ABCDEFG2" || args["agent_name"] != "Tester" {
 			t.Error(args)
 		}
 		close(entered)
 		<-approve
-		fmt.Fprint(w, `{"device_id":"molty-test","agent_token":"approved"}`)
+		fmt.Fprintf(w, `{"device_id":%q,"agent_token":%q}`, testRelayDev, testRelayTok)
 	}))
 	defer server.Close()
-	relay, err := NewRelayTransport(server.URL, "molty-test", "", server.Client())
+	relay, err := NewRelayTransport(server.URL, testRelayDev, "", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,14 +159,15 @@ func TestRelayPairApprovalAndSave(t *testing.T) {
 		t.Fatalf("private link: %v %v", stat, err)
 	}
 	cfg, err := resolveConfig(Config{})
-	if err != nil || cfg.Token != "approved" || cfg.Relay != server.URL || cfg.Device != "molty-test" {
+	wantRelay, _ := canonicalizeRelayURL(server.URL)
+	if err != nil || cfg.Token != testRelayTok || cfg.Relay != wantRelay || cfg.Device != testRelayDev {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 	// Replacing an existing permissive file still yields a private inode.
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveLink(Link{server.URL, "molty-test", "new"}); err != nil {
+	if err := SaveLink(Link{server.URL, testRelayDev, testRelayTok2}); err != nil {
 		t.Fatal(err)
 	}
 	stat, _ = os.Stat(path)
@@ -170,23 +181,23 @@ func TestRelayConfigPrecedence(t *testing.T) {
 	for _, key := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN"} {
 		t.Setenv(key, "")
 	}
-	if err := SaveLink(Link{"https://saved.invalid", "saved", "saved-token"}); err != nil {
+	if err := SaveLink(Link{"https://saved.invalid", testRelayDev, testRelayTok}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MOLTY_RELAY", "https://env.invalid")
-	t.Setenv("MOLTY_DEVICE", "env")
-	t.Setenv("MOLTY_TOKEN", "env-token")
-	cfg, err := resolveConfig(Config{Relay: "https://flag.invalid", Device: "flag", Token: "flag-token"})
-	if err != nil || cfg.Relay != "https://flag.invalid" || cfg.Device != "flag" || cfg.Token != "flag-token" {
+	t.Setenv("MOLTY_DEVICE", testRelayDevB)
+	t.Setenv("MOLTY_TOKEN", testRelayTokB)
+	cfg, err := resolveConfig(Config{Relay: "https://flag.invalid", Device: testRelayDevC, Token: testRelayTokC})
+	if err != nil || cfg.Relay != "https://flag.invalid" || cfg.Device != testRelayDevC || cfg.Token != testRelayTokC {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 	cfg, err = resolveConfig(Config{})
-	if err != nil || cfg.Relay != "https://env.invalid" || cfg.Device != "env" || cfg.Token != "env-token" {
+	if err != nil || cfg.Relay != "https://env.invalid" || cfg.Device != testRelayDevB || cfg.Token != testRelayTokB {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 	t.Setenv("MOLTY_TOKEN", "")
 	cfg, err = resolveConfig(Config{})
-	if err != nil || cfg.Token != "saved-token" {
+	if err != nil || cfg.Token != testRelayTok {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 	c, err := New(Config{Device: "http://direct.invalid"})
@@ -245,16 +256,16 @@ func TestRelayPairPicksUpPendingApproval(t *testing.T) {
 		} else if len(requests) == 2 {
 			http.Error(w, "try again", http.StatusTooManyRequests)
 		} else {
-			fmt.Fprint(w, `{"ok":true,"device_id":"molty-test","agent_token":"approved"}`)
+			fmt.Fprintf(w, `{"ok":true,"device_id":%q,"agent_token":%q}`, testRelayDev, testRelayTok)
 		}
 	}))
 	defer server.Close()
-	relay, err := NewRelayTransport(server.URL, "molty-test", "", server.Client())
+	relay, err := NewRelayTransport(server.URL, testRelayDev, "", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, err := relay.Pair(context.Background(), "ABCDEFG2", "Test")
-	if err != nil || out["agent_token"] != "approved" || len(requests) != 3 || requests[2]["pair_id"] != "p_test" || requests[2]["link_code"] != nil {
+	if err != nil || out["agent_token"] != testRelayTok || len(requests) != 3 || requests[2]["pair_id"] != "p_test" || requests[2]["link_code"] != nil {
 		t.Fatalf("requests=%v result=%v err=%v", requests, out, err)
 	}
 }
@@ -427,7 +438,7 @@ func TestRelayListenWindow(t *testing.T) {
 	var got []string
 	c := relayClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/v1/devices/molty-test/cmd":
+		case r.URL.Path == "/v1/devices/"+testRelayDev+"/cmd":
 			var cmd struct{ Args Result }
 			_ = json.NewDecoder(r.Body).Decode(&cmd)
 			b, _ := json.Marshal(cmd.Args)

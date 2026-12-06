@@ -124,7 +124,14 @@ static void log_upload(int64_t now_us)
     }
     if (!f) return;
     s_log_last = now_us;
-    if (link_send_json(f) != ESP_OK) { *cur = save; *first = true; atomic_store(&s_lost, true); }   /* again after the reconnect */
+    esp_err_t se = link_send_json(f);
+    if (se != ESP_OK) {
+        if (se == ESP_ERR_INVALID_STATE && link_e2e_is_private()) {
+            s_log_max = 0; s_log_due = false;
+        } else {
+            *cur = save; *first = true; atomic_store(&s_lost, true);   /* again after the reconnect */
+        }
+    }
     cJSON_Delete(f);
 }
 
@@ -135,11 +142,52 @@ static void log_upload(int64_t now_us)
 #define LINK_SEND_TIMEOUT_MS    10000
 #define LINK_NETWORK_TIMEOUT_MS 15000
 
-static esp_err_t send_data(const void *data, size_t len, bool binary)
+/* Classify outgoing JSON frames: fail-closed default marks unknown types as legacy-only. */
+static bool link_frame_legacy_only(const cJSON *j)
+{
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "t");
+    if (!cJSON_IsString(t) || !t->valuestring[0]) return true;
+    const char *ts = t->valuestring;
+    if (!strcmp(ts, "ping") || !strcmp(ts, "pong") || !strcmp(ts, "forget") ||
+        !strcmp(ts, "invite_id") || !strcmp(ts, "pair.offer") ||
+        !strcmp(ts, "slot.revoke") || !strcmp(ts, "res")) {
+        return false;
+    }
+    if (!strcmp(ts, "hello")) {
+        return cJSON_GetObjectItemCaseSensitive(j, "link_code") != NULL ||
+               cJSON_GetObjectItemCaseSensitive(j, "resume") != NULL;
+    }
+    if (!strcmp(ts, "pair.result")) {
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "ok"))) {
+            const cJSON *rcpt = cJSON_GetObjectItemCaseSensitive(j, "receipt");
+            return !cJSON_IsString(rcpt) || !rcpt->valuestring[0];
+        }
+        return false;
+    }
+    if (!strcmp(ts, "evt")) {
+        const cJSON *sealed = cJSON_GetObjectItemCaseSensitive(j, "sealed");
+        if (cJSON_IsString(sealed) && sealed->valuestring[0]) return false;
+        const cJSON *name = cJSON_GetObjectItemCaseSensitive(j, "name");
+        if (!cJSON_IsString(name) || !name->valuestring[0]) return true;
+        const char *ns = name->valuestring;
+        if (!strcmp(ns, "tap") || !strcmp(ns, "button") || !strcmp(ns, "dnd") ||
+            !strcmp(ns, "creature") || !strcmp(ns, "update")) {
+            return false;
+        }
+        if (!strcmp(ns, "shake")) {
+            const cJSON *data = cJSON_GetObjectItemCaseSensitive(j, "data");
+            return cJSON_IsObject(data) && cJSON_GetObjectItemCaseSensitive(data, "job") != NULL;
+        }
+        return true;
+    }
+    return true;
+}
+
+static esp_err_t send_data(const void *data, size_t len, bool binary, bool legacy_only)
 {
     if (!s_send || !data) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_send, portMAX_DELAY);
-    if (binary && link_e2e_is_private()) {
+    if (legacy_only && link_e2e_is_private()) {
         xSemaphoreGive(s_send);
         return ESP_ERR_INVALID_STATE;
     }
@@ -153,12 +201,14 @@ static esp_err_t send_data(const void *data, size_t len, bool binary)
     return n == (int)len ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t link_send_binary(const void *data, size_t len) { return send_data(data, len, true); }
+esp_err_t link_send_binary(const void *data, size_t len) { return send_data(data, len, true, true); }
 esp_err_t link_send_json(const cJSON *j)
 {
+    if (!j) return ESP_ERR_INVALID_ARG;
+    const bool legacy_only = link_frame_legacy_only(j);
     char *body = cJSON_PrintUnformatted(j);
     if (!body) return ESP_ERR_NO_MEM;
-    esp_err_t e = send_data(body, strlen(body), false);
+    esp_err_t e = send_data(body, strlen(body), false, legacy_only);
     free(body);
     return e;
 }

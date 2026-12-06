@@ -62,27 +62,84 @@ func resolveConfig(cfg Config) (Config, error) {
 		if cfg.Kid == "" {
 			cfg.Kid = os.Getenv("MOLTY_KID")
 		}
+		if cfg.Relay != "" {
+			canonRelay, err := canonicalizeRelayURL(cfg.Relay)
+			if err != nil {
+				return cfg, err
+			}
+			cfg.Relay = canonRelay
+		}
+		if cfg.Device != "" {
+			if err := validateDeviceID(cfg.Device); err != nil {
+				return cfg, err
+			}
+		}
+		if cfg.Token != "" {
+			if err := validateToken(cfg.Token); err != nil {
+				return cfg, err
+			}
+		}
+		if cfg.Kid != "" {
+			if err := validateKid(cfg.Kid); err != nil {
+				return cfg, err
+			}
+		}
 		return cfg, nil
 	}
 	if cfg.PrivateLink != nil {
 		pl := *cfg.PrivateLink
+		plRelay, err := canonicalizeRelayURL(pl.Relay)
+		if err != nil {
+			return cfg, &ResolveError{Code: "invalid_link", Message: fmt.Sprintf("private link %s-%s has invalid relay URL: %v", pl.DeviceID, pl.Kid, err)}
+		}
+		if err := validateDeviceID(pl.DeviceID); err != nil {
+			return cfg, &ResolveError{Code: "invalid_link", Message: err.Error()}
+		}
+		if err := validateKid(pl.Kid); err != nil {
+			return cfg, &ResolveError{Code: "invalid_link", Message: err.Error()}
+		}
 		relay := firstNonEmpty(cfg.Relay, os.Getenv("MOLTY_RELAY"))
 		device := firstNonEmpty(cfg.Device, os.Getenv("MOLTY_DEVICE"))
 		token := firstNonEmpty(cfg.Token, os.Getenv("MOLTY_TOKEN"))
 		kid := firstNonEmpty(cfg.Kid, os.Getenv("MOLTY_KID"))
+		if relay != "" {
+			canonRelay, err := canonicalizeRelayURL(relay)
+			if err != nil {
+				return cfg, err
+			}
+			relay = canonRelay
+		}
+		if device != "" {
+			if err := validateDeviceID(device); err != nil {
+				return cfg, err
+			}
+		}
+		if token != "" {
+			if err := validateToken(token); err != nil {
+				return cfg, err
+			}
+		}
+		if kid != "" {
+			if err := validateKid(kid); err != nil {
+				return cfg, err
+			}
+		}
 		if device != "" && device != pl.DeviceID {
 			return cfg, &ResolveError{Code: "device_mismatch", Message: fmt.Sprintf("device %q does not match private link device %q", device, pl.DeviceID)}
 		}
 		if kid != "" && kid != pl.Kid {
 			return cfg, &ResolveError{Code: "kid_mismatch", Message: fmt.Sprintf("kid %q does not match private link kid %q", kid, pl.Kid)}
 		}
-		if relay != "" && trimRelaySlash(relay) != trimRelaySlash(pl.Relay) {
-			return cfg, &ResolveError{Code: "relay_mismatch", Message: fmt.Sprintf("relay %q does not match private link relay %q", relay, pl.Relay)}
+		if relay != "" && relay != plRelay {
+			return cfg, &ResolveError{Code: "relay_mismatch", Message: fmt.Sprintf("relay %q does not match private link relay %q", relay, plRelay)}
 		}
 		savedToken := ""
 		if _, tp, _, err := privateLinkPaths(pl.DeviceID, pl.Kid); err == nil {
 			if tb, rerr := os.ReadFile(tp); rerr == nil {
-				savedToken = strings.TrimSpace(string(tb))
+				tok := trimSingleLineEnding(string(tb))
+				if isValidToken(tok) {
+					savedToken = tok
+				}
 			}
 		}
 		if token == "" {
@@ -93,7 +150,9 @@ func resolveConfig(cfg Config) (Config, error) {
 		if token == "" {
 			return cfg, &ResolveError{Code: "auth_missing", Message: fmt.Sprintf("private link %s-%s is missing its agent token; refusing unsealed fallback", pl.DeviceID, pl.Kid)}
 		}
-		cfg.Relay, cfg.Device, cfg.Token, cfg.Kid = pl.Relay, pl.DeviceID, token, pl.Kid
+		pl.Relay = plRelay
+		cfg.PrivateLink = &pl
+		cfg.Relay, cfg.Device, cfg.Token, cfg.Kid = plRelay, pl.DeviceID, token, pl.Kid
 		return cfg, nil
 	}
 	target, err := resolveTarget(TargetInput{

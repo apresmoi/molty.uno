@@ -2555,7 +2555,7 @@ places to point a build at your own relay (see `services/relay/README.md` to dep
 |---|---|---|
 | firmware | `CONFIG_MOLTY_DEFAULT_RELAY` in `device/firmware/main/Kconfig.projbuild` (`wss://…`) | no relay URL saved in NVS (`POST /api/link {relay_url}` overrides) |
 | console | `DEFAULT_RELAY` in `device/console/src/agents/agents.ts` (`https://…`) | the device has not reported a `relay_url` yet; the setup message names the relay only when it differs |
-| skill | `MOLTY_DEFAULT_RELAY` in `skills/molty/scripts/_config.sh` (and `watch.py`, `SKILL.md`) | `MOLTY_RELAY` is unset (env or `~/.config/molty/env`) |
+| skill | `DEFAULT_RELAY` in `skills/molty/scripts/lib/client.mjs` (and `watch.py`, `SKILL.md`) | `MOLTY_RELAY` is unset (env or `~/.config/molty/env`) |
 | CLI | `DefaultRelay` in `apps/cli/internal/molty/link.go` (`https://…`) | `molty pair` without `--relay` / `MOLTY_RELAY` |
 
 The default relay is free and text only. `say` and `talk` show their text.

@@ -19,12 +19,12 @@ import (
 // RelayTransport uses the agent REST surface; it never contacts local firmware
 // or starts local speech processes. Credentials are never sent on redirects.
 type RelayTransport struct {
-	base, device, token string
-	http                *http.Client
-	privateLink         *seal.Link
-	cachedSC            string
-	cachedSCAt          time.Time
-	persistState        bool
+	base, device, token, kid string
+	http                     *http.Client
+	privateLink              *seal.Link
+	cachedSC                 string
+	cachedSCAt               time.Time
+	persistState             bool
 	// PollDelay overrides pairing/event retry delay in tests (0 = default 100ms).
 	PollDelay time.Duration
 	// Warn receives reconnect notices from long-running verbs (events); nil = silent.
@@ -73,25 +73,6 @@ func extractJSONErrorCode(data []byte) string {
 	return ""
 }
 
-func isValidLegacyCode(code string) bool {
-	return len(code) == 8 && strings.Trim(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789") == ""
-}
-
-var unsealedMetadataCmdKeys = map[string]map[string]bool{
-	"sc.get":      {"kid": true, "q": true},
-	"status":      {},
-	"imu":         {},
-	"mood":        {"mood": true, "name": true},
-	"act":         {"name": true},
-	"volume":      {"volume": true},
-	"scene.clear": {},
-}
-
-func hasNonEmptyString(m map[string]any, key string) bool {
-	s, ok := m[key].(string)
-	return ok && s != ""
-}
-
 func onlyAllowedKeys(m map[string]any, allowed map[string]bool) bool {
 	for k := range m {
 		if !allowed[k] {
@@ -115,51 +96,6 @@ func deviceFromRelayPath(cleanPath string) string {
 	return rest
 }
 
-func isPlaintextExempt(method, cleanPath string, obj map[string]any) (bool, error) {
-	if method == "GET" || method == "HEAD" {
-		return true, nil
-	}
-	if obj == nil {
-		return false, nil
-	}
-	if method == "POST" && cleanPath == "/v1/pair" {
-		if rawCode, hasCode := obj["link_code"]; hasCode {
-			code, _ := rawCode.(string)
-			if !isValidLegacyCode(code) {
-				return false, &ResolveError{Code: "invalid_args", Message: "link code must be 8 characters A-Z or 2-9"}
-			}
-			return false, nil
-		}
-		if _, hasName := obj["agent_name"]; hasName {
-			return false, nil
-		}
-		if hasNonEmptyString(obj, "m1") || hasNonEmptyString(obj, "confirm") || hasNonEmptyString(obj, "pair_id") {
-			return true, nil
-		}
-		return false, nil
-	}
-	if method == "POST" && strings.HasPrefix(cleanPath, "/v1/devices/") && strings.HasSuffix(cleanPath, "/cmd") {
-		name, _ := obj["name"].(string)
-		args, _ := obj["args"].(map[string]any)
-		if args != nil && hasNonEmptyString(args, "sealed") && onlyAllowedKeys(args, map[string]bool{"sealed": true, "timeout_s": true}) {
-			return true, nil
-		}
-		if allowedKeys, ok := unsealedMetadataCmdKeys[name]; ok {
-			if args == nil || onlyAllowedKeys(args, allowedKeys) {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-	if method == "POST" && strings.HasPrefix(cleanPath, "/v1/devices/") && strings.HasSuffix(cleanPath, "/ask") {
-		if hasNonEmptyString(obj, "sealed") && onlyAllowedKeys(obj, map[string]bool{"sealed": true, "timeout_s": true}) {
-			return true, nil
-		}
-		return false, nil
-	}
-	return false, nil
-}
-
 // guardPlaintextRequest is the single outbound choke point before any HTTP request leaves.
 // Every request that can carry plaintext user content or legacy pair codes is refused if
 // the target device or token is related to any saved private material (intact or orphaned).
@@ -167,7 +103,9 @@ func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []by
 	cleanPath := strings.SplitN(path, "?", 2)[0]
 	var obj map[string]any
 	if len(rawBody) > 0 {
-		_ = json.Unmarshal(rawBody, &obj)
+		if err := json.Unmarshal(rawBody, &obj); err != nil {
+			obj = nil
+		}
 	}
 	exempt, err := isPlaintextExempt(method, cleanPath, obj)
 	if err != nil {
@@ -211,7 +149,7 @@ func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []by
 	}
 	for _, rec := range records {
 		if len(devices) == 0 {
-			if isRecordRelated(rec, "", r.token, "") {
+			if isRecordRelated(rec, "", r.token, r.kid) {
 				return &ResolveError{
 					Code:    "private_guard",
 					Message: fmt.Sprintf("refusing unsealed %s %s: token matches private material %s", method, cleanPath, rec.stem),
@@ -220,7 +158,7 @@ func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []by
 			continue
 		}
 		for _, dev := range devices {
-			if isRecordRelated(rec, dev, r.token, "") {
+			if isRecordRelated(rec, dev, r.token, r.kid) {
 				return &ResolveError{
 					Code:    "private_guard",
 					Message: fmt.Sprintf("refusing unsealed %s %s: target matches private material %s", method, cleanPath, rec.stem),
@@ -240,22 +178,24 @@ var (
 )
 
 func NewRelayTransport(base, device, token string, client *http.Client) (*RelayTransport, error) {
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("invalid relay URL")
+	canonBase, err := canonicalizeRelayURL(base)
+	if err != nil {
+		return nil, err
 	}
-	if device == "" || strings.ContainsAny(device, "/?#\\\x00") || device == "." || device == ".." {
-		return nil, fmt.Errorf("relay requires a valid --device ID")
+	if err := validateDeviceID(device); err != nil {
+		return nil, err
 	}
-	if strings.ContainsAny(token, "\r\n") {
-		return nil, fmt.Errorf("invalid relay token")
+	if token != "" {
+		if err := validateToken(token); err != nil {
+			return nil, err
+		}
 	}
 	if client == nil {
 		client = &http.Client{}
 	}
 	hc := *client
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &RelayTransport{base: strings.TrimRight(base, "/"), device: device, token: token, http: &hc}, nil
+	return &RelayTransport{base: canonBase, device: device, token: token, http: &hc}, nil
 }
 
 func (r *RelayTransport) request(ctx context.Context, method, path string, body any, auth bool) (Result, error) {

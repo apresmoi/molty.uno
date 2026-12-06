@@ -1597,14 +1597,15 @@ type cmdRule struct {
 }
 
 type compiledSchema struct {
-	maxPairM1Bytes int
-	maxJSONValues  int
-	maxSCMsgBytes  int
-	readCommands   map[string]bool
-	enums          map[string]map[string]bool
-	patterns       map[string]*regexp.Regexp
-	commands       map[string]*cmdRule
-	maxAskOpts     int
+	maxPairM1Bytes   int
+	maxJSONValues    int
+	maxSCMsgBytes    int
+	readCommands     map[string]bool
+	unsealedCommands map[string]bool
+	enums            map[string]map[string]bool
+	patterns         map[string]*regexp.Regexp
+	commands         map[string]*cmdRule
+	maxAskOpts       int
 }
 
 func stringSet(list []string) map[string]bool {
@@ -1622,11 +1623,12 @@ func loadCommandSchema() *compiledSchema {
 			MaxJSONValues  int `json:"maxJsonValues"`
 			MaxSCMsgBytes  int `json:"maxScMsgBytes"`
 		} `json:"limits"`
-		ReadCommands []string                        `json:"readCommands"`
-		Enums        map[string][]string             `json:"enums"`
-		Patterns     map[string]string               `json:"patterns"`
-		Shared       map[string]map[string]fieldRule `json:"shared"`
-		Commands     map[string]*cmdRule             `json:"commands"`
+		ReadCommands     []string                        `json:"readCommands"`
+		UnsealedCommands []string                        `json:"unsealedCommands"`
+		Enums            map[string][]string             `json:"enums"`
+		Patterns         map[string]string               `json:"patterns"`
+		Shared           map[string]map[string]fieldRule `json:"shared"`
+		Commands         map[string]*cmdRule             `json:"commands"`
 	}
 	if err := json.Unmarshal(sealschema.CommandSchemaJSON, &raw); err != nil {
 		panic("invalid embedded command schema: " + err.Error())
@@ -1635,13 +1637,14 @@ func loadCommandSchema() *compiledSchema {
 		panic("invalid embedded command schema limits")
 	}
 	s := &compiledSchema{
-		maxPairM1Bytes: raw.Limits.MaxPairM1Bytes,
-		maxJSONValues:  raw.Limits.MaxJSONValues,
-		maxSCMsgBytes:  raw.Limits.MaxSCMsgBytes,
-		readCommands:   stringSet(raw.ReadCommands),
-		enums:          make(map[string]map[string]bool, len(raw.Enums)+1),
-		patterns:       make(map[string]*regexp.Regexp, len(raw.Patterns)),
-		commands:       make(map[string]*cmdRule, len(raw.Commands)),
+		maxPairM1Bytes:   raw.Limits.MaxPairM1Bytes,
+		maxJSONValues:    raw.Limits.MaxJSONValues,
+		maxSCMsgBytes:    raw.Limits.MaxSCMsgBytes,
+		readCommands:     stringSet(raw.ReadCommands),
+		unsealedCommands: stringSet(raw.UnsealedCommands),
+		enums:            make(map[string]map[string]bool, len(raw.Enums)+1),
+		patterns:         make(map[string]*regexp.Regexp, len(raw.Patterns)),
+		commands:         make(map[string]*cmdRule, len(raw.Commands)),
 	}
 	for k, list := range raw.Enums {
 		s.enums[k] = stringSet(list)
@@ -1672,8 +1675,9 @@ func loadCommandSchema() *compiledSchema {
 	return s
 }
 
-func IsMutation(name string) bool       { return !cmdSchema.readCommands[name] }
-func IsPrivateAllowed(name string) bool { _, ok := cmdSchema.commands[name]; return ok }
+func IsMutation(name string) bool               { return !cmdSchema.readCommands[name] }
+func IsPrivateAllowed(name string) bool         { _, ok := cmdSchema.commands[name]; return ok }
+func IsPrivateUnsealedAllowed(name string) bool { return cmdSchema.unsealedCommands[name] }
 
 type PrivateCommandOpts struct {
 	Layout        map[string]any

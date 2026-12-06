@@ -23,6 +23,7 @@ const LISTEN_MS_DOC = `Listen window ceiling in ms: 1..${MAX_LISTEN_MS}, or 0 = 
 import { AGENT_EVENT_TYPES, type AgentEvent, INBOX_LIMITS, eventsLine, seqOf } from "../core/events.js";
 import { DEVICE_ID_RE, findMisplacedInvite, isRecord, type JsonObject } from "../core/protocol.js";
 import { inviteIdFromSecret } from "../core/crypto.js";
+import { MCP_TOOL_POLICY, classifyMcpTool } from "../core/private-policy.js";
 import { API_VERSION, RELAY_VERSION } from "../core/version.js";
 
 /** Where agents read the skill (the relay does not serve it). */
@@ -598,6 +599,35 @@ function toolResult(out: Outcome<JsonObject>) {
 export const firmwareLine = (n: FirmwareNotice): string =>
   `Molty firmware ${n.latest} is out (Molty runs ${n.current}). Mention it to your human once and ask before updating; molty_updates has the details.`;
 
+async function isCallerPrivate(backend: RelayBackend, token: string | undefined): Promise<boolean> {
+  const devId = tokenDevice(token);
+  if (!devId || !token) return false;
+  const info = await backend.device(devId).tokenInfo?.(token);
+  return info?.private === true;
+}
+
+function toolViewForCaller(t: ToolDef, privateCaller: boolean): { name: string; description: string; inputSchema: Schema } {
+  if (!privateCaller) {
+    return { name: t.name, description: t.description, inputSchema: t.inputSchema };
+  }
+  if (t.name === "molty_progress") {
+    const { step: _step, ...restProps } = t.inputSchema.properties;
+    return {
+      name: t.name,
+      description: t.description,
+      inputSchema: { ...t.inputSchema, properties: restProps },
+    };
+  }
+  if (t.name === "molty_scene") {
+    return {
+      name: t.name,
+      description: "Scenes (private link): op clear melts back to the creature.",
+      inputSchema: obj({ op: { type: "string", enum: ["clear"], description: "clear." } }, ["op"]),
+    };
+  }
+  return { name: t.name, description: t.description, inputSchema: t.inputSchema };
+}
+
 async function callTool(backend: RelayBackend, token: string | undefined, params: unknown, invite?: McpAdmission["invite"]) {
   if (!isRecord(params) || typeof params.name !== "string") return { error: [-32602, "Invalid tool parameters"] as const };
   const tool = TOOL_MAP.get(params.name);
@@ -613,6 +643,18 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     deviceId = args.device_id as string;
     if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "invalid Molty device_id" }) };
   }
+  const needsPrivateCheck = classifyMcpTool(tool.name, args) !== "metadata-only";
+  let reusedApi: AgentApi | undefined;
+  if (needsPrivateCheck && token) {
+    const tokDev = tokenDevice(token);
+    if (tokDev) {
+      const apiForCheck = tokDev === deviceId ? (reusedApi = backend.device(deviceId)) : backend.device(tokDev);
+      const info = await apiForCheck.tokenInfo?.(token);
+      if (info?.private === true) {
+        return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} is disabled on private links` }) };
+      }
+    }
+  }
   if (!tool.auth && args.pair_id === undefined && invite && !(await invite(deviceId))) {
     return { result: toolResult({ ok: false, error: "rate_limited" }) };
   }
@@ -621,7 +663,7 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     // tool does to reshape the outcome (molty_wait builds new ones), the
     // inbox it received must reach the caller.
     // Same for the firmware notice.
-    const { api, taken, fwNotices } = capturingInbox(backend.device(deviceId));
+    const { api, taken, fwNotices } = capturingInbox(reusedApi ?? backend.device(deviceId));
     let out = await tool.run(api, token ?? "", args);
     if (taken.length && !out.inbox) out = { ...out, inbox: mergeInbox(taken) };
     if (fwNotices.length && !out.fw_notice) out = { ...out, fw_notice: fwNotices[fwNotices.length - 1] };
@@ -660,6 +702,7 @@ function capturingInbox(api: AgentApi): { api: AgentApi; taken: Inbox[]; fwNotic
       react: (t, r) => keep(api.react(t, r)),
       notes: (t, r) => keep(api.notes(t, r)),
       phrases: (t, r) => keep(api.phrases(t, r)),
+      ...(api.tokenInfo ? { tokenInfo: (t) => api.tokenInfo!(t) } : {}),
     },
   };
 }
@@ -688,8 +731,13 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
     }
     case "ping":
       return rpcResult(m.id, {});
-    case "tools/list":
-      return rpcResult(m.id, { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+    case "tools/list": {
+      const privateCaller = await isCallerPrivate(backend, token);
+      const listed = privateCaller
+        ? TOOLS.filter((t) => MCP_TOOL_POLICY[t.name] === "metadata-only")
+        : TOOLS;
+      return rpcResult(m.id, { tools: listed.map((t) => toolViewForCaller(t, privateCaller)) });
+    }
     case "tools/call": {
       const leaked = findMisplacedInvite(m.params);
       if (leaked) {

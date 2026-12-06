@@ -189,6 +189,8 @@ export interface AgentApi {
   phrases(token: string, req: unknown): Promise<Outcome>;
   /** Burns a misplaced invite on the device without logging or storing the invite secret. */
   burnInvite?(inviteId: string): Promise<void>;
+  /** Returns whether the caller token is a private (kid) token, without logging or side effects. */
+  tokenInfo?(token: string): Promise<{ private: boolean; kid?: string } | undefined>;
 }
 
 /** off: text only. Molty shows what agents say and never listens. */

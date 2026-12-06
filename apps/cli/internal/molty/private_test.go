@@ -22,7 +22,8 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
 
-	devID := "molty-testpriv01"
+	devID := "molty-testpriv22"
+	privTok := devID + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	sBytes := make([]byte, 32)
 	if _, err := rand.Read(sBytes); err != nil {
 		t.Fatal(err)
@@ -89,7 +90,7 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"ok": true, "status": "approved", "device_id": devID,
-					"agent_token": "tok-go-1", "receipt": rcpt,
+					"agent_token": privTok, "receipt": rcpt,
 				})
 				return
 			}
@@ -222,7 +223,7 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 		t.Fatalf("unexpected pair result: %v", res)
 	}
 	savedLink, savedTok, ok, err := ResolvePrivateLink(devID, "")
-	if err != nil || !ok || savedTok != "tok-go-1" {
+	if err != nil || !ok || savedTok != privTok {
 		t.Fatalf("ResolvePrivateLink failed: ok=%v tok=%q err=%v", ok, savedTok, err)
 	}
 	boardLink = savedLink
@@ -263,7 +264,7 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 	// 5. Legacy pair warns "this Molty is not private" on a legacy device,
 	//    and is refused at the choke point for a device with private material.
 	var warnBuf bytes.Buffer
-	rtLeg, err := NewRelayTransport(srv.URL, "molty-testleg01", "", srv.Client())
+	rtLeg, err := NewRelayTransport(srv.URL, "molty-testleg222", "", srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
 
-	devID := "molty-testpin001"
+	devID := "molty-testpin222"
 	sBytes := make([]byte, 32)
 	_, _ = rand.Read(sBytes)
 	scBytes := make([]byte, 16)
@@ -299,7 +300,7 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 	root := make([]byte, 32)
 	_, _ = rand.Read(root)
 	kid := "0123456789abcdef"
-	savedTok := "tok-private-pin-1"
+	savedTok := devID + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 
 	var (
 		mu             sync.Mutex
@@ -515,7 +516,7 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 
 	// Finding 1b: inconsistent token, inconsistent relay, missing .token, orphaned .token/.state.json, corrupt .json all fail locally.
 	beforeErr := httpCount
-	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: "wrong-token", HTTPClient: srv.Client()}); err == nil {
+	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: devID + ".ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", HTTPClient: srv.Client()}); err == nil {
 		t.Fatal("expected mismatched token to fail locally")
 	}
 	if _, err := New(Config{Relay: "https://other.relay.test", Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
@@ -539,7 +540,7 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 		t.Fatal("expected token matching orphaned .token sidecar to fail locally")
 	}
 	// An unrelated device with a different token must NOT be blocked by devID's orphaned sidecar.
-	if cOther, err := New(Config{Relay: srv.URL, Device: "molty-otherdev99", Token: "tok-unrelated", HTTPClient: srv.Client()}); err != nil || cOther == nil {
+	if cOther, err := New(Config{Relay: srv.URL, Device: "molty-otherdev99", Token: "molty-otherdev99.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", HTTPClient: srv.Client()}); err != nil || cOther == nil {
 		t.Fatalf("unrelated device should not be blocked by orphaned sidecar: err=%v", err)
 	}
 	// Orphaned .state.json alone (both .json and .token missing) must also fail locally.
@@ -730,11 +731,11 @@ func TestPlaintextChokePointBypassingResolver(t *testing.T) {
 		t.Setenv(k, "")
 	}
 
-	privDev := "molty-priv000001"
-	otherDev := "molty-other00002"
+	privDev := "molty-priv222222"
+	otherDev := "molty-other22222"
 	privKid := "0123456789abcdef"
-	privTok := "tok-private-choke-1"
-	otherTok := "tok-legacy-unrelated-2"
+	privTok := privDev + ".DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+	otherTok := otherDev + ".EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
 	root := make([]byte, 32)
 	for i := range root {
 		root[i] = byte(i + 1)
@@ -847,9 +848,9 @@ func TestSealedMutationPostSubmissionOutcomeUnknownAndPreSubmissionOrdinary(t *t
 		t.Setenv(k, "")
 	}
 
-	devID := "molty-uncertain01"
+	devID := "molty-uncert2222"
 	kid := "fedcba9876543210"
-	tok := "tok-uncertain-1"
+	tok := devID + ".FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
 	root := make([]byte, 32)
 	scBytes := make([]byte, 16)
 	for i := range root {
@@ -1012,5 +1013,198 @@ func TestSealedMutationPostSubmissionOutcomeUnknownAndPreSubmissionOrdinary(t *t
 	var oe *OutcomeUnknownError
 	if !errors.As(err, &oe) || oe.RelayCode != "unauthorized" {
 		t.Fatalf("expected RelayCode unauthorized, got oe=%+v err=%v", oe, err)
+	}
+}
+
+func TestStrictSelectorRefusalZeroSends(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+	for _, k := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN", "MOLTY_KID"} {
+		t.Setenv(k, "")
+	}
+
+	privDev := "molty-aaaa2222bb"
+	otherDev := "molty-cccc3333dd"
+	privKid := "0123456789abcdef"
+	privTok := privDev + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	otherTok := otherDev + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(i + 5)
+	}
+
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer srv.Close()
+
+	link := seal.Link{
+		V:        1,
+		Relay:    srv.URL,
+		DeviceID: privDev,
+		Kid:      privKid,
+		Root:     seal.B64URLEncode(root),
+		Name:     "strict-agent",
+		PairedAt: "2026-12-06T00:00:00Z",
+	}
+	if err := SavePrivateLink(link, privTok, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	badConfigs := []struct {
+		name string
+		cfg  Config
+	}{
+		{"token_trailing_space_stale_device", Config{Relay: srv.URL, Device: otherDev, Token: privTok + " "}},
+		{"token_leading_space", Config{Relay: srv.URL, Device: otherDev, Token: " " + privTok}},
+		{"token_upper_prefix", Config{Relay: srv.URL, Device: otherDev, Token: "MOLTY-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
+		{"device_trailing_space", Config{Relay: srv.URL, Device: privDev + " ", Token: otherTok}},
+		{"device_uppercase", Config{Relay: srv.URL, Device: "molty-AAAA2222BB", Token: otherTok}},
+		{"device_invalid_char", Config{Relay: srv.URL, Device: "molty-aaaa1111bb", Token: otherTok}},
+		{"kid_trailing_space", Config{Relay: srv.URL, Device: privDev, Kid: privKid + " "}},
+		{"kid_uppercase", Config{Relay: srv.URL, Device: privDev, Kid: "0123456789ABCDEF"}},
+		{"relay_trailing_space", Config{Relay: srv.URL + " ", Device: privDev}},
+		{"relay_with_path", Config{Relay: srv.URL + "/v1", Device: privDev}},
+	}
+	for _, tc := range badConfigs {
+		t.Run("New_"+tc.name, func(t *testing.T) {
+			tc.cfg.HTTPClient = srv.Client()
+			if _, err := New(tc.cfg); err == nil {
+				t.Fatalf("expected invalid_args error for %s", tc.name)
+			} else {
+				var re *ResolveError
+				if !errors.As(err, &re) || re.Code != "invalid_args" {
+					t.Fatalf("expected ResolveError(invalid_args), got %v", err)
+				}
+			}
+		})
+	}
+
+	// Direct transport constructor must also reject malformed selectors.
+	if _, err := NewRelayTransport(srv.URL, privDev+" ", otherTok, srv.Client()); err == nil {
+		t.Fatal("NewRelayTransport accepted device with trailing space")
+	}
+	if _, err := NewRelayTransport(srv.URL, "MOLTY-aaaa2222bb", otherTok, srv.Client()); err == nil {
+		t.Fatal("NewRelayTransport accepted uppercase device")
+	}
+	if _, err := NewRelayTransport(srv.URL, otherDev, privTok+" ", srv.Client()); err == nil {
+		t.Fatal("NewRelayTransport accepted token with trailing space")
+	}
+	if _, err := NewRelayTransport(srv.URL+" ", otherDev, otherTok, srv.Client()); err == nil {
+		t.Fatal("NewRelayTransport accepted relay with trailing space")
+	}
+	if calls != 0 {
+		t.Fatalf("malformed selectors leaked %d HTTP calls", calls)
+	}
+}
+
+func TestStrictGuardExemptionValidation(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MOLTY_CONFIG_DIR", cfgDir)
+	for _, k := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN", "MOLTY_KID"} {
+		t.Setenv(k, "")
+	}
+
+	privDev := "molty-aaaa2222bb"
+	privKid := "0123456789abcdef"
+	privTok := privDev + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(i + 7)
+	}
+
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer srv.Close()
+
+	link := seal.Link{
+		V:        1,
+		Relay:    srv.URL,
+		DeviceID: privDev,
+		Kid:      privKid,
+		Root:     seal.B64URLEncode(root),
+		Name:     "strict-exemption",
+		PairedAt: "2026-12-06T00:00:00Z",
+	}
+	if err := SavePrivateLink(link, privTok, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := NewRelayTransport(srv.URL, privDev, privTok, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Malformed envelopes / undeclared content MUST NOT be exempt (refused with private_guard, 0 HTTP calls).
+	blocked := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"cmd_sealed_extra_top_field", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "show", "args": Result{"sealed": "AQIDBAUG"}, "leak": "secret"}},
+		{"cmd_sealed_unknown_cmd", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "secret_cmd", "args": Result{"sealed": "AQIDBAUG"}}},
+		{"cmd_sealed_non_b64", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "show", "args": Result{"sealed": "secret text!"}}},
+		{"cmd_sealed_show_timeout_s", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "show", "args": Result{"sealed": "AQIDBAUG", "timeout_s": 30}}},
+		{"ask_sealed_extra_top_field", "POST", "/v1/devices/" + privDev + "/ask", Result{"sealed": "AQIDBAUG", "title": "secret"}},
+		{"ask_sealed_string_timeout", "POST", "/v1/devices/" + privDev + "/ask", Result{"sealed": "AQIDBAUG", "timeout_s": "secret"}},
+		{"ask_sealed_oob_timeout", "POST", "/v1/devices/" + privDev + "/ask", Result{"sealed": "AQIDBAUG", "timeout_s": 999}},
+		{"mood_arbitrary_text", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "mood", "args": Result{"mood": "secret plaintext"}}},
+		{"mood_extra_key", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "mood", "args": Result{"mood": "happy", "name": "secret"}}},
+		{"act_arbitrary_text", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "act", "args": Result{"action": "secret text!"}}},
+		{"act_wrong_key_name", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "act", "args": Result{"name": "secret"}}},
+		{"sc_get_arbitrary_q", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "sc.get", "args": Result{"kid": privKid, "q": "not-22-chars"}}},
+		{"sc_get_bad_kid", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "sc.get", "args": Result{"kid": "secret", "q": "AAAAAAAAAAAAAAAAAAAAAA"}}},
+		{"progress_with_step", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "progress", "args": Result{"pct": 50, "step": "secret step"}}},
+		{"unsealed_volume", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "volume", "args": Result{"volume": "secret"}}},
+		{"pair_m1_extra_field", "POST", "/v1/pair", Result{"device_id": privDev, "invite_id": privKid, "m1": "AQIDBAUG", "leak": "secret"}},
+		{"get_notes_not_exempt", "GET", "/v1/notes?key=secret", nil},
+		{"get_phrases_not_exempt", "GET", "/v1/devices/" + privDev + "/phrases", nil},
+		{"get_webhook_not_exempt", "GET", "/v1/webhook", nil},
+	}
+	for _, tc := range blocked {
+		t.Run("block_"+tc.name, func(t *testing.T) {
+			before := calls
+			_, err := rt.request(context.Background(), tc.method, tc.path, tc.body, tc.path != "/v1/pair")
+			var re *ResolveError
+			if err == nil || !errors.As(err, &re) || re.Code != "private_guard" {
+				t.Fatalf("%s: expected private_guard, got %v", tc.name, err)
+			}
+			if calls != before {
+				t.Fatalf("%s: leaked HTTP request", tc.name)
+			}
+		})
+	}
+
+	// Strictly valid sealed envelopes & typed metadata commands pass.
+	allowed := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"cmd_sealed_show", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "show", "args": Result{"sealed": "AQIDBAUG"}}},
+		{"ask_sealed", "POST", "/v1/devices/" + privDev + "/ask", Result{"sealed": "AQIDBAUG", "timeout_s": 30}},
+		{"status", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "status", "args": Result{}}},
+		{"mood_valid", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "mood", "args": Result{"mood": "happy"}}},
+		{"act_valid", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "act", "args": Result{"action": "nod"}}},
+		{"progress_pct_only", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "progress", "args": Result{"pct": 42, "done": false}}},
+		{"scene_clear", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "scene.clear", "args": Result{}}},
+		{"sc_get_valid", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "sc.get", "args": Result{"kid": privKid, "q": "AAAAAAAAAAAAAAAAAAAAAA"}}},
+		{"pair_m1_valid", "POST", "/v1/pair", Result{"device_id": privDev, "invite_id": privKid, "m1": "AQIDBAUG", "wait_s": 8}},
+	}
+	for _, tc := range allowed {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			if _, err := rt.request(context.Background(), tc.method, tc.path, tc.body, tc.path != "/v1/pair"); err != nil {
+				t.Fatalf("%s: expected allowed, got %v", tc.name, err)
+			}
+		})
 	}
 }

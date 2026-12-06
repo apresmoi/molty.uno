@@ -375,9 +375,9 @@ static void test_receive_bounds(void) {
     struct sdk_ws fake_ws = { .connected = true };
     s_ws = &fake_ws;
     sdk_e2e_private = false;
-    assert(send_data("pcm", 3, true) == ESP_OK);
+    assert(send_data("pcm", 3, true, true) == ESP_OK);
     sdk_e2e_private = true;
-    assert(send_data("pcm", 3, true) == ESP_ERR_INVALID_STATE);
+    assert(send_data("pcm", 3, true, true) == ESP_ERR_INVALID_STATE);
     sdk_e2e_private = false;
     s_ws = NULL;
 
@@ -391,6 +391,136 @@ static void test_receive_bounds(void) {
 
     free(data);
 }
+static atomic_bool log_trigger_private_approval = false;
+
+static cJSON *prepared_log_races_approval_frame(bool prev, uint32_t *cursor, int max_lines, int backlog) {
+    (void)prev; (void)max_lines; (void)backlog;
+    (*cursor) += 10;
+    cJSON *f = cJSON_CreateObject();
+    cJSON_AddStringToObject(f, "t", "log");
+    cJSON_AddStringToObject(f, "text", "CANARY-PREPARED-LOG-LINE");
+    /* Simulate private pairing approval completing on another task AFTER log_upload()
+     * passed its pre-check and prepared the JSON frame, BEFORE link_send_json(f) runs. */
+    if (atomic_exchange(&log_trigger_private_approval, false)) {
+        sdk_e2e_private = true;
+        e2e_on_enter_private();
+    }
+    return f;
+}
+
+static atomic_bool log_thread_waiting = false;
+static atomic_int log_thread_result = -999;
+
+static void *prepared_log_sender_fn(void *arg) {
+    cJSON *f = (cJSON *)arg;
+    atomic_store(&log_thread_waiting, true);
+    atomic_store(&log_thread_result, (int)link_send_json(f));
+    return NULL;
+}
+
+static void test_prepared_log_across_private_approval(void) {
+    /* Review4 P1 #7: a prepared log frame (and every other legacy-only frame) must
+     * be re-checked while holding s_send and refused once private mode is entered. */
+    disconnect("test");
+    struct sdk_ws fake_ws = { .connected = true };
+    s_ws = &fake_ws;
+    atomic_store(&s_connected, true);
+    atomic_store(&s_lost, false);
+    sdk_e2e_private = false;
+
+    /* 1. Exercise real log_upload(): frame prepared in legacy mode, private approval
+     *    completes before link_send_json(f) acquires s_send -> ZERO log frames sent! */
+    cJSON *(*saved_hook)(bool, uint32_t *, int, int) = sdk_log_frame;
+    sdk_log_frame = prepared_log_races_approval_frame;
+    s_log_max = 48;
+    s_prev_done = true;
+    s_log_due = true;
+    s_log_first = false;
+    s_log_last = 0;
+    unsigned logs_before = logs;
+    atomic_store(&log_trigger_private_approval, true);
+    log_upload(LOG_UPLOAD_GAP_MS * 1000LL + 1000LL);
+    assert(sdk_e2e_private == true);
+    assert(logs == logs_before);
+    assert(s_log_max == 0 && !s_log_due);
+    assert(!atomic_load(&s_lost));
+    sdk_log_frame = saved_hook;
+
+    /* 2. Concurrent thread holding a prepared log waiting on s_send while private approval
+     *    completes: once s_send is released, link_send_json MUST see private mode under lock. */
+    sdk_e2e_private = false;
+    cJSON *prepared = cJSON_CreateObject();
+    cJSON_AddStringToObject(prepared, "t", "log");
+    cJSON_AddStringToObject(prepared, "text", "CONCURRENT-LOG");
+    xSemaphoreTake(s_send, portMAX_DELAY);
+    atomic_store(&log_thread_waiting, false);
+    atomic_store(&log_thread_result, -999);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, prepared_log_sender_fn, prepared) == 0);
+    while (!atomic_load(&log_thread_waiting)) {
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
+        nanosleep(&ts, NULL);
+    }
+    /* Flip private mode before releasing s_send. */
+    sdk_e2e_private = true;
+    xSemaphoreGive(s_send);
+    assert(pthread_join(th, NULL) == 0);
+    assert(atomic_load(&log_thread_result) == ESP_ERR_INVALID_STATE);
+    assert(logs == logs_before);
+    cJSON_Delete(prepared);
+
+    /* 3. Frame classification table: all legacy-only frames refused in private mode;
+     *    allowed private frames succeed. */
+    const char *legacy_only_frames[] = {
+        "{\"t\":\"log\",\"lines\":[]}",
+        "{\"t\":\"link_code\",\"code\":\"ABCDEFGH\"}",
+        "{\"t\":\"say.done\",\"job\":\"j1\"}",
+        "{\"t\":\"hello\",\"link_code\":\"ABCDEFGH\"}",
+        "{\"t\":\"hello\",\"resume\":{\"job\":\"j1\"}}",
+        "{\"t\":\"pair.result\",\"req\":\"r1\",\"ok\":true}",
+        "{\"t\":\"evt\",\"name\":\"answer\",\"data\":{\"label\":\"yes\"}}",
+        "{\"t\":\"evt\",\"name\":\"pkg\",\"data\":{\"id\":\"cat\"}}",
+        "{\"t\":\"evt\",\"name\":\"scene\",\"data\":{\"why\":\"open\"}}",
+        "{\"t\":\"evt\",\"name\":\"shake\",\"data\":{\"job\":\"j1\"}}",
+        "{\"t\":\"unknown_future_frame\"}",
+    };
+    for (size_t i = 0; i < sizeof(legacy_only_frames)/sizeof(legacy_only_frames[0]); i++) {
+        cJSON *f = cJSON_Parse(legacy_only_frames[i]);
+        assert(f != NULL);
+        assert(link_frame_legacy_only(f) == true);
+        assert(link_send_json(f) == ESP_ERR_INVALID_STATE);
+        cJSON_Delete(f);
+    }
+    assert(logs == logs_before);
+
+    const char *private_ok_frames[] = {
+        "{\"t\":\"ping\"}",
+        "{\"t\":\"pong\"}",
+        "{\"t\":\"invite_id\",\"invite_id\":\"0123456789abcdef\"}",
+        "{\"t\":\"pair.offer\",\"req\":\"r1\",\"ok\":true,\"m2\":\"AQID\"}",
+        "{\"t\":\"pair.result\",\"req\":\"r1\",\"ok\":true,\"receipt\":\"AQID\",\"mode\":\"private\"}",
+        "{\"t\":\"pair.result\",\"req\":\"r1\",\"ok\":false,\"reason\":\"rejected\"}",
+        "{\"t\":\"res\",\"id\":\"1\",\"ok\":true,\"sealed\":\"AQID\"}",
+        "{\"t\":\"evt\",\"name\":\"answer\",\"sealed\":\"AQID\"}",
+        "{\"t\":\"evt\",\"name\":\"tap\",\"data\":{\"x\":0.5,\"y\":0.5}}",
+        "{\"t\":\"evt\",\"name\":\"shake\",\"data\":{\"peak_g\":2.0}}",
+        "{\"t\":\"evt\",\"name\":\"dnd\",\"data\":{\"on\":false}}",
+        "{\"t\":\"evt\",\"name\":\"creature\",\"data\":{\"id\":\"duck\"}}",
+        "{\"t\":\"hello\",\"mode\":\"private\"}",
+    };
+    for (size_t i = 0; i < sizeof(private_ok_frames)/sizeof(private_ok_frames[0]); i++) {
+        cJSON *f = cJSON_Parse(private_ok_frames[i]);
+        assert(f != NULL);
+        assert(link_frame_legacy_only(f) == false);
+        assert(link_send_json(f) == ESP_OK);
+        cJSON_Delete(f);
+    }
+
+    sdk_e2e_private = false;
+    atomic_store(&s_connected, false);
+    s_ws = NULL;
+}
+
 int main(void) {
     strcpy(sdk_forget, "1");
     assert(link_client_init()==ESP_OK && atomic_load(&s_forget));
@@ -402,9 +532,10 @@ int main(void) {
     run(5,0); run(6,0);
     test_receive_bounds();
     test_enter_private_send_barrier();
-    disconnect("test"); free(s_rxq); cJSON_Delete(sdk_sent);
-    /* every disconnect ended the question, with the link already marked down (no event) */
+    /* Check disconnect invariant from scenarios 0..6 before running connected-mode private-switch tests. */
     assert(ask_ticks>0 && ask_cancels>0 && !ask_cancels_connected);
+    test_prepared_log_across_private_approval();
+    disconnect("test"); free(s_rxq); cJSON_Delete(sdk_sent);
     assert(welcomes>0 && allows==welcomes);
     assert(!relay_adopts);   /* a welcome without listen_adopt: no shake to talk */
     assert(hints==1 && !strcmp(hint_job,"j1") && !strcmp(hint_kind,"question"));

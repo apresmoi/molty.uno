@@ -26,7 +26,7 @@ func scriptedRelay(t *testing.T, steps []func(w http.ResponseWriter)) (*Client, 
 	var mu sync.Mutex
 	var queries []string
 	c := relayClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/devices/molty-test/events" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer secret" {
+		if r.URL.Path != "/v1/devices/"+testRelayDev+"/events" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+testRelayTok {
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
 			return

@@ -6,17 +6,17 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
@@ -25,8 +25,8 @@
         "ok": true,
         "mode": "private",
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "kid": "0123456789abcdef"
       }
     },
@@ -34,22 +34,22 @@
       "name": "intact_private_preferred_over_legacy",
       "legacy_link": {
         "relay": "https://legacy.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-leg-b"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
@@ -58,8 +58,8 @@
         "ok": true,
         "mode": "private",
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "kid": "0123456789abcdef"
       }
     },
@@ -68,15 +68,15 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
-          "token": "tok-priv-a"
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": false,
@@ -88,15 +88,15 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
-          "token": "tok-priv-a"
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-priv-a"
+        "device": "molty-cccc3333dd",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": false,
@@ -108,8 +108,8 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
-          "token": "tok-priv-a"
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
@@ -124,7 +124,7 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "state": {
             "sc": "AQEBAQEBAQEBAQEBAQEBAQ",
             "sc_verified_at_ms": 1700000000000
@@ -134,8 +134,8 @@
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-other"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH"
       },
       "expect": {
         "ok": false,
@@ -147,11 +147,11 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
@@ -162,8 +162,8 @@
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": false,
@@ -175,11 +175,11 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
@@ -199,15 +199,15 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "raw_link": "{corrupt"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": false,
@@ -219,16 +219,16 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "raw_link": "{corrupt",
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-priv-a"
+        "device": "molty-cccc3333dd",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": false,
@@ -240,24 +240,24 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-priv-a"
+        "device": "molty-cccc3333dd",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": false,
@@ -268,27 +268,27 @@
       "name": "conflicting_device_env_with_intact_private_token",
       "legacy_link": {
         "relay": "https://relay.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-leg-b"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {
-        "MOLTY_DEVICE": "molty-cccc3333dddd",
-        "MOLTY_TOKEN": "tok-priv-a"
+        "MOLTY_DEVICE": "molty-cccc3333dd",
+        "MOLTY_TOKEN": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "flags": {},
       "expect": {
@@ -300,27 +300,27 @@
       "name": "conflicting_device_legacy_holding_private_token",
       "legacy_link": {
         "relay": "https://relay.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-priv-a"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
-        "device": "molty-cccc3333dddd"
+        "device": "molty-cccc3333dd"
       },
       "expect": {
         "ok": false,
@@ -332,22 +332,22 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
-        "device": "molty-cccc3333dddd",
+        "device": "molty-cccc3333dd",
         "kid": "0123456789abcdef"
       },
       "expect": {
@@ -360,24 +360,24 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-wrong"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
       },
       "expect": {
         "ok": false,
@@ -389,21 +389,21 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {
-        "MOLTY_TOKEN": "tok-wrong"
+        "MOLTY_TOKEN": "molty-aaaa2222bb.FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
       },
       "flags": {},
       "expect": {
@@ -416,23 +416,23 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://other.relay.example",
-        "device": "molty-aaaa1111bbbb"
+        "device": "molty-aaaa2222bb"
       },
       "expect": {
         "ok": false,
@@ -443,13 +443,13 @@
       "name": "unrelated_orphan_token_default_legacy",
       "legacy_link": {
         "relay": "https://legacy.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-leg-b"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
-          "token": "tok-priv-a"
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
@@ -458,8 +458,8 @@
         "ok": true,
         "mode": "legacy",
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
       }
     },
@@ -467,12 +467,12 @@
       "name": "unrelated_orphan_state_default_legacy",
       "legacy_link": {
         "relay": "https://legacy.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-leg-b"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "state": {
             "sc": "AQEBAQEBAQEBAQEBAQEBAQ",
             "sc_verified_at_ms": 1700000000000
@@ -485,8 +485,8 @@
         "ok": true,
         "mode": "legacy",
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
       }
     },
@@ -494,16 +494,16 @@
       "name": "unrelated_orphan_key_default_legacy",
       "legacy_link": {
         "relay": "https://legacy.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-leg-b"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
@@ -517,8 +517,8 @@
         "ok": true,
         "mode": "legacy",
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
       }
     },
@@ -527,22 +527,22 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
-          "token": "tok-priv-a"
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://relay.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b"
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "expect": {
         "ok": true,
         "mode": "legacy",
         "relay": "https://relay.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
       }
     },
@@ -550,13 +550,13 @@
       "name": "related_orphan_default_legacy_same_device",
       "legacy_link": {
         "relay": "https://relay.example",
-        "device_id": "molty-aaaa1111bbbb",
-        "agent_token": "tok-leg-a"
+        "device_id": "molty-aaaa2222bb",
+        "agent_token": "molty-aaaa2222bb.DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
       },
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
-          "token": "tok-priv-a"
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
@@ -571,29 +571,29 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {
-        "MOLTY_TOKEN": "tok-priv-a"
+        "MOLTY_TOKEN": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "flags": {},
       "expect": {
         "ok": true,
         "mode": "private",
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "kid": "0123456789abcdef"
       }
     },
@@ -602,31 +602,31 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {
         "MOLTY_RELAY": "https://relay.example",
-        "MOLTY_DEVICE": "molty-aaaa1111bbbb",
-        "MOLTY_TOKEN": "tok-priv-a"
+        "MOLTY_DEVICE": "molty-aaaa2222bb",
+        "MOLTY_TOKEN": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "flags": {},
       "expect": {
         "ok": true,
         "mode": "private",
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "kid": "0123456789abcdef"
       }
     },
@@ -635,32 +635,32 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {
-        "MOLTY_TOKEN": "tok-wrong-env"
+        "MOLTY_TOKEN": "molty-aaaa2222bb.GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
       },
       "flags": {
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
       "expect": {
         "ok": true,
         "mode": "private",
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-a",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "kid": "0123456789abcdef"
       }
     },
@@ -669,43 +669,43 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-old",
             "paired_at": "2026-12-01T00:00:00Z"
           },
-          "token": "tok-priv-old"
+          "token": "molty-aaaa2222bb.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
         },
         {
-          "stem": "molty-aaaa1111bbbb-fedcba9876543210",
+          "stem": "molty-aaaa2222bb-fedcba9876543210",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "fedcba9876543210",
             "root": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
             "name": "agent-new",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-new"
+          "token": "molty-aaaa2222bb.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
         }
       ],
       "env": {},
       "flags": {
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-old"
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
       },
       "expect": {
         "ok": true,
         "mode": "private",
         "relay": "https://relay.example",
-        "device": "molty-aaaa1111bbbb",
-        "token": "tok-priv-old",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
         "kid": "0123456789abcdef"
       }
     },
@@ -713,8 +713,8 @@
       "name": "legacy_only_saved",
       "legacy_link": {
         "relay": "https://legacy.example",
-        "device_id": "molty-cccc3333dddd",
-        "agent_token": "tok-leg-b"
+        "device_id": "molty-cccc3333dd",
+        "agent_token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "private_files": [],
       "env": {},
@@ -723,8 +723,8 @@
         "ok": true,
         "mode": "legacy",
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
       }
     },
@@ -735,15 +735,15 @@
       "env": {},
       "flags": {
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b"
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "expect": {
         "ok": true,
         "mode": "legacy",
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
       }
     },
@@ -752,32 +752,651 @@
       "legacy_link": null,
       "private_files": [
         {
-          "stem": "molty-aaaa1111bbbb-0123456789abcdef",
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
           "link": {
             "v": 1,
             "relay": "https://relay.example",
-            "device_id": "molty-aaaa1111bbbb",
+            "device_id": "molty-aaaa2222bb",
             "kid": "0123456789abcdef",
             "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
             "name": "agent-a",
             "paired_at": "2026-12-06T01:00:00Z"
           },
-          "token": "tok-priv-a"
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       ],
       "env": {},
       "flags": {
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b"
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
       },
       "expect": {
         "ok": true,
         "mode": "legacy",
         "relay": "https://legacy.example",
-        "device": "molty-cccc3333dddd",
-        "token": "tok-leg-b",
+        "device": "molty-cccc3333dd",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
         "kid": ""
+      }
+    },
+    {
+      "name": "malformed_token_trailing_whitespace_with_stale_device",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dd",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_token_leading_whitespace",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {
+        "MOLTY_TOKEN": " molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dd"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_token_uppercase_device_prefix",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dd",
+        "token": "MOLTY-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_token_short_format",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-cccc3333dd",
+        "token": "tok-short"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_device_trailing_whitespace",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa2222bb ",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_device_leading_whitespace",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {
+        "MOLTY_DEVICE": " molty-aaaa2222bb"
+      },
+      "flags": {
+        "relay": "https://relay.example",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_device_uppercase_prefix",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "MOLTY-aaaa2222bb",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_device_uppercase_suffix",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-AAAA2222BB",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_device_forbidden_digit",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example",
+        "device": "molty-aaaa1111bb",
+        "token": "molty-cccc3333dd.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_kid_trailing_whitespace",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "device": "molty-aaaa2222bb",
+        "kid": "0123456789abcdef "
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_kid_uppercase",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "device": "molty-aaaa2222bb",
+        "kid": "0123456789ABCDEF"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_relay_trailing_whitespace",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example ",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_relay_leading_whitespace",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {
+        "MOLTY_RELAY": " https://relay.example"
+      },
+      "flags": {
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_relay_with_path",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example/v1",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "malformed_relay_with_query",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example?x=1",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "invalid_args"
+      }
+    },
+    {
+      "name": "equivalent_relay_uppercase_default_port_slash",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "HTTPS://RELAY.EXAMPLE:443/",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "equivalent_relay_fqdn_trailing_dot",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://Relay.Example.",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "equivalent_relay_http_default_port_80",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "http://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "HTTP://Relay.Example:80/",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "http://relay.example",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "equivalent_relay_ipv6_expanded_vs_compressed",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "http://[::1]:8787",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "http://[0:0:0:0:0:0:0:1]:8787/",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "http://[::1]:8787",
+        "device": "molty-aaaa2222bb",
+        "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "kid": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "conflicting_relay_nondefault_port",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-aaaa2222bb-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-aaaa2222bb",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-a",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-aaaa2222bb.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "relay": "https://relay.example:8443",
+        "device": "molty-aaaa2222bb"
+      },
+      "expect": {
+        "ok": false,
+        "error_code": "relay_mismatch"
+      }
+    },
+    {
+      "name": "bound_32hex_device_id_private",
+      "legacy_link": null,
+      "private_files": [
+        {
+          "stem": "molty-0123456789abcdef0123456789abcdef-0123456789abcdef",
+          "link": {
+            "v": 1,
+            "relay": "https://relay.example",
+            "device_id": "molty-0123456789abcdef0123456789abcdef",
+            "kid": "0123456789abcdef",
+            "root": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            "name": "agent-hex",
+            "paired_at": "2026-12-06T01:00:00Z"
+          },
+          "token": "molty-0123456789abcdef0123456789abcdef.JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ"
+        }
+      ],
+      "env": {},
+      "flags": {
+        "device": "molty-0123456789abcdef0123456789abcdef"
+      },
+      "expect": {
+        "ok": true,
+        "mode": "private",
+        "relay": "https://relay.example",
+        "device": "molty-0123456789abcdef0123456789abcdef",
+        "token": "molty-0123456789abcdef0123456789abcdef.JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ",
+        "kid": "0123456789abcdef"
       }
     }
   ]

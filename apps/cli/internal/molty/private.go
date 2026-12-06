@@ -85,13 +85,25 @@ func privateLinkPaths(deviceID, kid string) (linkPath, tokenPath, statePath stri
 
 // SavePrivateLink atomically saves a verified private link (0600) and its sibling agent token.
 func SavePrivateLink(link seal.Link, token, initialSC string, verifiedAt time.Time) error {
+	if link.Relay != "" {
+		canonRelay, err := canonicalizeRelayURL(link.Relay)
+		if err != nil {
+			return err
+		}
+		link.Relay = canonRelay
+	}
+	if err := validateDeviceID(link.DeviceID); err != nil {
+		return err
+	}
+	if err := validateKid(link.Kid); err != nil {
+		return err
+	}
 	canonical, err := seal.EncodeLink(link)
 	if err != nil {
 		return err
 	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return fmt.Errorf("missing agent_token")
+	if err := validateToken(token); err != nil {
+		return err
 	}
 	lp, tp, sp, err := privateLinkPaths(link.DeviceID, link.Kid)
 	if err != nil {
@@ -229,10 +241,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func trimRelaySlash(relay string) string {
-	return strings.TrimRight(strings.TrimSpace(relay), "/")
 }
 
 type privateRecord struct {
@@ -384,7 +392,12 @@ func scanPrivateMaterial(linksDir string) ([]privateRecord, error) {
 			if terr != nil {
 				rec.tokenErr = terr
 			} else {
-				rec.token = strings.TrimSpace(string(tb))
+				tok := trimSingleLineEnding(string(tb))
+				if !isValidToken(tok) {
+					rec.tokenErr = fmt.Errorf("invalid agent token format in %s", rec.tokenFile)
+				} else {
+					rec.token = tok
+				}
 			}
 		}
 		records = append(records, *rec)
@@ -445,6 +458,35 @@ func resolveTarget(in TargetInput) (ResolvedTarget, error) {
 		}
 	}
 
+	// Step 0: Validate explicit selectors strictly against relay grammar before resolution.
+	explicitRelay := firstNonEmpty(in.Relay, envVal("MOLTY_RELAY"))
+	explicitDevice := firstNonEmpty(in.Device, envVal("MOLTY_DEVICE"))
+	explicitToken := firstNonEmpty(in.Token, envVal("MOLTY_TOKEN"))
+	explicitKid := firstNonEmpty(in.Kid, envVal("MOLTY_KID"))
+
+	if explicitRelay != "" {
+		canonRelay, err := canonicalizeRelayURL(explicitRelay)
+		if err != nil {
+			return ResolvedTarget{}, err
+		}
+		explicitRelay = canonRelay
+	}
+	if explicitDevice != "" {
+		if err := validateDeviceID(explicitDevice); err != nil {
+			return ResolvedTarget{}, err
+		}
+	}
+	if explicitToken != "" {
+		if err := validateToken(explicitToken); err != nil {
+			return ResolvedTarget{}, err
+		}
+	}
+	if explicitKid != "" {
+		if err := validateKid(explicitKid); err != nil {
+			return ResolvedTarget{}, err
+		}
+	}
+
 	legacyLink, err := readLegacyLink(cfgDir)
 	if err != nil {
 		return ResolvedTarget{}, err
@@ -463,11 +505,6 @@ func resolveTarget(in TargetInput) (ResolvedTarget, error) {
 	sortCompleteRecords(complete)
 
 	// Step 1: Resolve effective target (relay, device, token, explicit kid) ONCE.
-	explicitRelay := firstNonEmpty(in.Relay, envVal("MOLTY_RELAY"))
-	explicitDevice := firstNonEmpty(in.Device, envVal("MOLTY_DEVICE"))
-	explicitToken := firstNonEmpty(in.Token, envVal("MOLTY_TOKEN"))
-	explicitKid := firstNonEmpty(in.Kid, envVal("MOLTY_KID"))
-
 	relay, device, token, kid := explicitRelay, explicitDevice, explicitToken, explicitKid
 
 	var defaultPrivate *privateRecord
@@ -511,6 +548,24 @@ func resolveTarget(in TargetInput) (ResolvedTarget, error) {
 				relay = complete[0].link.Relay
 			}
 			device = complete[0].link.DeviceID
+		}
+	}
+
+	if relay != "" {
+		canonRelay, err := canonicalizeRelayURL(relay)
+		if err != nil {
+			return ResolvedTarget{}, err
+		}
+		relay = canonRelay
+	}
+	if device != "" {
+		if err := validateDeviceID(device); err != nil {
+			return ResolvedTarget{}, err
+		}
+	}
+	if token != "" {
+		if err := validateToken(token); err != nil {
+			return ResolvedTarget{}, err
 		}
 	}
 
@@ -607,15 +662,23 @@ func resolveTarget(in TargetInput) (ResolvedTarget, error) {
 	}
 	sortCompleteRecords(matches)
 	chosen := matches[0]
-	if relay != "" && trimRelaySlash(relay) != trimRelaySlash(chosen.link.Relay) {
+	chosenRelay, err := canonicalizeRelayURL(chosen.link.Relay)
+	if err != nil {
+		return ResolvedTarget{}, &ResolveError{
+			Code:    "invalid_link",
+			Message: fmt.Sprintf("private link %s-%s has invalid relay URL: %v", chosen.link.DeviceID, chosen.link.Kid, err),
+		}
+	}
+	if relay != "" && relay != chosenRelay {
 		return ResolvedTarget{}, &ResolveError{
 			Code:    "relay_mismatch",
-			Message: fmt.Sprintf("relay %q does not match saved private link relay %q; refusing unsealed fallback", relay, chosen.link.Relay),
+			Message: fmt.Sprintf("relay %q does not match saved private link relay %q; refusing unsealed fallback", relay, chosenRelay),
 		}
 	}
 	linkCopy := *chosen.link
+	linkCopy.Relay = chosenRelay
 	return ResolvedTarget{
-		Relay:       linkCopy.Relay,
+		Relay:       chosenRelay,
 		Device:      linkCopy.DeviceID,
 		Token:       chosen.token,
 		Kid:         linkCopy.Kid,

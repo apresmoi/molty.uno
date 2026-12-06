@@ -3,7 +3,7 @@
 
 watch.py               forever, from now on (run it under a monitor / in the background)
 watch.py --once [N]    your unread events (waiting up to N s, default 0), then exit
-Config as the shell helpers (_config.sh): ~/.config/molty/{env,token}. Never prints the token.
+Config as the skill scripts (lib/client.mjs): ~/.config/molty/{env,token}. Never prints the token.
 """
 import json, os, shutil, sys, time, urllib.request
 

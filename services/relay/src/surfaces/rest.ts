@@ -49,6 +49,7 @@ import { TALK_BUDGET_MS } from "../core/commands.js";
 import { INBOX_LIMITS, seqOf } from "../core/events.js";
 import { DEVICE_ID_RE, findMisplacedInvite, isRecord } from "../core/protocol.js";
 import { inviteIdFromSecret } from "../core/crypto.js";
+import { requireRestRoutePolicy } from "../core/private-policy.js";
 
 const STATUS: Record<string, number> = {
   unauthorized: 401,
@@ -185,6 +186,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
 
   if (path === "/v1/pair") {
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy("POST /v1/pair");
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
     const devId = typeof b.device_id === "string" && DEVICE_ID_RE.test(b.device_id) ? b.device_id : undefined;
@@ -229,6 +231,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   const cmd = /^\/v1\/devices\/([^/]+)\/cmd$/.exec(path);
   if (cmd) {
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy("POST /v1/devices/:id/cmd");
     const id = decodeSegment(cmd[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
@@ -256,6 +259,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   const turn = /^\/v1\/devices\/([^/]+)\/(talk|ask|draft|react)$/.exec(path);
   if (turn) {
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy(`POST /v1/devices/:id/${turn[2]}`);
     const id = decodeSegment(turn[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
@@ -273,6 +277,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   if (upd) {
     const want = upd[2] === "updates" ? "GET" : "POST";
     if (request.method !== want) return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy(`${want} /v1/devices/:id/${upd[2]}`);
     const id = decodeSegment(upd[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
@@ -294,6 +299,10 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     const id = decodeSegment(phrases[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
+    if (request.method !== "GET" && request.method !== "POST" && request.method !== "PUT" && request.method !== "DELETE") {
+      return json({ ok: false, error: "method_not_allowed" }, 405);
+    }
+    requireRestRoutePolicy(`${request.method} /v1/devices/:id/phrases`);
     let req: Record<string, unknown>;
     if (request.method === "GET") req = { action: "list" };
     else if (request.method === "POST" || request.method === "PUT") {
@@ -315,6 +324,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   const events = /^\/v1\/devices\/([^/]+)\/events$/.exec(path);
   if (events) {
     if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy("GET /v1/devices/:id/events");
     const id = decodeSegment(events[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
@@ -333,6 +343,10 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   if (path === "/v1/webhook") {
     const dev = tokenDevice(token);
     if (!dev) return failure({ error: "unauthorized" });
+    if (request.method !== "GET" && request.method !== "PUT" && request.method !== "DELETE") {
+      return json({ ok: false, error: "method_not_allowed" }, 405);
+    }
+    requireRestRoutePolicy(`${request.method} /v1/webhook`);
     let out: Outcome;
     if (request.method === "GET") out = await backend.device(dev).webhook(token!, { action: "get" });
     else if (request.method === "DELETE") out = await backend.device(dev).webhook(token!, { action: "delete" });
@@ -349,6 +363,10 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   if (path === "/v1/notes") {
     const dev = tokenDevice(token);
     if (!dev) return failure({ error: "unauthorized" });
+    if (request.method !== "GET" && request.method !== "PUT" && request.method !== "DELETE") {
+      return json({ ok: false, error: "method_not_allowed" }, 405);
+    }
+    requireRestRoutePolicy(`${request.method} /v1/notes`);
     const key = url.searchParams.get("key");
     const keyReject = await rejectMisplacedInvite(key, dev, backend);
     if (keyReject) return keyReject;
@@ -372,6 +390,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
     const agent = agents[2];
     if (request.method !== (agent ? "DELETE" : "GET")) return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+    requireRestRoutePolicy(agent ? "DELETE /v1/devices/:id/agents/:agent" : "GET /v1/devices/:id/agents");
     const api = backend.device(id);
     if (!api.agents) return ownerCors(failure({ error: "not_found" }));
     const out = await api.agents(request.headers.get("x-molty-owner-key") ?? "", agent ? { action: "remove", id: agent } : { action: "list" });
@@ -391,6 +410,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
 
   if (path === "/v1/activity") {
     if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy("GET /v1/activity");
     const dev = tokenDevice(token);
     if (!dev) return failure({ error: "unauthorized" });
     const q = queryParams(url);
@@ -403,6 +423,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
   const job = /^\/v1\/jobs\/([^/]+)$/.exec(path);
   if (job) {
     if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy("GET /v1/jobs/:job");
     const jobId = decodeSegment(job[1]);
     const dev = jobDevice(jobId);
     if (!dev) return failure({ error: "not_found" });
@@ -416,6 +437,7 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
 
   if (path === "/v1/token") {
     if (request.method !== "DELETE") return json({ ok: false, error: "method_not_allowed" }, 405);
+    requireRestRoutePolicy("DELETE /v1/token");
     const dev = tokenDevice(token);
     if (!dev) return failure({ error: "unauthorized" });
     const out = await backend.device(dev).revoke(token!);
@@ -456,8 +478,11 @@ async function activityOwner(request: Request, rawId: string, backend: RelayBack
   if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
   const ownerKey = request.headers.get("x-molty-owner-key") ?? "";
   let req: ActivityOwnerRequest;
-  if (request.method === "GET") req = { action: "get", query: queryParams(new URL(request.url)) };
-  else if (request.method === "POST") {
+  if (request.method === "GET") {
+    requireRestRoutePolicy("GET /v1/devices/:id/activity");
+    req = { action: "get", query: queryParams(new URL(request.url)) };
+  } else if (request.method === "POST") {
+    requireRestRoutePolicy("POST /v1/devices/:id/activity");
     const b = await body(request);
     if (!b) return ownerCors(failure({ error: "bad_request", message: "body must be a JSON object" }));
     req = { action: "set", transcripts: b.transcripts, keep_audio: b.keep_audio };
@@ -475,6 +500,7 @@ async function activityOwner(request: Request, rawId: string, backend: RelayBack
 async function activityAudio(request: Request, rawId: string, rawJob: string, backend: RelayBackend): Promise<Response> {
   if (request.method === "OPTIONS") return ownerCors(new Response(null, { status: 204 }));
   if (request.method !== "GET") return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+  requireRestRoutePolicy("GET /v1/devices/:id/activity/audio/:job");
   const id = decodeSegment(rawId);
   const job = decodeSegment(rawJob);
   if (!DEVICE_ID_RE.test(id) || jobDevice(job) !== id) return ownerCors(failure({ error: "not_found" }));
@@ -494,6 +520,7 @@ async function speechOwner(request: Request, rawId: string, backend: RelayBacken
   const api = backend.device(id);
   if (!api.speechStats) return ownerCors(failure({ error: "not_found" }));
   if (request.method !== "GET" && request.method !== "DELETE") return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+  requireRestRoutePolicy(`${request.method} /v1/devices/:id/speech`);
   const out = await api.speechStats(request.headers.get("x-molty-owner-key") ?? "", { action: request.method === "GET" ? "get" : "reset" });
   return ownerCors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
 }
@@ -505,9 +532,14 @@ async function voiceOwner(request: Request, rawId: string, backend: RelayBackend
   if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
   const ownerKey = request.headers.get("x-molty-owner-key") ?? "";
   let req: VoiceOwnerRequest;
-  if (request.method === "GET") req = { action: "get" };
-  else if (request.method === "DELETE") req = { action: "unpair" };
-  else if (request.method === "POST") {
+  if (request.method === "GET") {
+    requireRestRoutePolicy("GET /v1/devices/:id/voice");
+    req = { action: "get" };
+  } else if (request.method === "DELETE") {
+    requireRestRoutePolicy("DELETE /v1/devices/:id/voice");
+    req = { action: "unpair" };
+  } else if (request.method === "POST") {
+    requireRestRoutePolicy("POST /v1/devices/:id/voice");
     const b = await body(request);
     if (!b) return ownerCors(failure({ error: "bad_request", message: "body must be a JSON object" }));
     req = { action: "set", mode: b.mode, voice: b.voice, reflex: b.reflex, reflex_compare: b.reflex_compare, first_words: b.first_words, liveliness: b.liveliness, front: b.front };

@@ -1217,7 +1217,7 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
       expect(concurrentAskOut.label).toBe("yes");
 
       // Finding 1 + P0 (Node): inconsistent token, relay, orphaned .token/.state.json, missing .token, or corrupt link fails locally.
-      expect(() => resolvePrivateLink({ deviceId: DEVICE, token: "wrong-token", env })).toThrow(ClientError);
+      expect(() => resolvePrivateLink({ deviceId: DEVICE, token: `${DEVICE}.ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ`, env })).toThrow(ClientError);
       expect(() => resolvePrivateLink({ deviceId: DEVICE, relay: "https://wrong.relay.test", env })).toThrow(ClientError);
       const savedLinkPath = linkFilePath(DEVICE, savedLink.link.kid, env);
       const savedTokenPath = tokenFilePath(DEVICE, savedLink.link.kid, env);
@@ -1234,7 +1234,7 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
         expect.objectContaining({ code: "incomplete_link" }),
       );
       // Unrelated device with different token is unaffected:
-      expect(resolvePrivateLink({ deviceId: "molty-otherdev99", token: "tok-unrelated", env })).toBeNull();
+      expect(resolvePrivateLink({ deviceId: "molty-otherdev99", token: "molty-otherdev99.YYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY", env })).toBeNull();
       // Orphaned .state.json alone (both .json and .token missing) also fails locally:
       unlinkSync(savedTokenPath);
       if (existsSync(savedStatePath)) {
@@ -1377,11 +1377,11 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
   it("Node plaintext choke point blocks unsealed content and legacy pair codes even when bypassing the resolver", async () => {
     const cfgDir = mkdtempSync(join(tmpdir(), "molty-choke-"));
     const env = { MOLTY_CONFIG_DIR: cfgDir };
-    const privDev = "molty-priv000001";
-    const otherDev = "molty-other00002";
+    const privDev = "molty-priv222222";
+    const otherDev = "molty-other22222";
     const privKid = "0123456789abcdef";
-    const privTok = "tok-private-choke-1";
-    const otherTok = "tok-legacy-unrelated-2";
+    const privTok = `${privDev}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
+    const otherTok = `${otherDev}.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
 
     let fetchCalls = 0;
     const mockFetch = (async () => {
