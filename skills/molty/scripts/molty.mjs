@@ -16,14 +16,16 @@ import {
 } from "./lib/client.mjs";
 import { SealError } from "./lib/seal.mjs";
 
-const USAGE = `Usage: molty.mjs <pair|show|say|ask|talk|mood|act|buzz|progress|quick|watch> [options]
+const USAGE = `Usage: molty-uno <pair|show|say|ask|talk|mood|act|buzz|progress|quick|watch> [options]
+       (in the repo: node skills/molty/scripts/molty.mjs ...)
 
 Commands:
+  pair DEVICE CODE|INVITE [NAME]
   pair --device ID (--invite mi1.... | --invite-file PATH | --code CODE | --secret VALUE) --name NAME [--relay URL] [--save-shell]
   show [text] [--wpm N] [--device ID] [--kid KID]
   say [text] [--wpm N] [--device ID] [--kid KID]
   ask --title TITLE --option LABEL [--option LABEL ...] [--timeout-ms N] [--device ID] [--kid KID]
-  ask-shell QUESTION OPT1 [OPT2 ...]
+  ask QUESTION OPT1 [OPT2 ...]
   talk TEXT [--no-listen] [--reply TURN_ID]
   mood MOOD [HOLD_S]
   act GESTURE
@@ -134,7 +136,13 @@ async function main() {
     process.stdout.write(USAGE);
     process.exit(opts.help ? 0 : 1);
   }
-  const [cmd, ...rest] = opts.pos;
+  let [cmd, ...rest] = opts.pos;
+  // Shell forms (npx molty-uno pair DEVICE CODE [NAME], ask "question" yes no): the same as the .sh helpers.
+  if (cmd === "pair" && !opts.device && rest.length >= 2) {
+    [opts.device, opts.secret, opts.name = "Molty agent"] = rest;
+    opts.saveShell = true;
+  }
+  if (cmd === "ask" && !opts.title && opts.options.length === 0 && rest.length >= 2) cmd = "ask-shell";
 
   if (cmd === "pair") {
     const deviceId = opts.device || process.env.MOLTY_DEVICE || "";

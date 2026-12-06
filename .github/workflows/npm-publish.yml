@@ -43,7 +43,7 @@ jobs:
       - run: npm install -g npm@11.6.2
       - name: Smoke test the CLI
         run: |
-          (node molty.mjs 2>&1 || true) | grep -q "^Usage: molty.mjs"
+          (node molty.mjs 2>&1 || true) | grep -q "^Usage: molty-uno"
       - name: Pick the next patch on the owner's line
         run: |
           base=$(node -p "require('./package.json').version")
