@@ -10,6 +10,8 @@ import { join, resolve } from "node:path";
 import { handleRest } from "../src/surfaces/rest.js";
 import { handleMcp } from "../src/surfaces/mcp.js";
 import type { RelayBackend } from "../src/core/api.js";
+import { findMisplacedInvite } from "../src/core/protocol.js";
+import { b64Decode, b64urlEncode as relayB64urlEncode } from "../src/core/crypto.js";
 import { DEVICE, FakeSocket, KEY, LINK, OWNER, makeRoom } from "./helpers.js";
 import {
   b64urlDecode,
@@ -31,6 +33,7 @@ import {
   linkFilePath,
   privatePair,
   resolvePrivateLink,
+  stateFilePath,
   tokenFilePath,
 } from "../../../skills/molty/scripts/lib/client.mjs";
 
@@ -920,15 +923,151 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
       expect(kvDump).not.toContain(inv);
     }
     expect(kvDump).not.toContain("mi1.");
+
+    // P2: Invite matcher uses base64url boundaries and canonical 32-byte base64url encoding.
+    // Exhaustive check across all 64 base64url chars in position 42:
+    const B64URL_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const prefix42 = "A".repeat(42);
+    for (const ch of B64URL_ALPHA) {
+      const payload = prefix42 + ch;
+      const decoded = b64Decode(payload);
+      const isCanonical = decoded !== undefined && decoded.byteLength === 32 && relayB64urlEncode(decoded) === payload;
+      const hit = findMisplacedInvite(`mi1.${payload}`);
+      expect(Boolean(hit), `char ${ch}`).toBe(isCanonical);
+    }
+
+    // Ordinary application identifiers sharing the mi1. prefix MUST pass PUT /v1/notes without burning:
+    const valid43 = dev.invite.slice(4);
+    const nonCanonical43 = `${"A".repeat(42)}B`; // low 2 bits nonzero -> not a canonical 32-byte secret
+    const benignNotes: Array<[string, string]> = [
+      ["hyphen_ext", `mi1.${valid43}-release-2026`],
+      ["underscore_ext", `mi1.${valid43}_suffix`],
+      ["longer_token", `mi1.${valid43}extra`],
+      ["prefixed_hyphen", `app-mi1.${valid43}`],
+      ["prefixed_word", `xmi1.${valid43}`],
+      ["non_canonical", `mi1.${nonCanonical43}`],
+    ];
+    const burnsBeforeBenign = dev.burnedInvites.length;
+    for (const [k, v] of benignNotes) {
+      const putRes = await f("http://relay.test/v1/notes", {
+        method: "PUT",
+        headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+        body: JSON.stringify({ key: k, value: v }),
+      });
+      expect(putRes.status, k).toBe(200);
+    }
+    expect(dev.burnedInvites.length).toBe(burnsBeforeBenign);
+
+    // Real invite text in prose (trailing period) and after a benign non-canonical token MUST still be rejected & burned:
+    const realInv = dev.invite;
+    const realInvId = dev.inviteId;
+    const mixedRes = await f("http://relay.test/v1/notes", {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+      body: JSON.stringify({ key: "mixed", value: `ref=mi1.${nonCanonical43}-ok secret=${realInv}.` }),
+    });
+    expect(mixedRes.status).toBe(403);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dev.burnedInvites).toContain(realInvId);
+  });
+
+  it("Node private ask with wait=false never reports completion without a verified terminal sealed reply", async () => {
+    const { room, host } = makeRoom({ e2eMode: "optional", timings: { talkBudgetMs: 30 } });
+    const backend = makeBackend(room);
+    const dev = new FakePrivateDevice(room, host, DEVICE);
+    await dev.connect();
+    const baseFetch = makeRestFetch(backend);
+
+    const pairA = await privatePair({
+      invite: dev.invite,
+      deviceId: DEVICE,
+      name: "agent-nowait",
+      relay: "http://relay.test",
+      save: false,
+      fetchImpl: baseFetch,
+      pollDelayMs: 5,
+    });
+
+    // 1. Normal async pending job: wait=false returns pending: true (never false), with verified ack.
+    dev.autoAnswerIndex = null;
+    const clientNormal = createPrivateClient({
+      link: pairA.link,
+      token: pairA.token,
+      persistState: false,
+      fetchImpl: baseFetch,
+      pollDelayMs: 5,
+    });
+    const pendingRes = await clientNormal.ask({
+      title: "Async?",
+      options: ["yes", "no"],
+      timeoutMs: 10_000,
+      wait: false,
+    });
+    expect(pendingRes.ok).toBe(true);
+    expect(pendingRes.private).toBe(true);
+    expect(pendingRes.pending).toBe(true);
+    expect(pendingRes.acked).toBe(true);
+    expect(typeof pendingRes.job).toBe("string");
+    expect(pendingRes.job.length).toBeGreaterThan(0);
+    await dev.tapAnswer(0);
+
+    // 2. Relay claims completion (status: "done"/"completed"/"failed"/"cancelled") or omits job
+    //    with ONLY a verified ack (no terminal sealed reply) -> MUST throw outcome_unknown!
+    for (const mode of ["done", "completed", "failed", "cancelled", "no_job"] as const) {
+      const tamperFetch = makeRestFetch(backend, async (req, next) => {
+        const res = await next(req);
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/ask`) {
+          const j = (await res.clone().json()) as any;
+          const result = { ...(j.result || {}) };
+          if (mode === "no_job") {
+            delete result.job;
+            result.status = "pending";
+          } else {
+            result.status = mode;
+          }
+          return new Response(JSON.stringify({ ok: true, result }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return res;
+      });
+      const cTamper = createPrivateClient({
+        link: pairA.link,
+        token: pairA.token,
+        persistState: false,
+        fetchImpl: tamperFetch,
+        pollDelayMs: 5,
+      });
+      await expect(
+        cTamper.ask({ title: `Mode ${mode}`, options: ["a", "b"], timeoutMs: 10_000, wait: false }),
+      ).rejects.toMatchObject({ code: "outcome_unknown" });
+      await dev.tapAnswer(0);
+    }
+
+    // 3. If the POST response DOES include a verified terminal sealed reply, wait=false returns it.
+    dev.autoAnswerIndex = 1;
+    const fastRes = await clientNormal.ask({
+      title: "Fast?",
+      options: ["fast-yes", "fast-no"],
+      timeoutMs: 10_000,
+      wait: false,
+    });
+    expect(fastRes.ok).toBe(true);
+    expect(fastRes.index).toBe(1);
+    expect(fastRes.label).toBe("fast-no");
   });
 
   it("molty.mjs CLI end-to-end over a local HTTP relay: pair, show, and ask", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "molty-cli-p2-"));
-    const { room, host } = makeRoom({ e2eMode: "optional" });
+    const { room, host } = makeRoom({ e2eMode: "optional", timings: { talkBudgetMs: 30 } });
     const backend = makeBackend(room);
     const dev = new FakePrivateDevice(room, host, DEVICE);
     await dev.connect();
 
+    let holdJobUntilDrained = false;
+    let releaseJobResolve: (() => void) | null = null;
     const server = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(Buffer.from(c));
@@ -945,6 +1084,20 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
         headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
       });
+      if (holdJobUntilDrained && req.method === "GET" && (req.url || "").startsWith("/v1/jobs/")) {
+        // Wait until the second process has drained the token-wide inbox, then return a job
+        // without the sealed answer so Process A MUST recover it via events_since!
+        await new Promise<void>((r) => {
+          releaseJobResolve = r;
+        });
+        const jobRes = await handleRest(webReq, backend);
+        const j = (await jobRes.json()) as any;
+        const stripped = { job: j.job, status: "done", result: {} };
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(stripped));
+        return;
+      }
       const webRes = await handleRest(webReq, backend);
       res.statusCode = webRes.status;
       webRes.headers.forEach((v, k) => res.setHeader(k, v));
@@ -1007,24 +1160,29 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
       expect(dev.lastShownText).toBe("private spoken words");
       expect(dev.lastShownMarks).toEqual([[0, "happy"], [3, "nod"]]);
 
-      // Finding 6 + Acceptance gap: real second CLI process consuming events & advancing cursor
-      // while Process A's private ask is in flight MUST NOT steal Process A's answer.
+      // Finding 6 + Acceptance gap: real second CLI process drains events & advances the token-wide
+      // inbox cursor BEFORE Process A's job poll completes (and job result carries no sealed answer),
+      // so Process A MUST recover the authentic answer via the pre-submission events_since cursor!
       dev.autoAnswerIndex = null;
+      holdJobUntilDrained = true;
+      releaseJobResolve = null;
       const askProc = execFileAsync(process.execPath, [
         moltyScript, "ask",
         "--device", DEVICE,
         "--title", "Concurrent?",
         "--option", "yes",
         "--option", "no",
-        "--timeout-ms", "10000",
-      ], { env, encoding: "utf8" });
+        "--timeout-ms", "5000",
+      ], { env, encoding: "utf8", timeout: 4000 });
 
-      // Wait for ask to land on the fake device, tap answer 0, then run a real second CLI process
-      // AND a direct /events call with the same token to advance the token-wide cursor!
-      for (let i = 0; i < 100 && !dev.pendingAsk; i++) {
+      // Wait until POST /ask has returned 202 pending and Process A is polling GET /v1/jobs/*:
+      for (let i = 0; i < 200 && !releaseJobResolve; i++) {
         await new Promise((r) => setTimeout(r, 10));
       }
+      expect(releaseJobResolve).not.toBeNull();
       expect(dev.pendingAsk).not.toBeNull();
+
+      // Now human taps answer 0 -> sealed answer lands in room inbox:
       await dev.tapAnswer(0);
 
       // Real second CLI process (molty.mjs show) runs concurrently using the same saved private link & token:
@@ -1034,24 +1192,57 @@ describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () =>
         ], { env, encoding: "utf8" })).stdout,
       );
       expect(proc2Out.ok).toBe(true);
-      // Also advance token-wide inbox cursor via /events:
+      // Drain the token-wide inbox cursor via /events (without since) so unread cursor moves past the answer:
       const savedLink = resolvePrivateLink({ deviceId: DEVICE, env })!;
       const drainEv = await fetch(`${relayUrl}/v1/devices/${DEVICE}/events?wait_s=0`, {
         headers: { authorization: `Bearer ${savedLink.token}` },
       });
       expect(drainEv.ok).toBe(true);
+      // Confirm an un-cursored /events call now sees 0 events:
+      const emptyEv = await (await fetch(`${relayUrl}/v1/devices/${DEVICE}/events?wait_s=0`, {
+        headers: { authorization: `Bearer ${savedLink.token}` },
+      })).json() as any;
+      expect(emptyEv.events).toHaveLength(0);
+
+      // Now release Process A's stripped job result so Process A MUST recover the answer via events_since!
+      holdJobUntilDrained = false;
+      releaseJobResolve!();
 
       const concurrentAskOut = JSON.parse((await askProc).stdout);
       expect(concurrentAskOut.ok).toBe(true);
       expect(concurrentAskOut.index).toBe(0);
       expect(concurrentAskOut.label).toBe("yes");
 
-      // Finding 1 (Node): inconsistent token, relay, missing .token, or corrupt link fails locally.
+      // Finding 1 + P0 (Node): inconsistent token, relay, orphaned .token/.state.json, missing .token, or corrupt link fails locally.
       expect(() => resolvePrivateLink({ deviceId: DEVICE, token: "wrong-token", env })).toThrow(ClientError);
       expect(() => resolvePrivateLink({ deviceId: DEVICE, relay: "https://wrong.relay.test", env })).toThrow(ClientError);
-      unlinkSync(tokenFilePath(DEVICE, savedLink.link.kid, env));
+      const savedLinkPath = linkFilePath(DEVICE, savedLink.link.kid, env);
+      const savedTokenPath = tokenFilePath(DEVICE, savedLink.link.kid, env);
+      const savedStatePath = stateFilePath(DEVICE, savedLink.link.kid, env);
+      const savedLinkRaw = readFileSync(savedLinkPath);
+
+      // Orphaned .token sidecar (key .json missing alone) MUST throw incomplete_link!
+      unlinkSync(savedLinkPath);
+      expect(() => resolvePrivateLink({ deviceId: DEVICE, relay: relayUrl, token: savedLink.token, env })).toThrow(
+        expect.objectContaining({ code: "incomplete_link" }),
+      );
+      // Matching token on another device ID also fails locally:
+      expect(() => resolvePrivateLink({ deviceId: "molty-otherdev99", token: savedLink.token, env })).toThrow(
+        expect.objectContaining({ code: "incomplete_link" }),
+      );
+      // Unrelated device with different token is unaffected:
+      expect(resolvePrivateLink({ deviceId: "molty-otherdev99", token: "tok-unrelated", env })).toBeNull();
+      // Orphaned .state.json alone (both .json and .token missing) also fails locally:
+      unlinkSync(savedTokenPath);
+      if (existsSync(savedStatePath)) {
+        expect(() => resolvePrivateLink({ deviceId: DEVICE, env })).toThrow(
+          expect.objectContaining({ code: "incomplete_link" }),
+        );
+      }
+      // Restore key file without .token -> missing .token fails locally:
+      writeFileSync(savedLinkPath, savedLinkRaw, { mode: 0o600 });
       expect(() => resolvePrivateLink({ deviceId: DEVICE, env })).toThrow(ClientError);
-      writeFileSync(linkFilePath(DEVICE, savedLink.link.kid, env), "{corrupt", { mode: 0o600 });
+      writeFileSync(savedLinkPath, "{corrupt", { mode: 0o600 });
       expect(() => resolvePrivateLink({ deviceId: DEVICE, env })).toThrow(ClientError);
     } finally {
       server.close();

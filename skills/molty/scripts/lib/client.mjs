@@ -149,6 +149,12 @@ export function listPrivateLinks(opts = {}) {
   return entries;
 }
 
+function splitLinkStem(stem) {
+  const i = stem.lastIndexOf("-");
+  if (i <= 0 || i + 1 >= stem.length) return { deviceId: "", kid: "" };
+  return { deviceId: stem.slice(0, i), kid: stem.slice(i + 1) };
+}
+
 export function resolvePrivateLink(opts = {}) {
   const env = opts.env || process.env;
   const deviceId = opts.deviceId || env.MOLTY_DEVICE || "";
@@ -160,8 +166,40 @@ export function resolvePrivateLink(opts = {}) {
     if (kid) throw new ClientError("not_paired", `no private link found for kid ${kid}`);
     return null;
   }
+  const names = readdirSync(dir);
+  const jsonStems = new Set();
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.endsWith(".state.json") || name.startsWith(".")) continue;
+    jsonStems.add(name.slice(0, -".json".length));
+  }
+  for (const name of names) {
+    if (name.startsWith(".")) continue;
+    let suffix = "";
+    if (name.endsWith(".token")) suffix = ".token";
+    else if (name.endsWith(".state.json")) suffix = ".state.json";
+    else continue;
+    const stem = name.slice(0, -suffix.length);
+    if (jsonStems.has(stem)) continue;
+    const parsedStem = splitLinkStem(stem);
+    const devMatch = !deviceId || (parsedStem.deviceId && parsedStem.deviceId === deviceId);
+    const kidMatch = !kid || (parsedStem.kid && parsedStem.kid === kid);
+    let tokMatch = false;
+    if (explicitToken && suffix === ".token") {
+      try {
+        if (readFileSync(join(dir, name), "utf8").trim() === explicitToken) tokMatch = true;
+      } catch {
+        // Ignore unreadable token when matching by token value alone.
+      }
+    }
+    if ((devMatch && kidMatch) || tokMatch) {
+      throw new ClientError(
+        "incomplete_link",
+        `incomplete private link ${name}: missing sibling key file ${stem}.json; refusing unsealed fallback`,
+      );
+    }
+  }
   const candidates = [];
-  for (const name of readdirSync(dir)) {
+  for (const name of names) {
     if (!name.endsWith(".json") || name.endsWith(".state.json") || name.startsWith(".")) continue;
     const p = join(dir, name);
     let link;
@@ -639,10 +677,21 @@ export function createPrivateClient({
     const job = result?.job || body?.job || "";
     const eventsSince = result?.events_since || body?.events_since || "";
     const initStatus = result?.status || body?.status || "";
-    let jobDone = !job || initStatus === "done" || initStatus === "completed" || initStatus === "failed";
+    let jobDone =
+      !job ||
+      initStatus === "done" ||
+      initStatus === "completed" ||
+      initStatus === "failed" ||
+      initStatus === "cancelled";
 
     if (!wait) {
-      return { ok: true, private: true, pending: !jobDone, acked, rid: req.rid, job, events_since: eventsSince };
+      if (jobDone) {
+        throw new ClientError(
+          "outcome_unknown",
+          "relay reported ask finished or omitted job without an authenticated terminal sealed reply",
+        );
+      }
+      return { ok: true, private: true, pending: true, acked, rid: req.rid, job, events_since: eventsSince };
     }
 
     const totalDeadline = now() + (deadlineMs ?? (timeoutMs + 15_000));

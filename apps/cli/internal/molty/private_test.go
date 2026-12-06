@@ -380,8 +380,10 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 				"type": "answer",
 				"data": map[string]any{"sealed": goodAns, "job": devID + ".j_pinask01"},
 			})
+			// Return only the non-terminal ack from the job endpoint so the asker MUST
+			// use the pre-submission events_since cursor after the second process drains inboxCursor!
 			jobStatus = "done"
-			jobResult = map[string]any{"ack": ack, "sealed": goodAns}
+			jobResult = map[string]any{"ack": ack}
 			// Simulate a second process immediately consuming the token-wide inbox cursor before asker polls!
 			inboxCursor = len(inboxEvents)
 			w.WriteHeader(http.StatusAccepted)
@@ -497,7 +499,7 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 		t.Fatalf("private Ask failed: res=%v err=%v seenAsk=%v seenCmdAsk=%v", askRes, err, seenAskPath, seenCmdAsk)
 	}
 
-	// Finding 1b: inconsistent token, inconsistent relay, missing .token, corrupt .json all fail locally.
+	// Finding 1b: inconsistent token, inconsistent relay, missing .token, orphaned .token/.state.json, corrupt .json all fail locally.
 	beforeErr := httpCount
 	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: "wrong-token", HTTPClient: srv.Client()}); err == nil {
 		t.Fatal("expected mismatched token to fail locally")
@@ -505,8 +507,38 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 	if _, err := New(Config{Relay: "https://other.relay.test", Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
 		t.Fatal("expected mismatched relay to fail locally")
 	}
-	lp, tp, _, _ := privateLinkPaths(devID, kid)
+	lp, tp, sp, _ := privateLinkPaths(devID, kid)
+	savedLinkBytes, err := os.ReadFile(lp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Orphaned .token sidecar (key .json missing alone) MUST fail locally without sending anything.
+	_ = os.Remove(lp)
+	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected orphaned .token sidecar (missing .json key file) to fail locally")
+	}
+	if _, err := New(Config{Relay: srv.URL, Device: devID, HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected orphaned .token sidecar with env MOLTY_TOKEN to fail locally")
+	}
+	// Same token passed with a different device ID must also fail locally because token matches orphaned sidecar.
+	if _, err := New(Config{Relay: srv.URL, Device: "molty-otherdev99", Token: savedTok, HTTPClient: srv.Client()}); err == nil {
+		t.Fatal("expected token matching orphaned .token sidecar to fail locally")
+	}
+	// An unrelated device with a different token must NOT be blocked by devID's orphaned sidecar.
+	if cOther, err := New(Config{Relay: srv.URL, Device: "molty-otherdev99", Token: "tok-unrelated", HTTPClient: srv.Client()}); err != nil || cOther == nil {
+		t.Fatalf("unrelated device should not be blocked by orphaned sidecar: err=%v", err)
+	}
+	// Orphaned .state.json alone (both .json and .token missing) must also fail locally.
 	_ = os.Remove(tp)
+	if _, err := os.Stat(sp); err == nil {
+		if _, err := New(Config{Relay: srv.URL, Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
+			t.Fatal("expected orphaned .state.json sidecar to fail locally")
+		}
+	}
+	// Restore key file without .token -> missing .token must fail locally.
+	if err := os.WriteFile(lp, savedLinkBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := New(Config{Relay: srv.URL, Device: devID, Token: savedTok, HTTPClient: srv.Client()}); err == nil {
 		t.Fatal("expected missing .token file to fail locally")
 	}

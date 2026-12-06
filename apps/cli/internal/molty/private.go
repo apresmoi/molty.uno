@@ -140,6 +140,14 @@ func savePrivateLinkState(deviceID, kid, sc string, verifiedAt time.Time) {
 	}
 }
 
+func splitLinkStem(stem string) (deviceID, kid string) {
+	i := strings.LastIndexByte(stem, '-')
+	if i <= 0 || i+1 >= len(stem) {
+		return "", ""
+	}
+	return stem[:i], stem[i+1:]
+}
+
 func resolvePrivatePin(deviceID, kid, explicitRelay, explicitToken string) (*seal.Link, string, bool, error) {
 	dir, err := PrivateLinksDir()
 	if err != nil {
@@ -154,6 +162,45 @@ func resolvePrivatePin(deviceID, kid, explicitRelay, explicitToken string) (*sea
 			return nil, "", false, nil
 		}
 		return nil, "", false, err
+	}
+	jsonStems := make(map[string]bool)
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".state.json") {
+			continue
+		}
+		jsonStems[strings.TrimSuffix(name, ".json")] = true
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		var suffix string
+		switch {
+		case strings.HasSuffix(name, ".token"):
+			suffix = ".token"
+		case strings.HasSuffix(name, ".state.json"):
+			suffix = ".state.json"
+		default:
+			continue
+		}
+		stem := strings.TrimSuffix(name, suffix)
+		if jsonStems[stem] {
+			continue
+		}
+		fileDev, fileKid := splitLinkStem(stem)
+		devMatch := deviceID == "" || (fileDev != "" && fileDev == deviceID)
+		kidMatch := kid == "" || (fileKid != "" && fileKid == kid)
+		tokMatch := false
+		if explicitToken != "" && suffix == ".token" {
+			if tb, rerr := os.ReadFile(filepath.Join(dir, name)); rerr == nil && strings.TrimSpace(string(tb)) == explicitToken {
+				tokMatch = true
+			}
+		}
+		if (devMatch && kidMatch) || tokMatch {
+			return nil, "", false, fmt.Errorf("incomplete private link %s: missing sibling key file %s.json; refusing unsealed fallback", name, stem)
+		}
 	}
 	type item struct {
 		link     seal.Link
@@ -667,7 +714,7 @@ func (r *RelayTransport) askPrivate(ctx context.Context, opts AskOptions, timeou
 	}
 	eventsSince, _ := resObj["events_since"].(string)
 	status, _ := resObj["status"].(string)
-	jobDone := job == "" || status == "done" || status == "completed" || status == "failed"
+	jobDone := job == "" || status == "done" || status == "completed" || status == "failed" || status == "cancelled"
 
 	deadline := time.Now().Add(time.Duration(timeoutMS)*time.Millisecond + 15*time.Second)
 	since := eventsSince

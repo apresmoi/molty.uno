@@ -45,8 +45,10 @@ export async function sha256Hex(data: Uint8Array | string): Promise<string> {
 /** Derives invite_id = first 8 bytes (16 hex chars) of SHA-256("molty/1 invite" | S) to burn a misplaced invite. */
 export async function inviteIdFromSecret(invite: string): Promise<string | undefined> {
   if (!invite.startsWith("mi1.")) return undefined;
-  const raw = b64Decode(invite.slice(4));
-  if (!raw || raw.byteLength !== 32) return undefined;
+  const payload = invite.slice(4);
+  if (payload.length !== 43 || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(payload)) return undefined;
+  const raw = b64Decode(payload);
+  if (!raw || raw.byteLength !== 32 || b64urlEncode(raw) !== payload) return undefined;
   const prefix = new TextEncoder().encode("molty/1 invite");
   const buf = new Uint8Array(prefix.byteLength + raw.byteLength);
   buf.set(prefix, 0);

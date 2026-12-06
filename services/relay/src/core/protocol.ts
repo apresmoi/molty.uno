@@ -12,7 +12,9 @@ export const KID_RE = /^[0-9a-f]{16}$/;
 export const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 export const MAX_PAIR_M1_B64 = 1366;
 export const MAX_SEALED_B64 = 45134;
-export const MISPLACED_INVITE_RE = /\bmi1\.([A-Za-z0-9_-]{43})\b/;
+// Complete mi1.<43 base64url> token bounded by non-base64url characters, with canonical 32-byte tail
+// (256 bits = 42*6 + 4 bits -> final base64url char has low 2 bits zero: [AEIMQUYcgkosw048]).
+export const MISPLACED_INVITE_RE = /(?<![A-Za-z0-9_-])mi1\.([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])(?![A-Za-z0-9_-])/;
 
 export type E2EMode = "required" | "optional" | "off";
 export type BoardMode = "legacy" | "private";
