@@ -1,0 +1,902 @@
+import { describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { handleRest } from "../src/surfaces/rest.js";
+import { handleMcp } from "../src/surfaces/mcp.js";
+import type { RelayBackend } from "../src/core/api.js";
+import { DEVICE, FakeSocket, KEY, LINK, OWNER, makeRoom } from "./helpers.js";
+import {
+  b64urlDecode,
+  b64urlEncode,
+  createReplayWindow,
+  deriveInviteId,
+  formatInvite,
+  openRequest,
+  responderAccept,
+  responderReceipt,
+  responderVerifyConfirm,
+  scAnswer,
+  sealReply,
+} from "../../../skills/molty/scripts/lib/seal.mjs";
+import {
+  ClientError,
+  createPrivateClient,
+  legacyPair,
+  privatePair,
+  resolvePrivateLink,
+} from "../../../skills/molty/scripts/lib/client.mjs";
+
+interface StoredSlot {
+  kid: string;
+  root: string;
+  name: string;
+  device_id: string;
+}
+
+class FakePrivateDevice {
+  readonly deviceId: string;
+  mode: "legacy" | "private" = "legacy";
+  inviteBytes: Uint8Array;
+  invite: string;
+  inviteId: string;
+  scBytes: Uint8Array;
+  sc: string;
+  replay: ReturnType<typeof createReplayWindow>;
+  slots = new Map<string, StoredSlot>();
+  pendingPair: {
+    req: string;
+    state: ReturnType<typeof responderAccept>["state"];
+    agentName: string;
+    confirmed: boolean;
+  } | null = null;
+  pendingAsk: {
+    kid: string;
+    rid: string;
+    job: string;
+    options: string[];
+    title: string;
+  } | null = null;
+  showCount = 0;
+  askCount = 0;
+  lastShownText = "";
+  burnedInvites: string[] = [];
+  autoApprovePair = true;
+  autoAnswerIndex: number | null = null;
+  ws: FakeSocket | null = null;
+
+  constructor(
+    private readonly room: ReturnType<typeof makeRoom>["room"],
+    private readonly host: ReturnType<typeof makeRoom>["host"],
+    deviceId = DEVICE,
+  ) {
+    this.deviceId = deviceId;
+    this.inviteBytes = randomBytes(32);
+    this.invite = formatInvite(this.inviteBytes);
+    this.inviteId = Buffer.from(deriveInviteId(this.inviteBytes)).toString("hex");
+    this.scBytes = randomBytes(16);
+    this.sc = b64urlEncode(this.scBytes);
+    this.replay = createReplayWindow(this.scBytes);
+  }
+
+  rotateInvite() {
+    this.inviteBytes = randomBytes(32);
+    this.invite = formatInvite(this.inviteBytes);
+    this.inviteId = Buffer.from(deriveInviteId(this.inviteBytes)).toString("hex");
+    if (this.ws && !this.ws.closed) {
+      void this.room.socketMessage(this.ws, JSON.stringify({ t: "invite_id", invite_id: this.inviteId }));
+    }
+  }
+
+  rollSession() {
+    this.scBytes = randomBytes(16);
+    this.sc = b64urlEncode(this.scBytes);
+    this.replay.roll(this.scBytes);
+  }
+
+  async restart() {
+    // Close old socket, draw brand-new boot sc, reset replay sets, keep persisted mode + slots.
+    if (this.ws && !this.ws.closed) {
+      this.ws.close(1000, "restart");
+    }
+    this.pendingPair = null;
+    this.pendingAsk = null;
+    this.scBytes = randomBytes(16);
+    this.sc = b64urlEncode(this.scBytes);
+    this.replay = createReplayWindow(this.scBytes);
+    this.inviteBytes = randomBytes(32);
+    this.invite = formatInvite(this.inviteBytes);
+    this.inviteId = Buffer.from(deriveInviteId(this.inviteBytes)).toString("hex");
+    await this.connect();
+  }
+
+  async connect(opts: { legacyOnlyNoE2eCap?: boolean } = {}) {
+    const ws = this.host.open();
+    this.ws = ws;
+    this.room.socketOpen(ws);
+    const origSend = ws.sendText.bind(ws);
+    ws.sendText = (text: string) => {
+      origSend(text);
+      const frame = JSON.parse(text);
+      queueMicrotask(() => {
+        void this.onRelayFrame(ws, frame);
+      });
+    };
+    const caps = opts.legacyOnlyNoE2eCap
+      ? ["fluid", "show", "ask"]
+      : ["fluid", "e2e", "show", "ask", "mood", "act", "progress", "scene"];
+    const hello: Record<string, unknown> = {
+      t: "hello",
+      id: this.deviceId,
+      key: KEY,
+      fw: "0.2.0",
+      caps,
+      mode: this.mode,
+      invite_id: this.inviteId,
+      owner_key: OWNER,
+    };
+    if (this.mode === "legacy") hello.link_code = LINK;
+    await this.room.socketMessage(ws, JSON.stringify(hello));
+  }
+
+  async tapApprovePair(approve: boolean) {
+    if (!this.pendingPair || !this.pendingPair.confirmed || !this.ws) return;
+    const p = this.pendingPair;
+    this.pendingPair = null;
+    const receipt = responderReceipt(p.state, approve);
+    if (approve) {
+      this.slots.set(p.state.kidHex, {
+        kid: p.state.kidHex,
+        root: b64urlEncode(p.state.root),
+        name: p.agentName,
+        device_id: this.deviceId,
+      });
+      this.mode = "private";
+      this.rotateInvite();
+    }
+    await this.room.socketMessage(
+      this.ws,
+      JSON.stringify({
+        t: "pair.result",
+        req: p.req,
+        ok: approve,
+        kid: approve ? p.state.kidHex : undefined,
+        receipt,
+        reason: approve ? undefined : "rejected",
+      }),
+    );
+  }
+
+  async tapAnswer(index: number) {
+    if (!this.pendingAsk || !this.ws) return;
+    const ask = this.pendingAsk;
+    this.pendingAsk = null;
+    const slot = this.slots.get(ask.kid);
+    if (!slot) return; // revoked silently
+    const link = {
+      v: 1,
+      device_id: this.deviceId,
+      kid: slot.kid,
+      root: slot.root,
+      relay: "http://relay.test",
+      name: slot.name,
+      paired_at: "2026-12-06T00:00:00Z",
+    };
+    const { blob } = sealReply(link, this.sc, "final", "answer", ask.rid, {
+      index,
+      label: ask.options[index],
+    });
+    await this.room.socketMessage(
+      this.ws,
+      JSON.stringify({
+        t: "evt",
+        name: "answer",
+        kid: ask.kid,
+        job: ask.job,
+        sealed: blob,
+      }),
+    );
+  }
+
+  private async onRelayFrame(ws: FakeSocket, frame: Record<string, any>) {
+    if (ws !== this.ws || ws.closed) return;
+    if (frame.t === "pair.burn") {
+      if (typeof frame.invite_id === "string" && frame.invite_id === this.inviteId) {
+        this.burnedInvites.push(frame.invite_id);
+        this.rotateInvite();
+      }
+      return;
+    }
+    if (frame.t === "pair.request") {
+      // Legacy pairing
+      if (typeof frame.m1 !== "string") {
+        if (this.mode === "private") {
+          await this.room.socketMessage(ws, JSON.stringify({ t: "pair.result", req: frame.req, ok: false, reason: "private_mode" }));
+          return;
+        }
+        await this.room.socketMessage(ws, JSON.stringify({ t: "pair.result", req: frame.req, ok: true, link_code: "EFGH6789" }));
+        return;
+      }
+      // Private NNpsk0 pairing
+      if (frame.invite_id && frame.invite_id !== this.inviteId) {
+        await this.room.socketMessage(ws, JSON.stringify({ t: "pair.offer", req: frame.req, ok: false, error: "invite_used" }));
+        return;
+      }
+      try {
+        const accepted = responderAccept(this.invite, this.deviceId, frame.m1, this.scBytes);
+        this.pendingPair = { req: frame.req, state: accepted.state, agentName: accepted.name, confirmed: false };
+        await this.room.socketMessage(ws, JSON.stringify({ t: "pair.offer", req: frame.req, ok: true, m2: accepted.m2 }));
+      } catch {
+        await this.room.socketMessage(ws, JSON.stringify({ t: "pair.offer", req: frame.req, ok: false, error: "bad_invite" }));
+      }
+      return;
+    }
+    if (frame.t === "pair.confirm") {
+      if (!this.pendingPair || this.pendingPair.req !== frame.req || this.pendingPair.confirmed) return;
+      try {
+        responderVerifyConfirm(this.pendingPair.state, frame.confirm);
+        this.pendingPair.confirmed = true;
+        if (this.autoApprovePair) {
+          await this.tapApprovePair(true);
+        }
+      } catch {
+        // Bad confirm is silently ignored; board stays waiting.
+      }
+      return;
+    }
+    if (frame.t === "cmd") {
+      await this.handleCmd(ws, frame);
+    }
+  }
+
+  private async handleCmd(ws: FakeSocket, frame: Record<string, any>) {
+    const id = frame.id as string;
+    const name = frame.name as string;
+    const args = (frame.args || {}) as Record<string, any>;
+
+    if (name === "sc.get") {
+      const slot = this.slots.get(args.kid);
+      if (!slot) {
+        await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: false, error: "unknown_key" }));
+        return;
+      }
+      const link = {
+        v: 1,
+        device_id: this.deviceId,
+        kid: slot.kid,
+        root: slot.root,
+        relay: "http://relay.test",
+        name: slot.name,
+        paired_at: "2026-12-06T00:00:00Z",
+      };
+      const ans = scAnswer(link, args.q, this.scBytes);
+      await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, result: ans }));
+      return;
+    }
+
+    const sealedBlob = typeof frame.sealed === "string" ? frame.sealed : typeof args.sealed === "string" ? args.sealed : undefined;
+    if (typeof sealedBlob === "string") {
+      const raw = b64urlDecode(sealedBlob);
+      const kid = Buffer.from(raw.subarray(2, 10)).toString("hex");
+      const slot = this.slots.get(kid);
+      if (!slot) {
+        await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: false, error: "unknown_key" }));
+        return;
+      }
+      const link = {
+        v: 1,
+        device_id: this.deviceId,
+        kid: slot.kid,
+        root: slot.root,
+        relay: "http://relay.test",
+        name: slot.name,
+        paired_at: "2026-12-06T00:00:00Z",
+      };
+      let opened;
+      try {
+        opened = openRequest(link, name, sealedBlob);
+      } catch {
+        await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: false, error: "bad_seal" }));
+        return;
+      }
+      try {
+        this.replay.checkAndReserve(opened.sc, opened.rid);
+      } catch (err: any) {
+        const code = err?.code || "bad_seal";
+        if (code === "replay") {
+          const { blob } = sealReply(link, this.sc, "result", name, opened.rid, { ok: false, error: "replay" });
+          await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, sealed: blob }));
+          return;
+        }
+        await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: false, error: code }));
+        return;
+      }
+      if (name === "show") {
+        this.showCount++;
+        this.lastShownText = String(opened.args.text || "");
+        const { blob } = sealReply(link, this.sc, "result", "show", opened.rid, { ok: true });
+        await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, sealed: blob }));
+        return;
+      }
+      if (name === "ask") {
+        this.askCount++;
+        const opts = (opened.args.options as any[]).map((o) => (typeof o === "string" ? o : o.label));
+        const job = String(frame.job || args.job || `job-${this.askCount}`);
+        this.pendingAsk = {
+          kid,
+          rid: opened.rid,
+          job,
+          options: opts,
+          title: String(opened.args.title || ""),
+        };
+        const { blob } = sealReply(link, this.sc, "ack", "ask", opened.rid, { ok: true });
+        await this.room.socketMessage(
+          ws,
+          JSON.stringify({ t: "res", id, ok: true, pending: true, sealed: blob }),
+        );
+        if (this.autoAnswerIndex !== null) {
+          const idx = this.autoAnswerIndex;
+          queueMicrotask(() => {
+            void this.tapAnswer(idx);
+          });
+        }
+        return;
+      }
+      await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: false, error: "private_mode" }));
+      return;
+    }
+
+    // Unsealed command
+    if (this.mode === "private") {
+      if (name === "status") {
+        await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, result: { fw: "0.2.0", mode: "private" } }));
+        return;
+      }
+      await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: false, error: "private_mode" }));
+      return;
+    }
+    // Legacy unsealed show/ask
+    if (name === "show") {
+      this.showCount++;
+      this.lastShownText = String(args.text || "");
+      await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, result: {} }));
+      return;
+    }
+    await this.room.socketMessage(ws, JSON.stringify({ t: "res", id, ok: true, result: {} }));
+  }
+}
+
+function makeBackend(room: ReturnType<typeof makeRoom>["room"]): RelayBackend {
+  return {
+    device: () => room,
+  };
+}
+
+function makeRestFetch(backend: RelayBackend, tamper?: (req: Request, next: (r: Request) => Promise<Response>) => Promise<Response>) {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const run = (r: Request) => handleRest(r, backend);
+    return tamper ? tamper(req, run) : run(req);
+  };
+}
+
+describe("Phase 2 E2E acceptance (local relay + fake device + tampering)", () => {
+  it("two agents + tampering relay across session roll and board restart: one authenticated answer, one action, zero canary leak", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "molty-e2e-p2-"));
+    try {
+      const envA = { MOLTY_CONFIG_DIR: join(tmp, "agent-a") };
+      const envB = { MOLTY_CONFIG_DIR: join(tmp, "agent-b") };
+      const { room, kv, host } = makeRoom({ e2eMode: "optional" });
+      const backend = makeBackend(room);
+      const dev = new FakePrivateDevice(room, host, DEVICE);
+      await dev.connect();
+
+      // --- 1. Tampering during pairing: bad m1, bad m2, bad confirm, forged receipt ---
+      const tamperState = {
+        corruptM1: false,
+        corruptM2: false,
+        corruptConfirm: false,
+        corruptReceipt: false,
+        dropShowReplyAndLieStale: false,
+        duplicateAckAndUnsealedCancel: false,
+        crossDeliverToB: false,
+      };
+
+      let capturedShowBlob = "";
+      let capturedAskBlob = "";
+      const relayFetch = makeRestFetch(backend, async (req, next) => {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/v1/pair") {
+          const body = (await req.clone().json()) as Record<string, any>;
+          if (tamperState.corruptM1 && typeof body.m1 === "string") {
+            const raw = b64urlDecode(body.m1);
+            raw[raw.length - 1] ^= 0xff;
+            body.m1 = b64urlEncode(raw);
+            req = new Request(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(body) });
+          }
+          if (tamperState.corruptConfirm && typeof body.confirm === "string") {
+            const raw = b64urlDecode(body.confirm);
+            raw[raw.length - 1] ^= 0xff;
+            body.confirm = b64urlEncode(raw);
+            req = new Request(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(body) });
+          }
+          const res = await next(req);
+          const json = (await res.clone().json()) as Record<string, any>;
+          if (tamperState.corruptM2 && typeof json.m2 === "string") {
+            const raw = b64urlDecode(json.m2);
+            raw[raw.length - 1] ^= 0xff;
+            json.m2 = b64urlEncode(raw);
+            return new Response(JSON.stringify(json), { status: res.status, headers: res.headers });
+          }
+          if (tamperState.corruptReceipt && typeof json.receipt === "string") {
+            const raw = b64urlDecode(json.receipt);
+            raw[raw.length - 1] ^= 0xff;
+            json.receipt = b64urlEncode(raw);
+            return new Response(JSON.stringify(json), { status: res.status, headers: res.headers });
+          }
+          return res;
+        }
+        if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/cmd`) {
+          const body = (await req.clone().json()) as Record<string, any>;
+          if (body.name === "show" && typeof body.args?.sealed === "string") {
+            capturedShowBlob = body.args.sealed;
+            if (tamperState.dropShowReplyAndLieStale) {
+              // Forward to board so board executes show ONCE, then drop reply and lie stale_session!
+              await next(req);
+              return new Response(JSON.stringify({ ok: false, error: "stale_session" }), {
+                status: 409,
+                headers: { "content-type": "application/json" },
+              });
+            }
+          }
+          if (body.name === "ask" && typeof body.args?.sealed === "string") {
+            capturedAskBlob = body.args.sealed;
+          }
+        }
+        return next(req);
+      });
+
+      // 1a. Corrupt m1 -> refused, no slot saved
+      tamperState.corruptM1 = true;
+      await expect(
+        privatePair({ invite: dev.invite, deviceId: DEVICE, name: "agent-a", relay: "http://relay.test", env: envA, fetchImpl: relayFetch, pollDelayMs: 5 }),
+      ).rejects.toThrow();
+      expect(dev.slots.size).toBe(0);
+      tamperState.corruptM1 = false;
+
+      // 1b. Corrupt m2 -> agent refuses (bad_invite); single-use invite is now spent!
+      tamperState.corruptM2 = true;
+      await expect(
+        privatePair({ invite: dev.invite, deviceId: DEVICE, name: "agent-a", relay: "http://relay.test", env: envA, fetchImpl: relayFetch, pollDelayMs: 5 }),
+      ).rejects.toThrow();
+      expect(dev.slots.size).toBe(0);
+      tamperState.corruptM2 = false;
+      // Reusing the burned invite must return invite_used:
+      await expect(
+        privatePair({ invite: dev.invite, deviceId: DEVICE, name: "agent-a", relay: "http://relay.test", env: envA, fetchImpl: relayFetch, pollDelayMs: 5 }),
+      ).rejects.toMatchObject({ code: "invite_used" });
+      // Abandoned m2 times out on the board and releases the pairing slot:
+      if (dev.pendingPair && dev.ws) {
+        const reqId = dev.pendingPair.req;
+        dev.pendingPair = null;
+        await room.socketMessage(dev.ws, JSON.stringify({ t: "pair.result", req: reqId, ok: false, reason: "timeout" }));
+      }
+      dev.rotateInvite();
+      await new Promise((r) => setTimeout(r, 5));
+
+      // 1c. Corrupt receipt -> agent refuses (not_confirmed), link file NOT written
+      tamperState.corruptReceipt = true;
+      await expect(
+        privatePair({ invite: dev.invite, deviceId: DEVICE, name: "agent-a", relay: "http://relay.test", env: envA, fetchImpl: relayFetch, pollDelayMs: 5 }),
+      ).rejects.toMatchObject({ code: "not_confirmed" });
+      expect(resolvePrivateLink({ deviceId: DEVICE, env: envA })).toBeNull();
+      tamperState.corruptReceipt = false;
+      // Clear that test slot and rotate invite so A and B start fresh
+      dev.slots.clear();
+      dev.rotateInvite();
+      await new Promise((r) => setTimeout(r, 5));
+
+      // --- 2. Honest pairing of Agent A and Agent B ---
+      const pairA = await privatePair({
+        invite: dev.invite,
+        deviceId: DEVICE,
+        name: "agent-a",
+        relay: "http://relay.test",
+        env: envA,
+        fetchImpl: relayFetch,
+        pollDelayMs: 5,
+      });
+      expect(pairA.ok).toBe(true);
+      expect(pairA.private).toBe(true);
+      expect(dev.mode).toBe("private");
+      const savedA = resolvePrivateLink({ deviceId: DEVICE, env: envA });
+      expect(savedA).not.toBeNull();
+      expect(savedA!.link.kid).toBe(pairA.kid);
+
+      // Pair Agent B with the freshly rotated invite
+      const pairB = await privatePair({
+        invite: dev.invite,
+        deviceId: DEVICE,
+        name: "agent-b",
+        relay: "http://relay.test",
+        env: envB,
+        fetchImpl: relayFetch,
+        pollDelayMs: 5,
+      });
+      expect(pairB.kid).not.toBe(pairA.kid);
+
+      const clientA = createPrivateClient({ link: pairA.link, token: pairA.token, env: envA, fetchImpl: relayFetch, pollDelayMs: 5, eventsWaitS: 1 });
+      const clientB = createPrivateClient({ link: pairB.link, token: pairB.token, env: envB, fetchImpl: relayFetch, pollDelayMs: 5, eventsWaitS: 1 });
+
+      // --- 3. Canary test: sealed show + sealed ask, zero canary in KV, activity log, or B's inbox ---
+      const canary = "CANARY-" + randomBytes(12).toString("hex");
+      const showRes = await clientA.show(`[happy] secret ${canary}`, { wpm: 300 });
+      expect(showRes.ok).toBe(true);
+      expect(dev.showCount).toBe(1);
+      expect(dev.lastShownText).toContain(canary);
+
+      dev.autoAnswerIndex = 0;
+      const askRes1 = await clientA.ask({
+        title: `Pick ${canary.slice(0, 12)}`,
+        options: ["ship", "hold"],
+        timeoutMs: 10_000,
+      });
+      expect(askRes1.ok).toBe(true);
+      expect(askRes1.index).toBe(0);
+      expect(askRes1.label).toBe("ship");
+      expect(dev.askCount).toBe(1);
+
+      // Verify Agent B saw ZERO events from Agent A's ask
+      const evB = await relayFetch(`http://relay.test/v1/devices/${DEVICE}/events?wait_s=0`, {
+        headers: { authorization: `Bearer ${pairB.token}` },
+      });
+      const evBJson = (await evB.json()) as { events: unknown[] };
+      expect(evBJson.events).toHaveLength(0);
+
+      // Dump EVERY key/value in DO KV storage -> zero canary, zero root, zero invite!
+      const kvDump = JSON.stringify(Object.fromEntries(kv.data.entries()));
+      expect(kvDump).not.toContain(canary);
+      expect(kvDump).not.toContain(pairA.link.root);
+      expect(kvDump).not.toContain(pairB.link.root);
+      expect(kvDump).not.toContain("mi1.");
+
+      // --- 4. Drop show reply + relay lies stale_session -> agent NEVER reseals, board action count stays 1 more ---
+      const beforeDropCount = dev.showCount;
+      tamperState.dropShowReplyAndLieStale = true;
+      await expect(clientA.show("once-only mutation")).rejects.toMatchObject({ code: "outcome_unknown" });
+      expect(dev.showCount).toBe(beforeDropCount + 1); // Executed once, NEVER resealed/re-executed!
+      tamperState.dropShowReplyAndLieStale = false;
+
+      // --- 5. Session roll (sc1 -> sc2): replay of previous sc1 blob caught across roll ---
+      dev.rollSession();
+      const replayRes = await relayFetch(`http://relay.test/v1/devices/${DEVICE}/cmd`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${pairA.token}` },
+        body: JSON.stringify({ name: "show", args: { sealed: capturedShowBlob } }),
+      });
+      const replayJson = (await replayRes.json()) as any;
+      expect(replayJson.ok).toBe(true);
+      expect(dev.showCount).toBe(beforeDropCount + 1); // Still unchanged! Replay did NOT execute!
+      expect(typeof replayJson.result?.sealed).toBe("string");
+
+      // Fresh sc.get after roll -> new ask succeeds with one authenticated answer
+      await clientA.fetchSc();
+      dev.autoAnswerIndex = 1;
+      const askRes2 = await clientA.ask({ title: "After roll?", options: ["alpha", "beta"], timeoutMs: 10_000 });
+      expect(askRes2.index).toBe(1);
+      expect(askRes2.label).toBe("beta");
+      expect(dev.askCount).toBe(2);
+
+      // --- 6. Board restart: pre-restart blob gets stale_session; fresh sc.get + ask works ---
+      await dev.restart();
+      const staleAfterBoot = await relayFetch(`http://relay.test/v1/devices/${DEVICE}/cmd`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${pairA.token}` },
+        body: JSON.stringify({ name: "ask", args: { sealed: capturedAskBlob } }),
+      });
+      const staleJson = (await staleAfterBoot.json()) as any;
+      expect(staleJson.ok).toBe(false);
+      expect(staleJson.error).toBe("stale_session");
+      expect(dev.askCount).toBe(2); // Pre-restart ask did NOT run!
+
+      // Refresh sc after restart and ask again
+      clientA.invalidateSc();
+      dev.autoAnswerIndex = 0;
+      const askRes3 = await clientA.ask({ title: "After reboot?", options: ["ok", "nope"], timeoutMs: 10_000 });
+      expect(askRes3.index).toBe(0);
+      expect(askRes3.label).toBe("ok");
+      expect(dev.askCount).toBe(3);
+
+      // Agent B also works independently after restart and receives only its own answer
+      clientB.invalidateSc();
+      dev.autoAnswerIndex = 1;
+      const askResB = await clientB.ask({ title: "B question", options: ["one", "two"], timeoutMs: 10_000 });
+      expect(askResB.index).toBe(1);
+      expect(askResB.label).toBe("two");
+      expect(dev.askCount).toBe(4);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("tampered ask routing: ignores unsealed cancelled, duplicate acks, and foreign rid answer until authentic final arrives", async () => {
+    const { room, host } = makeRoom({ e2eMode: "optional" });
+    const backend = makeBackend(room);
+    const dev = new FakePrivateDevice(room, host, DEVICE);
+    await dev.connect();
+    const baseFetch = makeRestFetch(backend);
+
+    const pairA = await privatePair({
+      invite: dev.invite,
+      deviceId: DEVICE,
+      name: "agent-a",
+      relay: "http://relay.test",
+      save: false,
+      fetchImpl: baseFetch,
+      pollDelayMs: 5,
+    });
+
+    // Build a tampering fetch that injects:
+    // 1. unsealed cancelled event
+    // 2. duplicate ack
+    // 3. sealed answer bound to a DIFFERENT rid (simulating interleaved ask swap)
+    // before delivering the authentic sealed answer!
+    let injected = false;
+    let firstAckBlob = "";
+    const tamperFetch = makeRestFetch(backend, async (req, next) => {
+      const url = new URL(req.url);
+      const res = await next(req);
+      if (req.method === "POST" && url.pathname === `/v1/devices/${DEVICE}/cmd`) {
+        const j = (await res.clone().json()) as any;
+        if (typeof j.result?.sealed === "string") firstAckBlob = j.result.sealed;
+      }
+      if (req.method === "GET" && url.pathname === `/v1/devices/${DEVICE}/events`) {
+        const j = (await res.clone().json()) as any;
+        if (!injected) {
+          injected = true;
+          const foreignRid = b64urlEncode(randomBytes(16));
+          const { blob: wrongRidAnswer } = sealReply(pairA.link, dev.sc, "final", "answer", foreignRid, {
+            index: 1,
+            label: "reject",
+          });
+          // Schedule authentic tap AFTER the tampered batch is returned!
+          setTimeout(() => {
+            void dev.tapAnswer(0);
+          }, 15);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              next: j.next || "",
+              events: [
+                { id: "fake-1", type: "answer", data: { reason: "cancelled" } },
+                { id: "fake-2", type: "ask", data: { sealed: firstAckBlob } },
+                { id: "fake-3", type: "answer", data: { sealed: wrongRidAnswer } },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      return res;
+    });
+
+    const clientA = createPrivateClient({
+      link: pairA.link,
+      token: pairA.token,
+      persistState: false,
+      fetchImpl: tamperFetch,
+      pollDelayMs: 5,
+      eventsWaitS: 1,
+    });
+    dev.autoAnswerIndex = null; // manual tap scheduled above
+    const ans = await clientA.ask({ title: "Approve?", options: ["approve", "reject"], timeoutMs: 10_000 });
+    expect(ans.index).toBe(0);
+    expect(ans.label).toBe("approve");
+  });
+
+  it("E2E modes (off, optional, required) and legacy compatibility", async () => {
+    // E2E=off: legacy pairing & legacy show work
+    {
+      const { room, host } = makeRoom({ e2eMode: "off" });
+      const dev = new FakePrivateDevice(room, host, DEVICE);
+      await dev.connect();
+      const f = makeRestFetch(makeBackend(room));
+      const warns: string[] = [];
+      const p = await legacyPair({ code: LINK, deviceId: DEVICE, name: "legacy-1", relay: "http://relay.test", fetchImpl: f, warn: (m) => warns.push(m), pollDelayMs: 5 });
+      expect(p.ok).toBe(true);
+      expect(warns).toContain("this Molty is not private");
+      const show = await f(`http://relay.test/v1/devices/${DEVICE}/cmd`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${p.agent_token}` },
+        body: JSON.stringify({ name: "show", args: { text: "legacy hi" } }),
+      });
+      expect(show.status).toBe(200);
+      expect(dev.lastShownText).toBe("legacy hi");
+    }
+
+    // E2E=optional: legacy works before private pairing; once board goes private, legacy pairing & unsealed show are refused
+    {
+      const { room, host } = makeRoom({ e2eMode: "optional" });
+      const dev = new FakePrivateDevice(room, host, DEVICE);
+      await dev.connect();
+      const f = makeRestFetch(makeBackend(room));
+      const leg = await legacyPair({ code: LINK, deviceId: DEVICE, name: "old-agent", relay: "http://relay.test", fetchImpl: f, warn: () => {}, pollDelayMs: 5 });
+      expect(leg.ok).toBe(true);
+
+      // Now pair privately -> board turns private!
+      const priv = await privatePair({ invite: dev.invite, deviceId: DEVICE, name: "priv-agent", relay: "http://relay.test", save: false, fetchImpl: f, pollDelayMs: 5 });
+      expect(priv.ok).toBe(true);
+      // Re-hello in private mode (as board reports mode="private")
+      await dev.restart();
+
+      // Legacy agent's unsealed show is now refused private_mode
+      const blocked = await f(`http://relay.test/v1/devices/${DEVICE}/cmd`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${leg.agent_token}` },
+        body: JSON.stringify({ name: "show", args: { text: "blocked" } }),
+      });
+      const blockedJson = (await blocked.json()) as any;
+      expect(blockedJson.ok).toBe(false);
+      expect(blockedJson.error).toBe("private_mode");
+    }
+
+    // E2E=required: legacy pairing refused e2e_required; old firmware without e2e cap refused firmware_too_old
+    {
+      const { room, host } = makeRoom({ e2eMode: "required" });
+      const dev = new FakePrivateDevice(room, host, DEVICE);
+      await dev.connect();
+      const f = makeRestFetch(makeBackend(room));
+      await expect(
+        legacyPair({ code: LINK, deviceId: DEVICE, name: "old", relay: "http://relay.test", fetchImpl: f, warn: () => {}, pollDelayMs: 5 }),
+      ).rejects.toMatchObject({ code: "e2e_required" });
+
+      // Old firmware (no "e2e" cap) -> firmware_too_old
+      const r2 = makeRoom({ e2eMode: "required" });
+      const oldDev = new FakePrivateDevice(r2.room, r2.host, DEVICE);
+      await oldDev.connect({ legacyOnlyNoE2eCap: true });
+      const f2 = makeRestFetch(makeBackend(r2.room));
+      await expect(
+        legacyPair({ code: LINK, deviceId: DEVICE, name: "old", relay: "http://relay.test", fetchImpl: f2, warn: () => {}, pollDelayMs: 5 }),
+      ).rejects.toMatchObject({ code: "firmware_too_old" });
+    }
+  });
+
+  it("misplaced mi1. invite in REST and MCP is refused, absent from storage/logs, and sends pair.burn", async () => {
+    const { room, kv, host } = makeRoom({ e2eMode: "optional" });
+    const backend = makeBackend(room);
+    const dev = new FakePrivateDevice(room, host, DEVICE);
+    await dev.connect();
+    const f = makeRestFetch(backend);
+
+    const leakedInvite = dev.invite;
+    const leakedInviteId = dev.inviteId;
+
+    // 1. REST POST /v1/pair with mi1. placed in link_code
+    const resRest = await f("http://relay.test/v1/pair", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ device_id: DEVICE, link_code: leakedInvite, agent_name: "oops" }),
+    });
+    expect(resRest.status).toBe(403);
+    const restJson = (await resRest.json()) as any;
+    expect(restJson.error).toBe("bad_invite");
+    // Allow microtask for pair.burn to reach fake device
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dev.burnedInvites).toContain(leakedInviteId);
+    expect(dev.inviteId).not.toBe(leakedInviteId);
+
+    // 2. MCP tools/call with mi1. in arguments
+    const leg = await legacyPair({ code: LINK, deviceId: DEVICE, name: "mcp-agent", relay: "http://relay.test", fetchImpl: f, warn: () => {}, pollDelayMs: 5 });
+    const secondInvite = dev.invite;
+    const secondInviteId = dev.inviteId;
+    const mcpReq = new Request(`http://relay.test/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${leg.agent_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "molty_show", arguments: { text: `oops ${secondInvite}` } },
+      }),
+    });
+    const mcpRes = await handleMcp(mcpReq, backend);
+    const mcpJson = (await mcpRes.json()) as any;
+    expect(mcpJson.result?.isError || mcpJson.error).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dev.burnedInvites).toContain(secondInviteId);
+
+    // Neither invite secret appears anywhere in KV storage
+    const kvDump = JSON.stringify(Object.fromEntries(kv.data.entries()));
+    expect(kvDump).not.toContain(leakedInvite);
+    expect(kvDump).not.toContain(secondInvite);
+    expect(kvDump).not.toContain("mi1.");
+  });
+
+  it("molty.mjs CLI end-to-end over a local HTTP relay: pair, show, and ask", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "molty-cli-p2-"));
+    const { room, host } = makeRoom({ e2eMode: "optional" });
+    const backend = makeBackend(room);
+    const dev = new FakePrivateDevice(room, host, DEVICE);
+    await dev.connect();
+
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const url = `http://127.0.0.1:${port}${req.url || "/"}`;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === "string") headers.set(k, v);
+      }
+      const webReq = new Request(url, {
+        method: req.method,
+        headers,
+        body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+      });
+      const webRes = await handleRest(webReq, backend);
+      res.statusCode = webRes.status;
+      webRes.headers.forEach((v, k) => res.setHeader(k, v));
+      res.end(Buffer.from(await webRes.arrayBuffer()));
+    });
+
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const relayUrl = `http://127.0.0.1:${port}`;
+    const moltyScript = resolve(import.meta.dirname, "../../../skills/molty/scripts/molty.mjs");
+    const env = { ...process.env, MOLTY_CONFIG_DIR: tmp };
+
+    try {
+      const pairOut = JSON.parse(
+        (await execFileAsync(process.execPath, [
+          moltyScript, "pair",
+          "--relay", relayUrl,
+          "--device", DEVICE,
+          "--invite", dev.invite,
+          "--name", "cli-agent",
+        ], { env, encoding: "utf8" })).stdout,
+      );
+      expect(pairOut.ok).toBe(true);
+      expect(pairOut.private).toBe(true);
+      expect(pairOut.saved).toBe(true);
+
+      const showOut = JSON.parse(
+        (await execFileAsync(process.execPath, [
+          moltyScript, "show", "hello from molty.mjs", "--wpm", "300", "--device", DEVICE,
+        ], { env, encoding: "utf8" })).stdout,
+      );
+      expect(showOut.ok).toBe(true);
+      expect(showOut.private).toBe(true);
+      expect(dev.lastShownText).toBe("hello from molty.mjs");
+
+      dev.autoAnswerIndex = 1;
+      const askOut = JSON.parse(
+        (await execFileAsync(process.execPath, [
+          moltyScript, "ask",
+          "--device", DEVICE,
+          "--title", "Deploy?",
+          "--option", "ship",
+          "--option", "wait",
+          "--timeout-ms", "10000",
+        ], { env, encoding: "utf8" })).stdout,
+      );
+      expect(askOut.ok).toBe(true);
+      expect(askOut.index).toBe(1);
+      expect(askOut.label).toBe("wait");
+    } finally {
+      server.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
