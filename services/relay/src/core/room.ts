@@ -41,7 +41,6 @@ import {
   type AgentApi,
   type AgentOwnerRequest,
   type EventsRequest,
-  type FirmwareNotice,
   type JobView,
   type Outcome,
   type OwnerApi,
@@ -66,7 +65,6 @@ import { NOTE_KEY_RE, NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from 
 import { b64Decode, b64urlEncode, randomBytes, safeEqual, sha256Hex } from "./crypto.js";
 import {
   B64URL_RE,
-  type BoardMode,
   CLOSE_FORGOTTEN,
   CLOSE_PROTOCOL,
   CLOSE_REPLACED,
@@ -91,10 +89,10 @@ import {
   type JsonObject,
 } from "./protocol.js";
 import { type Clock, type KV, sleep } from "./store.js";
-import { type AgentEvent, CREATURE_EVENT, DND_EVENT, DEFAULT_WEBHOOK_EVENTS, type DeviceCreature, INBOX_LIMITS, SAMPLE_EVENTS, SCENE_EVENT, UTTERANCE_EVENT, agentEventData, creatureData, eventId, webhookWants } from "./events.js";
+import { CREATURE_EVENT, DND_EVENT, type DeviceCreature, INBOX_LIMITS, SCENE_EVENT, UTTERANCE_EVENT, agentEventData, creatureData, eventId } from "./events.js";
 import { type Play, SCREEN, type Screen, deviceSaid, held, played, queued, reconnected, sceneChanged, sceneContext, tapped } from "./screen.js";
 import { LISTEN_ADOPT_FEATURE, LOCAL_LISTEN_RE, type TurnClaim, type TurnRecord, claimTurn, turnTimings, utteranceData } from "./turns.js";
-import { API_VERSION, FEATURES, compareVersions } from "./version.js";
+import { API_VERSION, FEATURES } from "./version.js";
 import {
   REST_ROUTE_POLICY,
   type SurfaceClass,
@@ -109,27 +107,10 @@ import {
 } from "./private-policy.js";
 import type { ReleaseSource } from "./releases.js";
 import { githubMetadata, type GithubMetadata } from "./github.js";
-import { Pairing, PAIR_KEYS } from "./pairing.js";
-import { type DeviceFacts, CONSOLE_HINT, firmwareBlock, howToUpdate, installable, tooOld, updateActions } from "./updates.js";
-import {
-  type DeliveryError,
-  type GuardResult,
-  type RenderedRequest,
-  type Resolver,
-  WEBHOOK_LIMITS,
-  WebhookFailure,
-  categorize,
-  type WebhookRecord,
-  guardWebhookUrl,
-  newWebhookSecret,
-  parseWebhookSpec,
-  redactRendered,
-  redactUrl,
-  redactWebhook,
-  renderRequest,
-  signatureHeader,
-} from "./webhook.js";
-import type { SttStream, VoiceProvider } from "../voice/types.js";
+import { Pairing } from "./pairing.js";
+import { firmwareBlock, tooOld } from "./updates.js";
+import { redactWebhook } from "./webhook.js";
+import type { VoiceProvider } from "../voice/types.js";
 import {
   ACTIVITY_LIMITS,
   ACTIVITY_PREFIX,
@@ -142,7 +123,7 @@ import {
   parseActivityQuery,
   sealedActivityArgs,
 } from "./activity.js";
-import { BOX_OFFLINE, type FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
+import { BOX_OFFLINE, RemoteVoiceProvider } from "../voice/remote.js";
 import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, voiced, absorbedOr, frontFollow, SAY_TEXT_CAP } from "./front.js";
 import {
   type AgentPhrases,
@@ -163,487 +144,62 @@ import {
 } from "./phrases.js";
 import { ListenTrace, SeqOrder, TRACE_LIMITS, capTrace, turnEndTiming } from "./trace.js";
 import { AUDIO_KEEP, AUDIO_PREFIX, AudioKeep, wav } from "./audio-keep.js";
-import { DEFAULT_LIVELINESS, EngineBench, LIVELINESS, type Liveliness, REFLEX, REFLEX_MODES, REFLEX_SHOW, REFLEX_SOFT, type ReflexEngine, isLiveliness, type ReflexMode, type ReflexPick, ReflexSession, UTTERANCE_CATEGORIES, type UtteranceCategory, categoryOf, keywordCategory, parseBoxReflex, resolveEngine } from "./reflex.js";
+import { DEFAULT_LIVELINESS, EngineBench, LIVELINESS, REFLEX, REFLEX_MODES, REFLEX_SHOW, REFLEX_SOFT, type ReflexEngine, isLiveliness, type ReflexMode, type ReflexPick, ReflexSession, UTTERANCE_CATEGORIES, type UtteranceCategory, categoryOf, keywordCategory, parseBoxReflex, resolveEngine } from "./reflex.js";
 
-export interface SocketMeta {
-  /** hello: device not yet authenticated; live: the device; voice: a voice box (authenticated at upgrade). */
-  stage: "hello" | "live" | "voice";
-  opened: number;
-  authenticating?: boolean;
-  ipHash?: string;
-  pairRequest?: string;
-  frames?: { at: number; left: number };
-  linkCodes?: { at: number; left: number };
-  fw?: string;
-  caps?: string[];
-  board?: string;
-  mode?: BoardMode;
-  since?: number;
-  /** voice: the box token's hash (revocation closes the socket). */
-  tok?: string;
-  /** voice: what the box offers, set by its voice.hello (absent = not greeted yet: not used). */
-  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean; front?: boolean; stall?: boolean };
-  /**
-   * voice: replaced / revoked / unpaired. Set BEFORE the socket is closed, in its own
-   * serialized metadata (survives hibernation): the host may keep listing a closing socket
-   * (Cloudflare's getWebSockets() includes CLOSING ones), and it must never be picked again.
-   */
-  retired?: boolean;
-}
-
-export interface DeviceSocket {
-  sendText(text: string): void;
-  sendBinary(bytes: Uint8Array): void;
-  close(code: number, reason: string): void;
-  getMeta(): SocketMeta | undefined;
-  setMeta(meta: SocketMeta): void;
-  same(other: DeviceSocket): boolean;
-}
-
-export interface SocketHost {
-  sockets(): DeviceSocket[];
-}
-
-import { DEFAULT_TIMINGS, type RoomTimings } from "./timings.js";
 import { CodedError, errorCode, withTimeout } from "./errors.js";
-export { DEFAULT_TIMINGS, type RoomTimings };
+import {
+  DEFAULT_TIMINGS,
+  FIRST_FRAME_HOLD_MS,
+  FIRST_FRAME_MIN_SAMPLES,
+  HUSHED,
+  JOB_WAIT_CAP_MS,
+  K,
+  NO_RELEASES,
+  PUBLIC_STATUS_EVENTS,
+  RELAY_LEAD,
+  SAY_CANCEL_CAP,
+  SAY_CUES_CAP,
+  SAY_CUES_PER_FRAME,
+  SAY_CUE_WORDS,
+  SAY_MARKS_CAP,
+  TRACE_TAIL_MS,
+  VOICE_OFF,
+  concat,
+  fail,
+  listenPcm,
+  type AskAnswer,
+  type BoxInfo,
+  type BoxStats,
+  type DevInfo,
+  type DeviceRecord,
+  type DeviceSocket,
+  type FillWatch,
+  type HeldDraft,
+  type JobKind,
+  type JobRecord,
+  type JobTrace,
+  type LeadPlay,
+  type ListenBuffer,
+  type ListenResult,
+  type OpenTurn,
+  type OpenerPlay,
+  type PendingAsk,
+  type PendingCmd,
+  type Prepared,
+  type RoomDeps,
+  type RoomTimings,
+  type SocketHost,
+  type SocketMeta,
+  type SpeakResult,
+  type TokenRecord,
+  type UpdateRecord,
+  type VoiceCfg,
+  type VoicePick,
+} from "./room-types.js";
+import { RoomEventBus } from "./room-events.js";
+import { RoomUpdates } from "./room-updates.js";
 
-/** Firmware cap: say {cues:true} and frames with "w" word cues (the text follows the voice). */
-const SAY_CUES_CAP = "say_cues";
-/** Firmware cap: `cmd say_cancel {job}` drops a say the relay gave up on. */
-const SAY_CANCEL_CAP = "say_cancel";
-/** Firmware cap (with say_cues): say {marks:[[word, name]...]} fires each [mood]/[action] cue of the text at its word's cue. */
-const SAY_MARKS_CAP = "say_marks";
-/** Word cues one frame header carries (each ≤ 17 B: the header stays under 512 B). */
-const SAY_CUES_PER_FRAME = 20;
-/** Words of one say the device can cue (firmware LINK_CUE_WORDS): later words go uncued. */
-const SAY_CUE_WORDS = 512;
-/** say: a first frame shorter than a full chunk waits at most this long for more audio... */
-const FIRST_FRAME_HOLD_MS = 100;
-/**
- * ...or until it holds this much (160 ms). The device plays from its first frame; the voice
- * box (Kyutai) delivers 80 ms of audio every ~25 ms (3.2x real time, measured on the 4090,
- * also with the lookahead segment running), so 160 ms in hand leaves ~130 ms of slack for
- * the network where a full 320 ms chunk cost ~75 ms of waiting.
- */
-const FIRST_FRAME_MIN_SAMPLES = 2560;
-
-/** Room-side cap on one job wait; surfaces apply their own (molty_wait / GET /v1/jobs: 8 s). */
-const JOB_WAIT_CAP_MS = 25000;
-
-export interface RoomDeps {
-  deviceId: string;
-  kv: KV;
-  clock: Clock;
-  voice: VoiceProvider;
-  host: SocketHost;
-  timings?: Partial<RoomTimings>;
-  log?: (msg: string, data?: Record<string, unknown>) => void;
-  /** Host alarm: run `room.alarm()` at (or soon after) `at`. Replaces any earlier schedule. Without it webhooks are not delivered. */
-  scheduler?: { setAlarm(at: number): Promise<void> };
-  /** Outbound fetch for webhooks (default: global fetch). */
-  fetch?: (req: Request) => Promise<Response>;
-  /** Resolves a webhook host to its addresses for the SSRF guard; absent = literal checks only. */
-  resolveHost?: Resolver;
-  /** Latest firmware release (core/releases.ts); absent = always "unavailable". */
-  releases?: ReleaseSource;
-  /** The branch or tag whose packages/index.json is the catalog (pkg.available, core/catalog.ts); default main. */
-  packagesRef?: string;
-  github?: GithubMetadata;
-  requireBoundId?: boolean;
-  admitDevice?: (role: "agent" | "owner") => Promise<boolean>;
-  enroll?: (ipHash: string) => Promise<boolean>;
-  webhooksEnabled?: boolean;
-  /** E2E policy on this relay: "required" | "optional" | "off" (default "optional"). */
-  e2eMode?: E2EMode;
-  /** The reflex's model engines (core/reflex.ts): Worker secrets TYPESAFE_API_KEY / OPENAI_API_KEY. Never logged. */
-  reflexKeys?: { jev?: string; openai?: string };
-  /**
-   * Classifies the human's utterance for the auto filler (question / request / hard / other: core/phrases.ts
-   * UtteranceClassifier). Default: Molty's reflex (fillerCategory: the owner's engine, keywords when off). Tests override it.
-   */
-  classifier?: UtteranceClassifier;
-  /** Is there a voice in this listen's audio (core/voiced.ts hasVoice)? Tests whose clips are not voices override it. */
-  voiced?: (pcm: Int16Array) => boolean;
-}
-
-interface DeviceRecord {
-  key_hash: string;
-  claimed_at: number;
-  room_id?: string;
-  owner_hash?: string;
-  forgotten?: boolean;
-}
-interface TokenRecord {
-  agent_name: string;
-  created: number;
-  /** "voice": a voice box (opens only the voice socket). Absent = an agent (every record before roles). */
-  role?: "voice";
-  webhook?: WebhookRecord;
-  /**
-   * Webhook configuration revision: +1 on every successful set and delete, so
-   * "never configured" and "deleted" differ. Registrations compare it inside
-   * one KV.update (atomic read-check-write). Revocation deletes the record.
-   */
-  wh_rev?: number;
-  /** Legacy (skill versions, removed): may still sit on tokens minted before; ignored. */
-  skill_seen?: number;
-  /** Newest firmware release this agent was told about (fw_notice / molty_updates). */
-  fw_seen?: string;
-  calls?: { start: number; count: number };
-  claimed?: true;
-  kid?: string;
-  private?: true;
-}
-
-/** The last hello's identity, kept for while the device is offline. */
-interface DevInfo {
-  fw: string | null;
-  board: string | null;
-  caps: string[] | null;
-  mode?: BoardMode | null;
-  at: number;
-}
-
-/** The one molty_update in flight (storage-driven: survives eviction and the device's reboot). */
-interface UpdateRecord {
-  job: string;
-  from: string;
-  to: string;
-  /** confirm (on-screen question) | accepted | downloading | flashing | rebooting */
-  phase: string;
-  deadline: number;
-  /** false: the `cmd update` ack never came (delivery unknown); tracked through the confirmation deadline anyway. */
-  acked?: boolean;
-}
-
-type WebhookWrite = "ok" | "gone" | "conflict";
-interface Delivery {
-  tok: string;
-  seq: number;
-  attempt: number;
-  due: number;
-}
-interface RateRecord {
-  start: number;
-  n: number;
-  dropped: number;
-}
-interface JobRecord extends JobView {
-  created: number;
-  updated: number;
-  /** The agent that started it (activity log attribution; never in a JobView). */
-  by?: Who;
-}
-
-interface PendingCmd {
-  resolve(res: Outcome<JsonObject>): void;
-  timer: unknown;
-}
-
-interface ListenBuffer {
-  job: string;
-  chunks: Uint8Array[];
-  bytes: number;
-  ended: boolean;
-  wake?: () => void;
-  firstAt?: number;
-  endAt?: number;
-  /** Device end-of-speech verdict from the end frame (absent on older firmware). */
-  reason?: string;
-  speech_ms?: number;
-  /** The automatic `thinking` mood was sent at end of speech. */
-  thinking?: boolean;
-  /** The device acknowledges this listen's end itself (cap `ack`; from the listen's ack): with
-   *  it the relay sends no automatic `thinking`, and `idle` on an empty transcript only when the
-   *  device put thinking up (not "off"). Absent: older firmware, the relay's moods as before. */
-  deviceAck?: (typeof ACK_MODES)[number];
-  /** `screenRev` when this listen began: automatic moods apply only while it is unchanged. */
-  screenRev: number;
-  /** Streaming STT (voice box): every chunk is pushed here as it arrives. */
-  stream?: SttStream;
-  /** When the STT backend called the end of the human's turn (the listen ended there). */
-  turnEndAt?: number;
-  /** Semantic end of turn is THE end: the device's VAD was turned off for this listen (voice box + listen_stop). */
-  semantic?: boolean;
-  /** A button held to talk: only its release (or the window) ends it, never an end of turn. */
-  hold?: boolean;
-  /** The streaming STT failed while the listen was open. */
-  boxFailed?: boolean;
-  /** The device's socket closed (or was replaced) before its end frame. */
-  lost?: boolean;
-  /** The socket went and the device may come back (cap `resume`): gives the listen up after resumeWindowMs. */
-  holdTimer?: unknown;
-  /** Moves the listen's backstop: its frames arrive late after a drop. */
-  extend?: () => void;
-  /** The device ended the listen with reason "error": its capture failed. */
-  captureFailed?: boolean;
-  /** The relay's voice check on the audio, once the listen is over (heardVoice). */
-  voiced?: boolean;
-  /** The auto filler delay for this turn (core/phrases.ts fillerMs of the listen's ack). */
-  fillerMs?: number;
-  /** The turn trace being gathered (core/trace.ts). */
-  trace: ListenTrace;
-  /** Where the box's end of turn spent its time (turnEndTiming). */
-  turnEnd?: JsonObject;
-  /** Frames in seq order (the device resends what failed; core/trace.ts SeqOrder). */
-  order: SeqOrder<DecodedAudio>;
-  /** Gives a seq gap up after TRACE_LIMITS.gapMs. */
-  gapTimer?: unknown;
-  /** The device's own end frame arrived (its `tr` summary is in the trace). */
-  devEnd?: boolean;
-  /** The relay ended the listen (the box's turn end / no_speech / failure): the device's end frame comes after. */
-  relayEnded?: boolean;
-  /** DeviceRoom.roomGen when it began: a forget since then voids its delayed writes. */
-  roomGen: number;
-  /** The box's word arrivals (its stt.partial): the human's pauses, for the calibration. */
-  pauses: PauseTracker;
-  /** Molty's own reactions to what the human says (core/reflex.ts), when the owner turned it on. */
-  reflex?: ReflexSession;
-  /** Voice front (core/front.ts): a front listen, the person speaking, ended for a queued answer. */
-  front?: boolean;
-  speaking?: boolean;
-  yielded?: boolean;
-}
-
-/** A finished listen's trace, until its job's activity entry is written (finishJob). */
-interface JobTrace {
-  trace: ListenTrace;
-  audio: boolean;
-  /** Resolves once the device's end frame came (or TRACE_TAIL_MS passed): absent = it already had. */
-  tail?: Promise<void>;
-}
-
-/**
- * After a listen ended without the device's end frame (the box's turn end: the device stops
- * within ~100 ms), its frames still count for the trace — header diagnostics only, never audio
- * — for at most this long; the job's activity entry waits for it (the agent's result does not).
- */
-const TRACE_TAIL_MS = 3000;
-
-/** Owner voice settings (KV `voicecfg`). */
-interface VoiceCfg {
-  mode: VoiceMode;
-  /** Default voice for the box when the agent gives none. */
-  voice?: string;
-  /** Molty's reflex (core/reflex.ts): which engine classifies what the human says (absent = off). */
-  reflex?: ReflexMode;
-  /** Reflex compare mode: every available engine runs on each chunk (trace), only `reflex` fires. */
-  reflex_compare?: boolean;
-  /** How lively the reflex is (core/reflex.ts REFLEX_LIVELINESS; absent = DEFAULT_LIVELINESS). */
-  liveliness?: Liveliness;
-  /** First words (core/opener.ts): the box's small model starts the reply (absent = off: the filler). */
-  first_words?: FirstWordsMode;
-  /** The voice front (core/front.ts), absent = off. */
-  front?: "on";
-}
-/** The connected box's voice.hello (KV `vbox`). */
-interface BoxInfo {
-  name: string;
-  version: string;
-  voices: string[];
-  stt: boolean;
-  tts: boolean;
-  /** It runs the reflex classifier (stt.reflex). */
-  reflex?: boolean;
-  front?: boolean;
-  engine?: string;
-  since: number;
-}
-/** The box's last measured latencies (KV `vstat`). */
-interface BoxStats {
-  stt_ms?: number;
-  stt_at?: number;
-  tts_first_audio_ms?: number;
-  tts_at?: number;
-}
-/** Which provider serves one say / listen. */
-type VoicePick = { ok: true; provider: VoiceProvider; name: string; mode: VoiceMode; box: boolean; cfg: VoiceCfg } | { ok: false; error: string; message: string };
-
-type JobKind = "say" | "listen" | "talk" | "ask" | "update" | "quick" | "pkg";
-
-/** How an ask ended: a tap (index + label) or no answer (reason). */
-type AskAnswer = { index: number; label: string; reason?: undefined } | { index: null; label: null; reason: "timeout" | "cancelled" | "offline" };
-interface PendingAsk {
-  options: string[];
-  resolve(a: AskAnswer): void;
-}
-type SpeakResult = { ok: true; start: number; ms: number; timings: JsonObject; said?: string } | { ok: false; error: string };
-type ListenResult = (
-  | { ok: true; opener?: string; start: number; text: string; reason: string; speech_ms?: number; duration_ms: number; peak: number; rms: number; timings: JsonObject; ack?: string; pauses: PauseTracker; endAt: number; fillerMs: number; front?: boolean; yielded?: boolean }
-  | { ok: false; error: string }
-) & { trace?: ListenTrace; audio?: boolean };
-
-/** Speech whose synthesis already started (a draft's opener, a queued follow-up, a quick phrase): speak() plays it. */
-interface Prepared {
-  pick: Extract<VoicePick, { ok: true }>;
-  feed: PcmFeed;
-  at: number;
-  /** The whole audio came from the phrase cache (core/phrases.ts): no TTS at all. */
-  cached?: boolean;
-  /** ...synthesised just now on a cache miss (then cached). */
-  fresh?: boolean;
-  /** Said by the voice front (core/front.ts). */
-  front?: FrontSpeech;
-}
-
-/** The relay itself, as the owner of a lead-in (Molty's own filler): anyone's answer may follow it. */
-const RELAY_LEAD = "relay";
-
-/**
- * The short lead-in playing now — a draft's opener, a quick phrase, or Molty's own filler — and who
- * owns it: that agent's next say / talk / quick (anyone's, behind the relay's filler) queues behind it
- * (startJob `after`) and starts the moment it ends. One mechanism for all three.
- */
-interface LeadPlay {
-  job: string;
-  /** An agent's token hash, or RELAY_LEAD. */
-  hash: string;
-  /** The job queued behind it. */
-  follow?: string;
-}
-
-/** The auto filler armed for one human turn (in flight: a timer). */
-interface FillWatch {
-  turn: string;
-  timer: unknown;
-  /** agentSeq when armed: anything an agent does after that stands the filler down. */
-  seq: number;
-  ack?: string;
-  /** When the human stopped (relay clock). */
-  endAt: number;
-  /** The utterance's category for a context-picked filler (classified when armed, in parallel with the delay). */
-  category: Promise<{ category: UtteranceCategory; by: string }>;
-  /** The classifier's verdict once in (fireFiller never waits for it: not in yet → the keywords). */
-  settled?: { category: UtteranceCategory; by: string };
-  /** The utterance (the keywords fallback when the classifier is not in by the filler's moment). */
-  text: string;
-  /** The filler pool, looked up when armed (in parallel with the delay). */
-  pool: Promise<{ pool: readonly Phrase[]; source: "agent" | "builtin"; owner?: string } | undefined>;
-}
-
-/** One agent's held draft for the open turn (core/partials.ts). */
-interface HeldDraft {
-  hash: string;
-  by: Who;
-  based_on: number;
-  basedText: string;
-  opener: string;
-  max_new_words: number;
-  voice?: string;
-  prepared: Prepared;
-  at: number;
-  /** Drafts this agent made this turn (replacements included). */
-  n: number;
-}
-
-/**
- * The open human turn: a shake's adopted listen, from its adoption until its utterance (or its
- * end without one). While it is open agents may only draft and react (human_speaking otherwise).
- */
-interface OpenTurn {
-  id: string;
-  startAt: number;
-  chunker: PartialChunker;
-  timer?: unknown;
-  drafts: Map<string, HeldDraft>;
-  /** An agent reacted during this turn: the reflex yields to it for the rest of the turn. */
-  agentReacted?: boolean;
-  /** What woke Molty: "shake" or the gesture bound to talk (the utterance's `input`). */
-  input: string;
-}
-
-/** The opener being spoken for a turn, and who owns it (their follow-up queues behind it). */
-interface OpenerPlay {
-  job: string;
-  turn: string;
-  hash: string;
-  /** The draft outcome's time in the stats (a misfire turns that `used` around). */
-  usedAt: number;
-  /** When the opener's job ended. */
-  endedAt?: number;
-  /** Its owner's follow-up queued behind it (startJob `after`). */
-  follow?: string;
-  /** A misfire was counted for it already. */
-  counted?: boolean;
-}
-
-/** Everything a listen recorded, as one PCM16 clip. */
-function listenPcm(buf: ListenBuffer): Int16Array {
-  const all = new Uint8Array(buf.bytes);
-  let o = 0;
-  for (const c of buf.chunks) {
-    all.set(c, o);
-    o += c.byteLength;
-  }
-  return bytesToPcm16(all);
-}
-
-function concat(a: Int16Array, b: Int16Array): Int16Array {
-  if (a.length === 0) return b;
-  const out = new Int16Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-
-const K = {
-  device: "device",
-  ...PAIR_KEYS,
-  job: (id: string) => `job:${id}`,
-  evRate: "evrate",
-  ev: (seq: number) => `ev:${String(seq).padStart(12, "0")}`,
-  whq: (hash: string, seq: number) => `whq:${hash}:${String(seq).padStart(12, "0")}`,
-  /** Legacy keys (skill versions, removed): only cleared on reset. */
-  skillEv: "skillev",
-  origin: "origin",
-  devinfo: "devinfo",
-  upd: "upd",
-  voiceCfg: "voicecfg",
-  vbox: "vbox",
-  vstat: "vstat",
-  /** The latest human turn (shake to talk, core/turns.ts). */
-  turn: "turn",
-  /** An agent's quick phrases (core/phrases.ts). */
-  phrases: (hash: string) => `phr:${hash}`,
-  /** The token hash of the agent that last answered a human turn (whose fillers Molty uses). */
-  lastAnswerer: "fillby",
-  /** How this Molty's human talks: the calibration record (core/calibration.ts). */
-  speech: "speech",
-  /** The creature on its screen, as the device last reported it (events.ts creatureData). */
-  creature: "creature",
-  /** Do not disturb, as the device last reported it (its `dnd` event). */
-  dnd: "dnd",
-  /** The scene on its screen, as the relay follows it (core/screen.ts). */
-  screen: "screen",
-};
-
-/** Device-facing name of a voice box pairing (the console shows it next to the code). */
-
-
-
-const fail = (error: string, message?: string, details?: JsonObject): { ok: false; error: string; message?: string; details?: JsonObject } => ({
-  ok: false,
-  error,
-  ...(message === undefined ? {} : { message }),
-  ...(details ? { details } : {}),
-});
-
-/**
- * Commands refused while the human is talking (an open shake turn, `human_speaking`): they make a
- * sound or take the screen. (talk / ask likewise; `state` only when it patches.) Agents draft and react instead.
- */
-const VOICE_OFF = "voice_off";
-const PUBLIC_STATUS_EVENTS = new Set(["shake", "tap", "double_tap", "button", "ring", "rhythm", "wave", CREATURE_EVENT, DND_EVENT, SCENE_EVENT]);
-const HUSHED: readonly string[] = ["say", "quick", "listen", "mood", "show", "act"];
-
-/** An event as agents see it: the internal recipient (`to`) never leaves the relay. */
-const publicEvent = ({ to: _to, ...ev }: AgentEvent): AgentEvent => ev;
-
-/** Update phases a device reports between accept and its reboot. */
-const UPDATE_PHASES = ["accepted", "downloading", "flashing", "rebooting"];
-
-const NO_RELEASES: ReleaseSource = { latest: async () => ({ release: null, state: "unavailable", checked_at: null }) };
+export { DEFAULT_TIMINGS, type RoomTimings, type SocketMeta, type DeviceSocket, type SocketHost, type RoomDeps };
 
 export class DeviceRoom implements AgentApi, OwnerApi {
   readonly deviceId: string;
@@ -681,8 +237,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly pendingAsks = new Map<string, PendingAsk>();
   /** Sealed asks in flight, by job: routed only to the owning kid/token hash. */
   private readonly pendingSealedAsks = new Map<string, { kid: string; ownerHash: string; resolve(a: { sealed?: string; reason?: string }): void }>();
-  /** pkg.install jobs waiting for the device's `pkg` event: job -> {package id, settle}. */
-  private readonly pendingPkgs = new Map<string, { id: string; settle(o: Outcome<JsonObject>): void }>();
   private listenBuf: ListenBuffer | undefined;
   private audioJob: string | undefined;
   /**
@@ -705,13 +259,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private pendingHellos = 0;
   private helloChain = Promise.resolve();
   private readonly pairing: Pairing;
-  private alarmChain = Promise.resolve();
-  private droppedEvents = 0;
   private readonly lastEvents = new Map<string, { data: unknown; at: number }>();
   private readonly inboxWaiters = new Map<string, Set<() => void>>();
   /** Outstanding long-polls per token hash (admission control). */
   private readonly polls = new Map<string, number>();
-  private evChain: Promise<void> = Promise.resolve();
   private cmdSeq = 0;
   /** The owner's kept listen audio (core/audio-keep.ts). */
   private readonly audioKeep: AudioKeep;
@@ -730,9 +281,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly uncollected = new Set<string>();
   /** The fallback has claimed these words; its `delivered_as` marker lands when the promise does. */
   private readonly delivering = new Map<string, Promise<void>>();
-  private updTimer: unknown;
-  /** The stored update's job and phase: read once a wake, then kept in step with every K.upd write, so device frames cost no storage reads. */
-  private updGate?: { job: string; phase: string } | null;
   /** The human is talking (an adopted shake listen): agents may only draft and react. */
   private openTurn: OpenTurn | undefined;
   /** A queued job waiting for the audio lock of `after` (the owner's follow-up behind its opener). */
@@ -772,6 +320,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly synthing = new Map<string, Promise<PhraseAudio | undefined>>();
   private readonly phraseCache: PhraseCache;
   private readonly ft: FrontTalk;
+  private readonly updatesCtl: RoomUpdates;
+  private readonly eventBus: RoomEventBus;
 
   constructor(deps: RoomDeps) {
     this.deviceId = deps.deviceId;
@@ -891,6 +441,52 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       expireBox: (hash) => this.closeBoxes((m) => m.tok === hash, CLOSE_UNAUTHORIZED, "pairing expired"),
     });
     this.phraseCache = new PhraseCache(this.kv, () => this.clock.now());
+    this.updatesCtl = new RoomUpdates({
+      kv: this.kv,
+      clock: this.clock,
+      t: this.t,
+      releases: this.releases,
+      github: this.github,
+      activity: this.activity,
+      liveSocket: () => this.liveSocket(),
+      agentAuth: (token) => this.agentAuth(token),
+      who: (a) => this.who(a),
+      ride: (a, out) => this.ride(a, out),
+      sendCmd: (name, args, timeoutMs) => this.sendCmd(name, args, timeoutMs),
+      startJob: (kind, args, audio, by) => this.startJob(kind, args, audio, by),
+      runJob: (jobId, waitMs) => this.runJob(jobId, waitMs),
+      setJob: (id, patch) => this.setJob(id, patch),
+      finishJob: (id, patch) => this.finishJob(id, patch),
+      notifyJob: (id) => this.notify(this.jobWaiters, id),
+      enterScreenInFlight: () => {
+        this.screenInFlight++;
+      },
+      leaveScreenInFlight: () => {
+        this.screenInFlight--;
+      },
+      bumpScreenRev: () => {
+        this.screenRev++;
+      },
+    });
+    this.eventBus = new RoomEventBus({
+      deviceId: this.deviceId,
+      kv: this.kv,
+      clock: this.clock,
+      log: this.log,
+      scheduler: this.scheduler,
+      fetcher: this.fetcher,
+      resolveHost: this.resolveHost,
+      webhooksEnabled: this.webhooksEnabled,
+      activity: this.activity,
+      pairing: this.pairing,
+      audioKeep: this.audioKeep,
+      notifyInbox: () => this.notify(this.inboxWaiters, "inbox"),
+      waitInbox: (ms, signal) => this.waitOn(this.inboxWaiters, "inbox", ms, signal),
+      withPoll: (key, waitMs, run) => this.withPoll(key, waitMs, run),
+      agentAuth: (token) => this.agentAuth(token),
+      ride: (a, out) => this.ride(a, out),
+      withFwNotice: (a, out) => this.withFwNotice(a, out),
+    });
   }
 
   // =====================================================================
@@ -1042,28 +638,13 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const index = clean.index as number;
       return index < p.options.length && (clean.label === null || clean.label === p.options[index]);
     }
-    if (name === "pkg") {
-      if (data.state !== "installed" && data.state !== "declined" && data.state !== "failed") return false;
-      const job = typeof data.job === "string" ? data.job : [...this.pendingPkgs].find(([, p]) => p.id === data.id)?.[0];
-      const p = job ? this.pendingPkgs.get(job) : undefined;
-      return !!p && data.id === p.id;
-    }
+    if (name === "pkg") return this.updatesCtl.isPendingPkgTerminal(data);
     return false;
   }
 
   /** Matches an in-flight update's forward phase transition or terminal outcome from stored state. */
-  private async isPendingUpdateEvent(data: Record<string, unknown>): Promise<boolean> {
-    if (typeof data.job !== "string" || typeof data.state !== "string") return false;
-    const terminal = data.state === "declined" || data.state === "failed";
-    const nextPhase = UPDATE_PHASES.indexOf(data.state);
-    if (!terminal && nextPhase < 0) return false;
-    if (this.updGate === undefined) {
-      const u = await this.kv.get<UpdateRecord>(K.upd);
-      if (this.updGate === undefined) this.updGate = u ? { job: u.job, phase: u.phase } : null; // unless a write landed meanwhile
-    }
-    const u = this.updGate;
-    if (!u || data.job !== u.job) return false;
-    return terminal || nextPhase > UPDATE_PHASES.indexOf(u.phase);
+  private isPendingUpdateEvent(data: Record<string, unknown>): Promise<boolean> {
+    return this.updatesCtl.isPendingUpdateEvent(data);
   }
 
   private takeLinkCodeBudget(sock: DeviceSocket): boolean {
@@ -1474,7 +1055,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       keys.push(...(await this.kv.list(prefix)).keys());
     }
     await this.kv.write({ [K.device]: { ...pin, forgotten: true } }, keys);
-    this.updGate = null;
+    this.updatesCtl.resetGate();
     for (const id of this.pairWaiters.keys()) this.notify(this.pairWaiters, id);
     // Its token is gone with the rest: so is the voice box.
     this.closeBoxes(() => true, CLOSE_UNAUTHORIZED, "device forgotten");
@@ -2029,258 +1610,39 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // ---------------- updates ----------------
 
   async updates(token: string): Promise<Outcome> {
-    return this.logged(token, "updates", undefined, () => this.updatesNow(token), REST_ROUTE_POLICY["GET /v1/devices/:id/updates"]);
-  }
-
-  private async updatesNow(token: string): Promise<Outcome> {
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    const fw = firmwareBlock(await this.facts(), await this.releases.latest("wait"));
-    // Reporting the firmware release counts as telling it (atomically, never resurrecting a revoked token).
-    if (fw.update_available && fw.latest) {
-      const latest = fw.latest;
-      await this.kv.update<TokenRecord, void>(K.token(a.hash), (cur) =>
-        cur && !(cur.fw_seen && (compareVersions(cur.fw_seen, latest) ?? -1) >= 0) ? { next: { ...cur, fw_seen: latest }, result: undefined } : { result: undefined },
-      );
-    }
-    const result = { api_version: API_VERSION, firmware: fw, actions: updateActions(fw) };
-    // Re-read the token so the ride-along does not repeat what this result already says.
-    const rec = (await this.kv.get<TokenRecord>(K.token(a.hash))) ?? a.rec;
-    return this.ride({ rec, hash: a.hash }, { ok: true, result: result as unknown as JsonObject });
+    return this.logged(token, "updates", undefined, () => this.updatesCtl.updatesNow(token), REST_ROUTE_POLICY["GET /v1/devices/:id/updates"]);
   }
 
   async update(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "update", undefined, () => this.updateNow(token, req), classifyUpdate(req));
+    return this.logged(token, "update", undefined, () => this.updatesCtl.updateNow(token, req), classifyUpdate(req));
   }
 
-  private async updateNow(token: string, req: unknown): Promise<Outcome> {
-    const t0 = this.clock.now();
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    // No arguments: what gets installed is decided here, from the configured repo's latest release.
-    if (req !== undefined && req !== null && !(isRecord(req) && Object.keys(req).length === 0)) {
-      return fail("invalid_args", "molty_update takes no arguments: it installs the latest official release");
-    }
-    const live = this.liveSocket();
-    if (!live) return fail("device_offline");
-    const d = await this.facts();
-    const lookup = await this.releases.latest("wait");
-    const fw = firmwareBlock(d, lookup);
-    if (!fw.can_self_update) {
-      return fail("unsupported", `this firmware (${d.fw ?? "unknown"}) can't update itself (no \`update\` in its caps)`, {
-        current: d.fw,
-        latest: fw.latest,
-        how: `tell your human to ${CONSOLE_HINT}, which shows the latest firmware and installs it`,
-      });
-    }
-    const busy = await this.kv.get<UpdateRecord>(K.upd);
-    if (busy) {
-      const v = await this.runJob(busy.job, 0);
-      if (v.ok && !TERMINAL.includes(v.result.status)) return this.ride(a, { ok: true, result: this.pendingUpdate(v.result) });
-    }
-    if (lookup.state === "unavailable") return fail("release_unavailable", "couldn't reach the release list just now; try again in a minute");
-    if (fw.status === "unknown") return fail("unknown_version", `Molty runs ${d.fw ?? "an unknown firmware"}, which can't be compared with releases: update it by hand (${CONSOLE_HINT})`);
-    if (fw.status === "current" || fw.status === "no_release") {
-      return this.ride(a, { ok: true, result: { status: "up_to_date", current: fw.current, latest: fw.latest } });
-    }
-    if (fw.status === "no_build_for_board") return fail("no_build", `release ${fw.latest} has no firmware image for this board (${fw.board})`);
-    const asset = installable(lookup.release, d.board);
-    if (!asset) return fail("no_checksum", `release ${fw.latest} publishes no sha256 for this board's image, so Molty can't verify it: update by hand (${CONSOLE_HINT})`);
-    const args: JsonObject = { version: fw.latest!, url: asset.url, sha256: asset.sha256!, size: asset.size, from: d.fw! };
-    const started = await this.startJob("update", args, false, this.who(a));
-    if (!started.ok) return started;
-    const job = started.result.job as string;
-    const out = await this.runJob(job, Math.max(0, this.t.talkBudgetMs - (this.clock.now() - t0)));
-    if (!out.ok) return out;
-    const v = out.result;
-    if (v.status === "failed") return fail(v.error ?? "failed", typeof v.detail === "string" ? v.detail : `update job ${job} failed`, { job });
-    if (v.status === "done") return this.ride(a, { ok: true, result: { ...(v.result ?? {}), job, status: "done" } });
-    return this.ride(a, { ok: true, result: this.pendingUpdate(v) });
+  private runPkgInstall(id: string, args: JsonObject) {
+    return this.updatesCtl.runPkgInstall(id, args);
   }
 
-  private pendingUpdate(v: JobView): JsonObject {
-    return {
-      job: v.job,
-      status: "pending",
-      state: v.status,
-      phase: (v.phase as string | undefined) ?? "confirm",
-      hint:
-        v.phase === "confirm" || v.phase === undefined
-          ? "Molty is asking your human on its screen: call molty_wait {job} (REST: GET /v1/jobs/<job>?wait_s=8) until it is done"
-          : "Molty is updating and will restart (about a minute): keep calling molty_wait {job} until it is done",
-    };
+  private available(): Promise<Outcome> {
+    return this.updatesCtl.available();
   }
 
-  /**
-   * pkg.install (docs/PACKAGES.md): the device asks its owner and answers the cmd at once ({job, id},
-   * or a refusal); the outcome comes later as its `pkg` event. The bytes never pass through here.
-   */
-  private async runPkgInstall(id: string, args: JsonObject) {
-    await this.setJob(id, { status: "running", phase: "confirm" });
-    let settle!: (o: Outcome<JsonObject>) => void;
-    let ended: Outcome<JsonObject> | undefined;
-    const done = new Promise<Outcome<JsonObject>>((resolve) => (settle = (o) => resolve((ended ??= o))));
-    // registered before the cmd goes out: the event may overtake the cmd's `res`
-    this.pendingPkgs.set(id, { id: args.id as string, settle });
-    const timer = this.clock.setTimeout(() => settle(fail("pkg_timeout", "Molty did not report the install in time: nobody tapped its question, or the download stalled; pkg.list shows whether it landed")), this.t.pkgInstallMs);
-    try {
-      const res = await this.sendCmd("pkg.install", { ...args, job: id, timeout_ms: this.t.pkgConfirmMs });
-      // a refusal comes in the res; a lost ack (device_timeout) may still be followed by the event
-      if (!res.ok && res.error !== "device_timeout") settle(res);
-      const out = await done;
-      await this.finishJob(id, out.ok ? { status: "done", result: out.result } : { status: "failed", error: out.error, ...(out.message ? { detail: out.message } : {}) });
-    } finally {
-      this.clock.clearTimeout(timer);
-      this.pendingPkgs.delete(id);
-    }
+  private onPkgEvent(data: Record<string, unknown>) {
+    return this.updatesCtl.onPkgEvent(data);
   }
 
-  /**
-   * pkg.available: the repo's catalog (needs no device), each entry marked with what this Molty has when
-   * it is online with packages: `installed` (its version or null) and `update` (the catalog's is newer).
-   */
-  private async available(): Promise<Outcome> {
-    const cat = await this.github.packages();
-    if (!cat.ok) return cat;
-    const live = this.liveSocket();
-    const device = !live ? "offline" : live.getMeta()?.caps?.includes(PKG_CAP) ? "online" : "unsupported";
-    const list = device === "online" ? await this.sendCmd("pkg.list", {}) : undefined;
-    const have = new Map<string, string>();
-    if (list?.ok && Array.isArray(list.result.packages)) for (const p of list.result.packages) if (isRecord(p) && typeof p.id === "string") have.set(p.id, String(p.version ?? ""));
-    const packages = cat.result.packages.map((e) => {
-      if (!list?.ok) return e;
-      const v = have.get(e.id);
-      return { ...e, installed: v ?? null, ...(v !== undefined && (compareVersions(e.version, v) ?? 0) > 0 ? { update: true } : {}) };
-    });
-    return { ok: true, result: { ref: cat.result.ref, device: list && !list.ok ? "unknown" : device, packages } };
+  private runUpdate(id: string, args: JsonObject) {
+    return this.updatesCtl.runUpdate(id, args);
   }
 
-  /** Device `pkg {job?, id, state: installed|declined|failed, version?, reason?, error?}`: ends its pkg.install job, once. */
-  private async onPkgEvent(data: Record<string, unknown>) {
-    const short = (v: unknown) => (typeof v === "string" && /^[\x20-\x7e]{1,64}$/.test(v) ? v : undefined);
-    const job = typeof data.job === "string" ? data.job : [...this.pendingPkgs].find(([, p]) => p.id === data.id)?.[0];
-    const p = job ? this.pendingPkgs.get(job) : undefined;
-    if (!p || data.id !== p.id) return;
-    const reason = short(data.reason), error = short(data.error), version = short(data.version);
-    if (data.state === "installed") {
-      this.pendingPkgs.delete(job!);
-      p.settle({ ok: true, result: { installed: p.id, ...(version ? { version } : {}) } });
-    } else if (data.state === "declined") {
-      this.pendingPkgs.delete(job!);
-      p.settle(fail("declined", reason === "timeout" ? "nobody tapped Molty's install question in time" : reason === "cancelled" ? "Molty's install question was cancelled" : "your human said no on Molty"));
-    } else if (data.state === "failed") {
-      this.pendingPkgs.delete(job!);
-      p.settle(fail(error && /^[a-z0-9_]+$/.test(error) ? error : "install_failed", `Molty could not install ${p.id}${error ? ` (${error})` : ""}`));
-    } else return;
-    await this.activity.device("pkg", { job: job!, id: p.id, state: data.state as string, ...(reason ? { reason } : {}), ...(error ? { error } : {}), ...(version ? { version } : {}) });
+  private checkUpdateDeadline(): Promise<void> {
+    return this.updatesCtl.checkUpdateDeadline();
   }
 
-  /** Sends `cmd update` and arms the deadline; the rest is driven by device events and the next hello. */
-  private async runUpdate(id: string, args: JsonObject) {
-    const now = this.clock.now();
-    await this.setJob(id, { status: "running", phase: "confirm" });
-    await this.kv.put<UpdateRecord>(K.upd, { job: id, from: args.from as string, to: args.version as string, phase: "confirm", deadline: now + this.t.updateConfirmMs + this.t.askGraceMs });
-    this.updGate = { job: id, phase: "confirm" };
-    this.armUpdateTimer(this.t.updateConfirmMs + this.t.askGraceMs);
-    const { from: _from, ...wire } = args;
-    // The confirmation takes the screen like an ask: no automatic mood (an older listen's) may cancel it.
-    this.screenInFlight++;
-    let res: Outcome<JsonObject>;
-    try {
-      res = await this.sendCmd("update", { job: id, ...wire, timeout_ms: this.t.updateConfirmMs });
-    } finally {
-      this.screenInFlight--;
-    }
-    // Device events already in for this job (accepted / downloading, or a settled decline / failure)
-    // prove the cmd landed: a lost ack must not discard them (the device keeps installing).
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    const evidenced = !u || u.job !== id || u.phase !== "confirm";
-    if (res.ok || res.error === "device_timeout" || evidenced) this.screenRev++;
-    if (res.ok || evidenced) return;
-    // A missing ack is "delivery unknown", not a refusal: the question may well be on screen and
-    // the human can still tap it. Keep tracking through the confirmation deadline (already armed);
-    // a later `accepted` / progress event, a decline, or the next hello settles it, else update_timeout.
-    if (res.error === "device_timeout") {
-      await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === id && cur.phase === "confirm" ? { next: { ...cur, acked: false }, result: undefined } : { result: undefined }));
-      return;
-    }
-    await this.endUpdate(id, { status: "failed", error: res.error });
+  private onUpdateEvent(data: Record<string, unknown>) {
+    return this.updatesCtl.onUpdateEvent(data);
   }
 
-  private armUpdateTimer(ms: number) {
-    if (this.updTimer !== undefined) this.clock.clearTimeout(this.updTimer);
-    this.updTimer = this.clock.setTimeout(() => {
-      this.updTimer = undefined;
-      void this.checkUpdateDeadline();
-    }, Math.max(0, ms));
-  }
-
-  /** Fails the update job once its deadline passed (also checked lazily, after an eviction). */
-  private async checkUpdateDeadline(): Promise<void> {
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    if (!u) return;
-    // A timer may fire a little before the clock reaches the deadline: re-arm for the rest
-    // instead of returning, or the update would never time out (the caller waits its whole budget).
-    if (this.clock.now() < u.deadline) return this.armUpdateTimer(u.deadline - this.clock.now());
-    const detail =
-      u.phase === "confirm"
-        ? u.acked === false
-          ? "Molty never confirmed it showed the update question, and nobody answered it"
-          : "nobody answered Molty's update question"
-        : `Molty did not come back on firmware ${u.to} in time (last step: ${u.phase})`;
-    await this.endUpdate(u.job, { status: "failed", error: "update_timeout", detail });
-  }
-
-  private async endUpdate(job: string, patch: Partial<JobRecord> & { status: "done" | "failed" }) {
-    await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === job ? { next: null, result: undefined } : { result: undefined }));
-    if (this.updGate?.job === job) this.updGate = null;
-    if (this.updTimer !== undefined) {
-      this.clock.clearTimeout(this.updTimer);
-      this.updTimer = undefined;
-    }
-    await this.finishJob(job, patch);
-  }
-
-  /** Device `update {job, state, reason?, error?}` for the update in flight. */
-  private async onUpdateEvent(data: Record<string, unknown>) {
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    if (!u || data.job !== u.job || typeof data.state !== "string") return;
-    const state = data.state;
-    const short = (v: unknown) => (typeof v === "string" ? v.replace(/[^\x20-\x7e]/g, "").slice(0, 80) : undefined);
-    if (state === "declined") {
-      const reason = data.reason === "timeout" || data.reason === "cancelled" ? data.reason : undefined;
-      return this.endUpdate(u.job, { status: "done", result: { outcome: "declined", ...(reason ? { reason } : {}), current: u.from, latest: u.to } });
-    }
-    if (state === "failed") {
-      const err = short(data.error);
-      return this.endUpdate(u.job, { status: "failed", error: "update_failed", detail: `Molty could not install ${u.to}${err ? `: ${err}` : ""}; it still runs ${u.from}` });
-    }
-    if (!UPDATE_PHASES.includes(state)) return;
-    // From the accept on, the device has updateMs to come back on the new firmware.
-    const deadline = u.phase === "confirm" ? this.clock.now() + this.t.updateMs : u.deadline;
-    if (u.phase === "confirm") this.armUpdateTimer(this.t.updateMs);
-    await this.kv.put<UpdateRecord>(K.upd, { ...u, phase: state, deadline });
-    this.updGate = { job: u.job, phase: state };
-    await this.setJob(u.job, { phase: state });
-    this.notify(this.jobWaiters, u.job);
-  }
-
-  /**
-   * On every hello: the new firmware = done. The old one after `rebooting` = the new
-   * image did not stick (rolled back). Any other phase: a reconnect mid-download, keep
-   * waiting for the deadline.
-   */
-  private async settleUpdate(fw: string | null) {
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    if (!u) return;
-    if (fw !== null && compareVersions(fw, u.to) === 0) {
-      return this.endUpdate(u.job, { status: "done", result: { outcome: "updated", from: u.from, to: u.to } });
-    }
-    if (u.phase === "rebooting") {
-      return this.endUpdate(u.job, { status: "failed", error: "rolled_back", detail: `Molty restarted but came back on ${fw ?? "an unknown firmware"}, not ${u.to}: the update did not stick` });
-    }
-    if (this.clock.now() >= u.deadline) return this.checkUpdateDeadline();
-    this.armUpdateTimer(u.deadline - this.clock.now());
+  private settleUpdate(fw: string | null) {
+    return this.updatesCtl.settleUpdate(fw);
   }
 
   private async runJob(jobId: string, waitMs: number): Promise<Outcome<JobView>> {
@@ -4601,140 +3963,27 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * rate-limited. `to`: one agent's token hash — only that agent reads it and only its webhook gets it.
    */
   private appendEvent(type: string, data: JsonObject, relay = false, to?: string): Promise<void> {
-    const run = this.evChain.then(() => this.doAppend(type, data, relay, to));
-    this.evChain = run.catch(() => {});
-    return run;
-  }
-
-  private async doAppend(type: string, data: JsonObject, relay: boolean, to?: string) {
-    const now = this.clock.now();
-    if (!relay) {
-      const rate = (await this.kv.get<RateRecord>(K.evRate)) ?? { start: now, n: 0, dropped: 0 };
-      if (now - rate.start >= 60000) {
-        Object.assign(rate, { start: now, n: 0, dropped: rate.dropped + this.droppedEvents });
-        this.droppedEvents = 0;
-      }
-      if (rate.n >= INBOX_LIMITS.perMinute) {
-        this.droppedEvents++;
-        return;
-      }
-      rate.n++;
-      await this.kv.put(K.evRate, rate);
-    }
-    const seq = ((await this.kv.get<number>(K.evSeq)) ?? 0) + 1;
-    await this.kv.put(K.evSeq, seq);
-    const ev: AgentEvent = { id: eventId(seq), type, ts: now, data, ...(to ? { to } : {}) };
-    await this.kv.put(K.ev(seq), ev);
-    for (const [key, old] of await this.kv.list<AgentEvent>("ev:")) {
-      const oldSeq = Number(key.slice(3));
-      if (oldSeq <= seq - INBOX_LIMITS.keep || now - old.ts > INBOX_LIMITS.maxAgeMs) await this.kv.delete(key);
-    }
-    this.notify(this.inboxWaiters, "inbox");
-    if (!this.webhooksEnabled) return;
-    let queued = false;
-    for (const [key, tok] of await this.kv.list<TokenRecord>("tok:")) {
-      const hash = key.slice(4);
-      if (!tok.webhook || tok.webhook.disabled || !webhookWants(tok.webhook.events, type) || (to && to !== hash)) continue;
-      await this.kv.put<Delivery>(K.whq(hash, seq), { tok: hash, seq, attempt: 0, due: now });
-      queued = true;
-    }
-    if (queued) await this.scheduleAlarm();
-  }
-
-  /** Unread events after `since` (default: the agent's cursor), oldest first, at most `limit`. */
-  private async readInbox(hash: string, since: number | undefined, limit: number) {
-    const head = (await this.kv.get<number>(K.evSeq)) ?? 0;
-    let cursor = await this.kv.get<number>(K.cur(hash));
-    if (cursor === undefined) {
-      cursor = head; // tokens minted before the inbox existed start at the head
-      await this.kv.put(K.cur(hash), cursor);
-    }
-    const from = Math.min(since ?? cursor, head);
-    if (from >= head) return { events: [] as AgentEvent[], next: from, more: false, cursor };
-    const now = this.clock.now();
-    const unread = [...(await this.kv.list<AgentEvent>("ev:")).entries()]
-      .map(([key, ev]) => ({ seq: Number(key.slice(3)), ev }))
-      .filter((e) => e.seq > from && now - e.ev.ts <= INBOX_LIMITS.maxAgeMs && (!e.ev.to || e.ev.to === hash));
-    const page = unread.slice(0, limit);
-    return { events: page.map((e) => publicEvent(e.ev)), next: page.length ? page[page.length - 1].seq : from, more: unread.length > page.length, cursor };
-  }
-
-  private async advance(hash: string, cursor: number, next: number) {
-    if (next > cursor) await this.kv.put(K.cur(hash), next);
-  }
-
-  /**
-   * Ride-along: attach this agent's unread events to a SUCCESSFUL outcome and
-   * mark them read. Errors carry nothing and move nothing: clients often drop
-   * error bodies, and a read cursor must only move when the events were
-   * actually handed over. Surfaces must keep `inbox` through any reshaping.
-   */
-  private async withInbox<T>(hash: string, out: Outcome<T>): Promise<Outcome<T>> {
-    if (!out.ok) return out;
-    const r = await this.readInbox(hash, undefined, INBOX_LIMITS.piggyback);
-    if (r.events.length === 0) return out;
-    await this.advance(hash, r.cursor, r.next);
-    return { ...out, inbox: { events: r.events, more: r.more, now: this.clock.now() } };
+    return this.eventBus.appendEvent(type, data, relay, to);
   }
 
   /** Everything that rides along on a successful authenticated outcome: unread events, then the firmware notice. */
   private async ride<T>(a: { rec: TokenRecord; hash: string }, out: Outcome<T>): Promise<Outcome<T>> {
     if (!out.ok) return out;
-    return this.withFwNotice(a, await this.withInbox(a.hash, out));
+    return this.withFwNotice(a, await this.eventBus.withInbox(a.hash, out));
   }
 
-  /** What the relay knows about the device: the live socket's hello, else the last one stored. */
-  private async facts(): Promise<DeviceFacts> {
-    const meta = this.liveSocket()?.getMeta();
-    if (meta) return { fw: meta.fw ?? null, board: meta.board ?? null, caps: meta.caps ?? null, online: true };
-    const d = await this.kv.get<DevInfo>(K.devinfo);
-    return { fw: d?.fw ?? null, board: d?.board ?? null, caps: d?.caps ?? null, online: false };
+  private facts() {
+    return this.updatesCtl.facts();
   }
 
-  /**
-   * One-time "newer firmware released" notice, same rules as the events ride-along (success
-   * only, marked seen atomically on the current token record), once per token per
-   * release. Never waits on GitHub: it uses whatever release answer is cached.
-   */
-  private async withFwNotice<T>(a: { rec: TokenRecord; hash: string }, out: Outcome<T>): Promise<Outcome<T>> {
-    if (!out.ok) return out;
-    const fw = firmwareBlock(await this.facts(), await this.releases.latest("cached"));
-    if (!fw.update_available || !fw.latest || !fw.current || !fw.board) return out;
-    const latest = fw.latest;
-    if (a.rec.fw_seen && (compareVersions(a.rec.fw_seen, latest) ?? -1) >= 0) return out;
-    const won = await this.kv.update<TokenRecord, boolean>(K.token(a.hash), (cur) => {
-      if (!cur || (cur.fw_seen && (compareVersions(cur.fw_seen, latest) ?? -1) >= 0)) return { result: false };
-      return { next: { ...cur, fw_seen: latest }, result: true };
-    });
-    if (!won) return out;
-    const fw_notice: FirmwareNotice = { current: fw.current, latest, board: fw.board, notes_url: fw.notes_url ?? "", can_self_update: fw.can_self_update, how: howToUpdate(fw, latest) };
-    return { ...out, fw_notice };
+  private withFwNotice<T>(a: { rec: TokenRecord; hash: string }, out: Outcome<T>): Promise<Outcome<T>> {
+    return this.updatesCtl.withFwNotice(a, out);
   }
 
   async events(token: string, req: EventsRequest): Promise<Outcome> {
     const safeSince = typeof req?.since === "number" && Number.isInteger(req.since) && req.since >= 0 ? req.since : null;
     const safeWaitMs = typeof req?.wait_ms === "number" && Number.isFinite(req.wait_ms) ? Math.max(0, Math.min(Math.floor(req.wait_ms), INBOX_LIMITS.restWaitS * 1000)) : 0;
-    return this.logged(token, "events", metadataActivityArgs({ since: safeSince, wait_ms: safeWaitMs }), () => this.eventsNow(token, req), REST_ROUTE_POLICY["GET /v1/devices/:id/events"]);
-  }
-
-  private async eventsNow(token: string, req: EventsRequest): Promise<Outcome> {
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    if (req.since !== undefined && (!Number.isInteger(req.since) || req.since < 0)) return fail("invalid_args", "since must be an event id like e42");
-    const waitMs = Math.max(0, Math.min(req.wait_ms, INBOX_LIMITS.restWaitS * 1000));
-    return this.withPoll(a.hash, waitMs, async () => {
-      const deadline = this.clock.now() + waitMs;
-      for (;;) {
-        const r = await this.readInbox(a.hash, req.since, INBOX_LIMITS.page);
-        const remaining = deadline - this.clock.now();
-        if (r.events.length > 0 || remaining <= 0 || req.signal?.aborted) {
-          if (req.signal?.aborted) return fail("cancelled"); // nobody is listening: hand over nothing
-          await this.advance(a.hash, r.cursor, r.next);
-          return this.withFwNotice(a, { ok: true, result: { events: r.events as unknown as JsonObject[], next: eventId(r.next), more: r.more } });
-        }
-        await this.waitOn(this.inboxWaiters, "inbox", remaining, req.signal);
-      }
-    });
+    return this.logged(token, "events", metadataActivityArgs({ since: safeSince, wait_ms: safeWaitMs }), () => this.eventBus.eventsNow(token, req), REST_ROUTE_POLICY["GET /v1/devices/:id/events"]);
   }
 
   private async withPoll<T>(key: string, waitMs: number, run: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
@@ -4765,228 +4014,20 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (blocked) return blocked;
     }
     if (!this.webhooksEnabled) return fail("forbidden", "webhook delivery is disabled on this relay");
-    return this.logged(token, "webhook", undefined, (setLoggedArgs) => this.webhookNow(token, req, setLoggedArgs), surfaceClass);
+    return this.logged(token, "webhook", undefined, (setLoggedArgs) => this.eventBus.webhookNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async webhookNow(token: string, req: WebhookRequest, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    const key = K.token(a.hash);
-    if (req.action === "get") {
-      setLoggedArgs(legacyActivityArgs({ action: "get" }));
-      return this.ride(a, { ok: true, result: { webhook: a.rec.webhook ? (redactWebhook(a.rec.webhook) as JsonObject) : null } });
-    }
-    if (req.action === "delete") {
-      setLoggedArgs(legacyActivityArgs({ action: "delete" }));
-      const had = await this.kv.update<TokenRecord, boolean | undefined>(key, (cur) => {
-        if (!cur) return { result: undefined };
-        const { webhook, ...rest } = cur;
-        return { next: { ...rest, wh_rev: (cur.wh_rev ?? 0) + 1 }, result: !!webhook };
-      });
-      if (had === undefined) return fail("unauthorized");
-      await this.dropDeliveries(a.hash);
-      return this.ride(a, { ok: true, result: { removed: had } });
-    }
-    const parsed = parseWebhookSpec(req.spec);
-    if (!parsed.ok) return fail("invalid_args", parsed.message);
-    const loggedSpec: JsonObject = {
-      url: parsed.value.url,
-      ...(isRecord(req.spec) && typeof req.spec.method === "string" ? { method: parsed.value.method } : {}),
-      ...(parsed.value.headers ? { headers: parsed.value.headers } : {}),
-      ...(parsed.value.body !== undefined ? { body: parsed.value.body } : {}),
-      ...(parsed.value.events ? { events: parsed.value.events } : {}),
-    };
-    setLoggedArgs(legacyActivityArgs({ action: "set", spec: loggedSpec }));
-    // Revision this registration was based on; compared atomically when writing.
-    const revision = a.rec.wh_rev ?? 0;
-    // Dry run against every event type the webhook will receive, to URLs that pass the guard.
-    const types = parsed.value.events ?? DEFAULT_WEBHOOK_EVENTS;
-    const rendered: RenderedRequest[] = [];
-    for (const type of types) {
-      try {
-        rendered.push(renderRequest(parsed.value, this.deviceId, SAMPLE_EVENTS[type]));
-      } catch (e) {
-        return fail("invalid_args", `for a ${type} event: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    // One deadline over the whole validation; each host resolved once.
-    const resolve = this.resolveHost;
-    const cache = new Map<string, Promise<string[]>>();
-    const cached: Resolver | undefined = resolve && ((host, signal) => {
-      if (!cache.has(host)) cache.set(host, resolve(host, signal));
-      return cache.get(host)!;
-    });
-    const refused = await this.withDeadline(async (signal): Promise<GuardResult | undefined> => {
-      for (const url of new Set(rendered.map((r) => r.url))) {
-        const g = await guardWebhookUrl(url, cached, signal);
-        if (!g.ok) return g;
-      }
-      return undefined;
-    }).catch((): GuardResult => ({ ok: false, message: "url host did not resolve in time", category: "timeout" }));
-    if (refused && !refused.ok) return fail("invalid_args", refused.message);
-    // Atomic compare-and-write on the revision: a revoke (record gone), another
-    // registration or a delete since `revision` was read makes this one lose.
-    const secret = newWebhookSecret();
-    const webhook: WebhookRecord = { ...parsed.value, secret, created: this.clock.now(), fails: 0 };
-    const outcome = await this.kv.update<TokenRecord, WebhookWrite>(key, (cur) => {
-      if (!cur) return { result: "gone" };
-      if ((cur.wh_rev ?? 0) !== revision) return { result: "conflict" };
-      return { next: { ...cur, webhook, wh_rev: revision + 1 }, result: "ok" };
-    });
-    if (outcome === "gone") return fail("unauthorized");
-    if (outcome === "conflict") return fail("conflict", "the webhook changed while this registration was being validated; read it and retry");
-    await this.dropDeliveries(a.hash);
-    return this.ride(a, {
-      ok: true,
-      result: {
-        webhook: redactWebhook(webhook) as JsonObject,
-        secret,
-        secret_note: "Shown once. Verify Molty-Signature: t=<unix ms>,v2=hex(hmac_sha256(secret, t + '\\n' + METHOD + '\\n' + path?query + '\\n' + body)).",
-        dry_run: redactRendered(rendered[0]) as unknown as JsonObject,
-      },
-    });
+  private dropDeliveries(hash: string) {
+    return this.eventBus.dropDeliveries(hash);
   }
 
-  private async dropDeliveries(hash: string) {
-    for (const key of (await this.kv.list(`whq:${hash}:`)).keys()) await this.kv.delete(key);
-  }
-
-  private async scheduleAlarm() {
-    const scheduler = this.scheduler;
-    if (!scheduler) return;
-    const run = this.alarmChain.then(async () => {
-      let next = Infinity;
-      if (this.webhooksEnabled) {
-        for (const d of (await this.kv.list<Delivery>("whq:")).values()) next = Math.min(next, d.due);
-      }
-      next = Math.min(next, await this.pairing.nextExpiry());
-      next = Math.min(next, (await this.audioKeep.nextExpiry()) ?? Infinity);
-      if (next !== Infinity) await scheduler.setAlarm(Math.max(next, this.clock.now()));
-    });
-    this.alarmChain = run.catch(() => {});
-    await run;
+  private scheduleAlarm() {
+    return this.eventBus.scheduleAlarm();
   }
 
   /** One alarm handles pairing expiry, kept audio and enabled webhook deliveries. */
-  async alarm(): Promise<void> {
-    await this.pairing.purge();
-    await this.audioKeep.purge();
-    if (!this.webhooksEnabled) {
-      for (const key of (await this.kv.list("whq:")).keys()) await this.kv.delete(key);
-      await this.scheduleAlarm();
-      return;
-    }
-    const now = this.clock.now();
-    const byToken = new Map<string, Array<[string, Delivery]>>();
-    for (const [key, d] of await this.kv.list<Delivery>("whq:")) {
-      if (d.due > now) continue;
-      const list = byToken.get(d.tok) ?? [];
-      if (list.length < 10) list.push([key, d]);
-      byToken.set(d.tok, list);
-    }
-    // One agent's deliveries in order (they share a failure counter); agents in parallel.
-    await Promise.all([...byToken.values()].map(async (list) => {
-      for (const [key, d] of list) await this.deliver(key, d);
-    }));
-    await this.scheduleAlarm();
-  }
-
-  /**
-   * One delivery attempt. Webhook acks are separate from the read cursor: a
-   * delivered event stays readable by pull/ride-along (the inbox is the source
-   * of truth; agents dedupe by id), so an event that exhausts its retries is
-   * never lost to the agent.
-   */
-  private async deliver(key: string, d: Delivery) {
-    const tokKey = K.token(d.tok);
-    const before = await this.kv.get<TokenRecord>(tokKey);
-    const stored = await this.kv.get<AgentEvent>(K.ev(d.seq));
-    if (!before?.webhook || before.webhook.disabled || !stored || !webhookWants(before.webhook.events, stored.type) || (stored.to && stored.to !== d.tok)) return this.kv.delete(key);
-    const ev = publicEvent(stored);
-    const hook = before.webhook;
-    let error: DeliveryError | undefined;
-    let status: number | null = null;
-    const tSend = this.clock.now();
-    try {
-      // One deadline over DNS, signing and the request itself.
-      await this.withDeadline(async (signal) => {
-        let r;
-        try {
-          r = renderRequest(hook, this.deviceId, ev);
-        } catch {
-          throw new WebhookFailure("render_failed");
-        }
-        const guard = await guardWebhookUrl(r.url, this.resolveHost, signal);
-        if (!guard.ok) throw new WebhookFailure(guard.category);
-        const headers = { ...r.headers, "molty-signature": await signatureHeader(hook.secret, r.method, r.url, r.body, this.clock.now()) };
-        const res = await this.fetcher(new Request(r.url, { method: r.method, headers, body: r.method === "GET" ? undefined : r.body, redirect: "manual", signal }));
-        try {
-          await res.body?.cancel();
-        } catch {
-          /* ignore */
-        }
-        status = res.status;
-        if (res.status < 200 || res.status > 299) throw new WebhookFailure(`http_${res.status}`);
-      });
-    } catch (e) {
-      error = categorize(e);
-    }
-    // Delivery stats are written atomically onto the CURRENT record, and only if
-    // it still holds this webhook: never resurrect or overwrite a newer config.
-    const now = this.clock.now();
-    // an utterance's delivery is part of its turn's trace (core/trace.ts): status, latency, attempt
-    if (ev.type === UTTERANCE_EVENT && typeof ev.data.turn_id === "string") {
-      await this.activity.record({
-        ts: now,
-        kind: "trace",
-        ev: "webhook",
-        job: ev.data.turn_id,
-        agent: before.agent_name,
-        who: d.tok.slice(0, 16),
-        ok: !error,
-        data: { status, ms: now - tSend, attempt: d.attempt + 1, after_ms: now - ev.ts, ...(error ? { error } : {}) },
-      });
-    }
-    const w = await this.kv.update<TokenRecord, WebhookRecord | undefined>(tokKey, (cur) => {
-      if (!cur?.webhook || cur.webhook.secret !== hook.secret) return { result: undefined };
-      const next = { ...cur.webhook };
-      if (!error) {
-        next.fails = 0;
-        next.last_ok = now;
-        delete next.last_error;
-      } else {
-        next.fails++;
-        next.last_error = error;
-        if (next.fails >= WEBHOOK_LIMITS.maxFails) next.disabled = `disabled after ${next.fails} consecutive failed deliveries; register it again to re-enable`;
-      }
-      return { next: { ...cur, webhook: next }, result: next };
-    });
-    if (!w || !error) return this.kv.delete(key); // removed/replaced meanwhile, or delivered
-    this.log("webhook delivery failed", { device: this.deviceId, url: redactUrl(w.url), error, fails: w.fails });
-    if (w.disabled) await this.dropDeliveries(d.tok);
-    else if (d.attempt < WEBHOOK_LIMITS.retryMs.length) await this.kv.put<Delivery>(key, { ...d, attempt: d.attempt + 1, due: now + WEBHOOK_LIMITS.retryMs[d.attempt] });
-    else await this.kv.delete(key);
-  }
-
-  /** Runs `fn` under one deadline: on expiry its signal aborts and the call fails as `timeout`. */
-  private withDeadline<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const ctl = new AbortController();
-    return new Promise<T>((resolve, reject) => {
-      const timer = this.clock.setTimeout(() => {
-        ctl.abort();
-        reject(new WebhookFailure("timeout"));
-      }, WEBHOOK_LIMITS.timeoutMs);
-      fn(ctl.signal).then(
-        (v) => {
-          this.clock.clearTimeout(timer);
-          resolve(v);
-        },
-        (e: unknown) => {
-          this.clock.clearTimeout(timer);
-          reject(e);
-        },
-      );
-    });
+  alarm(): Promise<void> {
+    return this.eventBus.alarm();
   }
 
   // =====================================================================
