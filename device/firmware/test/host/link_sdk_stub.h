@@ -38,6 +38,7 @@ const esp_app_desc_t *esp_app_get_description(void);
 int mbedtls_base64_encode(unsigned char *, size_t, size_t *, const unsigned char *, size_t);
 const char *esp_err_to_name(esp_err_t);
 typedef void *SemaphoreHandle_t;
+typedef void *TaskHandle_t;
 typedef struct sdk_queue *QueueHandle_t;
 typedef struct sdk_ring *RingbufHandle_t;
 #define portMAX_DELAY UINT32_MAX
@@ -58,6 +59,8 @@ int xQueueSend(QueueHandle_t, const void *, unsigned);
 int xQueueReceive(QueueHandle_t, void *, unsigned);
 unsigned uxQueueMessagesWaiting(QueueHandle_t);
 int xTaskCreate(void (*)(void *), const char *, unsigned, void *, unsigned, void *);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+extern bool sdk_e2e_private;
 RingbufHandle_t xRingbufferCreateWithCaps(size_t, int, int);
 void *xRingbufferReceive(RingbufHandle_t, size_t *, unsigned);
 void *xRingbufferReceiveUpTo(RingbufHandle_t, size_t *, unsigned, size_t);

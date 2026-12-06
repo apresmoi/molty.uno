@@ -348,6 +348,13 @@ static void up_unlock(void) { xSemaphoreGive(s_up_lock); }
 /* One send: 0 nothing queued, 1 sent, -1 failed (kept, unless aborted). */
 static int up_try(void)
 {
+    if (link_e2e_is_private()) {
+        up_lock();
+        s_up_abort = true;
+        uplink_drop_all(&s_up, false);
+        up_unlock();
+        return 0;
+    }
     up_lock();
     const int16_t *pcm = NULL;
     const uplink_meta_t *m = uplink_peek(&s_up, &pcm);
@@ -367,6 +374,13 @@ static int up_try(void)
     int head = link_frame_header((char *)s_up_frame, LINK_MESSAGE_MAX, &h);
     if (head >= 0 && n) memcpy(s_up_frame + head, pcm, n * 2);
     up_unlock();
+    if (link_e2e_is_private()) {
+        up_lock();
+        s_up_abort = true;
+        uplink_drop_all(&s_up, false);
+        up_unlock();
+        return 0;
+    }
     esp_err_t e = head < 0 ? ESP_ERR_INVALID_ARG : link_send_binary(s_up_frame, (size_t)head + n * 2);
     up_lock();
     if (gen == s_up_gen) {
@@ -389,7 +403,7 @@ static void up_pump(void)
 {
     up_lock(); const uint32_t gen = s_up_gen; up_unlock();
     if (gen != s_up_pump_gen) { s_up_pump_gen = gen; s_up_retry_at = 0; s_up_backoff = 0; }   /* a new listen: no old back-off */
-    while (link_client_connected() && !atomic_load(&s_held)) {
+    while (link_client_connected() && !atomic_load(&s_held) && !link_e2e_is_private()) {
         const int64_t now = esp_timer_get_time() / 1000;
         if (!s_up_inline && now < s_up_retry_at) return;
         const int r = up_try();
@@ -438,6 +452,24 @@ static void up_abort(void)
     s_up_abort = true;
     uplink_drop_all(&s_up, false);
     up_unlock();
+}
+
+void link_audio_enter_private(void)
+{
+    atomic_store(&s_cancel, true);
+    atomic_store(&s_held, false);
+    atomic_store(&s_relay_adopts, false);
+    atomic_store(&s_relay_resumes, false);
+    atomic_store(&s_hold_down, false);
+    atomic_store(&s_shake_hold, false);
+    atomic_store(&s_shake_req, false);
+    if (s_up_lock) {
+        up_lock();
+        s_up_abort = true;
+        s_up_gen++;
+        uplink_drop_all(&s_up, false);
+        up_unlock();
+    }
 }
 
 /* After the mic stopped: until every frame went (or the deadlines). */
@@ -591,6 +623,11 @@ static void decide_ack(rec_t *r)
 /* The frame in acc goes into the uplink (end: the listen's last, with its reason). */
 static void rec_emit(rec_t *r, bool end)
 {
+    if (link_e2e_is_private()) {
+        r->have = 0; r->nlv = 0; r->clip = 0;
+        if (end) r->lv_n = 0, r->lv_acc = 0;
+        return;
+    }
     if (end && r->lv_n && r->nlv < UPLINK_LV_MAX) r->lv[r->nlv++] = link_level_byte(r->lv_acc, r->lv_n);   /* a partial chunk */
     uplink_meta_t m = {.seq = r->h.seq++, .ct = (r->ct_base + (uint32_t)(r->done - r->have)) / 16, .ready_ms = now_ms(),
                        .n = (uint16_t)r->have, .cl = (uint16_t)(r->clip > 65535 ? 65535 : r->clip), .nlv = r->nlv, .end = end};
@@ -731,7 +768,7 @@ static esp_err_t record(const audio_job_t *job)
     if (streaming) mole_fluid_listen(true);   /* the screen's listening ring, while the mic records */
     strcpy(r.h.stream, job->job);
     while (e == ESP_OK && r.verdict == VAD_CONTINUE) {
-        if (atomic_load(&s_cancel)) {
+        if (atomic_load(&s_cancel) || link_e2e_is_private()) {
             int w = PEND_WAIT;
             if (pending && atomic_compare_exchange_strong(&s_pend, &w, PEND_DEAD)) unclaimed = true;   /* link down */
             e = ESP_ERR_INVALID_STATE; break;
@@ -815,7 +852,7 @@ static esp_err_t record(const audio_job_t *job)
         s_end_reason = "error";
     }
     if (!r.acked) decide_ack(&r);
-    if (atomic_load(&s_cancel) || unclaimed) up_abort();
+    if (atomic_load(&s_cancel) || unclaimed || link_e2e_is_private()) up_abort();
     else up_flush();
     heap_caps_free(pre); heap_caps_free(chunk); heap_caps_free(r.acc);
     return e;
@@ -1324,7 +1361,7 @@ esp_err_t link_audio_receive(const void *data, size_t len)
 void link_audio_tick(void)
 {
     apply_request();
-    if (atomic_exchange(&s_shake_req, false)) shake_talk();
+    if (atomic_exchange(&s_shake_req, false) && !link_e2e_is_private()) shake_talk();
     hold_release();
     if (!s_busy) return;
     if (atomic_load(&s_held) && esp_timer_get_time() - s_held_at > (int64_t)LINK_RESUME_WINDOW_MS * 1000) {
@@ -1357,10 +1394,10 @@ void link_audio_tick(void)
     if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel)) mole_fluid_spoke();
     /* A failed/cancelled stream must never report successful playback. Listen
      * completion is the uplink end flag, not a say event. */
-    if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && link_client_connected()) {
+    if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && !link_e2e_is_private() && link_client_connected()) {
         cJSON *j = link_say_done_frame(s_job);
         if (j) { link_send_json(j); cJSON_Delete(j); }
-    } else if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && atomic_load(&s_relay_resumes)) {
+    } else if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && !link_e2e_is_private() && atomic_load(&s_relay_resumes)) {
         strcpy(s_done_offline, s_job);   /* the relay waits for it: the next hello says so */
     }
     if (s_tagged) mole_diag_job_end(s_job);   /* every end (done, failed, cancelled) passes here; the link uploads its lines */

@@ -776,16 +776,21 @@ static void test_blockers_and_limits(void)
     CHECK(link_seal_session_k_a2d(&sess, 0, sc2) == NULL);
     CHECK(link_seal_session_k_d2a(&sess, 0) != NULL);
 
-    /* Re-bind slot 0 with injected derivation failure: old keys and validity MUST survive! */
-    uint8_t saved_a2d[32], saved_d2a[32];
-    memcpy(saved_a2d, link_seal_session_k_a2d(&sess, 0, sc1), 32);
-    memcpy(saved_d2a, link_seal_session_k_d2a(&sess, 0), 32);
+    /* Re-bind slot 0 with injected derivation failure: old keys MUST be dropped and zeroized
+     * (never leave an earlier owner's keys active under a slot index after failed derive). */
     link_noise_set_hmac_fail_after(0);
     CHECK(link_seal_session_bind_slot(&sess, 0, root1) == LINK_SEAL_ERR_BAD_SEAL);
     link_noise_set_hmac_fail_after(-1);
-    CHECK(link_seal_session_k_a2d(&sess, 0, sc1) != NULL);
-    CHECK_MEM(link_seal_session_k_a2d(&sess, 0, sc1), saved_a2d, 32);
-    CHECK_MEM(link_seal_session_k_d2a(&sess, 0), saved_d2a, 32);
+    CHECK(link_seal_session_k_a2d(&sess, 0, sc1) == NULL);
+    CHECK(link_seal_session_k_d2a(&sess, 0) == NULL);
+    CHECK(link_is_all_zero(sess.cur.k_a2d[0], 32));
+    CHECK(link_is_all_zero(sess.cur.k_d2a[0], 32));
+
+    /* Clean bind restores slot 0 for roll/move/seq checks. */
+    CHECK(link_seal_session_bind_slot(&sess, 0, root0) == LINK_SEAL_OK);
+    uint8_t saved_a2d[32], saved_d2a[32];
+    memcpy(saved_a2d, link_seal_session_k_a2d(&sess, 0, sc1), 32);
+    memcpy(saved_d2a, link_seal_session_k_d2a(&sess, 0), 32);
 
     int64_t s = 0;
     CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_OK && s == 1);
@@ -836,6 +841,29 @@ static void test_blockers_and_limits(void)
     CHECK(link_seal_session_k_d2a(&sess, 0) == NULL);
     CHECK(link_is_all_zero(sess.cur.k_a2d[0], 32));
     CHECK(link_is_all_zero(sess.prev.k_a2d[0], 32));
+
+    /* Moving slot 1 -> slot 0 preserves cur+prev keys and seq_out without any HKDF call. */
+    uint8_t sc_cur[16], sc_prev[16];
+    memcpy(sc_cur, sess.cur.sc, 16);
+    memcpy(sc_prev, sess.prev.sc, 16);
+    uint8_t s1_cur_a2d[32], s1_cur_d2a[32], s1_prev_a2d[32];
+    CHECK(link_seal_session_k_a2d(&sess, 1, sc_cur) != NULL);
+    CHECK(link_seal_session_k_a2d(&sess, 1, sc_prev) != NULL);
+    memcpy(s1_cur_a2d, link_seal_session_k_a2d(&sess, 1, sc_cur), 32);
+    memcpy(s1_cur_d2a, link_seal_session_k_d2a(&sess, 1), 32);
+    memcpy(s1_prev_a2d, link_seal_session_k_a2d(&sess, 1, sc_prev), 32);
+    CHECK(link_seal_session_next_seq(&sess, 1, &s) == LINK_SEAL_OK && s == 1);
+    link_noise_set_fail_hkdf(true);
+    link_seal_session_move_slot(&sess, 0, 1);
+    link_noise_set_fail_hkdf(false);
+    CHECK(link_seal_session_k_a2d(&sess, 1, sc_cur) == NULL);
+    CHECK(link_seal_session_k_d2a(&sess, 1) == NULL);
+    CHECK(link_is_all_zero(sess.cur.k_a2d[1], 32));
+    CHECK(link_is_all_zero(sess.prev.k_a2d[1], 32));
+    CHECK_MEM(link_seal_session_k_a2d(&sess, 0, sc_cur), s1_cur_a2d, 32);
+    CHECK_MEM(link_seal_session_k_d2a(&sess, 0), s1_cur_d2a, 32);
+    CHECK_MEM(link_seal_session_k_a2d(&sess, 0, sc_prev), s1_prev_a2d, 32);
+    CHECK(link_seal_session_next_seq(&sess, 0, &s) == LINK_SEAL_OK && s == 2);
     link_seal_session_zeroize(&sess);
 
     /* Replay window: cross-session duplicate, capacity 128 -> busy, eviction. */

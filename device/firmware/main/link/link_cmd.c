@@ -1,4 +1,5 @@
 #include "link_cmd.h"
+#include "link_e2e.h"
 #include "link_protocol.h"
 #include "link_audio.h"
 #include "link_pair.h"
@@ -265,13 +266,72 @@ static esp_err_t cmd_act(const cJSON *args, cJSON **out)
     return ESP_OK;
 }
 
-esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm)
+/* Scheduled marks for private show {text, marks?, wpm?} (link_task only). */
+static link_mark_t s_show_marks[LINK_MARKS_MAX];
+static int         s_show_nmarks;
+static uint32_t    s_show_fired;
+static unsigned    s_show_ver;
+static int         s_show_words;
+
+static int count_text_words(const char *text, size_t len)
+{
+    int n = 0;
+    size_t i = 0;
+    while (i < len) {
+        while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) i++;
+        if (i < len) {
+            n++;
+            while (i < len && text[i] != ' ' && text[i] != '\t' && text[i] != '\n' && text[i] != '\r') i++;
+        }
+    }
+    return n;
+}
+
+void link_cmd_marks_clear(void)
+{
+    s_show_nmarks = 0;
+    s_show_fired = 0;
+    s_show_ver = 0;
+    s_show_words = 0;
+}
+
+void link_cmd_marks_tick(void)
+{
+    if (s_show_nmarks <= 0) return;
+    if (mole_fluid_text_ver() != s_show_ver || link_ask_pending() || link_pair_active() || self_update_busy()) {
+        link_cmd_marks_clear();
+        return;
+    }
+    if (!mole_fluid_screen_on()) return;
+    for (int i = 0; i < s_show_nmarks; i++) {
+        if ((s_show_fired >> i) & 1u) continue;
+        int target = (int)s_show_marks[i].word;
+        if (s_show_words > 0 && target >= s_show_words) target = s_show_words - 1;
+        if (!mole_fluid_text_shown(s_show_ver, target)) continue;
+        s_show_fired |= 1u << i;
+        if (s_show_marks[i].act) {
+            mole_fluid_act(s_show_marks[i].id);
+        } else if (s_show_marks[i].id == LINK_MOOD_WORKING) {
+            mood_lock();
+            if (link_cmd_mood("working", -1) == ESP_OK) atomic_fetch_add(&s_mood_gen, 1);
+            mood_unlock();
+        } else {
+            mole_fluid_cue_mood(s_show_marks[i].id, s_show_ver);
+        }
+    }
+    uint32_t all_mask = s_show_nmarks >= 32 ? UINT32_MAX : ((1u << s_show_nmarks) - 1u);
+    if ((s_show_fired & all_mask) == all_mask) link_cmd_marks_clear();
+}
+
+esp_err_t link_cmd_show_text_marks(const char *text, size_t len, int wpm, const link_mark_t *marks, int nmarks)
 {
     if (!text || len > 16384 || (wpm > 0 && (wpm < 100 || wpm > 800))) return ESP_ERR_INVALID_ARG;
+    if (nmarks < 0 || nmarks > LINK_MARKS_MAX || (nmarks > 0 && !marks)) return ESP_ERR_INVALID_ARG;
     esp_err_t e = mole_creature_select("fluid");
     if (e != ESP_OK) return e;
     e = link_ui_set_text(text, (int)len);
     if (e != ESP_OK) return e;
+    unsigned ver = mole_fluid_text_ver();
     cJSON *j = cJSON_CreateObject();
     if (!j) return ESP_ERR_NO_MEM;
     cJSON_AddStringToObject(j, "state", "text");
@@ -279,8 +339,24 @@ esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm)
     char *body = cJSON_PrintUnformatted(j); cJSON_Delete(j);
     if (!body) return ESP_ERR_NO_MEM;
     e = mole_creature_state_set(body); free(body);
-    if (e == ESP_OK) link_ask_cancel();
+    if (e == ESP_OK) {
+        link_ask_cancel();
+        if (nmarks > 0) {
+            memcpy(s_show_marks, marks, sizeof(marks[0]) * (size_t)nmarks);
+            s_show_nmarks = nmarks;
+            s_show_fired = 0;
+            s_show_ver = ver;
+            s_show_words = count_text_words(text, len);
+        } else {
+            link_cmd_marks_clear();
+        }
+    }
     return e;
+}
+
+esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm)
+{
+    return link_cmd_show_text_marks(text, len, wpm, NULL, 0);
 }
 
 static esp_err_t cmd_show(const cJSON *args, cJSON **out)

@@ -101,6 +101,9 @@ link_seal_err_t link_seal_session_bind_slot(link_seal_session_t *sess, size_t sl
 /* Clear and zeroize cached keys and sequence counter for a revoked/removed slot. */
 void link_seal_session_drop_slot(link_seal_session_t *sess, size_t slot_idx);
 
+/* Move already-derived session keys and sequence counter from src_idx to dst_idx, zeroizing src_idx. */
+void link_seal_session_move_slot(link_seal_session_t *sess, size_t dst_idx, size_t src_idx);
+
 /* Atomically roll session: derive all active slots for a fresh sc before installing cur -> prev. */
 link_seal_err_t link_seal_session_roll(link_seal_session_t *sess,
                                        const uint8_t roots[][LINK_SEAL_KEY_BYTES],

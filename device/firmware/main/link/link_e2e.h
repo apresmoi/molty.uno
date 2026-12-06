@@ -10,6 +10,7 @@
 #include "cJSON.h"
 #include "esp_err.h"
 #include "link_noise.h"
+#include "link_protocol.h"
 #include "link_seal.h"
 
 #define LINK_E2E_NVS_NS            "link_e2e"
@@ -63,7 +64,7 @@ typedef struct {
     esp_err_t (*on_show_pair_prompt)(const char *name, bool switching_to_private);
     void      (*on_close_pair_prompt)(int pick);
     void      (*on_uncertain_restart)(void);
-    esp_err_t (*on_show_cmd)(const char *text, size_t len, int wpm);
+    esp_err_t (*on_show_cmd)(const char *text, size_t len, int wpm, const link_mark_t *marks, int nmarks);
     esp_err_t (*on_open_private_ask)(const link_e2e_ask_req_t *req);
     void      (*on_cancel_ask_for_kid)(const uint8_t kid[LINK_SEAL_KID_BYTES]);
     esp_err_t (*on_private_status)(cJSON **out);
@@ -78,6 +79,40 @@ bool link_e2e_blob_decode(const uint8_t *in, size_t len, link_e2e_state_t *out);
 /* Lifecycle. had_existing_link must be checked BEFORE link_identity_init() creates a new key. */
 esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops);
 void      link_e2e_deinit(void);
+
+/* Special mood id for "working" (matches CUTE_N_MOODS). */
+#define LINK_MOOD_WORKING 7
+
+/* Iterative JSON nesting pre-check before recursive cJSON_ParseWithOpts on link_task. */
+#define LINK_JSON_PARSE_MAX_DEPTH 24u
+static inline bool link_json_nesting_ok(const char *data, size_t len, unsigned max_depth)
+{
+    if (!data || max_depth == 0) return false;
+    unsigned depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)data[i];
+        if (c == 0) return false;
+        if (in_str) {
+            if (esc) { esc = false; continue; }
+            if (c == '\\') { esc = true; continue; }
+            if (c == '"') { in_str = false; }
+            continue;
+        }
+        if (c == '"') { in_str = true; continue; }
+        if (c == '{' || c == '[') {
+            if (++depth > max_depth) return false;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0) return false;
+            depth--;
+        }
+    }
+    return !in_str && depth == 0;
+}
+
+/* Resolve a cue name (mood including "working", or shared action) to (act, id). */
+bool link_cue_resolve(const char *name, size_t len, bool *out_act, int8_t *out_id);
 
 /* Mode & health queries (safe from any task). */
 bool            link_e2e_is_private(void);

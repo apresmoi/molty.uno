@@ -1,6 +1,7 @@
 #pragma once
 #include "cJSON.h"
 #include "esp_err.h"
+#include "link_protocol.h"
 typedef esp_err_t (*link_cmd_handler_t)(const cJSON *args, cJSON **result);
 esp_err_t link_cmd_register(const char *name, link_cmd_handler_t handler);
 void link_cmd_init(void);
@@ -38,5 +39,9 @@ void link_cmd_mood_unless(unsigned gen0, const char *mood, double hold_s);
 esp_err_t link_ui_set_text(const char *text, int len);
 /* Private mode fixed-list status (fw, uptime, mood, creature, fps, rssi, mode:"private"). */
 esp_err_t link_cmd_private_status(cJSON **out);
-/* Private mode show helper (validated by link_e2e before calling). */
+/* Private mode show helper (validated by link_e2e before calling), with optional inline gesture/mood marks. */
 esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm);
+esp_err_t link_cmd_show_text_marks(const char *text, size_t len, int wpm, const link_mark_t *marks, int nmarks);
+/* Link task tick: fire scheduled marks for the active show text as words appear on screen. */
+void link_cmd_marks_tick(void);
+void link_cmd_marks_clear(void);

@@ -6,6 +6,7 @@
  * invite reveal/burn, dual-session replay, slot isolation, restart, revoke, forget. */
 #include "link_e2e.h"
 #include "link_noise.h"
+#include "link_protocol.h"
 #include "link_rand.h"
 #include "link_seal.h"
 #include "update_core.h"
@@ -20,14 +21,24 @@
 #include "mbedtls/sha256.h"
 #include "nvs.h"
 
-/* ---- Fault-injectable in-memory NVS ---- */
+/* ---- Fault-injectable in-memory NVS with staged vs durable storage ---- */
 static uint8_t g_nvs_blob[2048];
 static size_t  g_nvs_blob_len = 0;
 static bool    g_nvs_has_blob = false;
+static uint8_t g_nvs_staged_blob[2048];
+static size_t  g_nvs_staged_blob_len = 0;
+static bool    g_nvs_has_staged_blob = false;
 static char    g_nvs_migrated[8];
 static bool    g_nvs_has_migrated = false;
+static char    g_nvs_staged_migrated[8];
+static bool    g_nvs_has_staged_migrated = false;
+static esp_err_t g_nvs_next_open_err = ESP_OK;
+static const char *g_nvs_open_err_ns = NULL;
 static esp_err_t g_nvs_next_set_err = ESP_OK;
+static esp_err_t g_nvs_next_set_str_err = ESP_OK;
 static esp_err_t g_nvs_next_commit_err = ESP_OK;
+static int     g_nvs_commit_err_handle = 0; /* 0 = any handle, 1 = e2e, 2 = agent_link */
+static bool    g_nvs_commit_persist_on_err = true;
 static int     g_nvs_commits = 0;
 
 static void nvs_reset_all(void)
@@ -35,10 +46,20 @@ static void nvs_reset_all(void)
     memset(g_nvs_blob, 0, sizeof(g_nvs_blob));
     g_nvs_blob_len = 0;
     g_nvs_has_blob = false;
+    memset(g_nvs_staged_blob, 0, sizeof(g_nvs_staged_blob));
+    g_nvs_staged_blob_len = 0;
+    g_nvs_has_staged_blob = false;
     g_nvs_migrated[0] = 0;
     g_nvs_has_migrated = false;
+    g_nvs_staged_migrated[0] = 0;
+    g_nvs_has_staged_migrated = false;
+    g_nvs_next_open_err = ESP_OK;
+    g_nvs_open_err_ns = NULL;
     g_nvs_next_set_err = ESP_OK;
+    g_nvs_next_set_str_err = ESP_OK;
     g_nvs_next_commit_err = ESP_OK;
+    g_nvs_commit_err_handle = 0;
+    g_nvs_commit_persist_on_err = true;
     g_nvs_commits = 0;
 }
 
@@ -46,6 +67,12 @@ esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *out)
 {
     (void)mode;
     assert(ns && (!strcmp(ns, LINK_E2E_NVS_NS) || !strcmp(ns, "agent_link")));
+    if (g_nvs_next_open_err != ESP_OK && (!g_nvs_open_err_ns || !strcmp(ns, g_nvs_open_err_ns))) {
+        esp_err_t e = g_nvs_next_open_err;
+        g_nvs_next_open_err = ESP_OK;
+        g_nvs_open_err_ns = NULL;
+        return e;
+    }
     *out = !strcmp(ns, LINK_E2E_NVS_NS) ? 1 : 2;
     return ESP_OK;
 }
@@ -68,10 +95,10 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t
         g_nvs_next_set_err = ESP_OK;
         return e;
     }
-    assert(len <= sizeof(g_nvs_blob));
-    memcpy(g_nvs_blob, data, len);
-    g_nvs_blob_len = len;
-    g_nvs_has_blob = true;
+    assert(len <= sizeof(g_nvs_staged_blob));
+    memcpy(g_nvs_staged_blob, data, len);
+    g_nvs_staged_blob_len = len;
+    g_nvs_has_staged_blob = true;
     return ESP_OK;
 }
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len)
@@ -87,16 +114,38 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len)
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *v)
 {
     assert(h == 2 && key && !strcmp(key, LINK_E2E_MIGRATED_KEY));
-    snprintf(g_nvs_migrated, sizeof(g_nvs_migrated), "%s", v ? v : "");
-    g_nvs_has_migrated = true;
+    if (g_nvs_next_set_str_err != ESP_OK) {
+        esp_err_t e = g_nvs_next_set_str_err;
+        g_nvs_next_set_str_err = ESP_OK;
+        return e;
+    }
+    snprintf(g_nvs_staged_migrated, sizeof(g_nvs_staged_migrated), "%s", v ? v : "");
+    g_nvs_has_staged_migrated = true;
     return ESP_OK;
 }
 esp_err_t nvs_commit(nvs_handle_t h)
 {
-    (void)h;
-    if (g_nvs_next_commit_err != ESP_OK) {
+    bool fail = (g_nvs_next_commit_err != ESP_OK) &&
+                (g_nvs_commit_err_handle == 0 || g_nvs_commit_err_handle == h);
+    if (!fail || g_nvs_commit_persist_on_err) {
+        if (h == 1 && g_nvs_has_staged_blob) {
+            memcpy(g_nvs_blob, g_nvs_staged_blob, g_nvs_staged_blob_len);
+            g_nvs_blob_len = g_nvs_staged_blob_len;
+            g_nvs_has_blob = true;
+            g_nvs_has_staged_blob = false;
+        } else if (h == 2 && g_nvs_has_staged_migrated) {
+            snprintf(g_nvs_migrated, sizeof(g_nvs_migrated), "%s", g_nvs_staged_migrated);
+            g_nvs_has_migrated = true;
+            g_nvs_has_staged_migrated = false;
+        }
+    } else {
+        if (h == 1) g_nvs_has_staged_blob = false;
+        if (h == 2) g_nvs_has_staged_migrated = false;
+    }
+    if (fail) {
         esp_err_t e = g_nvs_next_commit_err;
         g_nvs_next_commit_err = ESP_OK;
+        g_nvs_commit_err_handle = 0;
         return e;
     }
     g_nvs_commits++;
@@ -132,6 +181,8 @@ static bool    g_last_pair_switching = false;
 static char    g_last_pair_name[128];
 static int     g_show_calls = 0;
 static char    g_last_show_text[512];
+static link_mark_t g_last_show_marks[LINK_MARKS_MAX];
+static int     g_last_show_nmarks = 0;
 static int     g_ask_calls = 0;
 static link_e2e_ask_req_t g_last_ask;
 static int     g_cancel_ask_kid_calls = 0;
@@ -175,13 +226,18 @@ static esp_err_t cb_show_pair_prompt(const char *name, bool switching)
 }
 static void cb_close_pair_prompt(int pick) { (void)pick; }
 static void cb_uncertain_restart(void) { g_uncertain_restarts++; }
-static esp_err_t cb_show_cmd(const char *text, size_t len, int wpm)
+static esp_err_t cb_show_cmd(const char *text, size_t len, int wpm,
+                             const link_mark_t *marks, int nmarks)
 {
     (void)wpm;
     g_show_calls++;
     size_t c = len < sizeof(g_last_show_text) - 1 ? len : sizeof(g_last_show_text) - 1;
     memcpy(g_last_show_text, text, c);
     g_last_show_text[c] = 0;
+    g_last_show_nmarks = (nmarks > 0) ? (nmarks < LINK_MARKS_MAX ? nmarks : LINK_MARKS_MAX) : 0;
+    if (marks && g_last_show_nmarks > 0) {
+        memcpy(g_last_show_marks, marks, (size_t)g_last_show_nmarks * sizeof(g_last_show_marks[0]));
+    }
     return ESP_OK;
 }
 static esp_err_t cb_open_ask(const link_e2e_ask_req_t *req)
@@ -904,6 +960,348 @@ static void test_dispatcher_replay_roll_writer_revoke_forget(void)
     clear_sent();
 }
 
+/* Finding 4: failed HKDF during compaction after revoke must NEVER keep revoked slot's
+ * keys under the surviving slot's identity; moving already-derived keys works without HKDF. */
+static void test_compaction_with_failed_hkdf(void)
+{
+    nvs_reset_all();
+    g_show_calls = 0;
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+
+    agent_link_t a, b;
+    pair_agent_full("agent-A", true, &a);
+    pair_agent_full("agent-B", true, &b);
+    assert(link_e2e_slot_count() == 2);
+
+    uint8_t sc[16];
+    link_e2e_current_sc(sc);
+
+    /* Revoke slot 0 (A) while HKDF is failing: slot 1 (B) compacts to index 0 using moved keys. */
+    link_noise_set_fail_hkdf(true);
+    assert(link_e2e_enqueue_revoke_async(a.kid_hex) == ESP_OK);
+    link_e2e_drain_writer();
+    link_noise_set_fail_hkdf(false);
+    assert(link_e2e_slot_count() == 1);
+
+    /* B still opens cleanly at its compacted slot 0. */
+    uint8_t rid_b[16];
+    char blob_b[1024];
+    agent_seal_req(&b, sc, "show", "{\"text\":\"from B\"}", rid_b, blob_b, sizeof(blob_b));
+    clear_sent();
+    cJSON *cb = cJSON_CreateObject();
+    cJSON_AddStringToObject(cb, "t", "cmd");
+    cJSON_AddStringToObject(cb, "id", "cmp-b");
+    cJSON_AddStringToObject(cb, "name", "show");
+    cJSON_AddStringToObject(cb, "sealed", blob_b);
+    assert(link_e2e_handle_cmd(cb));
+    cJSON_Delete(cb);
+    assert(g_show_calls == 1 && !strcmp(g_last_show_text, "from B"));
+    uint8_t kind = 0;
+    cJSON *opened = agent_open_reply(&b, "show", cJSON_GetObjectItemCaseSensitive(last_sent("res"), "sealed")->valuestring, rid_b, &kind);
+    assert(kind == LINK_SEAL_KIND_RESULT && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(opened, "ok")));
+    cJSON_Delete(opened);
+
+    /* Forged request carrying B's kid sealed with revoked A's root MUST fail with bad_seal! */
+    agent_link_t forged = a;
+    memcpy(forged.kid, b.kid, 8);
+    memcpy(forged.kid_hex, b.kid_hex, sizeof(forged.kid_hex));
+    uint8_t rid_f[16];
+    char blob_f[1024];
+    agent_seal_req(&forged, sc, "show", "{\"text\":\"evil\"}", rid_f, blob_f, sizeof(blob_f));
+    clear_sent();
+    cJSON *cf = cJSON_CreateObject();
+    cJSON_AddStringToObject(cf, "t", "cmd");
+    cJSON_AddStringToObject(cf, "id", "cmp-f");
+    cJSON_AddStringToObject(cf, "name", "show");
+    cJSON_AddStringToObject(cf, "sealed", blob_f);
+    assert(link_e2e_handle_cmd(cf));
+    cJSON_Delete(cf);
+    assert(g_show_calls == 1);
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(last_sent("res"), "error")->valuestring, "bad_seal"));
+
+    link_e2e_deinit();
+    clear_sent();
+}
+
+/* Finding 8: malformed JSON shapes (array/primitive args, duplicate keys, non-string sealed)
+ * must be rejected cleanly before dispatch without dereferencing NULL child->string. */
+static void test_malformed_json_shapes(void)
+{
+    nvs_reset_all();
+    assert(link_e2e_init(false, &g_ops) == ESP_OK);
+    assert(link_e2e_is_private());
+
+    static const char *const k_bad_args[] = {
+        "{\"t\":\"cmd\",\"id\":\"m1\",\"name\":\"progress\",\"args\":[1,2,3]}",
+        "{\"t\":\"cmd\",\"id\":\"m2\",\"name\":\"progress\",\"args\":\"bad\"}",
+        "{\"t\":\"cmd\",\"id\":\"m3\",\"name\":\"progress\",\"args\":null}",
+        "{\"t\":\"cmd\",\"id\":\"m4\",\"name\":\"progress\",\"args\":{\"pct\":0.5,\"pct\":0.6}}",
+        "{\"t\":\"cmd\",\"id\":\"m5\",\"name\":\"progress\",\"args\":{\"done\":true,\"done\":false}}",
+        "{\"t\":\"cmd\",\"id\":\"m6\",\"name\":\"progress\",\"args\":{\"pct\":101}}",
+        "{\"t\":\"cmd\",\"id\":\"m6b\",\"name\":\"progress\",\"args\":{\"pct\":-1}}",
+        "{\"t\":\"cmd\",\"id\":\"m7\",\"name\":\"status\",\"args\":[]}",
+        "{\"t\":\"cmd\",\"id\":\"m8\",\"name\":\"scene.clear\",\"args\":[1]}",
+        "{\"t\":\"cmd\",\"id\":\"m9\",\"name\":\"sc.get\",\"args\":[\"kid\",\"q\"]}",
+    };
+    for (size_t i = 0; i < sizeof(k_bad_args) / sizeof(k_bad_args[0]); i++) {
+        clear_sent();
+        cJSON *c = cJSON_Parse(k_bad_args[i]);
+        assert(c);
+        assert(link_e2e_handle_cmd(c));
+        cJSON_Delete(c);
+        cJSON *res = last_sent("res");
+        assert(res && !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(res, "ok")));
+        assert(!strcmp(cJSON_GetObjectItemCaseSensitive(res, "error")->valuestring, "invalid_args"));
+    }
+
+    /* Non-string sealed field must be rejected as bad_seal, never falling through. */
+    static const char *const k_bad_sealed[] = {
+        "{\"t\":\"cmd\",\"id\":\"s1\",\"name\":\"status\",\"sealed\":123}",
+        "{\"t\":\"cmd\",\"id\":\"s2\",\"name\":\"show\",\"sealed\":[\"abc\"]}",
+        "{\"t\":\"cmd\",\"id\":\"s3\",\"name\":\"show\",\"sealed\":{}}",
+    };
+    for (size_t i = 0; i < sizeof(k_bad_sealed) / sizeof(k_bad_sealed[0]); i++) {
+        clear_sent();
+        cJSON *c = cJSON_Parse(k_bad_sealed[i]);
+        assert(c);
+        assert(link_e2e_handle_cmd(c));
+        cJSON_Delete(c);
+        cJSON *res = last_sent("res");
+        assert(res && !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(res, "ok")));
+        assert(!strcmp(cJSON_GetObjectItemCaseSensitive(res, "error")->valuestring, "bad_seal"));
+    }
+
+    /* Non-object top-level command frame returns false cleanly. */
+    cJSON *arr = cJSON_Parse("[1,2,3]");
+    assert(!link_e2e_handle_cmd(arr));
+    cJSON_Delete(arr);
+
+    link_e2e_deinit();
+    clear_sent();
+}
+
+/* Finding 11: initial migration NVS write failure must apply the uncertain-write lockout,
+ * trigger restart, keep invite disabled, and refuse all pairing / mutations. */
+static void test_initial_migration_write_failures(void)
+{
+    for (int mode = 0; mode < 4; mode++) {
+        nvs_reset_all();
+        g_uncertain_restarts = 0;
+        g_enter_private_calls = 0;
+        g_image_valid = true;
+
+        if (mode == 0) {
+            g_nvs_next_set_err = ESP_FAIL;
+        } else if (mode == 1) {
+            g_nvs_next_commit_err = ESP_FAIL;
+            g_nvs_commit_err_handle = 1;
+            g_nvs_commit_persist_on_err = false;
+        } else if (mode == 2) {
+            g_nvs_next_set_str_err = ESP_FAIL;
+        } else {
+            g_nvs_next_commit_err = ESP_FAIL;
+            g_nvs_commit_err_handle = 2;
+            g_nvs_commit_persist_on_err = false;
+        }
+
+        assert(link_e2e_init(false, &g_ops) == ESP_OK);
+        assert(link_e2e_is_private());
+        assert(!link_e2e_storage_ok());
+        assert(link_e2e_uncertain());
+        assert(g_uncertain_restarts == 1);
+        assert(g_enter_private_calls == 1);
+        assert(link_e2e_invite_id()[0] == '\0');
+
+        /* Invite reveal / rotate / pairing / sc.get / mutations all locked out! */
+        link_e2e_invite_reveal_grant();
+        char inv[LINK_NOISE_INVITE_STR_LEN + 1], inv_id[17];
+        int exp_s = 0;
+        assert(link_e2e_invite_get(inv, inv_id, &exp_s) == ESP_ERR_INVALID_STATE);
+        assert(link_e2e_set_legacy() == ESP_ERR_INVALID_STATE);
+        assert(link_e2e_forget_local() == ESP_ERR_INVALID_STATE);
+
+        clear_sent();
+        cJSON *req = cJSON_Parse("{\"t\":\"pair.request\",\"req\":\"rq-m\",\"invite_id\":\"0123456789abcdef\",\"m1\":\"AAAA\"}");
+        link_e2e_pair_request(req);
+        cJSON_Delete(req);
+        assert(!strcmp(cJSON_GetObjectItemCaseSensitive(last_sent("pair.offer"), "error")->valuestring, "busy"));
+
+        clear_sent();
+        cJSON *sc_cmd = cJSON_Parse("{\"t\":\"cmd\",\"id\":\"c1\",\"name\":\"sc.get\",\"args\":{\"kid\":\"0123456789abcdef\",\"q\":\"AAAAAAAAAAAAAAAAAAAAAA\"}}");
+        assert(link_e2e_handle_cmd(sc_cmd));
+        cJSON_Delete(sc_cmd);
+        assert(!strcmp(cJSON_GetObjectItemCaseSensitive(last_sent("res"), "error")->valuestring, "busy"));
+
+        link_e2e_deinit();
+    }
+    clear_sent();
+}
+
+/* Finding 12: private show delivers validated marks (moods, "working", actions) to renderer
+ * and rejects unsupported or malformed marks before display. */
+static void test_private_show_marks(void)
+{
+    nvs_reset_all();
+    g_show_calls = 0;
+    g_last_show_nmarks = 0;
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+
+    agent_link_t a;
+    pair_agent_full("agent-marks", true, &a);
+    uint8_t sc[16];
+    link_e2e_current_sc(sc);
+
+    /* Valid marks: mood + action + "working" */
+    uint8_t rid[16];
+    char blob[2048];
+    agent_seal_req(&a, sc, "show",
+                   "{\"marks\":[[0,\"happy\"],[1,\"nod\"],[2,\"working\"]],\"text\":\"one two three\",\"wpm\":280}",
+                   rid, blob, sizeof(blob));
+    clear_sent();
+    cJSON *cmd = cJSON_CreateObject();
+    cJSON_AddStringToObject(cmd, "t", "cmd");
+    cJSON_AddStringToObject(cmd, "id", "mk1");
+    cJSON_AddStringToObject(cmd, "name", "show");
+    cJSON_AddStringToObject(cmd, "sealed", blob);
+    assert(link_e2e_handle_cmd(cmd));
+    cJSON_Delete(cmd);
+    assert(g_show_calls == 1);
+    assert(g_last_show_nmarks == 3);
+    assert(g_last_show_marks[0].word == 0 && !g_last_show_marks[0].act);
+    assert(g_last_show_marks[1].word == 1 && g_last_show_marks[1].act);
+    assert(g_last_show_marks[2].word == 2 && !g_last_show_marks[2].act && g_last_show_marks[2].id == LINK_MOOD_WORKING);
+    uint8_t kind = 0;
+    cJSON *opened = agent_open_reply(&a, "show", cJSON_GetObjectItemCaseSensitive(last_sent("res"), "sealed")->valuestring, rid, &kind);
+    assert(kind == LINK_SEAL_KIND_RESULT && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(opened, "ok")));
+    cJSON_Delete(opened);
+
+    /* Unsupported cue name is rejected BEFORE display. */
+    agent_seal_req(&a, sc, "show",
+                   "{\"marks\":[[0,\"bogus_cue\"]],\"text\":\"do not show\"}",
+                   rid, blob, sizeof(blob));
+    clear_sent();
+    cmd = cJSON_CreateObject();
+    cJSON_AddStringToObject(cmd, "t", "cmd");
+    cJSON_AddStringToObject(cmd, "id", "mk2");
+    cJSON_AddStringToObject(cmd, "name", "show");
+    cJSON_AddStringToObject(cmd, "sealed", blob);
+    assert(link_e2e_handle_cmd(cmd));
+    cJSON_Delete(cmd);
+    assert(g_show_calls == 1); /* renderer was NOT called */
+    opened = agent_open_reply(&a, "show", cJSON_GetObjectItemCaseSensitive(last_sent("res"), "sealed")->valuestring, rid, &kind);
+    assert(kind == LINK_SEAL_KIND_RESULT && !strcmp(cJSON_GetObjectItemCaseSensitive(opened, "error")->valuestring, "bad_seal"));
+    cJSON_Delete(opened);
+
+    link_e2e_deinit();
+    clear_sent();
+}
+
+/* JSON nesting pre-check bounds recursive cJSON parsing on link_task. */
+static void test_json_nesting_bound(void)
+{
+    char buf[1200];
+    /* Depth 24 accepted */
+    for (unsigned i = 0; i < LINK_JSON_PARSE_MAX_DEPTH; i++) buf[i] = '[';
+    buf[LINK_JSON_PARSE_MAX_DEPTH] = '1';
+    for (unsigned i = 0; i < LINK_JSON_PARSE_MAX_DEPTH; i++) buf[LINK_JSON_PARSE_MAX_DEPTH + 1 + i] = ']';
+    assert(link_json_nesting_ok(buf, 2 * LINK_JSON_PARSE_MAX_DEPTH + 1, LINK_JSON_PARSE_MAX_DEPTH));
+
+    /* Depth 25 rejected */
+    unsigned d25 = LINK_JSON_PARSE_MAX_DEPTH + 1;
+    for (unsigned i = 0; i < d25; i++) buf[i] = '[';
+    buf[d25] = '1';
+    for (unsigned i = 0; i < d25; i++) buf[d25 + 1 + i] = ']';
+    assert(!link_json_nesting_ok(buf, 2 * d25 + 1, LINK_JSON_PARSE_MAX_DEPTH));
+
+    /* Depth 500 rejected cleanly with O(1) stack */
+    for (unsigned i = 0; i < 500; i++) buf[i] = '{';
+    assert(!link_json_nesting_ok(buf, 500, LINK_JSON_PARSE_MAX_DEPTH));
+
+    /* Deep brackets inside a string literal (including escaped quote) are ignored */
+    const char *str_json = "{\"t\":\"cmd\",\"args\":{\"text\":\"\\\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\\\"\"}}";
+    assert(link_json_nesting_ok(str_json, strlen(str_json), LINK_JSON_PARSE_MAX_DEPTH));
+}
+
+/* Acceptance gap: interrupt storage writes before and after durable flash commit,
+ * verify zero receipt + uncertain lockout + restart, then reopen durable state and
+ * check recovered slots and console agents list against agent having no link file. */
+static void test_storage_write_interrupt_and_reopen(void)
+{
+    nvs_reset_all();
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+
+    /* Pair A cleanly first. */
+    agent_link_t a;
+    pair_agent_full("agent-A", true, &a);
+    assert(link_e2e_slot_count() == 1);
+
+    /* Case 1: interrupt pairing B BEFORE durable flash write (nvs_set_blob fails). */
+    g_uncertain_restarts = 0;
+    g_nvs_next_set_err = ESP_FAIL;
+    agent_link_t b1;
+    pair_agent_full("agent-B-pre", true, &b1);
+    assert(last_sent("pair.result") == NULL); /* no receipt -> agent writes no link file */
+    assert(link_e2e_uncertain() && g_uncertain_restarts == 1);
+
+    /* Reopen durable state after restart: only A exists; B1 absent from slot table & console agents. */
+    link_e2e_deinit();
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+    assert(link_e2e_is_private() && !link_e2e_uncertain() && link_e2e_slot_count() == 1);
+    cJSON *st1 = cJSON_CreateObject();
+    link_e2e_status_json(st1);
+    const cJSON *ag1 = cJSON_GetObjectItemCaseSensitive(st1, "agents");
+    assert(cJSON_IsArray(ag1) && cJSON_GetArraySize(ag1) == 1);
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(ag1, 0), "kid")->valuestring, a.kid_hex));
+    cJSON_Delete(st1);
+
+    /* Case 2: interrupt pairing B AFTER durable flash write (nvs_commit persists blob, returns error). */
+    g_uncertain_restarts = 0;
+    g_nvs_next_commit_err = ESP_ERR_NVS_REMOVE_FAILED;
+    g_nvs_commit_err_handle = 1;
+    g_nvs_commit_persist_on_err = true;
+    agent_link_t b2;
+    pair_agent_full("agent-B-post", true, &b2);
+    assert(last_sent("pair.result") == NULL); /* still no receipt -> agent has no link file */
+    assert(link_e2e_uncertain() && g_uncertain_restarts == 1);
+
+    /* Reopen durable state after restart: durable blob has A and B2; console agents lists B2 so owner can revoke. */
+    link_e2e_deinit();
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+    assert(link_e2e_is_private() && !link_e2e_uncertain() && link_e2e_slot_count() == 2);
+    cJSON *st2 = cJSON_CreateObject();
+    link_e2e_status_json(st2);
+    const cJSON *ag2 = cJSON_GetObjectItemCaseSensitive(st2, "agents");
+    assert(cJSON_IsArray(ag2) && cJSON_GetArraySize(ag2) == 2);
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(ag2, 1), "kid")->valuestring, b2.kid_hex));
+    cJSON_Delete(st2);
+
+    /* Owner revokes B2; interrupt revoke commit with durable write persisted -> reopen confirms B2 gone. */
+    g_uncertain_restarts = 0;
+    g_nvs_next_commit_err = ESP_ERR_NVS_REMOVE_FAILED;
+    g_nvs_commit_err_handle = 1;
+    g_nvs_commit_persist_on_err = true;
+    assert(link_e2e_enqueue_revoke_async(b2.kid_hex) == ESP_ERR_NVS_REMOVE_FAILED);
+    link_e2e_drain_writer();
+    assert(link_e2e_uncertain() && g_uncertain_restarts == 1);
+
+    link_e2e_deinit();
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+    assert(link_e2e_is_private() && link_e2e_slot_count() == 1);
+
+    /* Interrupt forget before commit -> reopen keeps A; clean forget erases A. */
+    g_uncertain_restarts = 0;
+    g_nvs_next_set_err = ESP_FAIL;
+    assert(link_e2e_forget_local() == ESP_FAIL);
+    link_e2e_drain_writer();
+    assert(link_e2e_uncertain() && g_uncertain_restarts == 1);
+    link_e2e_deinit();
+    assert(link_e2e_init(true, &g_ops) == ESP_OK);
+    assert(link_e2e_is_private() && link_e2e_slot_count() == 1);
+
+    link_e2e_deinit();
+    clear_sent();
+}
+
 int main(void)
 {
     link_rand_set_hook(test_rng_hook, NULL);
@@ -913,10 +1311,17 @@ int main(void)
     test_migration_failclosed_and_uncertain_write();
     test_invite_reveal_burn_and_pairing_rules();
     test_dispatcher_replay_roll_writer_revoke_forget();
+    test_compaction_with_failed_hkdf();
+    test_malformed_json_shapes();
+    test_initial_migration_write_failures();
+    test_private_show_marks();
+    test_json_nesting_bound();
+    test_storage_write_interrupt_and_reopen();
 
     printf("LINK E2E BOARD ACCEPTANCE PASS: local validation (welcome withheld), migration/fail-closed/uncertain-write, "
            "one-writer ordering, NNpsk0/confirm/receipt, invite reveal/burn, private allowlist + fixed status, "
-           "canary-free diag, dual-session replay, slot isolation, reboot, revoke & forget (json_ws=%zu B)\n",
+           "canary-free diag, dual-session replay, slot isolation, compaction w/ failed HKDF, malformed JSON shapes, "
+           "migration write lockout, private show marks, JSON nesting bound, storage interrupt+reopen, revoke & forget (json_ws=%zu B)\n",
            link_seal_json_ws_bytes());
     return 0;
 }

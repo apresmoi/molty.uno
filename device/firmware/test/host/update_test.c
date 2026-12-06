@@ -341,6 +341,66 @@ static void test_boot(void) {
     assert(!upd_should_arm(true) && !upd_should_arm(false));
 }
 
+typedef struct {
+    bool mark_ret;
+    int mark_calls;
+    int rollback_calls;
+} guard_cb_ctx_t;
+
+static bool cb_mark_valid(void *v) {
+    guard_cb_ctx_t *c = (guard_cb_ctx_t *)v;
+    c->mark_calls++;
+    return c->mark_ret;
+}
+
+static void cb_rollback(void *v) {
+    guard_cb_ctx_t *c = (guard_cb_ctx_t *)v;
+    c->rollback_calls++;
+}
+
+static void test_guard_boot_state_machine(void) {
+    /* Startup ordering: zero-initialized state defaults image_valid to false before boot init runs. */
+    upd_guard_boot_t g;
+    memset(&g, 0, sizeof(g));
+    assert(!g.image_valid);
+
+    /* OTA get-state failure / unverified partition keeps image_valid false forever. */
+    upd_guard_boot_init(&g, UPD_OTA_UNVERIFIED, false, true);
+    assert(!g.image_valid && g.rule == UPD_BOOT_NOTHING);
+    guard_cb_ctx_t cb = { true, 0, 0 };
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US * 2, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_DONE);
+    assert(!g.image_valid && cb.mark_calls == 0 && cb.rollback_calls == 0);
+
+    /* Valid OTA state with failed local checks stays image_valid == false. */
+    upd_guard_boot_init(&g, UPD_OTA_VALID, false, false);
+    assert(!g.image_valid);
+    upd_guard_boot_init(&g, UPD_OTA_VALID, false, true);
+    assert(g.image_valid);
+
+    /* Pending verify: mark_valid flash API failure must NOT set image_valid true! */
+    cb = (guard_cb_ctx_t){ false, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(!g.image_valid && g.rule == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US - 1, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_WAIT);
+    assert(!g.image_valid && cb.mark_calls == 0);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_MARK_VALID);
+    assert(!g.image_valid && cb.mark_calls == 1 && cb.rollback_calls == 0);
+
+    /* Pending verify: failed local check invokes rollback and leaves image_valid false if rollback returns. */
+    cb = (guard_cb_ctx_t){ true, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(!g.image_valid);
+    assert(upd_guard_boot_eval(&g, false, 1000, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_ROLLBACK);
+    assert(!g.image_valid && cb.rollback_calls == 1 && cb.mark_calls == 0);
+
+    /* Pending verify: local_ok + settle + mark_valid success sets image_valid true. */
+    cb = (guard_cb_ctx_t){ true, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(!g.image_valid);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_MARK_VALID);
+    assert(g.image_valid && cb.mark_calls == 1 && cb.rollback_calls == 0);
+}
+
 int main(void) {
     /* the confirm question's fixed colours: update green, later neutral (the relay's palette) */
     assert(UPD_COLOR_UPDATE == 0x3ccf96 && UPD_COLOR_LATER == 0xf1f3f5);
@@ -349,5 +409,6 @@ int main(void) {
     test_session();
     test_download();
     test_boot();
+    test_guard_boot_state_machine();
     puts("UPDATE PASS: args (https + baked repo + version + board, sha256 hex, size ≤ slot, job/timeout), confirm flow (version label ≤ 8 / version_too_long, update/later/timeout/cancelled → exact events), busy, console path (no events), progress ≤ 1 per 10 % and 1/s, download order (board tag, size, sha256 before set_boot; abort on every failure), mark-valid rule");
 }

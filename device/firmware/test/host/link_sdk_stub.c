@@ -188,8 +188,10 @@ void esp_restart(void) { abort(); }
 
 /* Default legacy-mode link_e2e stubs for existing legacy host tests. */
 #include "link_e2e.h"
-bool link_e2e_is_private(void) { return false; }
-link_e2e_mode_t link_e2e_mode(void) { return LINK_E2E_MODE_LEGACY; }
+bool sdk_e2e_private = false;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)1; }
+bool link_e2e_is_private(void) { return sdk_e2e_private; }
+link_e2e_mode_t link_e2e_mode(void) { return sdk_e2e_private ? LINK_E2E_MODE_PRIVATE : LINK_E2E_MODE_LEGACY; }
 bool link_e2e_storage_ok(void) { return true; }
 bool link_e2e_uncertain(void) { return false; }
 uint32_t link_e2e_display_gen(void) { return 0; }

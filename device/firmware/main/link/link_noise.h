@@ -116,6 +116,9 @@ void link_noise_resp_abort(link_noise_resp_t *resp);
 #ifdef LINK_SEAL_HOST_TEST
 /* ---- Host fixture & differential-test-only entry points ---- */
 
+/* Fault-injection hook for testing HKDF/session-derivation failure paths. */
+void link_noise_set_fail_hkdf(bool fail);
+
 typedef struct {
     uint8_t root[32];
     uint8_t kid[8];

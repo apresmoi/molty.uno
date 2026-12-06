@@ -300,3 +300,31 @@ upd_guard_t upd_guard_step(upd_boot_t *r, bool welcomed, int64_t since_boot_us)
 }
 
 bool upd_should_arm(bool link_welcomed) { (void)link_welcomed; return false; }
+
+void upd_guard_boot_init(upd_guard_boot_t *ctx, upd_ota_state_t ota_state, bool armed, bool local_ok)
+{
+    if (!ctx) return;
+    ctx->image_valid = false;
+    ctx->rule = UPD_BOOT_NOTHING;
+    if (ota_state == UPD_OTA_PENDING_VERIFY) {
+        ctx->rule = upd_boot_rule(true, armed);
+    } else if (ota_state == UPD_OTA_VALID) {
+        ctx->image_valid = local_ok;
+    }
+}
+
+upd_guard_t upd_guard_boot_eval(upd_guard_boot_t *ctx, bool local_ok, int64_t since_boot_us,
+                                bool (*mark_valid_fn)(void *), void (*rollback_fn)(void *), void *cb_ctx)
+{
+    if (!ctx) return UPD_GUARD_DONE;
+    upd_guard_t g = upd_guard_step_local(&ctx->rule, local_ok, since_boot_us);
+    if (g == UPD_GUARD_MARK_VALID) {
+        ctx->image_valid = (mark_valid_fn != NULL) && mark_valid_fn(cb_ctx);
+    } else if (g == UPD_GUARD_ROLLBACK) {
+        ctx->image_valid = false;
+        if (rollback_fn) rollback_fn(cb_ctx);
+        /* Even if rollback returns (no alternate slot), local checks failed: keep image_valid false. */
+        ctx->image_valid = false;
+    }
+    return g;
+}

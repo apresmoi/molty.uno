@@ -70,8 +70,13 @@ esp_err_t esp_websocket_client_start(esp_websocket_client_handle_t ws) {
     /* scenario 5: a relay that takes log uploads (and gives its clock); else an older one */
     if (scenario==2 && starts==2) return ESP_OK;   /* the revoked room closes after hello */
     text_event(scenario==5 ? "{\"t\":\"welcome\",\"now\":1790000000000,\"log\":{\"max_lines\":48}}" : "{\"t\":\"welcome\"}");
-    /* the relay's listener hints (cap hints): handed to link_audio; a malformed one is not */
-    if (scenario==5) { text_event("{\"t\":\"hint\",\"job\":5,\"k\":\"pause\"}"); text_event("{\"t\":\"hint\",\"job\":\"j1\",\"k\":\"question\"}"); }
+    /* the relay's listener hints (cap hints): handed to link_audio; a malformed one is not;
+     * deeply nested JSON is dropped before cJSON_ParseWithOpts. */
+    if (scenario==5) {
+        text_event("{\"t\":\"hint\",\"job\":5,\"k\":\"pause\"}");
+        text_event("{\"t\":\"hint\",\"job\":\"j1\",\"k\":\"question\"}");
+        text_event("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]");
+    }
     return ESP_OK;
 }
 esp_err_t esp_websocket_client_stop(esp_websocket_client_handle_t ws) { ws->connected=false; stops++; return ESP_OK; }
@@ -131,6 +136,7 @@ esp_err_t link_audio_init(void) { return ESP_OK; }
 esp_err_t link_pair_init(void) { return ESP_OK; }
 void link_cmd_init(void) {}
 void link_audio_cancel(void) {}
+void link_audio_enter_private(void) {}
 bool link_audio_probe(void) { return false; }
 void link_audio_pong(void) {}
 void link_audio_link_down(void) {}
@@ -149,6 +155,11 @@ void rhythm_clear_library(void) {}
 void wave_clear_library(void) {}
 bool self_update_image_valid(void) { return true; }
 esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm) { (void)text; (void)len; (void)wpm; return ESP_OK; }
+esp_err_t link_cmd_show_text_marks(const char *text, size_t len, int wpm, const link_mark_t *marks, int nmarks) {
+    (void)text; (void)len; (void)wpm; (void)marks; (void)nmarks; return ESP_OK;
+}
+void link_cmd_marks_clear(void) {}
+void link_cmd_marks_tick(void) {}
 esp_err_t link_cmd_private_status(cJSON **out) { *out = cJSON_CreateObject(); return ESP_OK; }
 esp_err_t link_ask_open(const char *job, const char *title, const char *detail, const char *const *labels, const int32_t *colors, int n, unsigned timeout_ms, link_ask_done_t done) {
     (void)job;(void)title;(void)detail;(void)labels;(void)colors;(void)n;(void)timeout_ms;(void)done; return ESP_OK;
@@ -284,6 +295,25 @@ static void test_receive_bounds(void) {
     d.close_status_code=4401;
     websocket_event(NULL,NULL,WEBSOCKET_EVENT_CLOSED,&d);
     assert(atomic_load(&s_auth) && atomic_load(&s_close_code)==4401);
+
+    /* Finding 7: send_data refuses binary frames in private mode under s_send mutex. */
+    struct sdk_ws fake_ws = { .connected = true };
+    s_ws = &fake_ws;
+    sdk_e2e_private = false;
+    assert(send_data("pcm", 3, true) == ESP_OK);
+    sdk_e2e_private = true;
+    assert(send_data("pcm", 3, true) == ESP_ERR_INVALID_STATE);
+    sdk_e2e_private = false;
+    s_ws = NULL;
+
+    /* Nesting bound: link_json_nesting_ok rejects depth > LINK_JSON_PARSE_MAX_DEPTH. */
+    char deep[64];
+    for (int i = 0; i < 30; i++) deep[i] = '[';
+    for (int i = 0; i < 30; i++) deep[30 + i] = ']';
+    deep[60] = 0;
+    assert(!link_json_nesting_ok(deep, 60, LINK_JSON_PARSE_MAX_DEPTH));
+    assert(strstr(sdk_event, "link.rx_nest") != NULL);
+
     free(data);
 }
 int main(void) {

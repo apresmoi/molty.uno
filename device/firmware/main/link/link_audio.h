@@ -11,6 +11,8 @@ esp_err_t link_audio_listen_stop(const cJSON *args, cJSON **result);
 esp_err_t link_audio_receive(const void *data, size_t len);
 void link_audio_tick(void);
 void link_audio_cancel(void);
+/* Synchronously cancel audio, clear gesture holds, and discard all queued mic PCM for private mode. */
+void link_audio_enter_private(void);
 bool link_audio_busy(void);
 /* Shake to talk (link_protocol.h): the sense task hands a shake over. False = not taken (no mic,
  * or the console's setting is off): the caller sends the plain shake event itself. Taken: the

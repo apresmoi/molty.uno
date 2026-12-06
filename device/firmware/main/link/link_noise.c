@@ -739,10 +739,22 @@ link_seal_err_t link_seal_derive_root(const uint8_t h[32], const uint8_t k1[32],
 }
 #endif
 
+#ifdef LINK_SEAL_HOST_TEST
+static bool s_fail_hkdf = false;
+void link_noise_set_fail_hkdf(bool fail) { s_fail_hkdf = fail; }
+#endif
+
 link_seal_err_t link_seal_derive_session_keys(const uint8_t root[32], const uint8_t sc[16],
                                               uint8_t k_a2d[32], uint8_t k_d2a[32])
 {
     if (!root || !sc || !k_a2d || !k_d2a) return LINK_SEAL_ERR_BAD_SEAL;
+#ifdef LINK_SEAL_HOST_TEST
+    if (s_fail_hkdf) {
+        link_zeroize(k_a2d, 32);
+        link_zeroize(k_d2a, 32);
+        return LINK_SEAL_ERR_BAD_SEAL;
+    }
+#endif
     if (!link_hkdf_sha256(sc, 16, root, 32, (const uint8_t *)"molty/1 a2d", 11, k_a2d) ||
         !link_hkdf_sha256(sc, 16, root, 32, (const uint8_t *)"molty/1 d2a", 11, k_d2a)) {
         link_zeroize(k_a2d, 32);

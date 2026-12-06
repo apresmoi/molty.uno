@@ -170,3 +170,19 @@ upd_guard_t upd_guard_step_local(upd_boot_t *r, bool local_ok, int64_t since_boo
 upd_guard_t upd_guard_step(upd_boot_t *r, bool welcomed, int64_t since_boot_us);
 /* E2E firmware validates locally: never arms a relay-welcome rollback gate. */
 bool upd_should_arm(bool link_welcomed);
+
+/* Full OTA boot-guard state machine (starts image_valid = false until confirmed). */
+typedef enum {
+    UPD_OTA_VALID = 0,          /* ESP_OK + VALID/UNDEFINED, or NOT_SUPPORTED/NOT_FOUND (fresh flash) */
+    UPD_OTA_PENDING_VERIFY = 1, /* ESP_OK + ESP_OTA_IMG_PENDING_VERIFY */
+    UPD_OTA_UNVERIFIED = 2,     /* missing partition, flash error, or NEW/INVALID/ABORTED */
+} upd_ota_state_t;
+
+typedef struct {
+    upd_boot_t rule;
+    bool       image_valid;
+} upd_guard_boot_t;
+
+void upd_guard_boot_init(upd_guard_boot_t *ctx, upd_ota_state_t ota_state, bool armed, bool local_ok);
+upd_guard_t upd_guard_boot_eval(upd_guard_boot_t *ctx, bool local_ok, int64_t since_boot_us,
+                                bool (*mark_valid_fn)(void *), void (*rollback_fn)(void *), void *cb_ctx);

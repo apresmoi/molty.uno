@@ -1333,11 +1333,47 @@ static void test_soak(void) {
     sdk_caps=caps0;
 }
 
+static void test_enter_private_blocks_uplink(void) {
+    /* Finding 7: entering private mode drops queued mic PCM frames in real link_audio.c
+     * and up_try() refuses to transmit any binary frame once link_e2e_is_private() is true. */
+    uplink_reset(&s_up);
+    snprintf(s_up_stream, sizeof(s_up_stream), "priv-test");
+    s_up_abort = false;
+    s_up_gen++;
+    int16_t pcm[160];
+    for (int i = 0; i < 160; i++) pcm[i] = (int16_t)(i + 1);
+    for (uint32_t seq = 0; seq < 3; seq++) {
+        uplink_meta_t m = { .seq = seq, .n = 160 };
+        assert(uplink_push(&s_up, &m, pcm));
+    }
+    assert(uplink_pending(&s_up) == 3);
+    unsigned before_frames = bin_frames;
+
+    sdk_e2e_private = true;
+    /* Even before link_audio_enter_private runs, up_try() checks link_e2e_is_private() and drops. */
+    assert(!up_try());
+    assert(bin_frames == before_frames);
+
+    /* Re-queue and call link_audio_enter_private(): drops all queued frames immediately. */
+    s_up_abort = false;
+    for (uint32_t seq = 0; seq < 3; seq++) {
+        uplink_meta_t m = { .seq = seq, .n = 160 };
+        assert(uplink_push(&s_up, &m, pcm));
+    }
+    assert(uplink_pending(&s_up) == 3);
+    link_audio_enter_private();
+    assert(uplink_pending(&s_up) == 0);
+    assert(!up_try());
+    assert(bin_frames == before_frames);
+    sdk_e2e_private = false;
+    s_up_abort = false;
+}
+
 int main(void) {
     sdk_count_cjson();                    /* the soak counts cJSON blocks too */
     assert(link_audio_init()==ESP_OK && link_pair_init()==ESP_OK);
     s_up_inline = true;   /* no sender task on the host: record() sends as it queues */
-    test_say(); test_mood_survives(); test_pair(); test_unsupported(); test_ring(); test_ring_color(); test_ask_cancel(); test_listen_stop(); test_listen_window(); test_say_cues(); test_say_text(); test_say_gate(); test_say_marks(); test_chirp_sound(); test_ack(); test_shake_talk(); test_tap_and_watchdog(); test_say_stall(); test_front_say(); test_long_front_say(); test_link_drop(); test_shake_settle(); test_resend(); test_reactions(); test_soak();
+    test_say(); test_mood_survives(); test_pair(); test_unsupported(); test_ring(); test_ring_color(); test_ask_cancel(); test_listen_stop(); test_listen_window(); test_say_cues(); test_say_text(); test_say_gate(); test_say_marks(); test_chirp_sound(); test_ack(); test_shake_talk(); test_tap_and_watchdog(); test_say_stall(); test_front_say(); test_long_front_say(); test_link_drop(); test_shake_settle(); test_resend(); test_reactions(); test_soak(); test_enter_private_blocks_uplink();
     /* activity log: every accepted job (done, failed, cancelled, refused frames, adopted shakes) ended its tag */
     assert(sdk_job_begins>0 && sdk_job_begins==sdk_job_ends);
     cJSON_Delete(sdk_sent); free(s_jobs); free(s_done); free(s_ring);

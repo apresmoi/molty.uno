@@ -14,6 +14,7 @@
 #include "link_protocol.h"
 #include "link_rand.h"
 #include "link_schema.h"
+#include "cute_act.h"
 #include "nvs.h"
 
 #ifdef ESP_PLATFORM
@@ -40,6 +41,7 @@ typedef struct {
     link_seal_opened_req_t opened;
     link_noise_resp_t      pair_resp;
     uint8_t                blob_buf[LINK_E2E_BLOB_MAX];
+    link_e2e_state_t       wr_next; /* owned solely by apply_write_msg (keeps ~760 B off link_state stack) */
 } link_e2e_ws_t;
 
 typedef enum {
@@ -329,47 +331,48 @@ static void apply_write_msg(wr_msg_t *m)
     }
 
     state_lock();
-    link_e2e_state_t next = s_state;
+    link_e2e_state_t *next = &s_ws->wr_next;
+    *next = s_state;
     esp_err_t pre = ESP_OK;
 
     switch (m->op) {
     case WR_ADD_SLOT:
-        if (next.count >= LINK_SEAL_MAX_SLOTS) {
+        if (next->count >= LINK_SEAL_MAX_SLOTS) {
             pre = ESP_ERR_NO_MEM;
-        } else if (find_slot_unlocked(&next, m->slot.kid) >= 0) {
+        } else if (find_slot_unlocked(next, m->slot.kid) >= 0) {
             pre = ESP_ERR_INVALID_STATE;
         } else {
-            m->slot_idx = next.count;
-            next.slots[next.count++] = m->slot;
-            next.mode = LINK_E2E_MODE_PRIVATE;
+            m->slot_idx = next->count;
+            next->slots[next->count++] = m->slot;
+            next->mode = LINK_E2E_MODE_PRIVATE;
         }
         break;
     case WR_REVOKE_SLOT: {
-        int idx = find_slot_unlocked(&next, m->kid);
+        int idx = find_slot_unlocked(next, m->kid);
         if (idx < 0) {
             pre = ESP_ERR_NOT_FOUND;
         } else {
             m->had_slot = true;
             m->slot_idx = (size_t)idx;
-            link_zeroize(&next.slots[idx], sizeof(next.slots[idx]));
-            for (size_t i = (size_t)idx; i + 1 < next.count; i++) {
-                next.slots[i] = next.slots[i + 1];
+            link_zeroize(&next->slots[idx], sizeof(next->slots[idx]));
+            for (size_t i = (size_t)idx; i + 1 < next->count; i++) {
+                next->slots[i] = next->slots[i + 1];
             }
-            next.count--;
-            link_zeroize(&next.slots[next.count], sizeof(next.slots[next.count]));
+            next->count--;
+            link_zeroize(&next->slots[next->count], sizeof(next->slots[next->count]));
         }
         break;
     }
     case WR_FORGET:
-        link_zeroize(&next, sizeof(next));
-        next.mode = LINK_E2E_MODE_PRIVATE;
-        next.count = 0;
+        link_zeroize(next, sizeof(*next));
+        next->mode = LINK_E2E_MODE_PRIVATE;
+        next->count = 0;
         break;
     case WR_SET_LEGACY:
-        if (next.count > 0) {
+        if (next->count > 0) {
             pre = ESP_ERR_INVALID_STATE;
         } else {
-            next.mode = LINK_E2E_MODE_LEGACY;
+            next->mode = LINK_E2E_MODE_LEGACY;
         }
         break;
     default:
@@ -379,7 +382,7 @@ static void apply_write_msg(wr_msg_t *m)
     state_unlock();
 
     if (pre != ESP_OK) {
-        link_zeroize(&next, sizeof(next));
+        link_zeroize(next, sizeof(*next));
         m->result = pre;
         return;
     }
@@ -387,9 +390,9 @@ static void apply_write_msg(wr_msg_t *m)
     /* Persist outside state_lock so NVS I/O never holds the fast read lock;
      * this single writer task is the ONLY producer of state mutations, so s_state
      * cannot change concurrently while persist_blob_once runs. */
-    esp_err_t e = persist_blob_once(&next);
+    esp_err_t e = persist_blob_once(next);
     if (e != ESP_OK) {
-        link_zeroize(&next, sizeof(next));
+        link_zeroize(next, sizeof(*next));
         handle_uncertain_write();
         m->result = e;
         return;
@@ -397,25 +400,25 @@ static void apply_write_msg(wr_msg_t *m)
 
     state_lock();
     link_zeroize(&s_state, sizeof(s_state));
-    s_state = next;
-    link_zeroize(&next, sizeof(next));
+    s_state = *next;
+    link_zeroize(next, sizeof(*next));
     atomic_store(&s_private, s_state.mode == LINK_E2E_MODE_PRIVATE || s_state.count > 0);
     if (m->op == WR_ADD_SLOT) {
         (void)link_seal_session_bind_slot(&s_sess, m->slot_idx, s_state.slots[m->slot_idx].root);
         link_replay_init(&s_ws->replay[m->slot_idx], s_sess.cur.sc);
     } else if (m->op == WR_REVOKE_SLOT || m->op == WR_FORGET) {
-        /* Compacted slots: rebind sessions and replay windows cleanly for remaining slots. */
+        /* Compacted slots: move already-derived session entries with their owners (never re-derive). */
         if (m->op == WR_FORGET) {
             link_seal_session_zeroize(&s_sess);
             memset(s_ws->replay, 0, sizeof(s_ws->replay));
             (void)link_seal_session_init(&s_sess);
             s_sess_at_us = now_us();
         } else {
-            /* Shift replay windows and session slots to match compacted s_state.slots */
+            link_seal_session_drop_slot(&s_sess, m->slot_idx);
+            memset(&s_ws->replay[m->slot_idx], 0, sizeof(s_ws->replay[m->slot_idx]));
             for (size_t i = m->slot_idx; i < s_state.count; i++) {
                 s_ws->replay[i] = s_ws->replay[i + 1];
-                (void)link_seal_session_bind_slot(&s_sess, i, s_state.slots[i].root);
-                s_sess.seq_out[i] = s_sess.seq_out[i + 1];
+                link_seal_session_move_slot(&s_sess, i, i + 1);
             }
             link_seal_session_drop_slot(&s_sess, s_state.count);
             memset(&s_ws->replay[s_state.count], 0, sizeof(s_ws->replay[s_state.count]));
@@ -537,6 +540,7 @@ esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops)
      * 4. No blob + no marker -> one-time migration (LEGACY if board had a relay link, else PRIVATE),
      *    write blob then write marker in agent_link namespace.
      */
+    bool migration_uncertain = false;
     nvs_handle_t h;
     esp_err_t e = nvs_open(LINK_E2E_NVS_NS, NVS_READWRITE, &h);
     if (e != ESP_OK) {
@@ -574,24 +578,28 @@ esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops)
                     s_state.mode = had_existing_link ? LINK_E2E_MODE_LEGACY : LINK_E2E_MODE_PRIVATE;
                     s_state.count = 0;
                     size_t wlen = 0;
+                    esp_err_t we = ESP_FAIL;
                     if (link_e2e_blob_encode(&s_state, s_ws->blob_buf, sizeof(s_ws->blob_buf), &wlen)) {
-                        esp_err_t we = nvs_set_blob(h, LINK_E2E_NVS_KEY, s_ws->blob_buf, wlen);
+                        we = nvs_set_blob(h, LINK_E2E_NVS_KEY, s_ws->blob_buf, wlen);
                         link_zeroize(s_ws->blob_buf, wlen);
                         if (we == ESP_OK) we = nvs_commit(h);
                         if (we == ESP_OK) {
                             we = nvs_set_str(ah, LINK_E2E_MIGRATED_KEY, "1");
                             if (we == ESP_OK) we = nvs_commit(ah);
                         }
-                        if (we != ESP_OK) {
-                            s_state.mode = LINK_E2E_MODE_PRIVATE;
-                            atomic_store(&s_storage_ok, false);
-                        }
+                    }
+                    if (we != ESP_OK) {
+                        s_state.mode = LINK_E2E_MODE_PRIVATE;
+                        s_state.count = 0;
+                        atomic_store(&s_storage_ok, false);
+                        migration_uncertain = true;
                     }
                 }
                 nvs_close(ah);
             } else {
                 s_state.mode = LINK_E2E_MODE_PRIVATE;
                 atomic_store(&s_storage_ok, false);
+                migration_uncertain = true;
             }
         } else {
             s_state.mode = LINK_E2E_MODE_PRIVATE;
@@ -623,12 +631,19 @@ esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops)
 #endif
 
     atomic_store(&s_ready, true);
-    (void)link_e2e_invite_rotate();
 
     if (atomic_load(&s_private) && s_ops.on_enter_private) {
         atomic_fetch_add(&s_display_gen, 1);
         s_ops.on_enter_private();
     }
+
+    if (migration_uncertain) {
+        /* Apply the same uncertain-write lockout and restart rule used by the normal writer. */
+        handle_uncertain_write();
+        return ESP_OK;
+    }
+
+    (void)link_e2e_invite_rotate();
     return ESP_OK;
 }
 
@@ -653,6 +668,34 @@ void link_e2e_deinit(void)
 
 /* ---- Queries ---- */
 
+bool link_cue_resolve(const char *name, size_t len, bool *out_act, int8_t *out_id)
+{
+    if (!name || !out_act || !out_id || len == 0 || len > LINK_GESTURE_MAX) return false;
+    char buf[LINK_GESTURE_MAX + 1];
+    memcpy(buf, name, len);
+    buf[len] = '\0';
+    for (int i = 0; i < LINK_MOOD_WORKING; i++) {
+        const char *m = link_mood_name(i);
+        if (m && m[0] && strcmp(buf, m) == 0) {
+            *out_act = false;
+            *out_id = (int8_t)i;
+            return true;
+        }
+    }
+    if (strcmp(buf, "working") == 0) {
+        *out_act = false;
+        *out_id = LINK_MOOD_WORKING;
+        return true;
+    }
+    int act = cute_act_lookup(buf);
+    if (act >= 0) {
+        *out_act = true;
+        *out_id = (int8_t)act;
+        return true;
+    }
+    return false;
+}
+
 bool link_e2e_is_private(void) { return atomic_load(&s_private); }
 link_e2e_mode_t link_e2e_mode(void) { return atomic_load(&s_private) ? LINK_E2E_MODE_PRIVATE : LINK_E2E_MODE_LEGACY; }
 bool link_e2e_storage_ok(void) { return atomic_load(&s_storage_ok); }
@@ -669,7 +712,7 @@ size_t link_e2e_slot_count(void)
 
 const char *link_e2e_invite_id(void)
 {
-    if (!s_invite_active) return "";
+    if (!s_invite_active || atomic_load(&s_uncertain)) return "";
     if (s_ops.image_valid && !s_ops.image_valid()) return "";
     return s_invite_id_hex;
 }
@@ -678,6 +721,7 @@ const char *link_e2e_invite_id(void)
 
 esp_err_t link_e2e_invite_rotate(void)
 {
+    if (atomic_load(&s_uncertain)) return ESP_ERR_INVALID_STATE;
     uint8_t psk[32];
     if (!fill_rand_safe(psk, sizeof(psk))) return ESP_FAIL;
     uint8_t id[LINK_NOISE_INVITE_ID_BYTES];
@@ -699,6 +743,7 @@ esp_err_t link_e2e_invite_rotate(void)
 
 void link_e2e_invite_reveal_grant(void)
 {
+    if (atomic_load(&s_uncertain)) return;
     if (s_ops.image_valid && !s_ops.image_valid()) return;
     state_lock();
     int64_t now = now_us();
@@ -1209,6 +1254,10 @@ static void handle_sc_get(const char *id, const cJSON *args)
         send_res_err(id, "busy", NULL);
         return;
     }
+    if (!cJSON_IsObject(args)) {
+        send_res_err(id, "invalid_args", NULL);
+        return;
+    }
     char *raw = cJSON_PrintUnformatted(args);
     if (!raw) { send_res_err(id, "oom", NULL); return; }
 
@@ -1271,8 +1320,9 @@ static void handle_sc_get(const char *id, const cJSON *args)
 
 static bool cjson_key_count_is(const cJSON *obj, int expected)
 {
+    if (!cJSON_IsObject(obj)) return false;
     int n = 0;
-    for (const cJSON *c = obj ? obj->child : NULL; c; c = c->next) n++;
+    for (const cJSON *c = obj->child; c; c = c->next) n++;
     return n == expected;
 }
 
@@ -1288,18 +1338,24 @@ static bool str_in_enum_id(const char *s, int enum_id)
 
 static void handle_unsealed_private_cmd(const char *id, const char *name, const cJSON *args)
 {
+    bool is_update = strcmp(name, "update") == 0;
+    if (!is_update && !link_seal_is_unsealed_allowed(name, strlen(name))) {
+        diag_msg(false, "link.cmd refused private_mode");
+        send_res_err(id, "private_mode", NULL);
+        return;
+    }
+
+    if (!cJSON_IsObject(args)) {
+        send_res_err(id, "invalid_args", NULL);
+        return;
+    }
+
     /* Relay-authored update offer (version check + owner tap handled in self_update). */
-    if (strcmp(name, "update") == 0) {
+    if (is_update) {
         cJSON *res = NULL;
         esp_err_t e = s_ops.on_dispatch_cmd ? s_ops.on_dispatch_cmd("update", args, &res) : ESP_ERR_NOT_SUPPORTED;
         if (e == ESP_OK) send_res_ok(id, res);
         else { cJSON_Delete(res); send_res_err(id, e == ESP_ERR_INVALID_ARG ? "invalid_args" : "busy", NULL); }
-        return;
-    }
-
-    if (!link_seal_is_unsealed_allowed(name, strlen(name))) {
-        diag_msg(false, "link.cmd refused private_mode");
-        send_res_err(id, "private_mode", NULL);
         return;
     }
 
@@ -1341,20 +1397,21 @@ static void handle_unsealed_private_cmd(const char *id, const char *name, const 
 
     if (strcmp(name, "progress") == 0) {
         /* Strict unsealed schema: only pct (0..100) and/or done (bool), never step text. */
-        int seen = 0;
-        for (const cJSON *c = args ? args->child : NULL; c; c = c->next) {
-            seen++;
+        bool seen_pct = false, seen_done = false;
+        for (const cJSON *c = args->child; c; c = c->next) {
+            if (!c->string) { send_res_err(id, "invalid_args", NULL); return; }
             if (strcmp(c->string, "pct") == 0) {
-                if (!cJSON_IsNumber(c) || !isfinite(c->valuedouble) || c->valuedouble < 0 || c->valuedouble > 100) {
+                if (seen_pct || !cJSON_IsNumber(c) || !isfinite(c->valuedouble) || c->valuedouble < 0 || c->valuedouble > 100) {
                     send_res_err(id, "invalid_args", NULL); return;
                 }
+                seen_pct = true;
             } else if (strcmp(c->string, "done") == 0) {
-                if (!cJSON_IsBool(c)) { send_res_err(id, "invalid_args", NULL); return; }
+                if (seen_done || !cJSON_IsBool(c)) { send_res_err(id, "invalid_args", NULL); return; }
+                seen_done = true;
             } else {
                 send_res_err(id, "invalid_args", NULL); return;
             }
         }
-        (void)seen;
         cJSON *res = NULL;
         esp_err_t e = s_ops.on_dispatch_cmd ? s_ops.on_dispatch_cmd("progress", args, &res) : ESP_OK;
         if (e == ESP_OK) send_res_ok(id, res);
@@ -1493,10 +1550,52 @@ static void handle_sealed_cmd(const char *id, const char *name, const char *blob
     if (strcmp(name, "show") == 0) {
         uint32_t ti = lj_obj_find(doc, aidx, "text");
         uint32_t wi = lj_obj_find(doc, aidx, "wpm");
+        uint32_t mi = lj_obj_find(doc, aidx, "marks");
         const char *text = (const char *)(doc->str_buf + doc->vals[ti].u.str.off);
         size_t tlen = doc->vals[ti].u.str.len;
         int wpm = (wi != LINK_JSON_NONE && doc->vals[wi].type == LJ_INT) ? (int)doc->vals[wi].u.ival : 0;
-        esp_err_t e = s_ops.on_show_cmd ? s_ops.on_show_cmd(text, tlen, wpm) : ESP_OK;
+        link_mark_t marks[LINK_MARKS_MAX];
+        int nmarks = 0;
+        bool marks_ok = true;
+        if (mi != LINK_JSON_NONE && doc->vals[mi].type == LJ_ARRAY) {
+            uint32_t mf = doc->vals[mi].u.list.first;
+            uint32_t mc = doc->vals[mi].u.list.count;
+            if (mc > LINK_MARKS_MAX) {
+                marks_ok = false;
+            } else {
+                for (uint32_t i = 0; i < mc; i++) {
+                    uint32_t tup = doc->elems[mf + i];
+                    if (doc->vals[tup].type != LJ_ARRAY || doc->vals[tup].u.list.count != 2) {
+                        marks_ok = false; break;
+                    }
+                    uint32_t tf = doc->vals[tup].u.list.first;
+                    uint32_t w_idx = doc->elems[tf];
+                    uint32_t n_idx = doc->elems[tf + 1];
+                    if (doc->vals[w_idx].type != LJ_INT || doc->vals[n_idx].type != LJ_STRING ||
+                        doc->vals[w_idx].u.ival < 0 || doc->vals[w_idx].u.ival > LINK_MARK_WORD_MAX) {
+                        marks_ok = false; break;
+                    }
+                    bool is_act = false;
+                    int8_t cue_id = -1;
+                    if (!link_cue_resolve((const char *)(doc->str_buf + doc->vals[n_idx].u.str.off),
+                                          doc->vals[n_idx].u.str.len, &is_act, &cue_id)) {
+                        marks_ok = false; break;
+                    }
+                    marks[nmarks++] = (link_mark_t){
+                        .word = (uint16_t)doc->vals[w_idx].u.ival,
+                        .act = is_act,
+                        .id = cue_id,
+                    };
+                }
+            }
+        }
+        if (!marks_ok) {
+            link_seal_opened_req_release(&s_ws->opened);
+            send_sealed_err_result(id, kid, k_d2a, cur_sc, "show", rid, "invalid_args");
+            link_zeroize(k_d2a, sizeof(k_d2a));
+            return;
+        }
+        esp_err_t e = s_ops.on_show_cmd ? s_ops.on_show_cmd(text, tlen, wpm, marks, nmarks) : ESP_OK;
         link_seal_opened_req_release(&s_ws->opened);
         /* Diagnostics at the source (section 2): command name + outcome only, never text. */
         diag_msg(e != ESP_OK, e == ESP_OK ? "link.cmd show -> ok" : "link.cmd show -> err");
@@ -1505,7 +1604,9 @@ static void handle_sealed_cmd(const char *id, const char *name, const char *blob
             send_sealed_res(id, kid, k_d2a, cur_sc, LINK_SEAL_KIND_RESULT, "show", rid,
                             (const uint8_t *)OK_JSON, sizeof(OK_JSON) - 1, false);
         } else {
-            send_sealed_err_result(id, kid, k_d2a, cur_sc, "show", rid, e == ESP_ERR_INVALID_STATE ? "busy" : "device_error");
+            const char *ec = e == ESP_ERR_INVALID_ARG ? "invalid_args" :
+                             e == ESP_ERR_INVALID_STATE ? "busy" : "device_error";
+            send_sealed_err_result(id, kid, k_d2a, cur_sc, "show", rid, ec);
         }
         link_zeroize(k_d2a, sizeof(k_d2a));
         return;
@@ -1683,7 +1784,7 @@ static void handle_sealed_cmd(const char *id, const char *name, const char *blob
 
 bool link_e2e_handle_cmd(const cJSON *frame)
 {
-    if (!frame || !atomic_load(&s_ready)) return false;
+    if (!cJSON_IsObject(frame) || !atomic_load(&s_ready)) return false;
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(frame, "id");
     const cJSON *name = cJSON_GetObjectItemCaseSensitive(frame, "name");
     const cJSON *sealed = cJSON_GetObjectItemCaseSensitive(frame, "sealed");
@@ -1693,12 +1794,17 @@ bool link_e2e_handle_cmd(const cJSON *frame)
 
     bool is_priv = atomic_load(&s_private);
     bool is_sc = cJSON_IsString(name) && strcmp(name->valuestring, "sc.get") == 0;
+    bool has_sealed_field = sealed != NULL;
     bool has_sealed = cJSON_IsString(sealed);
 
-    if (!is_priv && !is_sc && !has_sealed) return false;
+    if (!is_priv && !is_sc && !has_sealed_field) return false;
 
     if (!cJSON_IsString(name) || !name->valuestring[0]) {
         send_res_err(id->valuestring, "invalid_args", NULL);
+        return true;
+    }
+    if (has_sealed_field && !has_sealed) {
+        send_res_err(id->valuestring, "bad_seal", NULL);
         return true;
     }
 

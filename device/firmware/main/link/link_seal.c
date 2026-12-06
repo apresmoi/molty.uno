@@ -146,7 +146,14 @@ link_seal_err_t link_seal_session_bind_slot(link_seal_session_t *sess, size_t sl
             memcpy(sess->prev.k_a2d[slot_idx], prev_a2d, LINK_SEAL_KEY_BYTES);
             memcpy(sess->prev.k_d2a[slot_idx], prev_d2a, LINK_SEAL_KEY_BYTES);
             sess->prev.slot_valid[slot_idx] = 1;
+        } else {
+            link_zeroize(sess->prev.k_a2d[slot_idx], LINK_SEAL_KEY_BYTES);
+            link_zeroize(sess->prev.k_d2a[slot_idx], LINK_SEAL_KEY_BYTES);
+            sess->prev.slot_valid[slot_idx] = 0;
         }
+    } else {
+        /* Never keep stale keys or validity bit under this slot index after a failed derivation. */
+        link_seal_session_drop_slot(sess, slot_idx);
     }
     link_zeroize(cur_a2d, sizeof(cur_a2d));
     link_zeroize(cur_d2a, sizeof(cur_d2a));
@@ -165,6 +172,20 @@ void link_seal_session_drop_slot(link_seal_session_t *sess, size_t slot_idx)
     link_zeroize(sess->prev.k_d2a[slot_idx], LINK_SEAL_KEY_BYTES);
     sess->prev.slot_valid[slot_idx] = 0;
     sess->seq_out[slot_idx] = 0;
+}
+
+void link_seal_session_move_slot(link_seal_session_t *sess, size_t dst_idx, size_t src_idx)
+{
+    if (!sess || dst_idx >= LINK_SEAL_MAX_SLOTS || src_idx >= LINK_SEAL_MAX_SLOTS) return;
+    if (dst_idx == src_idx) return;
+    memcpy(sess->cur.k_a2d[dst_idx], sess->cur.k_a2d[src_idx], LINK_SEAL_KEY_BYTES);
+    memcpy(sess->cur.k_d2a[dst_idx], sess->cur.k_d2a[src_idx], LINK_SEAL_KEY_BYTES);
+    sess->cur.slot_valid[dst_idx] = sess->cur.slot_valid[src_idx];
+    memcpy(sess->prev.k_a2d[dst_idx], sess->prev.k_a2d[src_idx], LINK_SEAL_KEY_BYTES);
+    memcpy(sess->prev.k_d2a[dst_idx], sess->prev.k_d2a[src_idx], LINK_SEAL_KEY_BYTES);
+    sess->prev.slot_valid[dst_idx] = sess->prev.slot_valid[src_idx];
+    sess->seq_out[dst_idx] = sess->seq_out[src_idx];
+    link_seal_session_drop_slot(sess, src_idx);
 }
 
 static link_seal_err_t session_roll_impl(link_seal_session_t *sess, const uint8_t *new_sc_opt,

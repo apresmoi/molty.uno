@@ -54,14 +54,15 @@ static QueueHandle_t s_rxq;
 static bool s_confirmed;
 static unsigned s_relay_generation;
 static unsigned s_session_generation;
-static atomic_bool s_reconnect, s_forget, s_forget_force, s_lost, s_auth, s_connected, s_via_usb, s_invite_req;
+static atomic_bool s_reconnect, s_forget, s_forget_force, s_lost, s_auth, s_connected, s_via_usb, s_invite_req, s_enter_priv_req;
 static atomic_uint s_close_code;
 static bool s_ready;
+static TaskHandle_t s_link_task;
 /* Owned exclusively by the websocket callback; freed only after stop joins it. */
 static uint8_t *s_rx;
 static size_t s_rx_len, s_frame_offset;
 static uint8_t s_opcode;
-typedef struct { uint8_t *data; size_t len; uint8_t opcode; bool open; } rx_msg_t;
+typedef struct { uint8_t *data; size_t len; uint8_t opcode; bool open; bool wake; } rx_msg_t;
 static atomic_uint s_rx_n, s_rx_drop, s_rx_most, s_turn_us;   /* link_rx_stats */
 
 bool link_client_connected(void) { return atomic_load(&s_connected); }
@@ -138,6 +139,10 @@ static esp_err_t send_data(const void *data, size_t len, bool binary)
 {
     if (!s_send || !data) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_send, portMAX_DELAY);
+    if (binary && link_e2e_is_private()) {
+        xSemaphoreGive(s_send);
+        return ESP_ERR_INVALID_STATE;
+    }
     int n = -1;
     if (s_ws && esp_websocket_client_is_connected(s_ws)) {
         n = binary ? esp_websocket_client_send_bin(s_ws, data, (int)len, pdMS_TO_TICKS(LINK_SEND_TIMEOUT_MS))
@@ -389,19 +394,49 @@ static bool e2e_has_touch(void)
     return molty_board_has(MOLTY_CAP_TOUCH);
 }
 
-static void e2e_on_enter_private(void)
+static void wake_link_task(void)
 {
-    link_audio_cancel();
-    link_audio_hold(false, NULL);
-    link_audio_relay_adopts(false);
+    if (!s_rxq) return;
+    rx_msg_t m = { .wake = true };
+    (void)xQueueSend(s_rxq, &m, 0);
+}
+
+static void e2e_enter_private_link_task(void)
+{
     s_log_max = 0;
     s_log_due = false;
+    link_cmd_marks_clear();
     link_ask_cancel();
     mole_fluid_set_text("", 0);
     mole_fluid_scene(MOLE_SCENE_CLEAR, NULL);
     atlas_clear();
     rhythm_clear_library();
     wave_clear_library();
+}
+
+static void e2e_on_enter_private(void)
+{
+    /* Discard queued mic PCM and stop audio immediately from any task. */
+    link_audio_enter_private();
+    /* Synchronize with outgoing binary writes: any in-flight send_bin finishes before
+     * this returns, and any later send_bin sees link_e2e_is_private() under s_send. */
+    if (s_send) {
+        xSemaphoreTake(s_send, portMAX_DELAY);
+        xSemaphoreGive(s_send);
+    }
+    if (!s_link_task || xTaskGetCurrentTaskHandle() == s_link_task) {
+        e2e_enter_private_link_task();
+    } else {
+        /* Serialize link_task-owned state (ask/marks/log) onto link_task. */
+        atomic_store(&s_enter_priv_req, true);
+        wake_link_task();
+    }
+}
+
+static void e2e_on_cancel_ask_for_kid(const uint8_t kid[LINK_SEAL_KID_BYTES])
+{
+    link_ask_cancel_for_kid(kid);
+    wake_link_task();
 }
 
 static void e2e_on_uncertain_restart(void)
@@ -437,9 +472,9 @@ static const link_e2e_ops_t s_e2e_ops = {
     .on_show_pair_prompt = link_ui_show_pair_private,
     .on_close_pair_prompt = link_pair_ui_close,
     .on_uncertain_restart = e2e_on_uncertain_restart,
-    .on_show_cmd = link_cmd_show_text,
+    .on_show_cmd = link_cmd_show_text_marks,
     .on_open_private_ask = e2e_on_open_private_ask,
-    .on_cancel_ask_for_kid = link_ask_cancel_for_kid,
+    .on_cancel_ask_for_kid = e2e_on_cancel_ask_for_kid,
     .on_private_status = link_cmd_private_status,
     .on_dispatch_cmd = link_cmd_run,
     .on_diag = e2e_on_diag,
@@ -493,6 +528,9 @@ static void link_task(void *arg)
         xSemaphoreTake(s_config, portMAX_DELAY);
         if (!forgetting) link_pair_tick();
         xSemaphoreGive(s_config);
+        if (atomic_exchange(&s_enter_priv_req, false)) {
+            e2e_enter_private_link_task();
+        }
         link_e2e_tick();
         if (atomic_exchange(&s_invite_req, false)) {
             static const char *const k_labels[2] = { "accept", "reject" };
@@ -501,6 +539,7 @@ static void link_task(void *arg)
         }
         link_audio_tick();
         link_ask_tick();
+        link_cmd_marks_tick();
         if (!link_e2e_is_private()) {
             xSemaphoreTake(s_config, portMAX_DELAY);
             link_identity_tick();
@@ -574,7 +613,9 @@ static void link_task(void *arg)
         const bool got = xQueueReceive(s_rxq, &m, pdMS_TO_TICKS(50)) == pdTRUE;
         const int64_t w1 = esp_timer_get_time();
         if (got) {
-            if (m.open) {
+            if (m.wake) {
+                /* Control wakeup (revoke/forget/private switch): drained at top of next loop. */
+            } else if (m.open) {
                 if (!via_usb) {
                     hello_sent = send_hello(announced, announced_inv, NULL);
                     if (!hello_sent) atomic_store(&s_lost, true);
@@ -582,60 +623,64 @@ static void link_task(void *arg)
             } else if (m.opcode == 2) {
                 if (link_client_connected() && !link_e2e_is_private()) link_audio_receive(m.data, m.len);
             } else if (m.opcode == 1 && !memchr(m.data, 0, m.len)) {
-                cJSON *j = cJSON_ParseWithOpts((char *)m.data, NULL, true);
-                cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "t");
-                if (cJSON_IsString(t)) {
-                    if (via_usb && !hello_sent && !strcmp(t->valuestring, "proxy.ready")) {
-                        const cJSON *relay = cJSON_GetObjectItemCaseSensitive(j, "relay_url");
-                        hello_sent = cJSON_IsString(relay) && send_hello(announced, announced_inv, relay->valuestring);
-                        if (!hello_sent) atomic_store(&s_lost, true);
-                    } else if (hello_sent && !strcmp(t->valuestring, "welcome")) {
-                        xSemaphoreTake(s_config, portMAX_DELAY);
-                        const bool current = s_session_generation == s_relay_generation;
-                        if (current) {
-                            s_confirmed = true;
-                            atomic_store(&s_connected, true); atomic_store(&s_auth, false);
+                if (!link_json_nesting_ok((const char *)m.data, m.len, LINK_JSON_PARSE_MAX_DEPTH)) {
+                    mole_diag_event(true, "link.rx_nest len=%u", (unsigned)m.len);
+                } else {
+                    cJSON *j = cJSON_ParseWithOpts((char *)m.data, NULL, true);
+                    cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "t");
+                    if (cJSON_IsString(t)) {
+                        if (via_usb && !hello_sent && !strcmp(t->valuestring, "proxy.ready")) {
+                            const cJSON *relay = cJSON_GetObjectItemCaseSensitive(j, "relay_url");
+                            hello_sent = cJSON_IsString(relay) && send_hello(announced, announced_inv, relay->valuestring);
+                            if (!hello_sent) atomic_store(&s_lost, true);
+                        } else if (hello_sent && !strcmp(t->valuestring, "welcome")) {
+                            xSemaphoreTake(s_config, portMAX_DELAY);
+                            const bool current = s_session_generation == s_relay_generation;
+                            if (current) {
+                                s_confirmed = true;
+                                atomic_store(&s_connected, true); atomic_store(&s_auth, false);
+                            }
+                            xSemaphoreGive(s_config);
+                            if (!current) { cJSON_Delete(j); free(m.data); continue; }
+                            mole_diag_event(false, "link.welcome after %ums", (unsigned)((now - started) / 1000));
+                            self_update_welcomed();   /* no-op: local validation marks valid without relay */
+                            mole_fluid_allow_internal();   /* the network holds its RAM now: the fluid may take what is left */
+                            if (!link_e2e_is_private()) {
+                                link_audio_relay_adopts(link_welcome_has(j, LINK_FEATURE_ADOPT));   /* shake to talk */
+                                link_audio_resume_welcome(j);
+                            } else {
+                                link_audio_relay_adopts(false);
+                            }
+                            log_welcome(j, now);
+                            creature_sent = 0; dnd_sent = 0;
+                            backoff = 1; last_pong = now; last_ping = now;
+                        } else if (!strcmp(t->valuestring, "pong")) { last_pong = now; link_audio_pong(); }
+                        else if (!strcmp(t->valuestring, "ping")) {
+                            cJSON *pong = cJSON_CreateObject();
+                            cJSON_AddStringToObject(pong, "t", "pong"); link_send_json(pong); cJSON_Delete(pong);
+                        } else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "cmd")) {
+                            if (!link_e2e_handle_cmd(j)) command(j);
                         }
-                        xSemaphoreGive(s_config);
-                        if (!current) { cJSON_Delete(j); free(m.data); continue; }
-                        mole_diag_event(false, "link.welcome after %ums", (unsigned)((now - started) / 1000));
-                        self_update_welcomed();   /* no-op: local validation marks valid without relay */
-                        mole_fluid_allow_internal();   /* the network holds its RAM now: the fluid may take what is left */
-                        if (!link_e2e_is_private()) {
-                            link_audio_relay_adopts(link_welcome_has(j, LINK_FEATURE_ADOPT));   /* shake to talk */
-                            link_audio_resume_welcome(j);
-                        } else {
-                            link_audio_relay_adopts(false);
+                        else if (link_client_connected() && !link_e2e_is_private() && !strcmp(t->valuestring, "hint")) {
+                            /* the voice box heard a pause / a question in the running listen (cap hints) */
+                            const cJSON *hj = cJSON_GetObjectItemCaseSensitive(j, "job"), *hk = cJSON_GetObjectItemCaseSensitive(j, "k");
+                            if (cJSON_IsString(hj) && cJSON_IsString(hk)) link_audio_hint(hj->valuestring, hk->valuestring);
                         }
-                        log_welcome(j, now);
-                        creature_sent = 0; dnd_sent = 0;
-                        backoff = 1; last_pong = now; last_ping = now;
-                    } else if (!strcmp(t->valuestring, "pong")) { last_pong = now; link_audio_pong(); }
-                    else if (!strcmp(t->valuestring, "ping")) {
-                        cJSON *pong = cJSON_CreateObject();
-                        cJSON_AddStringToObject(pong, "t", "pong"); link_send_json(pong); cJSON_Delete(pong);
-                    } else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "cmd")) {
-                        if (!link_e2e_handle_cmd(j)) command(j);
+                        else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "pair.request")) {
+                            xSemaphoreTake(s_config, portMAX_DELAY);
+                            link_pair_request(j);
+                            xSemaphoreGive(s_config);
+                        }
+                        else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "pair.confirm")) {
+                            link_e2e_pair_confirm(j);
+                        }
+                        else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "pair.burn")) {
+                            const cJSON *inv = cJSON_GetObjectItemCaseSensitive(j, "invite_id");
+                            if (cJSON_IsString(inv)) link_e2e_invite_burn(inv->valuestring);
+                        }
                     }
-                    else if (link_client_connected() && !link_e2e_is_private() && !strcmp(t->valuestring, "hint")) {
-                        /* the voice box heard a pause / a question in the running listen (cap hints) */
-                        const cJSON *hj = cJSON_GetObjectItemCaseSensitive(j, "job"), *hk = cJSON_GetObjectItemCaseSensitive(j, "k");
-                        if (cJSON_IsString(hj) && cJSON_IsString(hk)) link_audio_hint(hj->valuestring, hk->valuestring);
-                    }
-                    else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "pair.request")) {
-                        xSemaphoreTake(s_config, portMAX_DELAY);
-                        link_pair_request(j);
-                        xSemaphoreGive(s_config);
-                    }
-                    else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "pair.confirm")) {
-                        link_e2e_pair_confirm(j);
-                    }
-                    else if (link_client_connected() && !forgetting && !strcmp(t->valuestring, "pair.burn")) {
-                        const cJSON *inv = cJSON_GetObjectItemCaseSensitive(j, "invite_id");
-                        if (cJSON_IsString(inv)) link_e2e_invite_burn(inv->valuestring);
-                    }
+                    cJSON_Delete(j);
                 }
-                cJSON_Delete(j);
             }
             free(m.data);
         }
@@ -770,10 +815,12 @@ static esp_err_t http_forget(httpd_req_t *r)
 static esp_err_t http_invite_request(httpd_req_t *r)
 {
     if (!s_ready) return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "link unavailable");
-    if (!self_update_image_valid()) {
+    if (!self_update_image_valid() || link_e2e_uncertain()) {
         httpd_resp_set_type(r, "application/json");
         httpd_resp_set_status(r, "409 Conflict");
-        return httpd_resp_sendstr(r, "{\"ok\":false,\"error\":\"image_unverified\"}");
+        return httpd_resp_sendstr(r, !self_update_image_valid()
+            ? "{\"ok\":false,\"error\":\"image_unverified\"}"
+            : "{\"ok\":false,\"error\":\"busy\"}");
     }
     atomic_store(&s_invite_req, true);
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
@@ -915,7 +962,7 @@ esp_err_t link_client_init(void)
     /* The component's debug trace prints wire payloads, including hello. */
     esp_log_level_set("websocket_client", ESP_LOG_WARN);
     s_ready = true;
-    if (xTaskCreate(link_task, "agent_link", 12288, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreate(link_task, "agent_link", 12288, NULL, 3, &s_link_task) != pdPASS) {
         s_ready = false; return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

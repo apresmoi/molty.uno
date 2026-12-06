@@ -53,8 +53,8 @@ static const char *TAG = "self_update";
 static upd_session_t s_s;
 static _Atomic(SemaphoreHandle_t) s_lock_h;
 static atomic_bool s_ota;
-static upd_boot_t s_rule = UPD_BOOT_NOTHING;
-static atomic_bool s_image_valid = true;
+static upd_guard_boot_t s_guard = { .rule = UPD_BOOT_NOTHING, .image_valid = false };
+static atomic_bool s_image_valid = false;
 static esp_timer_handle_t s_guard_timer;
 
 bool self_update_image_valid(void) { return atomic_load(&s_image_valid); }
@@ -470,24 +470,33 @@ static bool local_checks_ok(void)
     return true;
 }
 
+static bool ota_mark_valid_cb(void *ctx)
+{
+    (void)ctx;
+    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+    if (e != ESP_OK) mole_diag_event(true, "update.mark_valid failed: %s", esp_err_to_name(e));
+    return e == ESP_OK;
+}
+
+static void ota_rollback_cb(void *ctx)
+{
+    (void)ctx;
+    mole_diag_event(true, "update.rollback: local validation failed");
+    esp_err_t e = esp_ota_mark_app_invalid_rollback_and_reboot();
+    mole_diag_event(true, "update.rollback returned: %s (pairing stays disabled)", esp_err_to_name(e));
+}
+
 static void guard_eval(void)
 {
     lock();
     bool ok = local_checks_ok();
-    upd_guard_t g = upd_guard_step_local(&s_rule, ok, esp_timer_get_time());
+    upd_guard_t g = upd_guard_boot_eval(&s_guard, ok, esp_timer_get_time(),
+                                        ota_mark_valid_cb, ota_rollback_cb, NULL);
     if (g != UPD_GUARD_WAIT && s_guard_timer) esp_timer_stop(s_guard_timer);
-    if (g == UPD_GUARD_MARK_VALID) {
-        esp_ota_mark_app_valid_cancel_rollback();
-        atomic_store(&s_image_valid, true);
-    } else if (g == UPD_GUARD_ROLLBACK) {
-        mole_diag_event(true, "update.rollback: local validation failed");
-        esp_ota_mark_app_invalid_rollback_and_reboot();
-        /* only returns when there is no other app to go back to: keep this one */
-        esp_ota_mark_app_valid_cancel_rollback();
-        atomic_store(&s_image_valid, true);
-    }
+    atomic_store(&s_image_valid, s_guard.image_valid);
+    const bool valid_now = s_guard.image_valid;
     unlock();
-    if (g == UPD_GUARD_MARK_VALID) mole_diag_event(false, "update.valid (local checks + settle)");
+    if (g == UPD_GUARD_MARK_VALID && valid_now) mole_diag_event(false, "update.valid (local checks + settle)");
 }
 
 /* The window's end: its mark (an otadata sector erase, ~33 ms of both cores frozen) waits for the screen to be still
@@ -508,13 +517,25 @@ void self_update_welcomed(void)
 void self_update_boot(void)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t st;
-    bool pending = esp_ota_get_state_partition(running, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+    upd_ota_state_t ota_state = UPD_OTA_UNVERIFIED;
+    if (running) {
+        esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+        esp_err_t oe = esp_ota_get_state_partition(running, &st);
+        if (oe == ESP_ERR_NOT_SUPPORTED || oe == ESP_ERR_NOT_FOUND) {
+            ota_state = UPD_OTA_VALID;
+        } else if (oe == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+            ota_state = UPD_OTA_PENDING_VERIFY;
+        } else if (oe == ESP_OK && (st == ESP_OTA_IMG_VALID || st == ESP_OTA_IMG_UNDEFINED)) {
+            ota_state = UPD_OTA_VALID;
+        } else {
+            mole_diag_event(true, "update.ota_state unverified err=%s st=%d", esp_err_to_name(oe), (int)st);
+        }
+    }
     bool armed = arm_take(running);
-    upd_boot_t rule = upd_boot_rule(pending, armed);
     lock();
-    s_rule = rule;
-    atomic_store(&s_image_valid, rule == UPD_BOOT_NOTHING);
+    upd_guard_boot_init(&s_guard, ota_state, armed, local_checks_ok());
+    atomic_store(&s_image_valid, s_guard.image_valid);
+    const upd_boot_t rule = s_guard.rule;
     unlock();
     if (rule != UPD_BOOT_NOTHING) {
         const int64_t window = UPD_SETTLE_US;
