@@ -1428,7 +1428,8 @@ describe("Review 6 fixes: worker central refusal, job-id persistence, MCP unknow
     // NONE of the room handlers or DO fetch may have been invoked!
     expect(spyCalls, "central worker refusal must block before any room/DO handler runs").toEqual([]);
 
-    // 3. Unknown / revoked MCP token counts as unverified in BOTH discovery and execution.
+    // 3. Unknown / revoked MCP token: discovery shows the anonymous list (it must still find
+    // molty_pair to re-pair; listing reveals no content), and every content call is refused.
     const unknownToken = `${DEVICE}.${"Q".repeat(43)}`;
     const unknownListRes = await callWorker("/mcp", {
       method: "POST",
@@ -1436,11 +1437,8 @@ describe("Review 6 fixes: worker central refusal, job-id persistence, MCP unknow
       body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
     });
     const unknownList = (await unknownListRes.json()) as any;
-    const expectedMetaTools = Object.entries(MCP_TOOL_POLICY)
-      .filter(([, cls]) => cls === "metadata-only")
-      .map(([name]) => name)
-      .sort();
-    expect((unknownList.result.tools as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(expectedMetaTools);
+    const anonymousTools = Object.keys(MCP_TOOL_POLICY).sort();
+    expect((unknownList.result.tools as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(anonymousTools);
 
     spyCalls.length = 0;
     const unknownTalkRes = await callWorker("/mcp", {
@@ -1458,7 +1456,7 @@ describe("Review 6 fixes: worker central refusal, job-id persistence, MCP unknow
     expect(unknownTalk.result.structuredContent.error).toBe("unauthorized");
     expect(spyCalls, "unknown MCP token must not reach room talk handler").toEqual([]);
 
-    // Revoke legToken and assert it now ALSO fails closed in discovery and execution.
+    // Revoke legToken: discovery falls back to the anonymous list, like an unknown token.
     await room.revoke(legToken);
     const revokedListRes = await callWorker("/mcp", {
       method: "POST",
@@ -1466,7 +1464,7 @@ describe("Review 6 fixes: worker central refusal, job-id persistence, MCP unknow
       body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }),
     });
     const revokedList = (await revokedListRes.json()) as any;
-    expect((revokedList.result.tools as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(expectedMetaTools);
+    expect((revokedList.result.tools as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(anonymousTools);
 
     // 4. Assert synthetic phrases are absent from EVERY persisted row (KV, DO storage dump, and activity log).
     const allKv = await kv.list("");

@@ -121,6 +121,21 @@ describe("MCP surface", () => {
     expect((await call(backend, "molty_wait", { job, timeout_s: 9 }, token)).structuredContent.error).toBe("invalid_args");
   });
 
+  it("a revoked or malformed bearer still sees and can call molty_pair to re-pair", async () => {
+    const { backend, room } = await setup();
+    const token = (await call(backend, "molty_pair", { device_id: DEVICE, link_code: LINK, agent_name: "x" })).structuredContent.agent_token;
+    await room.revoke(token);
+    for (const stale of [token, "not-a-token"]) {
+      const names = (await rpc(backend, "tools/list", {}, stale)).result.tools.map((t: { name: string }) => t.name);
+      expect(names).toContain("molty_pair");
+    }
+    expect((await call(backend, "molty_mood", { mood: "happy" }, token)).structuredContent.ok).toBe(false);
+    const again = await call(backend, "molty_pair", { device_id: DEVICE, link_code: "NEXT2345", agent_name: "x" }, token);
+    expect(again.structuredContent).toMatchObject({ ok: true });
+    expect(again.structuredContent.agent_token).toMatch(/\S/);
+    expect(again.structuredContent.agent_token).not.toBe(token);
+  });
+
   it("molty_pair pending -> resume with pair_id", async () => {
     const ctx = makeRoom({ timings: FAST });
     const sock = await connect(ctx.room, ctx.host);

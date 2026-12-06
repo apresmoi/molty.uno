@@ -607,14 +607,26 @@ export const firmwareLine = (n: FirmwareNotice): string =>
 
 async function isCallerPrivate(backend: RelayBackend, token: string | undefined): Promise<boolean> {
   if (!token) return false;
+  // Discovery reveals no content and every content call is checked again by the room, so a
+  // malformed, unknown or revoked bearer gets the anonymous view: it must still find molty_pair
+  // to re-pair. Only a missing token-info provider fails closed.
   const devId = tokenDevice(token);
-  if (!devId) return true; // Fail closed on malformed bearer tokens during discovery.
+  if (!devId) return false;
   const api = backend.device(devId);
-  if (typeof api.tokenInfo !== "function") return true; // Fail closed when token-info provider is absent.
+  if (typeof api.tokenInfo !== "function") return true;
   const info = await api.tokenInfo(token);
-  // Unknown / revoked tokens (undefined) and voice-box tokens count as unverified and fail closed.
-  if (!info) return true;
+  if (!info) return false;
   return info.private === true || info.role === "voice";
+}
+
+/** True unless the bearer is provably not a private token (malformed, unknown, revoked, or a legacy/voice token). */
+async function mayBePrivate(backend: RelayBackend, token: string): Promise<boolean> {
+  const devId = tokenDevice(token);
+  if (!devId) return false;
+  const api = backend.device(devId);
+  if (typeof api.tokenInfo !== "function") return true;
+  const info = await api.tokenInfo(token);
+  return info?.private === true;
 }
 
 function toolViewForCaller(t: ToolDef, privateCaller: boolean): { name: string; description: string; inputSchema: Schema } {
@@ -655,9 +667,13 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "invalid Molty device_id" }) };
   }
   const needsPrivateCheck = classifyMcpTool(tool.name, args) !== "metadata-only";
+  // A tool that needs no token (molty_pair) ignores a malformed, stale, revoked or voice bearer:
+  // an agent whose token was revoked still sends it and must be able to re-pair. Only a token
+  // that may be private (verified private, or unverifiable) is checked below.
+  const checkToken = tool.auth || !token || (await mayBePrivate(backend, token)) ? token : undefined;
   let reusedApi: AgentApi | undefined;
-  if (needsPrivateCheck && token) {
-    const tokDev = tokenDevice(token);
+  if (needsPrivateCheck && checkToken) {
+    const tokDev = tokenDevice(checkToken);
     if (!tokDev) {
       return { result: toolResult({ ok: false, error: "unauthorized", message: "malformed bearer agent_token" }) };
     }
@@ -665,7 +681,7 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     if (typeof apiForCheck.tokenInfo !== "function") {
       return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} requires token privacy verification` }) };
     }
-    const info = await apiForCheck.tokenInfo(token);
+    const info = await apiForCheck.tokenInfo(checkToken);
     if (!info) {
       return { result: toolResult({ ok: false, error: "unauthorized", message: "unverified or revoked bearer token" }) };
     }
