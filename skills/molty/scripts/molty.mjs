@@ -6,15 +6,17 @@ import {
   DEFAULT_RELAY,
   canonicalizeRelayUrl,
   createPrivateClient,
+  createSkillSession,
   legacyPair,
   privatePair,
   relayJson,
+  resolveSavedRelay,
   resolveTarget,
   saveLegacyShellLink,
 } from "./lib/client.mjs";
 import { SealError } from "./lib/seal.mjs";
 
-const USAGE = `Usage: molty.mjs <pair|show|say|ask|talk|mood|act|buzz|progress|quick> [options]
+const USAGE = `Usage: molty.mjs <pair|show|say|ask|talk|mood|act|buzz|progress|quick|watch> [options]
 
 Commands:
   pair --device ID (--invite mi1.... | --invite-file PATH | --code CODE | --secret VALUE) --name NAME [--relay URL] [--save-shell]
@@ -28,9 +30,10 @@ Commands:
   buzz [PATTERN] [STRENGTH]
   progress <PCT|-> [STEP] | progress done
   quick PHRASE_ID [--reply TURN_ID]
+  watch [--once [WAIT_S]]
 `;
 
-const BOOL_FLAGS = new Set(["no-listen", "save-shell"]);
+const BOOL_FLAGS = new Set(["no-listen", "save-shell", "once"]);
 
 function parseArgs(argv) {
   const opts = { options: [], pos: [] };
@@ -53,6 +56,7 @@ function parseArgs(argv) {
     if (eq < 0 && BOOL_FLAGS.has(key)) {
       if (key === "no-listen") opts.noListen = true;
       else if (key === "save-shell") opts.saveShell = true;
+      else if (key === "once") opts.once = true;
       continue;
     }
     const val = eq >= 0 ? a.slice(eq + 1) : argv[++i];
@@ -134,7 +138,7 @@ async function main() {
 
   if (cmd === "pair") {
     const deviceId = opts.device || process.env.MOLTY_DEVICE || "";
-    const relay = opts.relay || process.env.MOLTY_RELAY || DEFAULT_RELAY;
+    const relay = opts.relay || process.env.MOLTY_RELAY || resolveSavedRelay(process.env) || DEFAULT_RELAY;
     const name = opts.name || "";
     let invite = opts.invite || "";
     let code = opts.code || "";
@@ -172,6 +176,9 @@ async function main() {
         relay,
         token: opts.token || "",
         kid: opts.kid || "",
+        onCode: (shown) => {
+          (opts.saveShell ? process.stdout : process.stderr).write(`Molty shows ${shown} - tap Molty to accept\n`);
+        },
       });
       if (opts.saveShell) {
         saveLegacyShellLink(out.relay, out.device_id, out.agent_token);
@@ -187,6 +194,47 @@ async function main() {
       return;
     }
     throw new ClientError("invalid_args", "pair requires --invite (private) or --code (legacy)");
+  }
+
+  if (cmd === "watch") {
+    const session = createSkillSession({ userAgent: "molty-skill" });
+    const showEvents = (events) => {
+      for (const e of events || []) {
+        const t = e?.type;
+        const data = e?.data && typeof e.data === "object" ? e.data : {};
+        if (t === "utterance") {
+          const claimed = data.claimed ? ", claimed by another agent's opener: stay quiet" : "";
+          process.stdout.write(`MOLTY utterance: ${JSON.stringify(data.text ?? null)} (reason ${data.reason}, turn ${data.turn_id}${claimed})\n`);
+        } else if (t === "utterance.partial") {
+          process.stdout.write(`MOLTY partial (still talking, don't answer): ${JSON.stringify(data.text_so_far ?? null)} (turn ${data.turn_id}, seq ${data.seq})\n`);
+        } else if (t === "draft.used") {
+          process.stdout.write(`MOLTY draft.used: your opener ${JSON.stringify(data.opener ?? null)} is playing: continue with --reply ${data.turn_id}\n`);
+        } else if (t === "draft.dropped") {
+          process.stdout.write(`MOLTY draft.dropped (${data.reason}): answer the utterance as usual (turn ${data.turn_id})\n`);
+        } else {
+          process.stdout.write(`MOLTY ${t}: ${JSON.stringify(data).slice(0, 160)}\n`);
+        }
+      }
+    };
+    if (opts.once) {
+      const wait = rest.length > 0 ? Math.max(0, Math.min(25, Number.parseInt(rest[0], 10) || 0)) : 0;
+      const d = await session.pollEvents({ waitS: wait });
+      showEvents(d.events);
+      if (d.more) process.stdout.write("MOLTY more unread events: run again\n");
+      return;
+    }
+    const init = await session.pollEvents({ waitS: 0 });
+    let since = typeof init.next === "string" ? init.next : "";
+    process.stdout.write("MOLTY watching events\n");
+    for (;;) {
+      try {
+        const d = await session.pollEvents({ waitS: 25, since });
+        showEvents(d.events);
+        if (typeof d.next === "string" && d.next) since = d.next;
+      } catch {
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
   }
 
   const target = resolveTarget({

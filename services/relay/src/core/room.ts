@@ -98,8 +98,12 @@ import {
   type SurfaceClass,
   classifyAsk,
   classifyCommand,
+  classifyUpdate,
   isPrivateTokenRecord,
   privateSurfaceRefusal,
+  validatePrivateMetadataCommand,
+  validateSealedAsk,
+  validateSealedCommand,
 } from "./private-policy.js";
 import type { ReleaseSource } from "./releases.js";
 import { githubMetadata, type GithubMetadata } from "./github.js";
@@ -1545,13 +1549,13 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async logged<T extends Outcome<any>>(
     token: string,
     op: string,
-    args: unknown,
-    run: () => Promise<T>,
+    validatedArgs: JsonObject | undefined,
+    run: (setLoggedArgs: (args: JsonObject | undefined) => void) => Promise<T>,
     surfaceClass: SurfaceClass,
   ): Promise<T> {
     const t0 = this.clock.now();
     const a = await this.auth(token);
-    if (!a || a.rec.role) return run();
+    if (!a || a.rec.role) return run(() => {});
     // Refuse private-token plaintext surfaces BEFORE any rate-limit write, logging, or storage.
     const refused = this.policyRefusal(a.rec, surfaceClass);
     if (refused) return refused as T;
@@ -1566,10 +1570,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       });
       if (!admitted) return fail("rate_limited", "at most 60 commands per agent per minute") as T;
     }
+    let loggedArgs: JsonObject | undefined = validatedArgs;
+    const setLoggedArgs = (next: JsonObject | undefined) => {
+      loggedArgs = next;
+    };
     const waits = op === "talk" || op === "ask" || op === "update";
-    const out = waits ? await this.withPoll(a.hash, this.t.talkBudgetMs, run) as T : await run();
+    const out = waits ? await this.withPoll(a.hash, this.t.talkBudgetMs, () => run(setLoggedArgs)) as T : await run(setLoggedArgs);
     if (!out.ok && out.error === "too_many_polls") return out;
-    return this.activity.call(this.who(a), op, args, t0, out);
+    return this.activity.call(this.who(a), op, loggedArgs, t0, out);
   }
 
   /** Revokes the calling token, agent or voice box (a box's socket closes with it). */
@@ -1602,17 +1610,20 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       typeof name === "string" && ((COMMANDS as readonly string[]).includes(name) || name === "sc.get" || name === "unpair" || name === "ask")
         ? name
         : "unknown_command";
-    const surfaceClass = classifyCommand(name, args);
-    return this.logged(token, op, args, () => this.commandNow(token, name, args), surfaceClass);
+    const sealed = validateSealedCommand(name, args);
+    const meta = sealed ? undefined : validatePrivateMetadataCommand(name, args);
+    const surfaceClass: SurfaceClass = sealed ? "sealed" : meta ? "metadata-only" : "plaintext-content";
+    const validatedArgs: JsonObject | undefined = sealed ? { sealed_bytes: sealed.sealed.length } : meta;
+    return this.logged(token, op, validatedArgs, (setLoggedArgs) => this.commandNow(token, name, args, setLoggedArgs), surfaceClass);
   }
 
-  private async commandNow(token: string, name: string, args: unknown): Promise<Outcome> {
+  private async commandNow(token: string, name: string, args: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
-    return this.ride(a, await this.runCommand(a.rec, name, args, a.hash, this.who(a)));
+    return this.ride(a, await this.runCommand(a.rec, name, args, a.hash, this.who(a), setLoggedArgs));
   }
 
-  private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who): Promise<Outcome> {
+  private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who, setLoggedArgs?: (a: JsonObject | undefined) => void): Promise<Outcome> {
     if (isRecord(args) && typeof args.sealed === "string") {
       if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
       if (Object.keys(args).some((k) => k !== "sealed")) {
@@ -1644,6 +1655,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     } catch (e) {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
+    }
+    if (setLoggedArgs) {
+      const wrappedState = cmd.name === "state" && isRecord(args) && Object.keys(args).length === 1 && Object.hasOwn(args, "state");
+      setLoggedArgs(wrappedState ? { state: cmd.args } : cmd.args);
     }
     const late = cmd.name === "say" ? await this.ft.lateAnswer("say", hash, by, cmd.in_reply_to, cmd.args.text as string, cmd.args.exact === true, isWorking(cmd.args.marks as SayMarks | undefined)) : undefined;
     if (late?.result.job) return late;
@@ -1828,10 +1843,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async talk(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "talk", req, () => this.talkNow(token, req), REST_ROUTE_POLICY["POST /v1/devices/:id/talk"]);
+    return this.logged(token, "talk", undefined, (setLoggedArgs) => this.talkNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/talk"]);
   }
 
-  private async talkNow(token: string, req: unknown): Promise<Outcome> {
+  private async talkNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
@@ -1844,6 +1859,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(args as unknown as JsonObject);
     const late = await this.ft.lateAnswer("talk", a.hash, this.who(a), args.in_reply_to, args.say, args.exact === true, isWorking(args.marks));
     let job = (late?.result.job as string) ?? "";
     if (!job) {
@@ -1895,10 +1911,15 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async ask(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "ask", req, () => this.askNow(token, req), classifyAsk(req));
+    const sealed = validateSealedAsk(req);
+    const surfaceClass: SurfaceClass = sealed ? "sealed" : "plaintext-content";
+    const validatedArgs: JsonObject | undefined = sealed
+      ? { sealed_bytes: sealed.sealed.length, ...(sealed.timeout_s !== undefined ? { timeout_s: sealed.timeout_s } : {}) }
+      : undefined;
+    return this.logged(token, "ask", validatedArgs, (setLoggedArgs) => this.askNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async askNow(token: string, req: unknown): Promise<Outcome> {
+  private async askNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
@@ -1943,6 +1964,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(args as unknown as JsonObject);
     const hush = this.humanSpeaking() ?? (await this.disturbs(args.in_reply_to));
     if (hush) return hush;
     const live = this.liveSocket();
@@ -1997,7 +2019,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async update(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "update", req, () => this.updateNow(token, req), REST_ROUTE_POLICY["POST /v1/devices/:id/update"]);
+    return this.logged(token, "update", undefined, () => this.updateNow(token, req), classifyUpdate(req));
   }
 
   private async updateNow(token: string, req: unknown): Promise<Outcome> {
@@ -3930,7 +3952,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // =====================================================================
 
   async draft(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "draft", req, () => this.draftNow(token, req), REST_ROUTE_POLICY["POST /v1/devices/:id/draft"]);
+    return this.logged(token, "draft", undefined, (setLoggedArgs) => this.draftNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/draft"]);
   }
 
   /**
@@ -3938,7 +3960,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * now, while the human still talks. One draft per agent per turn (a new one replaces it), at most
    * MAX_DRAFTS_PER_TURN made. Settled in endTurn.
    */
-  private async draftNow(token: string, req: unknown): Promise<Outcome> {
+  private async draftNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/draft"], this.liveSocket()?.getMeta());
@@ -3950,6 +3972,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(args as unknown as JsonObject);
     const turn = this.openTurn;
     if (!turn || turn.id !== args.turn_id || !this.turnLive(turn)) return this.turnClosed(args.turn_id);
     const caps = this.liveSocket()?.getMeta()?.caps;
@@ -3992,7 +4015,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async react(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "react", req, () => this.reactNow(token, req), REST_ROUTE_POLICY["POST /v1/devices/:id/react"]);
+    return this.logged(token, "react", undefined, (setLoggedArgs) => this.reactNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/react"]);
   }
 
   /**
@@ -4000,7 +4023,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * `mood {react:true}` never counts as an explicit mood, so the turn's acknowledgement stays),
    * back to listening after reactShowMs, at most one per REACT_MIN_GAP_MS per Molty.
    */
-  private async reactNow(token: string, req: unknown): Promise<Outcome> {
+  private async reactNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/react"], this.liveSocket()?.getMeta());
@@ -4012,6 +4035,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(args as unknown as JsonObject);
     const turn = this.openTurn;
     if (!turn || turn.id !== args.turn_id || !this.turnLive(turn)) return this.turnClosed(args.turn_id);
     // a mood needs firmware that shows it without counting it (cap react); a gesture is the device's
@@ -4141,16 +4165,17 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async notes(token: string, req: NotesRequest): Promise<Outcome> {
-    // the log keeps the op and the key, never the value (notes are private to their agent)
-    const summary: JsonObject = { action: String(req.action) };
-    if ("key" in req && typeof req.key === "string") summary.key = req.key;
+    // the log keeps only the validated op and key, never the value (notes are private to their agent)
     const surfaceClass = REST_ROUTE_POLICY["PUT /v1/notes"];
-    return this.logged(token, "notes", summary, async () => {
+    return this.logged(token, "notes", undefined, async (setLoggedArgs) => {
       const a = await this.agentAuth(token);
       if ("ok" in a) return a;
       const blocked = this.policyRefusal(a.rec, surfaceClass);
       if (blocked) return blocked;
       if (!isRecord(req) || !["list", "get", "put", "delete"].includes(req.action as string)) return fail("invalid_args", "action must be list, get, put or delete");
+      const summary: JsonObject = { action: req.action as string };
+      if ("key" in req && typeof req.key === "string") summary.key = req.key;
+      setLoggedArgs(summary);
       const out = await notesOp(this.kv, a.hash, req, this.clock.now());
       return out.ok ? this.ride(a, out) : fail(out.error, out.message);
     }, surfaceClass);
@@ -4707,17 +4732,19 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (blocked) return blocked;
     }
     if (!this.webhooksEnabled) return fail("forbidden", "webhook delivery is disabled on this relay");
-    return this.logged(token, "webhook", req, () => this.webhookNow(token, req), surfaceClass);
+    return this.logged(token, "webhook", undefined, (setLoggedArgs) => this.webhookNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async webhookNow(token: string, req: WebhookRequest): Promise<Outcome> {
+  private async webhookNow(token: string, req: WebhookRequest, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const key = K.token(a.hash);
     if (req.action === "get") {
+      setLoggedArgs({ action: "get" });
       return this.ride(a, { ok: true, result: { webhook: a.rec.webhook ? (redactWebhook(a.rec.webhook) as JsonObject) : null } });
     }
     if (req.action === "delete") {
+      setLoggedArgs({ action: "delete" });
       const had = await this.kv.update<TokenRecord, boolean | undefined>(key, (cur) => {
         if (!cur) return { result: undefined };
         const { webhook, ...rest } = cur;
@@ -4729,6 +4756,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
     const parsed = parseWebhookSpec(req.spec);
     if (!parsed.ok) return fail("invalid_args", parsed.message);
+    const loggedSpec: JsonObject = {
+      url: parsed.value.url,
+      ...(isRecord(req.spec) && typeof req.spec.method === "string" ? { method: parsed.value.method } : {}),
+      ...(parsed.value.headers ? { headers: parsed.value.headers } : {}),
+      ...(parsed.value.body !== undefined ? { body: parsed.value.body } : {}),
+      ...(parsed.value.events ? { events: parsed.value.events } : {}),
+    };
+    setLoggedArgs({ action: "set", spec: loggedSpec });
     // Revision this registration was based on; compared atomically when writing.
     const revision = a.rec.wh_rev ?? 0;
     // Dry run against every event type the webhook will receive, to URLs that pass the guard.
@@ -4927,10 +4962,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   async phrases(token: string, req: unknown): Promise<Outcome> {
     const surfaceClass = REST_ROUTE_POLICY["POST /v1/devices/:id/phrases"];
-    return this.logged(token, "phrases", req, () => this.phrasesNow(token, req), surfaceClass);
+    return this.logged(token, "phrases", undefined, (setLoggedArgs) => this.phrasesNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async phrasesNow(token: string, req: unknown): Promise<Outcome> {
+  private async phrasesNow(token: string, req: unknown, setLoggedArgs: (a: JsonObject | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
     const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/phrases"]);
@@ -4942,6 +4977,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(r as unknown as JsonObject);
     const key = K.phrases(a.hash);
     if (r.action === "set") {
       const add = r.phrases;

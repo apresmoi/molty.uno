@@ -1,5 +1,8 @@
 """The agent side: the relay's REST surface (as any agent uses it) and the reply policy.
 
+Dev-only simulation harness: runs against an ephemeral local relay (127.0.0.1) with scripted or
+synthetic prompts and ephemeral in-memory tokens. Never reads ~/.config/molty or user private links.
+
 - `Rest`: pair (role agent / voice), talk, say, the owner voice API. The token stays in memory.
 - `ScriptedAgent`: the scenario's lines, a fixed think time (`gap_ms`, default 0) — the agent
   gap held constant so the pipeline's own latency shows.

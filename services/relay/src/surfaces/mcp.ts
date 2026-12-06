@@ -23,7 +23,7 @@ const LISTEN_MS_DOC = `Listen window ceiling in ms: 1..${MAX_LISTEN_MS}, or 0 = 
 import { AGENT_EVENT_TYPES, type AgentEvent, INBOX_LIMITS, eventsLine, seqOf } from "../core/events.js";
 import { DEVICE_ID_RE, findMisplacedInvite, isRecord, type JsonObject } from "../core/protocol.js";
 import { inviteIdFromSecret } from "../core/crypto.js";
-import { MCP_TOOL_POLICY, classifyMcpTool } from "../core/private-policy.js";
+import { MCP_TOOL_POLICY, classifyMcpTool, ownPolicyLookup } from "../core/private-policy.js";
 import { API_VERSION, RELAY_VERSION } from "../core/version.js";
 
 /** Where agents read the skill (the relay does not serve it). */
@@ -600,9 +600,12 @@ export const firmwareLine = (n: FirmwareNotice): string =>
   `Molty firmware ${n.latest} is out (Molty runs ${n.current}). Mention it to your human once and ask before updating; molty_updates has the details.`;
 
 async function isCallerPrivate(backend: RelayBackend, token: string | undefined): Promise<boolean> {
+  if (!token) return false;
   const devId = tokenDevice(token);
-  if (!devId || !token) return false;
-  const info = await backend.device(devId).tokenInfo?.(token);
+  if (!devId) return true; // Fail closed on malformed bearer tokens during discovery.
+  const api = backend.device(devId);
+  if (typeof api.tokenInfo !== "function") return true; // Fail closed when token-info provider is absent.
+  const info = await api.tokenInfo(token);
   return info?.private === true;
 }
 
@@ -649,7 +652,10 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     const tokDev = tokenDevice(token);
     if (tokDev) {
       const apiForCheck = tokDev === deviceId ? (reusedApi = backend.device(deviceId)) : backend.device(tokDev);
-      const info = await apiForCheck.tokenInfo?.(token);
+      if (typeof apiForCheck.tokenInfo !== "function") {
+        return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} requires token privacy verification` }) };
+      }
+      const info = await apiForCheck.tokenInfo(token);
       if (info?.private === true) {
         return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} is disabled on private links` }) };
       }
@@ -734,7 +740,7 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
     case "tools/list": {
       const privateCaller = await isCallerPrivate(backend, token);
       const listed = privateCaller
-        ? TOOLS.filter((t) => MCP_TOOL_POLICY[t.name] === "metadata-only")
+        ? TOOLS.filter((t) => ownPolicyLookup(MCP_TOOL_POLICY, t.name) === "metadata-only")
         : TOOLS;
       return rpcResult(m.id, { tools: listed.map((t) => toolViewForCaller(t, privateCaller)) });
     }

@@ -176,7 +176,9 @@ static bool link_frame_legacy_only(const cJSON *j)
         }
         if (!strcmp(ns, "shake")) {
             const cJSON *data = cJSON_GetObjectItemCaseSensitive(j, "data");
-            return cJSON_IsObject(data) && cJSON_GetObjectItemCaseSensitive(data, "job") != NULL;
+            return cJSON_IsObject(data) &&
+                   (cJSON_GetObjectItemCaseSensitive(data, "listen") != NULL ||
+                    cJSON_GetObjectItemCaseSensitive(data, "job") != NULL);
         }
         return true;
     }

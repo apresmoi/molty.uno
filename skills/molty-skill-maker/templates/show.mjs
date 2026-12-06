@@ -18,17 +18,17 @@
 // human with one tap, then downloads PKG_URL, the same file as the build here. Never prints the token.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { configDir, createSkillSession } from '../../molty/scripts/lib/client.mjs';
 
 // Where Molty downloads the package: the raw GitHub URL of the built file, published. Its file name is the package id.
 const PKG_URL = 'https://raw.githubusercontent.com/OWNER/REPO/main/PATH/build/ID.json';
-const DEFAULT_RELAY = 'https://relay.molty.uno'; // the molty skill's default relay (MOLTY_RELAY overrides)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ID = PKG_URL.split('/').pop().replace(/\.json$/, '');
-const CONFIG = process.env.MOLTY_CONFIG_DIR ?? join(homedir(), '.config/molty');
+const CONFIG = configDir();
+const session = createSkillSession({ userAgent: `molty-${ID}` });
 let dry = false;
 
 /** A Molty error: `code` is what the relay or Molty said (not_paired, declined, unsupported, pending, ...). */
@@ -60,35 +60,16 @@ export function store() {
   };
 }
 
-function config() {
-  const env = {};
-  if (existsSync(join(CONFIG, 'env'))) for (const l of readFileSync(join(CONFIG, 'env'), 'utf8').split('\n')) { const m = /^\s*(?:export\s+)?([A-Z_]+)=["']?([^"'\s]*)/.exec(l); if (m) env[m[1]] = m[2]; }
-  const relay = (process.env.MOLTY_RELAY ?? env.MOLTY_RELAY ?? DEFAULT_RELAY).replace(/\/$/, ''), device = process.env.MOLTY_DEVICE ?? env.MOLTY_DEVICE;
-  const token = existsSync(join(CONFIG, 'token')) ? readFileSync(join(CONFIG, 'token'), 'utf8').trim() : '';
-  if (!device || !token) throw fail('not_paired', 'pair with the molty skill first (scripts/pair.sh <DEVICE> <CODE>)');
-  return { relay, device, token };
-}
-const cfg = () => (cfg.v ??= config());
-async function rest(path, init = {}) {
-  const { relay, token } = cfg();
-  return (await fetch(relay + path, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } })).json();
-}
-
 /** One relay command; follows a pending job to its end. Returns the result or throws {code}. */
 export async function send(name, args, wait = false) {
   if (dry) { console.log(JSON.stringify({ name, args })); return name === 'pkg.list' ? { packages: [] } : {}; }
-  let out = await rest(`/v1/devices/${cfg().device}/cmd`, { method: 'POST', body: JSON.stringify({ name, args, ...(wait ? { wait } : {}) }) });
-  for (let i = 0; i < 40 && out.ok && ['pending', 'queued', 'running'].includes(out.result?.status); i++) {
-    const job = await rest(`/v1/jobs/${out.result.job}?wait_s=8`);
-    out = job.status === 'done' ? { ok: true, result: job.result ?? {} } : job.status === 'failed' ? { ok: false, error: job.error, message: job.detail } : { ok: true, result: job };
-  }
-  if (!out.ok) throw fail(out.error, `${name}: ${out.error}${out.message ? ` (${out.message})` : ''}`);
-  return out.result;
+  return session.send(name, args, { wait });
 }
 
 /** The package on Molty at this version: installs it (one tap from your human) when missing or older. */
 export async function ensure() {
-  const want = built(), have = (await send('pkg.list', {})).packages?.find((p) => p.id === ID);
+  const have = (await send('pkg.list', {})).packages?.find((p) => p.id === ID);
+  const want = built();
   if (have?.version === want.version) return;
   console.error(`Molty is asking your human to install ${want.install.name}: waiting for their tap (the question stays up 1 min)`);
   const r = await send('pkg.install', want.install, true);

@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -56,11 +57,17 @@ const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ALL_DIGITS_RE = /^[0-9]+$/;
 const PORT_DIGITS_RE = /^[1-9][0-9]{0,4}$/;
 const MAX_SEALED_B64 = 45134;
-const JOB_PATH_RE = /^\/v1\/jobs\/[A-Za-z0-9_.-]+$/;
+const JOB_ID_RE = new RegExp(`^${DEVICE_ID_PATTERN}\\.j_[A-Za-z0-9_-]{1,32}$`);
+const JOB_PATH_RE = new RegExp(`^/v1/jobs/${DEVICE_ID_PATTERN}\\.j_[A-Za-z0-9_-]{1,32}$`);
 const DEV_EVENTS_RE = new RegExp(`^/v1/devices/${DEVICE_ID_PATTERN}/events$`);
 const DEV_UPDATES_RE = new RegExp(`^/v1/devices/${DEVICE_ID_PATTERN}/updates$`);
 const DEV_CMD_RE = new RegExp(`^/v1/devices/${DEVICE_ID_PATTERN}/cmd$`);
 const DEV_ASK_RE = new RegExp(`^/v1/devices/${DEVICE_ID_PATTERN}/ask$`);
+const QUERY_KEY_RE = /^[a-z_]{1,16}$/;
+const UINT_RE = /^(?:0|[1-9][0-9]*)$/;
+const EVENT_SINCE_RE = /^e?[0-9]{1,15}$/;
+const ACTIVITY_SINCE_RE = /^(?:a[0-9]{1,12}|[0-9]{1,15})$/;
+const ACTIVITY_KINDS = new Set(["call", "job", "device", "device_log", "pair", "voice_box", "settings", "trace"]);
 
 export function isValidLegacyCode(code) {
   return typeof code === "string" && LEGACY_CODE_RE.test(code);
@@ -235,7 +242,42 @@ export function canonicalizeRelayUrl(raw) {
 }
 
 export function configDir(env = process.env) {
-  return env.MOLTY_CONFIG_DIR || join(homedir(), ".config", "molty");
+  if (env.MOLTY_CONFIG_DIR) return env.MOLTY_CONFIG_DIR;
+  return join(env.HOME || homedir(), ".config", "molty");
+}
+
+function statOptional(p) {
+  try {
+    return statSync(p);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+export function maybeMigrateLegacyClaudeConfig(env = process.env, warn = (msg) => process.stderr.write(`${msg}\n`)) {
+  if (env.MOLTY_CONFIG_DIR) return false;
+  const home = env.HOME || homedir();
+  const cur = join(home, ".config", "molty");
+  const old = join(home, ".config", "molty-claude");
+  if (statOptional(join(cur, "env")) || statOptional(join(cur, "token")) || statOptional(join(cur, "link.json"))) {
+    return false;
+  }
+  const oldStat = statOptional(old);
+  if (!oldStat || !oldStat.isDirectory()) return false;
+  let copied = false;
+  for (const name of ["env", "token"]) {
+    const src = join(old, name);
+    const st = statOptional(src);
+    if (st && st.isFile()) {
+      atomicWrite0600(join(cur, name), readFileSync(src));
+      copied = true;
+    }
+  }
+  if (copied) {
+    warn(`molty: config copied from ${old} to ${cur} (the old dir can go)`);
+  }
+  return copied;
 }
 
 export function linksDir(env = process.env) {
@@ -411,8 +453,47 @@ function parseShellEnvFile(raw) {
   return { relay, device };
 }
 
+export function resolveSavedRelay(env = process.env) {
+  try {
+    maybeMigrateLegacyClaudeConfig(env);
+    const dir = configDir(env);
+    const envRaw = readOptionalFileUtf8(join(dir, "env"));
+    if (envRaw !== null) {
+      return parseShellEnvFile(envRaw).relay;
+    }
+    const linkRaw = readOptionalFileUtf8(join(dir, "link.json"));
+    if (linkRaw !== null) {
+      let parsed;
+      try {
+        parsed = JSON.parse(linkRaw);
+      } catch {
+        return "";
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.relay === "string") {
+        return parsed.relay;
+      }
+    }
+    return "";
+  } catch (err) {
+    if (err instanceof ClientError) throw err;
+    throw new ClientError("private_guard", `cannot read saved relay config: ${err?.message || err}`);
+  }
+}
+
 function readLegacyLink(env = process.env) {
+  maybeMigrateLegacyClaudeConfig(env);
   const dir = configDir(env);
+  const envRaw = readOptionalFileUtf8(join(dir, "env"));
+  const tokRaw = readOptionalFileUtf8(join(dir, "token"));
+  if (envRaw !== null || tokRaw !== null) {
+    const parsedEnv = envRaw !== null ? parseShellEnvFile(envRaw) : { relay: "", device: "" };
+    const token = tokRaw !== null ? trimSingleLineEnding(tokRaw) : "";
+    return {
+      relay: parsedEnv.relay,
+      device: parsedEnv.device,
+      token,
+    };
+  }
   const linkRaw = readOptionalFileUtf8(join(dir, "link.json"));
   if (linkRaw !== null) {
     let parsed;
@@ -430,16 +511,7 @@ function readLegacyLink(env = process.env) {
       token: typeof parsed.agent_token === "string" ? parsed.agent_token : "",
     };
   }
-  const envRaw = readOptionalFileUtf8(join(dir, "env"));
-  const tokRaw = readOptionalFileUtf8(join(dir, "token"));
-  if (envRaw === null && tokRaw === null) return null;
-  const parsedEnv = envRaw !== null ? parseShellEnvFile(envRaw) : { relay: "", device: "" };
-  const token = tokRaw !== null ? trimSingleLineEnding(tokRaw) : "";
-  return {
-    relay: parsedEnv.relay,
-    device: parsedEnv.device,
-    token,
-  };
+  return null;
 }
 
 function scanPrivateMaterial(dir) {
@@ -844,13 +916,99 @@ function isValidUnsealedMetadataCmd(name, args) {
   }
 }
 
-function isMetadataReadPath(cleanPath) {
-  return (
-    cleanPath === "/v1/activity" ||
-    DEV_EVENTS_RE.test(cleanPath) ||
-    DEV_UPDATES_RE.test(cleanPath) ||
-    JOB_PATH_RE.test(cleanPath)
-  );
+function parseStrictPathAndQuery(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.startsWith("/")) return null;
+  for (let i = 0; i < rawPath.length; i++) {
+    const c = rawPath.charCodeAt(i);
+    if (c < 0x21 || c >= 0x7f || c === 0x23 || c === 0x5c) return null;
+  }
+  const qIdx = rawPath.indexOf("?");
+  if (qIdx < 0) return { cleanPath: rawPath, params: null };
+  const cleanPath = rawPath.slice(0, qIdx);
+  const queryStr = rawPath.slice(qIdx + 1);
+  if (!queryStr || queryStr.includes("?")) return null;
+  const params = new Map();
+  for (const seg of queryStr.split("&")) {
+    const eq = seg.indexOf("=");
+    if (eq <= 0) return null;
+    const rawKey = seg.slice(0, eq);
+    const rawVal = seg.slice(eq + 1);
+    if (!QUERY_KEY_RE.test(rawKey) || params.has(rawKey) || !rawVal) return null;
+    let decodedVal;
+    try {
+      decodedVal = decodeURIComponent(rawVal);
+    } catch {
+      return null;
+    }
+    if (!decodedVal) return null;
+    for (let i = 0; i < decodedVal.length; i++) {
+      const c = decodedVal.charCodeAt(i);
+      if (c < 0x20 || c >= 0x7f) return null;
+    }
+    params.set(rawKey, decodedVal);
+  }
+  return { cleanPath, params };
+}
+
+function isMetadataReadRequest(rawPath) {
+  const parsed = parseStrictPathAndQuery(rawPath);
+  if (!parsed) return false;
+  const { cleanPath, params } = parsed;
+  if (DEV_UPDATES_RE.test(cleanPath)) {
+    return params === null;
+  }
+  if (DEV_EVENTS_RE.test(cleanPath)) {
+    if (params === null) return true;
+    for (const [k, v] of params) {
+      if (k === "wait_s") {
+        if (!UINT_RE.test(v)) return false;
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 0 || n > 25) return false;
+      } else if (k === "since") {
+        if (!EVENT_SINCE_RE.test(v)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (JOB_PATH_RE.test(cleanPath)) {
+    if (params === null) return true;
+    for (const [k, v] of params) {
+      if (k === "wait_s") {
+        if (!UINT_RE.test(v)) return false;
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 0 || n > 8) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (cleanPath === "/v1/activity") {
+    if (params === null) return true;
+    for (const [k, v] of params) {
+      if (k === "since") {
+        if (!ACTIVITY_SINCE_RE.test(v)) return false;
+      } else if (k === "limit") {
+        if (!UINT_RE.test(v)) return false;
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 1 || n > 500) return false;
+      } else if (k === "kind") {
+        const parts = v.split(",");
+        if (parts.length === 0 || parts.length > ACTIVITY_KINDS.size) return false;
+        if (!parts.every((p) => ACTIVITY_KINDS.has(p))) return false;
+      } else if (k === "job") {
+        if (!JOB_ID_RE.test(v)) return false;
+      } else if (k === "errors") {
+        if (v !== "true" && v !== "false" && v !== "1" && v !== "0") return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 function deviceFromRelayPath(cleanPath) {
@@ -865,10 +1023,12 @@ function deviceFromRelayPath(cleanPath) {
   }
 }
 
-function isPlaintextExempt(method, cleanPath, body) {
+function isPlaintextExempt(method, rawPath, body) {
   const m = String(method || "GET").toUpperCase();
-  if (m === "GET" || m === "HEAD") return isMetadataReadPath(cleanPath);
-  if (!isPlainObject(body)) return false;
+  if (m === "GET" || m === "HEAD") return isMetadataReadRequest(rawPath);
+  const parsed = parseStrictPathAndQuery(rawPath);
+  if (!parsed || !isPlainObject(body)) return false;
+  const { cleanPath, params } = parsed;
   if (m === "POST" && cleanPath === "/v1/pair") {
     if (Object.prototype.hasOwnProperty.call(body, "link_code")) {
       if (!isValidLegacyCode(body.link_code)) {
@@ -876,11 +1036,13 @@ function isPlaintextExempt(method, cleanPath, body) {
       }
       return false;
     }
+    if (params !== null) return false;
     if (Object.prototype.hasOwnProperty.call(body, "agent_name")) {
       return false;
     }
     return isValidPrivatePairBody(body);
   }
+  if (params !== null) return false;
   if (m === "POST" && DEV_CMD_RE.test(cleanPath)) {
     if (!onlyAllowedKeys(body, CMD_ENVELOPE_KEYS)) return false;
     if (typeof body.name !== "string" || !body.name) return false;
@@ -925,8 +1087,9 @@ function guardPlaintextRequest({
   guardKid = "",
   env = process.env,
 }) {
-  const cleanPath = String(path).split("?", 1)[0];
-  if (isPlaintextExempt(method, cleanPath, body)) return;
+  const rawPath = String(path);
+  const cleanPath = rawPath.split(/[?#]/, 1)[0];
+  if (isPlaintextExempt(method, rawPath, body)) return;
   let records;
   try {
     records = scanPrivateMaterial(linksDir(env));
@@ -979,6 +1142,8 @@ export async function relayJson(
     guardDevice = "",
     guardToken = "",
     guardKid = "",
+    userAgent = "",
+    signal = undefined,
     env = process.env,
   } = {},
 ) {
@@ -992,8 +1157,18 @@ export async function relayJson(
   const headers = {};
   if (body !== undefined) headers["content-type"] = "application/json";
   if (token) headers.authorization = `Bearer ${token}`;
+  if (userAgent) headers["user-agent"] = userAgent;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     const res = await fetchImpl(`${base}${path}`, {
       method,
@@ -1012,11 +1187,15 @@ export async function relayJson(
     return { status: res.status, ok: res.ok, json };
   } catch (err) {
     if (err && err.name === "AbortError") {
+      if (!timedOut && signal && signal.aborted) {
+        throw new ClientError("aborted", "relay request aborted");
+      }
       throw new ClientError("timeout", "relay request timed out");
     }
     throw new ClientError("network_error", err?.message || "network error");
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -1127,6 +1306,8 @@ export async function legacyPair({
   env = process.env,
   fetchImpl = globalThis.fetch,
   warn = (msg) => process.stderr.write(`${msg}\n`),
+  onCode = null,
+  initialWaitS = 0,
   now = () => Date.now(),
   pollDelayMs = 100,
   timeoutMs = DEFAULT_PAIR_TIMEOUT_MS,
@@ -1144,7 +1325,7 @@ export async function legacyPair({
   if (effectiveToken) validateToken(effectiveToken);
   if (effectiveKid) validateKid(effectiveKid);
   const base = normalizeRelay(relay);
-  const reqBody = { device_id: effectiveDevice, link_code: code, agent_name: name, wait_s: DEFAULT_POLL_WAIT_S };
+  const reqBody = { device_id: effectiveDevice, link_code: code, agent_name: name, wait_s: initialWaitS };
   guardPlaintextRequest({
     method: "POST",
     path: "/v1/pair",
@@ -1169,8 +1350,17 @@ export async function legacyPair({
   });
   let body = res.json || {};
   let pairId = body.pair_id;
+  let shownCode = "";
+  const emitCode = (b) => {
+    if (!shownCode && typeof b.code === "string" && b.code) {
+      shownCode = b.code;
+      if (typeof onCode === "function") onCode(b.code);
+    }
+  };
+  if (res.ok && body.status === "pending") emitCode(body);
   while (res.ok && body.status === "pending") {
     if (now() >= deadline) throw new ClientError("timeout", "legacy pairing timed out");
+    if (!pairId) throw new ClientError("bad_response", "relay returned pending without pair_id");
     if (pollDelayMs > 0) await sleep(pollDelayMs);
     res = await relayJson(fetchImpl, base, "/v1/pair", {
       method: "POST",
@@ -1183,6 +1373,8 @@ export async function legacyPair({
       env,
     });
     body = res.json || {};
+    if (body.pair_id) pairId = body.pair_id;
+    if (res.ok && body.status === "pending") emitCode(body);
   }
   if (!res.ok || (body.status && body.status !== "approved") || typeof body.agent_token !== "string") {
     throw new ClientError(body.error || body.status || `http_${res.status}`, body.message || body.error || "legacy pairing failed");
@@ -1193,6 +1385,7 @@ export async function legacyPair({
     device_id: body.device_id || effectiveDevice,
     agent_token: body.agent_token,
     api_version: body.api_version,
+    ...(shownCode ? { code: shownCode } : {}),
     relay: base,
   };
 }
@@ -1578,5 +1771,130 @@ export function createPrivateClient({
     show,
     say,
     ask,
+  });
+}
+
+const DEFAULT_PKG_RAW = "https://raw.githubusercontent.com/apresmoi/molty.uno/main/";
+
+/** Public package catalog lookup (no credentials, never touches relay). */
+export async function readPackageEntry(
+  pkgId,
+  { indexUrl = process.env.MOLTY_PKG_INDEX ?? `${DEFAULT_PKG_RAW}packages/index.json`, rawBase = DEFAULT_PKG_RAW, fetchImpl = globalThis.fetch } = {},
+) {
+  let index;
+  if (/^https?:\/\//.test(indexUrl)) {
+    const res = await fetchImpl(indexUrl, { redirect: "manual" });
+    if (!res.ok) throw new ClientError(`http_${res.status}`, `package index fetch failed (${res.status})`);
+    index = await res.json();
+  } else {
+    index = JSON.parse(readFileSync(indexUrl, "utf8"));
+  }
+  const e = index && typeof index === "object" ? index[pkgId] : null;
+  if (!e) throw new ClientError("not_found", `no ${pkgId} in ${indexUrl}`);
+  const root = /^https?:\/\//.test(indexUrl) ? new URL("..", indexUrl).href : rawBase;
+  return { id: pkgId, url: root + e.path, sha256: e.sha256, size: e.size, name: e.name, version: e.version };
+}
+
+/**
+ * Shared guarded relay transport for companion skills (astro, atlas, rhythm, waves, skill-maker).
+ * Resolves credentials via resolveTarget() and refuses unsupported private-mode operations locally
+ * with zero outbound HTTP calls.
+ */
+export function createSkillSession({
+  userAgent = "molty-skill",
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  let cachedTarget = null;
+  let privateClient = null;
+  const inbox = [];
+
+  function target() {
+    if (!cachedTarget) {
+      const t = resolveTarget({ env });
+      if (!t.device || !t.token) {
+        throw new ClientError("not_paired", "pair with the molty skill first (scripts/pair.sh <DEVICE> <CODE|INVITE>)");
+      }
+      cachedTarget = { ...t, relay: normalizeRelay(t.relay) };
+    }
+    return cachedTarget;
+  }
+
+  function assertCommandSupported(name, args = {}) {
+    const t = target();
+    if (!t.privateLink) return t;
+    if (name === "say" || name === "show") return t;
+    if (isValidUnsealedMetadataCmd(name, args)) return t;
+    throw new ClientError("private_mode", `${name} is not supported on private links`);
+  }
+
+  async function send(name, args = {}, { wait = false, signal = undefined } = {}) {
+    const t = assertCommandSupported(name, args);
+    if (t.privateLink && (name === "say" || name === "show")) {
+      privateClient ??= createPrivateClient({ link: t.privateLink, token: t.token, env, fetchImpl });
+      const text = args && typeof args.text === "string" ? args.text : "";
+      return name === "say" ? privateClient.say(text, args) : privateClient.show(text, args);
+    }
+    const callBody = t.privateLink ? { name, args } : { name, args, ...(wait ? { wait } : {}) };
+    let res = await relayJson(fetchImpl, t.relay, `/v1/devices/${encodeURIComponent(t.device)}/cmd`, {
+      method: "POST",
+      token: t.token,
+      deviceId: t.device,
+      body: callBody,
+      timeoutMs: 40_000,
+      userAgent,
+      signal,
+      env,
+    });
+    let out = res.json || {};
+    if (Array.isArray(out.events)) inbox.push(...out.events);
+    for (let i = 0; i < 40 && out.ok && ["pending", "queued", "running"].includes(out.result?.status); i++) {
+      const jobRes = await relayJson(fetchImpl, t.relay, `/v1/jobs/${encodeURIComponent(out.result.job)}?wait_s=8`, {
+        method: "GET",
+        token: t.token,
+        deviceId: t.device,
+        timeoutMs: 40_000,
+        userAgent,
+        signal,
+        env,
+      });
+      const job = jobRes.json || {};
+      if (Array.isArray(job.events)) inbox.push(...job.events);
+      out = job.status === "done"
+        ? { ok: true, result: job.result ?? {} }
+        : job.status === "failed"
+          ? { ok: false, error: job.error, message: job.detail }
+          : { ok: true, result: job };
+    }
+    if (!out.ok) {
+      throw new ClientError(out.error || `http_${res.status}`, `${name}: ${out.error}${out.message ? ` (${out.message})` : ""}`);
+    }
+    return out.result;
+  }
+
+  async function pollEvents({ waitS = 25, since = "", signal = undefined } = {}) {
+    const t = target();
+    const clampedWait = Math.max(0, Math.min(25, Math.floor(Number(waitS) || 0)));
+    const q = since ? `?wait_s=${clampedWait}&since=${encodeURIComponent(since)}` : `?wait_s=${clampedWait}`;
+    const res = await relayJson(fetchImpl, t.relay, `/v1/devices/${encodeURIComponent(t.device)}/events${q}`, {
+      method: "GET",
+      token: t.token,
+      deviceId: t.device,
+      timeoutMs: (clampedWait + 15) * 1000,
+      userAgent,
+      signal,
+      env,
+    });
+    const out = res.json || {};
+    if (Array.isArray(out.events)) inbox.push(...out.events);
+    return out;
+  }
+
+  return Object.freeze({
+    inbox,
+    target,
+    assertCommandSupported,
+    send,
+    pollEvents,
   });
 }

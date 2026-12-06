@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,12 +28,21 @@ var (
 	pairIDRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	dnsLabelRe   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	allDigitsRe  = regexp.MustCompile(`^[0-9]+$`)
-	portDigitsRe = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
-	jobPathRe    = regexp.MustCompile(`^/v1/jobs/[A-Za-z0-9_.-]+$`)
-	devEventsRe  = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/events$`)
-	devUpdatesRe = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/updates$`)
-	devCmdRe     = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/cmd$`)
-	devAskRe     = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/ask$`)
+	portDigitsRe    = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+	jobIDRe         = regexp.MustCompile(`^` + deviceIDPattern + `\.j_[A-Za-z0-9_-]{1,32}$`)
+	jobPathRe       = regexp.MustCompile(`^/v1/jobs/` + deviceIDPattern + `\.j_[A-Za-z0-9_-]{1,32}$`)
+	devEventsRe     = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/events$`)
+	devUpdatesRe    = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/updates$`)
+	devCmdRe        = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/cmd$`)
+	devAskRe        = regexp.MustCompile(`^/v1/devices/` + deviceIDPattern + `/ask$`)
+	queryKeyRe      = regexp.MustCompile(`^[a-z_]{1,16}$`)
+	uintRe          = regexp.MustCompile(`^(?:0|[1-9][0-9]*)$`)
+	eventSinceRe    = regexp.MustCompile(`^e?[0-9]{1,15}$`)
+	activitySinceRe = regexp.MustCompile(`^(?:a[0-9]{1,12}|[0-9]{1,15})$`)
+	activityKinds   = map[string]bool{
+		"call": true, "job": true, "device": true, "device_log": true,
+		"pair": true, "voice_box": true, "settings": true, "trace": true,
+	}
 )
 
 func isValidDeviceID(s string) bool   { return deviceIDRe.MatchString(s) }
@@ -304,18 +314,143 @@ func isValidUnsealedMetadataCmd(name string, args map[string]any) bool {
 	return seal.ValidatePrivateCommand(name, args) == nil
 }
 
-func isMetadataReadPath(cleanPath string) bool {
-	return cleanPath == "/v1/activity" ||
-		devEventsRe.MatchString(cleanPath) ||
-		devUpdatesRe.MatchString(cleanPath) ||
-		jobPathRe.MatchString(cleanPath)
+func parseStrictPathAndQuery(rawPath string) (cleanPath string, params map[string]string, ok bool) {
+	if rawPath == "" || rawPath[0] != '/' {
+		return "", nil, false
+	}
+	for i := 0; i < len(rawPath); i++ {
+		c := rawPath[i]
+		if c < 0x21 || c >= 0x7f || c == '#' || c == '\\' {
+			return "", nil, false
+		}
+	}
+	qIdx := strings.IndexByte(rawPath, '?')
+	if qIdx < 0 {
+		return rawPath, nil, true
+	}
+	cleanPath = rawPath[:qIdx]
+	queryStr := rawPath[qIdx+1:]
+	if queryStr == "" || strings.ContainsRune(queryStr, '?') {
+		return "", nil, false
+	}
+	params = make(map[string]string)
+	for _, seg := range strings.Split(queryStr, "&") {
+		eq := strings.IndexByte(seg, '=')
+		if eq <= 0 {
+			return "", nil, false
+		}
+		rawKey := seg[:eq]
+		rawVal := seg[eq+1:]
+		if !queryKeyRe.MatchString(rawKey) || rawVal == "" {
+			return "", nil, false
+		}
+		if _, dup := params[rawKey]; dup {
+			return "", nil, false
+		}
+		decodedVal, err := url.PathUnescape(rawVal)
+		if err != nil || decodedVal == "" {
+			return "", nil, false
+		}
+		for i := 0; i < len(decodedVal); i++ {
+			c := decodedVal[i]
+			if c < 0x20 || c >= 0x7f {
+				return "", nil, false
+			}
+		}
+		params[rawKey] = decodedVal
+	}
+	return cleanPath, params, true
 }
 
-func isPlaintextExempt(method, cleanPath string, obj map[string]any) (bool, error) {
-	if method == "GET" || method == "HEAD" {
-		return isMetadataReadPath(cleanPath), nil
+func isMetadataReadRequest(rawPath string) bool {
+	cleanPath, params, ok := parseStrictPathAndQuery(rawPath)
+	if !ok {
+		return false
 	}
-	if obj == nil {
+	if devUpdatesRe.MatchString(cleanPath) {
+		return params == nil
+	}
+	if devEventsRe.MatchString(cleanPath) {
+		for k, v := range params {
+			switch k {
+			case "wait_s":
+				if !uintRe.MatchString(v) {
+					return false
+				}
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 || n > 25 {
+					return false
+				}
+			case "since":
+				if !eventSinceRe.MatchString(v) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if jobPathRe.MatchString(cleanPath) {
+		for k, v := range params {
+			if k != "wait_s" || !uintRe.MatchString(v) {
+				return false
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || n > 8 {
+				return false
+			}
+		}
+		return true
+	}
+	if cleanPath == "/v1/activity" {
+		for k, v := range params {
+			switch k {
+			case "since":
+				if !activitySinceRe.MatchString(v) {
+					return false
+				}
+			case "limit":
+				if !uintRe.MatchString(v) {
+					return false
+				}
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 1 || n > 500 {
+					return false
+				}
+			case "kind":
+				parts := strings.Split(v, ",")
+				if len(parts) == 0 || len(parts) > len(activityKinds) {
+					return false
+				}
+				for _, p := range parts {
+					if !activityKinds[p] {
+						return false
+					}
+				}
+			case "job":
+				if !jobIDRe.MatchString(v) {
+					return false
+				}
+			case "errors":
+				if v != "true" && v != "false" && v != "1" && v != "0" {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isPlaintextExempt(method, rawPath string, obj map[string]any) (bool, error) {
+	if method == "GET" || method == "HEAD" {
+		return isMetadataReadRequest(rawPath), nil
+	}
+	cleanPath, params, ok := parseStrictPathAndQuery(rawPath)
+	if !ok || obj == nil {
 		return false, nil
 	}
 	if method == "POST" && cleanPath == "/v1/pair" {
@@ -326,10 +461,16 @@ func isPlaintextExempt(method, cleanPath string, obj map[string]any) (bool, erro
 			}
 			return false, nil
 		}
+		if params != nil {
+			return false, nil
+		}
 		if _, hasName := obj["agent_name"]; hasName {
 			return false, nil
 		}
 		return isValidPrivatePairBody(obj), nil
+	}
+	if params != nil {
+		return false, nil
 	}
 	if method == "POST" && devCmdRe.MatchString(cleanPath) {
 		if !onlyAllowedKeys(obj, map[string]bool{"name": true, "args": true}) {

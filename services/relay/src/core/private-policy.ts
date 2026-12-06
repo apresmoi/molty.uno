@@ -1,11 +1,22 @@
 // Table-driven classification of every relay surface (REST routes, commands, MCP tools)
 // for private (kid) token enforcement. Every route, command, and MCP tool MUST appear here.
 
-import { isRecord, type E2EMode } from "./protocol.js";
+import { ACTIONS, MAX_MOOD_HOLD_S, MOODS } from "./commands.js";
+import { isRecord, type E2EMode, type JsonObject } from "./protocol.js";
 
 export type SurfaceClass = "sealed" | "metadata-only" | "plaintext-content";
 
 export const SURFACE_CLASSES: readonly SurfaceClass[] = ["sealed", "metadata-only", "plaintext-content"];
+const VALID_SURFACE_CLASSES = new Set<string>(SURFACE_CLASSES);
+const PERMITTED_PRIVATE_CLASSES = new Set<SurfaceClass>(["sealed", "metadata-only"]);
+
+const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+const KID_RE = /^[0-9a-f]{16}$/;
+const SC_Q_RE = /^[A-Za-z0-9_-]{22}$/;
+const SEALED_CMD_NAME_RE = /^[\x21-\x7e]{1,64}$/;
+const MAX_SEALED_B64 = 45134;
+const MOOD_SET = new Set<string>(MOODS);
+const ACTION_SET = new Set<string>(ACTIONS);
 
 /**
  * Every REST route handled by surfaces/rest.ts, classified by whether private (kid)
@@ -133,37 +144,127 @@ export function isPrivateTokenRecord(rec: { private?: boolean; kid?: string } | 
   return Boolean(rec && (rec.private === true || (typeof rec.kid === "string" && rec.kid.length > 0)));
 }
 
+export function ownPolicyLookup(table: Readonly<Record<string, SurfaceClass>>, key: string): SurfaceClass | undefined {
+  if (!Object.hasOwn(table, key)) return undefined;
+  const cls = table[key];
+  return VALID_SURFACE_CLASSES.has(cls) ? cls : undefined;
+}
+
 export function requireRestRoutePolicy(routeKey: string): SurfaceClass {
-  const cls = REST_ROUTE_POLICY[routeKey];
+  const cls = ownPolicyLookup(REST_ROUTE_POLICY, routeKey);
   if (!cls) throw new Error(`unclassified REST route: ${routeKey}`);
   return cls;
 }
 
-export function classifyCommand(name: unknown, args: unknown): SurfaceClass {
-  if (isRecord(args) && typeof args.sealed === "string") {
-    const keys = Object.keys(args);
-    if (keys.every((k) => k === "sealed")) return "sealed";
-    return "plaintext-content";
+export function validateSealedCommand(name: unknown, args: unknown): { name: string; sealed: string } | undefined {
+  if (typeof name !== "string" || !SEALED_CMD_NAME_RE.test(name)) return undefined;
+  if (!isRecord(args)) return undefined;
+  const keys = Object.keys(args);
+  if (keys.length !== 1 || keys[0] !== "sealed") return undefined;
+  if (typeof args.sealed !== "string" || args.sealed.length === 0 || args.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(args.sealed)) {
+    return undefined;
   }
-  if (typeof name !== "string") return "plaintext-content";
-  if (name === "progress" && isRecord(args) && args.step !== undefined) return "plaintext-content";
-  return COMMAND_POLICY[name] ?? "plaintext-content";
+  return { name, sealed: args.sealed };
 }
 
-export function classifyAsk(req: unknown): SurfaceClass {
-  if (isRecord(req) && typeof req.sealed === "string") {
-    const keys = Object.keys(req);
-    if (keys.every((k) => k === "sealed" || k === "timeout_s")) return "sealed";
-    return "plaintext-content";
+/**
+ * Validates an unsealed metadata-only command against its strict private-mode schema
+ * and returns a freshly constructed object containing only validated fields (or undefined).
+ */
+export function validatePrivateMetadataCommand(name: unknown, args: unknown): JsonObject | undefined {
+  if (typeof name !== "string") return undefined;
+  if (ownPolicyLookup(COMMAND_POLICY, name) !== "metadata-only") return undefined;
+  if (name === "sc.get") {
+    if (!isRecord(args)) return undefined;
+    const keys = Object.keys(args);
+    if (keys.length !== 2 || !Object.hasOwn(args, "kid") || !Object.hasOwn(args, "q")) return undefined;
+    if (typeof args.kid !== "string" || !KID_RE.test(args.kid)) return undefined;
+    if (typeof args.q !== "string" || !SC_Q_RE.test(args.q)) return undefined;
+    return { kid: args.kid };
   }
+  const obj = args === undefined || args === null ? {} : args;
+  if (!isRecord(obj)) return undefined;
+  const keys = Object.keys(obj);
+  if (name === "status" || name === "scene.clear") {
+    return keys.length === 0 ? {} : undefined;
+  }
+  if (name === "mood") {
+    if (keys.some((k) => k !== "mood" && k !== "hold_s")) return undefined;
+    if (typeof obj.mood !== "string" || !MOOD_SET.has(obj.mood)) return undefined;
+    const out: JsonObject = { mood: obj.mood };
+    if (Object.hasOwn(obj, "hold_s") && obj.hold_s !== undefined) {
+      if (typeof obj.hold_s !== "number" || !Number.isFinite(obj.hold_s) || obj.hold_s < 0 || obj.hold_s > MAX_MOOD_HOLD_S) {
+        return undefined;
+      }
+      out.hold_s = obj.hold_s;
+    }
+    return out;
+  }
+  if (name === "act") {
+    if (keys.length !== 1 || keys[0] !== "action") return undefined;
+    if (typeof obj.action !== "string" || !ACTION_SET.has(obj.action)) return undefined;
+    return { action: obj.action };
+  }
+  if (name === "progress") {
+    if (keys.some((k) => k !== "pct" && k !== "done")) return undefined;
+    const out: JsonObject = {};
+    if (Object.hasOwn(obj, "pct") && obj.pct !== undefined) {
+      if (typeof obj.pct !== "number" || !Number.isFinite(obj.pct) || obj.pct < 0 || obj.pct > 100) return undefined;
+      out.pct = obj.pct;
+    }
+    if (Object.hasOwn(obj, "done") && obj.done !== undefined) {
+      if (typeof obj.done !== "boolean") return undefined;
+      out.done = obj.done;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+export function validateSealedAsk(req: unknown): { sealed: string; timeout_s?: number } | undefined {
+  if (!isRecord(req)) return undefined;
+  const keys = Object.keys(req);
+  if (!Object.hasOwn(req, "sealed") || keys.some((k) => k !== "sealed" && k !== "timeout_s")) return undefined;
+  if (typeof req.sealed !== "string" || req.sealed.length === 0 || req.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(req.sealed)) {
+    return undefined;
+  }
+  const out: { sealed: string; timeout_s?: number } = { sealed: req.sealed };
+  if (Object.hasOwn(req, "timeout_s") && req.timeout_s !== undefined) {
+    if (typeof req.timeout_s !== "number" || !Number.isInteger(req.timeout_s) || req.timeout_s < 1 || req.timeout_s > 120) {
+      return undefined;
+    }
+    out.timeout_s = req.timeout_s;
+  }
+  return out;
+}
+
+export function validateUpdateRequest(req: unknown): JsonObject | undefined {
+  if (req === undefined || req === null) return {};
+  if (isRecord(req) && Object.keys(req).length === 0) return {};
+  return undefined;
+}
+
+export function classifyCommand(name: unknown, args: unknown): SurfaceClass {
+  if (validateSealedCommand(name, args)) return "sealed";
+  if (validatePrivateMetadataCommand(name, args)) return "metadata-only";
   return "plaintext-content";
 }
 
+export function classifyAsk(req: unknown): SurfaceClass {
+  return validateSealedAsk(req) ? "sealed" : "plaintext-content";
+}
+
+export function classifyUpdate(req: unknown): SurfaceClass {
+  return validateUpdateRequest(req) ? "metadata-only" : "plaintext-content";
+}
+
 export function classifyMcpTool(name: string, args?: Record<string, unknown>): SurfaceClass {
-  const base = MCP_TOOL_POLICY[name];
+  const base = ownPolicyLookup(MCP_TOOL_POLICY, name);
   if (!base) return "plaintext-content";
-  if (name === "molty_progress" && args && args.step !== undefined) return "plaintext-content";
-  if (name === "molty_scene" && args && args.op !== undefined && args.op !== "clear") return "plaintext-content";
+  if (name === "molty_progress" && args && Object.hasOwn(args, "step") && args.step !== undefined) return "plaintext-content";
+  if (name === "molty_scene" && args && Object.hasOwn(args, "op") && args.op !== undefined && args.op !== "clear") return "plaintext-content";
+  if (name === "molty_act" && args && Object.hasOwn(args, "action") && (typeof args.action !== "string" || !ACTION_SET.has(args.action))) return "plaintext-content";
+  if (name === "molty_mood" && args && Object.hasOwn(args, "mood") && (typeof args.mood !== "string" || !MOOD_SET.has(args.mood))) return "plaintext-content";
   return base;
 }
 
@@ -171,7 +272,7 @@ export function privateSurfaceRefusal(
   surfaceClass: SurfaceClass,
   opts: { privateToken: boolean; boardPrivate: boolean; e2eMode: E2EMode; boardHasE2eCap?: boolean },
 ): "private_mode" | "e2e_required" | "firmware_too_old" | undefined {
-  if (surfaceClass !== "plaintext-content") return undefined;
+  if (PERMITTED_PRIVATE_CLASSES.has(surfaceClass)) return undefined;
   if (opts.privateToken || opts.boardPrivate) {
     return opts.e2eMode === "required" && !opts.privateToken ? "e2e_required" : "private_mode";
   }

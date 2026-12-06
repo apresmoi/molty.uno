@@ -775,6 +775,7 @@ describe("room launch safeguards", () => {
       command: (_: string, t: string, name: string, args: unknown) => w.room.command(t, name, args),
       job: (_: string, t: string, id: string, wait: number) => w.room.job(t, id, wait),
       events: (_: string, t: string) => w.room.events(t, { wait_ms: 0 }),
+      tokenInfo: (_: string, t: string) => w.room.tokenInfo(t),
     });
     try {
       const start = await h.call(req("/v1/pair", "POST", { ...PAIR, wait_s: 8 }));

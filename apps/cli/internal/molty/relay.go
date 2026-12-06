@@ -100,14 +100,14 @@ func deviceFromRelayPath(cleanPath string) string {
 // Every request that can carry plaintext user content or legacy pair codes is refused if
 // the target device or token is related to any saved private material (intact or orphaned).
 func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []byte) error {
-	cleanPath := strings.SplitN(path, "?", 2)[0]
+	cleanPath := strings.SplitN(strings.SplitN(path, "?", 2)[0], "#", 2)[0]
 	var obj map[string]any
 	if len(rawBody) > 0 {
 		if err := json.Unmarshal(rawBody, &obj); err != nil {
 			obj = nil
 		}
 	}
-	exempt, err := isPlaintextExempt(method, cleanPath, obj)
+	exempt, err := isPlaintextExempt(method, path, obj)
 	if err != nil {
 		return err
 	}

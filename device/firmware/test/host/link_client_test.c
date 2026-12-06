@@ -481,6 +481,7 @@ static void test_prepared_log_across_private_approval(void) {
         "{\"t\":\"evt\",\"name\":\"answer\",\"data\":{\"label\":\"yes\"}}",
         "{\"t\":\"evt\",\"name\":\"pkg\",\"data\":{\"id\":\"cat\"}}",
         "{\"t\":\"evt\",\"name\":\"scene\",\"data\":{\"why\":\"open\"}}",
+        "{\"t\":\"evt\",\"name\":\"shake\",\"data\":{\"listen\":\"shake-1\"}}",
         "{\"t\":\"evt\",\"name\":\"shake\",\"data\":{\"job\":\"j1\"}}",
         "{\"t\":\"unknown_future_frame\"}",
     };
@@ -492,6 +493,32 @@ static void test_prepared_log_across_private_approval(void) {
         cJSON_Delete(f);
     }
     assert(logs == logs_before);
+
+    /* 4. Real link_evt_shake_frame() builder across legacy -> private transition:
+     *    listen-bearing shake frames prepared before approval are refused once private mode
+     *    activates, while ordinary private-mode shake hints (listen == NULL) remain allowed. */
+    sdk_e2e_private = false;
+    cJSON *shake_with_listen = link_evt_shake_frame(2.4, 5, 900, "shake-1", NULL, false);
+    cJSON *shake_gesture_listen = link_evt_shake_frame(0.0, 0, 0, "shake-2", "button_accept", true);
+    cJSON *shake_hint_only = link_evt_shake_frame(2.1, 4, 750, NULL, NULL, false);
+    assert(shake_with_listen && shake_gesture_listen && shake_hint_only);
+    /* In legacy mode all three may be sent. */
+    assert(link_send_json(shake_with_listen) == ESP_OK);
+    assert(link_send_json(shake_gesture_listen) == ESP_OK);
+    assert(link_send_json(shake_hint_only) == ESP_OK);
+    /* Transition to private mode: previously prepared listen-bearing frames MUST be blocked. */
+    sdk_e2e_private = true;
+    e2e_on_enter_private();
+    assert(link_frame_legacy_only(shake_with_listen) == true);
+    assert(link_send_json(shake_with_listen) == ESP_ERR_INVALID_STATE);
+    assert(link_frame_legacy_only(shake_gesture_listen) == true);
+    assert(link_send_json(shake_gesture_listen) == ESP_ERR_INVALID_STATE);
+    /* Ordinary private-mode shake hints (no data.listen) continue working. */
+    assert(link_frame_legacy_only(shake_hint_only) == false);
+    assert(link_send_json(shake_hint_only) == ESP_OK);
+    cJSON_Delete(shake_with_listen);
+    cJSON_Delete(shake_gesture_listen);
+    cJSON_Delete(shake_hint_only);
 
     const char *private_ok_frames[] = {
         "{\"t\":\"ping\"}",

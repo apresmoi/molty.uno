@@ -5,20 +5,15 @@
 //   astro.mjs chart [--all]: every aspect that fits instead of the 3 tightest (the tightest brightest)
 //   astro.mjs chart --interactive [--all] [--ttl s] [--dry-run --tap <sign>]: the chart, then a tap on a sign opens it up close
 //   astro.mjs install | uninstall | status
-// Reads the pairing the molty skill stored (~/.config/molty/env + token; MOLTY_CONFIG_DIR,
-// MOLTY_RELAY, MOLTY_DEVICE override). Installs the package first when Molty lacks it (Molty asks
-// your human with one tap), then sends scene.play / scene.queue with a few params. Prints
-// `SAY: <line>` (speak it, see SKILL.md) and `FACTS: <json>`. Never prints the token.
+// Reads the pairing via the shared molty client (skills/molty/scripts/lib/client.mjs).
+// Installs the package first when Molty lacks it (Molty asks your human with one tap), then sends
+// scene.play / scene.queue with a few params. Prints `SAY: <line>` (speak it, see SKILL.md) and
+// `FACTS: <json>`. Never prints the token.
 // --dry-run prints the commands as JSON lines instead of sending them.
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { createSkillSession, readPackageEntry } from '../../molty/scripts/lib/client.mjs';
 import { EVENTS, SIGNS, aspect, chart, closeup, instant, tonight } from './sky.mjs';
 
 const PKG = 'astrology';
-const RAW = 'https://raw.githubusercontent.com/apresmoi/molty.uno/main/';
-const INDEX = process.env.MOLTY_PKG_INDEX ?? `${RAW}packages/index.json`;
-const DEFAULT_RELAY = 'https://relay.molty.uno'; // the molty skill's default relay (MOLTY_RELAY overrides)
 const ASPECT_KINDS = ['conjunction', 'sextile', 'square', 'trine', 'opposition'];
 // The screens' own lengths (../screens/*.yaml, duration); a scene's ttl covers it, a held one (chart) gets --ttl.
 const DUR = { globe: 2.5, saturn: 2.5, sign: 4, signs: 36, aspect: 5, chart: 0, transit: 6, occultation: 6, appulse: 6, 'solar-eclipse': 6, 'lunar-eclipse': 6 };
@@ -28,51 +23,20 @@ const [what, sub] = argv.filter((a, i) => !a.startsWith('--') && !['--date', '--
 const date = instant(opt('--date', new Date().toISOString().slice(0, 10)));
 const dry = flag('--dry-run');
 
-function config() {
-  const dir = process.env.MOLTY_CONFIG_DIR ?? join(homedir(), '.config/molty'), env = {};
-  if (existsSync(join(dir, 'env'))) for (const l of readFileSync(join(dir, 'env'), 'utf8').split('\n')) { const m = /^\s*(?:export\s+)?([A-Z_]+)=["']?([^"'\s]*)/.exec(l); if (m) env[m[1]] = m[2]; }
-  const relay = (process.env.MOLTY_RELAY ?? env.MOLTY_RELAY ?? DEFAULT_RELAY).replace(/\/$/, ''), device = process.env.MOLTY_DEVICE ?? env.MOLTY_DEVICE;
-  const token = existsSync(join(dir, 'token')) ? readFileSync(join(dir, 'token'), 'utf8').trim() : '';
-  if (!device || !token) throw new Error('not paired: pair with the molty skill first (scripts/pair.sh <DEVICE> <CODE>)');
-  return { relay, device, token };
-}
-const cfg = () => (cfg.v ??= config());
+const session = createSkillSession({ userAgent: 'molty-astro' });
 
-/** Molty's events that came with any answer (the relay's ride-along marks them read): --interactive takes them. */
-const inbox = [];
-/** One authenticated relay request (path under the relay), as JSON. */
-async function rest(path, init = {}) {
-  const { relay, token } = cfg();
-  const out = await (await fetch(relay + path, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'molty-astro' } })).json();
-  if (Array.isArray(out.events)) inbox.push(...out.events);
-  return out;
-}
-
-/** One relay command; follows a pending job to its end. Returns the result or throws {error}. */
+/** One relay command; follows a pending job to its end. Returns the result or throws {code}. */
 async function send(name, args, wait = false) {
   if (dry) { console.log(JSON.stringify({ name, args })); return name === 'pkg.list' ? { packages: [] } : {}; }
-  let out = await rest(`/v1/devices/${cfg().device}/cmd`, { method: 'POST', body: JSON.stringify({ name, args, ...(wait ? { wait } : {}) }) });
-  for (let i = 0; i < 40 && out.ok && ['pending', 'queued', 'running'].includes(out.result?.status); i++) {
-    const job = await rest(`/v1/jobs/${out.result.job}?wait_s=8`);
-    out = job.status === 'done' ? { ok: true, result: job.result ?? {} } : job.status === 'failed' ? { ok: false, error: job.error, message: job.detail } : { ok: true, result: job };
-  }
-  if (!out.ok) throw Object.assign(new Error(`${name}: ${out.error}${out.message ? ` (${out.message})` : ''}`), { code: out.error });
-  return out.result;
+  return session.send(name, args, { wait });
 }
 
-async function entry() {
-  const src = INDEX;
-  const index = /^https?:/.test(src) ? await (await fetch(src)).json() : JSON.parse(readFileSync(src, 'utf8'));
-  const e = index[PKG];
-  if (!e) throw new Error(`no ${PKG} in ${src}`);
-  // the package sits next to the index it came from (packages/index.json is one level below the repo root)
-  const root = /^https?:/.test(src) ? new URL('..', src).href : RAW;
-  return { id: PKG, url: root + e.path, sha256: e.sha256, size: e.size, name: e.name, version: e.version };
-}
+const entry = () => readPackageEntry(PKG);
 
 /** The package on Molty at the index's version: installs it (one tap from your human) when it is missing or older. */
 async function ensure() {
-  const want = await entry(), have = (await send('pkg.list', {})).packages?.find((p) => p.id === PKG);
+  const have = (await send('pkg.list', {})).packages?.find((p) => p.id === PKG);
+  const want = await entry();
   if (have?.version === want.version) return;
   await install(want);
 }
@@ -144,18 +108,16 @@ async function interactive() {
   if (dry) return opt('--tap') && tap(opt('--tap'));
   const stop = new AbortController();
   process.once('SIGINT', () => stop.abort());
-  const { device } = cfg();
   while (left() > 1 && !stop.signal.aborted) {
     try {
-      const got = await rest(`/v1/devices/${device}/events?wait_s=${Math.min(25, Math.floor(left()))}`, { signal: stop.signal });
+      const got = await session.pollEvents({ waitS: Math.min(25, Math.floor(left())), signal: stop.signal });
       if (!got.ok) throw new Error(`events: ${got.error}`);
-      inbox.push(...(got.events ?? []));
     } catch (e) {
       if (stop.signal.aborted) break;
       throw e;
     }
     // taps since we started, in order (the inbox may hold older ones)
-    for (const e of inbox.splice(0)) {
+    for (const e of session.inbox.splice(0)) {
       if (e.type === 'tap' && e.ts >= t0 - 2000) await tap(e.data?.spot, e.data ?? {});
       else if (e.type === 'scene' && e.data?.why !== 'open') open = null;   // Molty's own screen moved on (back, or it ran out)
     }

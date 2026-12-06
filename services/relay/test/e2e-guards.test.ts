@@ -4,9 +4,9 @@
 // - Real molty.mjs CLI legacy pair selector propagation & unreadable config dir fail-closed
 // - Node strict guard exemption validation
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -18,8 +18,12 @@ import {
   MCP_TOOL_POLICY,
   REST_ROUTE_POLICY,
   SURFACE_CLASSES,
+  classifyCommand,
+  classifyMcpTool,
+  ownPolicyLookup,
+  privateSurfaceRefusal,
 } from "../src/core/private-policy.js";
-import { handleRest } from "../src/surfaces/rest.js";
+import { REST_DISPATCH_KEYS, handleRest } from "../src/surfaces/rest.js";
 import { TOOLS, handleMcp } from "../src/surfaces/mcp.js";
 import { FakeSocket, makeRoom } from "./helpers.js";
 import {
@@ -161,7 +165,8 @@ describe("Relay route-table classification & private-token guard (P0 #3)", () =>
   it("every REST route, command, and MCP tool is classified in the single policy table", () => {
     const validClasses = new Set<string>(SURFACE_CLASSES);
 
-    // 1. Every REST route in rest.ts (static scan of route matchers + requireRestRoutePolicy calls).
+    // 1. Every REST route in rest.ts is registered in the single central REST_ROUTES dispatcher
+    //    and classified in REST_ROUTE_POLICY.
     const restSrc = readFileSync(resolve(import.meta.dirname, "../src/surfaces/rest.ts"), "utf8");
     const expectedRestRoutes = [
       "POST /v1/pair",
@@ -202,20 +207,25 @@ describe("Relay route-table classification & private-token guard (P0 #3)", () =>
       expect(validClasses.has(REST_ROUTE_POLICY[key]), `invalid class for ${key}`).toBe(true);
     }
     expect(Object.keys(REST_ROUTE_POLICY).sort()).toEqual([...expectedRestRoutes].sort());
+    expect([...REST_DISPATCH_KEYS].sort()).toEqual(Object.keys(REST_ROUTE_POLICY).sort());
+    // Central dispatch invariant: requireRestRoutePolicy is called ONCE in dispatchRest(), not per handler.
+    const policyCalls = [...restSrc.matchAll(/\brequireRestRoutePolicy\s*\(/g)];
+    expect(policyCalls.length).toBe(1);
 
-    // Static check: every literal "/v1/..." route path matched in rest.ts must correspond to REST_ROUTE_POLICY.
-    const literalPaths = new Set<string>();
-    for (const m of restSrc.matchAll(/path === "(\/v1\/[^"]+)"/g)) {
-      literalPaths.add(m[1]);
+    // Prototype keys and non-permitted classes MUST fail closed (own-key lookups only).
+    for (const protoKey of ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"]) {
+      expect(ownPolicyLookup(COMMAND_POLICY, protoKey)).toBeUndefined();
+      expect(ownPolicyLookup(REST_ROUTE_POLICY, protoKey)).toBeUndefined();
+      expect(ownPolicyLookup(MCP_TOOL_POLICY, protoKey)).toBeUndefined();
+      expect(classifyCommand(protoKey, {})).toBe("plaintext-content");
+      expect(classifyMcpTool(protoKey, {})).toBe("plaintext-content");
     }
-    const policyPaths = new Set(Object.keys(REST_ROUTE_POLICY).map((k) => k.split(" ")[1]));
-    for (const lp of literalPaths) {
-      expect(policyPaths.has(lp), `unclassified literal REST route in rest.ts: ${lp}`).toBe(true);
-    }
-    // Every requireRestRoutePolicy("...") static string in rest.ts must exist in REST_ROUTE_POLICY.
-    for (const m of restSrc.matchAll(/requireRestRoutePolicy\("([^"]+)"\)/g)) {
-      expect(REST_ROUTE_POLICY[m[1]], `unclassified requireRestRoutePolicy call: ${m[1]}`).toBeDefined();
-    }
+    expect(
+      privateSurfaceRefusal("unknown_class" as any, { privateToken: true, boardPrivate: true, e2eMode: "optional" }),
+    ).toBe("private_mode");
+    expect(
+      privateSurfaceRefusal(undefined as any, { privateToken: true, boardPrivate: true, e2eMode: "optional" }),
+    ).toBe("private_mode");
 
     // 2. Every command in COMMANDS + sc.get + unpair must be in COMMAND_POLICY.
     const expectedCommands = [...COMMANDS, "sc.get", "unpair"];
@@ -654,6 +664,22 @@ describe("Shell helper wrappers, real molty.mjs entry, and strict guard exemptio
         { name: "get_notes_not_exempt", method: "GET", path: "/v1/notes?key=secret" },
         { name: "get_phrases_not_exempt", method: "GET", path: `/v1/devices/${DEVICE}/phrases` },
         { name: "get_webhook_not_exempt", method: "GET", path: "/v1/webhook" },
+        // Query string guard (Review 5 P1 #5): read routes validate allowed query keys & grammar; POST routes forbid queries.
+        { name: "events_unknown_query", method: "GET", path: `/v1/devices/${DEVICE}/events?secret=CANARY` },
+        { name: "events_bad_wait_s", method: "GET", path: `/v1/devices/${DEVICE}/events?wait_s=99` },
+        { name: "events_bad_since", method: "GET", path: `/v1/devices/${DEVICE}/events?since=CANARY` },
+        { name: "events_dup_key", method: "GET", path: `/v1/devices/${DEVICE}/events?wait_s=5&wait_s=6` },
+        { name: "events_fragment", method: "GET", path: `/v1/devices/${DEVICE}/events?wait_s=5#CANARY` },
+        { name: "updates_with_query", method: "GET", path: `/v1/devices/${DEVICE}/updates?secret=CANARY` },
+        { name: "job_unknown_query", method: "GET", path: `/v1/jobs/${DEVICE}.j_abc123?secret=CANARY` },
+        { name: "job_bad_wait_s", method: "GET", path: `/v1/jobs/${DEVICE}.j_abc123?wait_s=99` },
+        { name: "job_arbitrary_segment", method: "GET", path: "/v1/jobs/CANARY-NOT-A-JOB" },
+        { name: "activity_agent_query", method: "GET", path: "/v1/activity?agent=CANARY" },
+        { name: "activity_unknown_query", method: "GET", path: "/v1/activity?secret=CANARY" },
+        { name: "activity_bad_kind", method: "GET", path: "/v1/activity?kind=invalid" },
+        { name: "activity_bad_since", method: "GET", path: "/v1/activity?since=CANARY" },
+        { name: "activity_bad_limit", method: "GET", path: "/v1/activity?limit=999" },
+        { name: "post_cmd_with_query", method: "POST", path: `/v1/devices/${DEVICE}/cmd?secret=CANARY`, body: { name: "status", args: {} } },
       ];
 
       for (const tc of blocked) {
@@ -681,6 +707,10 @@ describe("Shell helper wrappers, real molty.mjs entry, and strict guard exemptio
         { name: "scene_clear", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "scene.clear", args: {} } },
         { name: "sc_get_valid", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "sc.get", args: { kid: privKid, q: "AAAAAAAAAAAAAAAAAAAAAA" } } },
         { name: "pair_m1_valid", method: "POST", path: "/v1/pair", body: { device_id: DEVICE, invite_id: privKid, m1: "AQIDBAUG", wait_s: 8 } },
+        { name: "events_valid_query", method: "GET", path: `/v1/devices/${DEVICE}/events?wait_s=10&since=e42` },
+        { name: "updates_valid", method: "GET", path: `/v1/devices/${DEVICE}/updates` },
+        { name: "job_valid_query", method: "GET", path: `/v1/jobs/${DEVICE}.j_abc123?wait_s=8` },
+        { name: "activity_valid_query", method: "GET", path: `/v1/activity?since=a42&limit=50&kind=call,job&job=${DEVICE}.j_abc123&errors=1` },
       ];
       for (const tc of allowed) {
         const res = await relayJson(mockFetch, "https://relay.example", tc.path, {
@@ -694,6 +724,394 @@ describe("Shell helper wrappers, real molty.mjs entry, and strict guard exemptio
       }
     } finally {
       rmSync(cfgDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Review 5 fixes: activity persistence, MCP fail-closed, companion skills, raw-sender guardrail, two-board shell parity", () => {
+  it("P0 #2: rejected private metadata/update/prototype requests leave ZERO content-bearing rows or writes in KV/activity storage", async () => {
+    const { kv, fetchImpl, legToken, privToken, receivedCmds } = await setupPrivateAndLegacyTokens();
+    const canaries: string[] = [];
+    const mk = (tag: string) => {
+      const c = `CANARY_${tag}_${randomBytes(6).toString("hex")}`;
+      canaries.push(c);
+      return c;
+    };
+
+    // Snapshot ENTIRE KV / DO storage (activity chunks, token call counters, notes, etc.) before rejected requests.
+    const kvBefore = JSON.stringify(Array.from(kv.data.entries()).sort(([a], [b]) => a.localeCompare(b)));
+    const cmdsBefore = receivedCmds.length;
+
+    const malformedPrivateReqs: Array<{ label: string; method: string; path: string; body: unknown }> = [
+      { label: "status with private text", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "status", args: { text: mk("status_txt") } } },
+      { label: "mood with private value", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "mood", args: { mood: mk("mood_val") } } },
+      { label: "mood with extra field", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "mood", args: { mood: "happy", extra: mk("mood_extra") } } },
+      { label: "act with non-enum gesture", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "act", args: { action: "secret_custom_gesture" } } },
+      { label: "act with extra field", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "act", args: { action: "nod", note: mk("act_extra") } } },
+      { label: "progress with bad pct", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "progress", args: { pct: mk("prog_pct") } } },
+      { label: "progress with extra field", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "progress", args: { pct: 50, extra: mk("prog_extra") } } },
+      { label: "scene.clear with text", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "scene.clear", args: { text: mk("clear_txt") } } },
+      { label: "sc.get malformed", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "sc.get", args: { kid: mk("sc_kid"), q: mk("sc_q") } } },
+      { label: "prototype toString cmd", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "toString", args: { text: mk("proto_str") } } },
+      { label: "prototype constructor cmd", method: "POST", path: `/v1/devices/${DEVICE}/cmd`, body: { name: "constructor", args: { text: mk("proto_ctor") } } },
+      { label: "update with raw private body", method: "POST", path: `/v1/devices/${DEVICE}/update`, body: { text: mk("update_body") } },
+      { label: "ask with malformed sealed blob", method: "POST", path: `/v1/devices/${DEVICE}/ask`, body: { sealed: `bad! ${mk("ask_bad_seal")}` } },
+      { label: "ask with oob timeout_s", method: "POST", path: `/v1/devices/${DEVICE}/ask`, body: { sealed: "AQIDBAUG", timeout_s: 999 } },
+    ];
+
+    for (const r of malformedPrivateReqs) {
+      const res = await fetchImpl(`http://relay.test${r.path}`, {
+        method: r.method,
+        headers: { authorization: `Bearer ${privToken}`, "content-type": "application/json" },
+        body: JSON.stringify(r.body),
+      });
+      const j = (await res.json()) as any;
+      expect(res.status, r.label).toBe(409);
+      expect(j.ok, r.label).toBe(false);
+      expect(j.error, r.label).toBe("private_mode");
+    }
+
+    expect(receivedCmds.length).toBe(cmdsBefore);
+    // Persistence boundary proof: KV / DO storage (including activity chunks & counters) is byte-for-byte unchanged!
+    const kvAfter = JSON.stringify(Array.from(kv.data.entries()).sort(([a], [b]) => a.localeCompare(b)));
+    expect(kvAfter).toBe(kvBefore);
+    for (const c of canaries) {
+      expect(kvAfter).not.toContain(c);
+    }
+
+    // A legacy token sending raw body fields on POST /update on a private board is refused 409 private_mode with zero KV writes.
+    const legUpdCanary = mk("legacy_upd");
+    const legUpdRes = await fetchImpl(`http://relay.test/v1/devices/${DEVICE}/update`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${legToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ text: legUpdCanary }),
+    });
+    expect(legUpdRes.status).toBe(409);
+    const kvFinal = JSON.stringify(Array.from(kv.data.entries()).sort(([a], [b]) => a.localeCompare(b)));
+    expect(kvFinal).toBe(kvBefore);
+    expect(kvFinal).not.toContain(legUpdCanary);
+
+    // On a legacy (non-private) board, a rejected POST /update with raw body fields returns 400 and still leaves zero canary in activity storage.
+    const legCtx = makeRoom({ e2eMode: "optional" });
+    const legWs = legCtx.host.open();
+    legCtx.room.socketOpen(legWs, "ip-leg");
+    const legOrigSend = legWs.sendText.bind(legWs);
+    legWs.sendText = (raw: string) => {
+      legOrigSend(raw);
+      const f = JSON.parse(raw) as any;
+      if (f.t === "pair.request") {
+        queueMicrotask(() => void legCtx.room.socketMessage(legWs, JSON.stringify({ t: "pair.result", req: f.req, ok: true })));
+      }
+    };
+    await legCtx.room.socketMessage(
+      legWs,
+      JSON.stringify({ t: "hello", id: DEVICE, key: DEV_KEY, fw: "0.9.0", board: "waveshare-esp32-s3-touch-lcd-1.46", caps: ["update"], link_code: LINK_CODE }),
+    );
+    const legFetch = makeRestFetch(makeBackend(legCtx.room));
+    const pairR = await (await legFetch("http://relay.test/v1/pair", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ device_id: DEVICE, link_code: LINK_CODE, agent_name: "leg-upd", wait_s: 2 }),
+    })).json() as any;
+    const legBoardCanary = mk("legacy_board_upd");
+    const legBoardUpd = await legFetch(`http://relay.test/v1/devices/${DEVICE}/update`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${pairR.agent_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ text: legBoardCanary }),
+    });
+    expect(legBoardUpd.status).toBe(400);
+    expect(JSON.stringify(Array.from(legCtx.kv.data.entries()))).not.toContain(legBoardCanary);
+  });
+
+  it("MCP fails closed when backend omits tokenInfo provider", async () => {
+    const { room, privToken, legToken } = await setupPrivateAndLegacyTokens();
+    let commandCalls = 0;
+    const apiNoTokenInfo = {
+      pair: room.pair.bind(room),
+      command: (...a: Parameters<typeof room.command>) => { commandCalls++; return room.command(...a); },
+      job: room.job.bind(room),
+      revoke: room.revoke.bind(room),
+      events: room.events.bind(room),
+      webhook: room.webhook.bind(room),
+      talk: room.talk.bind(room),
+      ask: room.ask.bind(room),
+      updates: room.updates.bind(room),
+      update: room.update.bind(room),
+      activityLog: room.activityLog.bind(room),
+      draft: room.draft.bind(room),
+      react: room.react.bind(room),
+      notes: room.notes.bind(room),
+      phrases: room.phrases.bind(room),
+      // tokenInfo intentionally omitted!
+    };
+    const backendNoInfo: RelayBackend = { device: () => apiNoTokenInfo };
+    const expectedMetaTools = Object.entries(MCP_TOOL_POLICY)
+      .filter(([, cls]) => cls === "metadata-only")
+      .map(([name]) => name)
+      .sort();
+
+    // Discovery with any bearer token fails closed to metadata-only tools.
+    for (const tok of [privToken, legToken]) {
+      const list = await mcpRpc(backendNoInfo, "tools/list", {}, tok);
+      const names = (list.result.tools as Array<{ name: string }>).map((t) => t.name).sort();
+      expect(names).toEqual(expectedMetaTools);
+    }
+    // Calling plaintext tools fails closed with private_mode without reaching backend.
+    const showRes = await mcpRpc(backendNoInfo, "tools/call", { name: "molty_show", arguments: { text: "secret" } }, privToken);
+    expect(showRes.result?.isError).toBe(true);
+    expect(showRes.result?.structuredContent?.error).toBe("private_mode");
+    expect(commandCalls).toBe(0);
+  });
+
+  it("P0 #1: companion skills (Astro, Atlas, Rhythm, Waves, skill-maker show.mjs) refuse unsupported private operations with ZERO outbound HTTP calls", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "molty-companions-test-"));
+    const requests: Array<{ method: string; url: string }> = [];
+    const server = createServer((req, res) => {
+      requests.push({ method: req.method || "GET", url: req.url || "/" });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true, result: {}, events: [] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as any).port;
+    const relayUrl = `http://127.0.0.1:${port}`;
+    const fakeIndexUrl = `http://127.0.0.1:${port}/packages/index.json`;
+
+    const repoRoot = resolve(import.meta.dirname, "../../..");
+    const privKid = "0123456789abcdef";
+    const privTok = `${DEVICE}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
+    const legTokSame = `${DEVICE}.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MOLTY_CONFIG_DIR: tmp,
+      MOLTY_PKG_INDEX: fakeIndexUrl,
+    };
+    delete env.MOLTY_RELAY;
+    delete env.MOLTY_DEVICE;
+    delete env.MOLTY_TOKEN;
+    delete env.MOLTY_KID;
+
+    try {
+      // Save BOTH legacy credentials (env + token) AND a private link for the SAME board!
+      writeFileSync(join(tmp, "env"), `MOLTY_DEVICE=${DEVICE}\nMOLTY_RELAY=${relayUrl}\n`, { mode: 0o600 });
+      writeFileSync(join(tmp, "token"), legTokSame, { mode: 0o600 });
+      savePrivateLink(
+        {
+          v: 1,
+          relay: relayUrl,
+          device_id: DEVICE,
+          kid: privKid,
+          root: Buffer.from(randomBytes(32)).toString("base64url"),
+          name: "companion-priv",
+          paired_at: "2026-12-06T00:00:00Z",
+        },
+        privTok,
+        null,
+        { env },
+      );
+
+      const invocations: Array<{ label: string; script: string; args: string[] }> = [
+        { label: "astro tonight", script: "skills/molty-astro/scripts/astro.mjs", args: ["tonight"] },
+        { label: "astro status", script: "skills/molty-astro/scripts/astro.mjs", args: ["status"] },
+        { label: "atlas status", script: "skills/molty-atlas/scripts/atlas.mjs", args: ["status"] },
+        { label: "atlas show orion", script: "skills/molty-atlas/scripts/atlas.mjs", args: ["show", "orion"] },
+        { label: "atlas install", script: "skills/molty-atlas/scripts/atlas.mjs", args: ["install"] },
+        { label: "rhythm play", script: "skills/molty-rhythm/scripts/rhythm.mjs", args: ["play", "son-clave"] },
+        { label: "rhythm stop", script: "skills/molty-rhythm/scripts/rhythm.mjs", args: ["stop"] },
+        { label: "waves play", script: "skills/molty-waves/scripts/waves.mjs", args: ["play", "C", "major"] },
+        { label: "waves stop", script: "skills/molty-waves/scripts/waves.mjs", args: ["stop"] },
+        { label: "show.mjs status", script: "skills/molty-skill-maker/templates/show.mjs", args: ["status"] },
+        { label: "show.mjs screen", script: "skills/molty-skill-maker/templates/show.mjs", args: ["timer", "{\"secret\":\"CANARY\"}"] },
+      ];
+
+      for (const inv of invocations) {
+        const before = requests.length;
+        let failed = false;
+        let stderr = "";
+        try {
+          await execFileAsync(process.execPath, [join(repoRoot, inv.script), ...inv.args], { env });
+        } catch (err: any) {
+          failed = true;
+          stderr = String(err?.stderr || err?.message || "");
+        }
+        expect(failed, `${inv.label} must fail locally in private mode`).toBe(true);
+        expect(stderr, `${inv.label} stderr`).toMatch(/private_mode|not supported on private links/);
+        expect(requests.length, `${inv.label} must make ZERO outbound HTTP calls`).toBe(before);
+      }
+
+      // Allowed unsealed metadata command (scene.clear) via show.mjs clear STILL works in private mode using privTok!
+      await execFileAsync(process.execPath, [join(repoRoot, "skills/molty-skill-maker/templates/show.mjs"), "clear"], { env });
+      expect(requests.length).toBe(1);
+      expect(requests[0].url).toBe(`/v1/devices/${DEVICE}/cmd`);
+
+      // watch.py --once 0 routes through molty.mjs watch and uses the private link's token cleanly!
+      await execFileAsync("python3", [join(repoRoot, "skills/molty/scripts/watch.py"), "--once", "0"], { env });
+      expect(requests.length).toBe(2);
+      expect(requests[1].url).toBe(`/v1/devices/${DEVICE}/events?wait_s=0`);
+    } finally {
+      server.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Repo-wide guardrail: no raw fetch, curl, urllib, or HTTP client outside approved transport modules in skills/ and apps/cli/", () => {
+    const repoRoot = resolve(import.meta.dirname, "../../..");
+    const walkFiles = (dir: string, out: string[] = []): string[] => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        if (ent.name === "node_modules" || ent.name === "dist" || ent.name === ".git" || ent.name === "__pycache__") continue;
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) walkFiles(full, out);
+        else out.push(full);
+      }
+      return out;
+    };
+
+    // 1. skills/: ONLY skills/molty/scripts/lib/client.mjs is an approved transport module.
+    const approvedSkillTransports = new Set(["skills/molty/scripts/lib/client.mjs"]);
+    const skillRawHttpRe = /\bfetch\s*\(|\bcurl\b|\bwget\b|\burllib\b|\bhttp\.client\b|\brequests\b|\bhttpx\b|\bnode:https?\b|\bhttps?\.(?:request|get)\s*\(|\bnew\s+WebSocket\b/;
+    const skillViolations: string[] = [];
+    for (const full of walkFiles(join(repoRoot, "skills"))) {
+      const rel = relative(repoRoot, full);
+      if (!/\.(?:mjs|js|cjs|ts|sh|bash|zsh|py)$/.test(rel)) continue;
+      if (/\.test\./.test(rel)) continue;
+      if (approvedSkillTransports.has(rel)) continue;
+      const src = readFileSync(full, "utf8");
+      if (skillRawHttpRe.test(src)) {
+        skillViolations.push(rel);
+      }
+    }
+    expect(skillViolations, `unapproved raw HTTP sender(s) under skills/: ${skillViolations.join(", ")}`).toEqual([]);
+
+    // 2. apps/cli/: ONLY internal/molty/relay.go (relay) and internal/device/{client,harness}.go (local LAN device only).
+    const approvedCliHttp = new Set([
+      "apps/cli/internal/molty/relay.go",
+      "apps/cli/internal/device/client.go",
+      "apps/cli/internal/device/harness.go",
+    ]);
+    const goRawHttpRe = /\bhttp\.(?:NewRequest|NewRequestWithContext|Get|Post|PostForm|Head|DefaultClient)\b|\.Do\s*\(/;
+    const cliViolations: string[] = [];
+    for (const full of walkFiles(join(repoRoot, "apps/cli"))) {
+      const rel = relative(repoRoot, full);
+      if (!rel.endsWith(".go") || rel.endsWith("_test.go") || rel.startsWith("apps/cli/internal/testdevice/")) continue;
+      const src = readFileSync(full, "utf8");
+      if (approvedCliHttp.has(rel)) {
+        // Local device modules must NEVER send relay paths or Bearer tokens.
+        if (rel.startsWith("apps/cli/internal/device/")) {
+          expect(src, `${rel} must not target relay /v1/ endpoints`).not.toMatch(/\/v1\//);
+          expect(src, `${rel} must not send Authorization headers`).not.toMatch(/Authorization/);
+        }
+        continue;
+      }
+      if (goRawHttpRe.test(src)) {
+        cliViolations.push(rel);
+      }
+    }
+    expect(cliViolations, `unapproved raw HTTP sender(s) under apps/cli/: ${cliViolations.join(", ")}`).toEqual([]);
+  });
+
+  it("P1 #3, #4 & P2 #7: two-board shell pairing preserves target over link.json, uses saved relay, prints 4-digit code, preserves flag-like talk text, and migrates molty-claude", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "molty-twoboard-test-"));
+    const requests: Array<{ method: string; url: string; body: any; auth: string }> = [];
+    const boardA = DEVICE;
+    const boardB = OTHER_DEV;
+    const tokA = `${boardA}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
+    const tokB = `${boardB}.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`;
+    let pairCalls = 0;
+
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const bodyStr = Buffer.concat(chunks).toString("utf8");
+      const parsed = bodyStr ? JSON.parse(bodyStr) : {};
+      requests.push({
+        method: req.method || "GET",
+        url: req.url || "/",
+        body: parsed,
+        auth: String(req.headers.authorization || ""),
+      });
+      res.setHeader("content-type", "application/json");
+      if (req.method === "POST" && req.url === "/v1/pair") {
+        pairCalls++;
+        if (pairCalls === 1) {
+          res.statusCode = 202;
+          res.end(JSON.stringify({ ok: true, status: "pending", pair_id: "p_two_board", code: "4829" }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true, status: "approved", device_id: parsed.device_id, agent_token: tokB, api_version: 1 }));
+        return;
+      }
+      if (req.method === "POST" && req.url?.endsWith("/talk")) {
+        res.end(JSON.stringify({ ok: true, result: { status: "done", heard: "hi", reason: "silence", ms: {} } }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, result: {} }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as any).port;
+    const customRelay = `http://127.0.0.1:${port}`;
+
+    try {
+      const cfgDir = join(tmp, "cfg");
+      mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
+      // Existing CLI link.json points to Board A on an unreachable relay.
+      writeFileSync(
+        join(cfgDir, "link.json"),
+        JSON.stringify({ relay: "http://127.0.0.1:1", device_id: boardA, agent_token: tokA }),
+        { mode: 0o600 },
+      );
+      // Old shell env has customRelay saved (NO exported MOLTY_RELAY in process env!).
+      writeFileSync(join(cfgDir, "env"), `MOLTY_DEVICE=${boardA}\nMOLTY_RELAY=${customRelay}\n`, { mode: 0o600 });
+
+      const shellEnv: NodeJS.ProcessEnv = { ...process.env, MOLTY_CONFIG_DIR: cfgDir };
+      delete shellEnv.MOLTY_RELAY;
+      delete shellEnv.MOLTY_DEVICE;
+      delete shellEnv.MOLTY_TOKEN;
+      delete shellEnv.MOLTY_KID;
+
+      // 1. Shell pair Board B: MUST use saved customRelay (not public default), print 4-digit code 4829, and save Board B.
+      const pairOut = await execFileAsync(join(SCRIPTS_DIR, "pair.sh"), [boardB, LINK_CODE, "two-board-agent"], { env: shellEnv });
+      expect(pairOut.stdout).toContain("4829");
+      expect(pairOut.stdout).toContain("paired");
+      expect(pairCalls).toBe(2);
+      expect(requests[0].url).toBe("/v1/pair");
+      expect(requests[0].body.device_id).toBe(boardB);
+
+      // 2. Next shell invocation (talk.sh) MUST address Board B with tokB, NOT Board A from link.json!
+      const talkOut = await execFileAsync(join(SCRIPTS_DIR, "talk.sh"), ["hello board B", "--no-listen"], { env: shellEnv });
+      expect(talkOut.stdout).toContain("HEARD:");
+      const talkReq = requests[requests.length - 1];
+      expect(talkReq.url).toBe(`/v1/devices/${boardB}/talk`);
+      expect(talkReq.auth).toBe(`Bearer ${tokB}`);
+      expect(talkReq.body).toEqual({ say: "hello board B", listen: false });
+
+      // 3. Flag-looking positional speech in talk.sh MUST remain literal speech!
+      await execFileAsync(join(SCRIPTS_DIR, "talk.sh"), ["--no-listen"], { env: shellEnv });
+      expect(requests[requests.length - 1].body).toEqual({ say: "--no-listen", listen: true });
+
+      await execFileAsync(join(SCRIPTS_DIR, "talk.sh"), ["--unknown-flag", "--no-listen"], { env: shellEnv });
+      expect(requests[requests.length - 1].body).toEqual({ say: "--unknown-flag", listen: false });
+
+      // 4. Legacy ~/.config/molty-claude migration when MOLTY_CONFIG_DIR is unset.
+      const fakeHome = join(tmp, "home");
+      const oldDir = join(fakeHome, ".config", "molty-claude");
+      mkdirSync(oldDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(oldDir, "env"), `MOLTY_DEVICE=${boardB}\nMOLTY_RELAY=${customRelay}\n`, { mode: 0o600 });
+      writeFileSync(join(oldDir, "token"), tokB, { mode: 0o600 });
+
+      const migEnv: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome };
+      delete migEnv.MOLTY_CONFIG_DIR;
+      delete migEnv.MOLTY_RELAY;
+      delete migEnv.MOLTY_DEVICE;
+      delete migEnv.MOLTY_TOKEN;
+      delete migEnv.MOLTY_KID;
+
+      const moodOut = await execFileAsync(join(SCRIPTS_DIR, "mood.sh"), ["happy"], { env: migEnv });
+      expect(moodOut.stderr).toContain("config copied from");
+      expect(readFileSync(join(fakeHome, ".config", "molty", "token"), "utf8")).toBe(tokB);
+      expect(readFileSync(join(oldDir, "token"), "utf8")).toBe(tokB); // old dir kept untouched
+      expect(requests[requests.length - 1].url).toBe(`/v1/devices/${boardB}/cmd`);
+    } finally {
+      server.close();
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

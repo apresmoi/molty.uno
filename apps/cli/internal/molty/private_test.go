@@ -1168,6 +1168,21 @@ func TestStrictGuardExemptionValidation(t *testing.T) {
 		{"get_notes_not_exempt", "GET", "/v1/notes?key=secret", nil},
 		{"get_phrases_not_exempt", "GET", "/v1/devices/" + privDev + "/phrases", nil},
 		{"get_webhook_not_exempt", "GET", "/v1/webhook", nil},
+		{"events_unknown_query", "GET", "/v1/devices/" + privDev + "/events?secret=CANARY", nil},
+		{"events_bad_wait_s", "GET", "/v1/devices/" + privDev + "/events?wait_s=99", nil},
+		{"events_bad_since", "GET", "/v1/devices/" + privDev + "/events?since=CANARY", nil},
+		{"events_dup_key", "GET", "/v1/devices/" + privDev + "/events?wait_s=5&wait_s=6", nil},
+		{"events_fragment", "GET", "/v1/devices/" + privDev + "/events?wait_s=5#CANARY", nil},
+		{"updates_with_query", "GET", "/v1/devices/" + privDev + "/updates?secret=CANARY", nil},
+		{"job_unknown_query", "GET", "/v1/jobs/" + privDev + ".j_abc123?secret=CANARY", nil},
+		{"job_bad_wait_s", "GET", "/v1/jobs/" + privDev + ".j_abc123?wait_s=99", nil},
+		{"job_arbitrary_segment", "GET", "/v1/jobs/CANARY-NOT-A-JOB", nil},
+		{"activity_agent_query", "GET", "/v1/activity?agent=CANARY", nil},
+		{"activity_unknown_query", "GET", "/v1/activity?secret=CANARY", nil},
+		{"activity_bad_kind", "GET", "/v1/activity?kind=invalid", nil},
+		{"activity_bad_since", "GET", "/v1/activity?since=CANARY", nil},
+		{"activity_bad_limit", "GET", "/v1/activity?limit=999", nil},
+		{"post_cmd_with_query", "POST", "/v1/devices/" + privDev + "/cmd?secret=CANARY", Result{"name": "status", "args": Result{}}},
 	}
 	for _, tc := range blocked {
 		t.Run("block_"+tc.name, func(t *testing.T) {
@@ -1199,6 +1214,10 @@ func TestStrictGuardExemptionValidation(t *testing.T) {
 		{"scene_clear", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "scene.clear", "args": Result{}}},
 		{"sc_get_valid", "POST", "/v1/devices/" + privDev + "/cmd", Result{"name": "sc.get", "args": Result{"kid": privKid, "q": "AAAAAAAAAAAAAAAAAAAAAA"}}},
 		{"pair_m1_valid", "POST", "/v1/pair", Result{"device_id": privDev, "invite_id": privKid, "m1": "AQIDBAUG", "wait_s": 8}},
+		{"events_valid_query", "GET", "/v1/devices/" + privDev + "/events?wait_s=10&since=e42", nil},
+		{"updates_valid", "GET", "/v1/devices/" + privDev + "/updates", nil},
+		{"job_valid_query", "GET", "/v1/jobs/" + privDev + ".j_abc123?wait_s=8", nil},
+		{"activity_valid_query", "GET", "/v1/activity?since=a42&limit=50&kind=call,job&job=" + privDev + ".j_abc123&errors=1", nil},
 	}
 	for _, tc := range allowed {
 		t.Run("allow_"+tc.name, func(t *testing.T) {
