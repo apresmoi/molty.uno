@@ -1095,4 +1095,42 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
     expectCode(() => seal.scVerify(link, q, rep, { now: t0 + 10_001 }), "bad_seal");
     expect(seal.scVerify(link, q, rep, { now: t0 + 10_000 })).toBe(seal.b64urlEncode(scBytes));
   });
+
+  it("canonical saved link files and non-positive timestamp rejection", () => {
+    const { link } = makePairedLink();
+    const expected = JSON.stringify({
+      device_id: link.device_id,
+      kid: link.kid,
+      name: "",
+      paired_at: "",
+      relay: "",
+      root: link.root,
+      v: 1,
+    });
+    for (const raw of [
+      JSON.stringify({ device_id: link.device_id, kid: link.kid, root: link.root }),
+      JSON.stringify({ v: 1, device_id: link.device_id, kid: link.kid, root: link.root, name: "" }),
+      JSON.stringify({ v: 1, device_id: link.device_id, kid: link.kid, root: link.root, name: "", relay: "", paired_at: "" }),
+    ]) {
+      const dec = seal.decodeLink(Buffer.from(raw, "utf8"));
+      expect(seal.canonicalJson(dec)).toBe(expected);
+      expect(seal.encodeLink(dec)).toBe(expected);
+      expect(seal.decodeLink(Buffer.from(expected, "utf8"))).toEqual(dec);
+    }
+    expectCode(() => seal.decodeLink(Buffer.from(JSON.stringify({ v: 0, device_id: link.device_id, kid: link.kid, root: link.root }), "utf8")), "bad_seal");
+    expectCode(() => seal.encodeLink({ ...link, v: 2 }), "bad_seal");
+
+    expect(seal.scIsFresh(0, 1000)).toBe(false);
+    expect(seal.scIsFresh(0, 0)).toBe(false);
+    expect(seal.scIsFresh(-1000, 1000)).toBe(false);
+    expect(seal.scIsFresh(1000, 0)).toBe(false);
+    expect(seal.scIsFresh(1, 1000)).toBe(true);
+
+    const q = seal.scQuery(link, { now: 1700000000000 });
+    const qRaw = Buffer.from(seal.canonicalJson(q), "utf8");
+    expect(seal.decodeScQuery(qRaw)).toEqual({ kid: q.kid, q: q.q });
+    expectCode(() => seal.decodeScQuery(Buffer.from('{"kid":"a","q":"b","extra":1}', "utf8")), "bad_seal");
+    const rep = seal.scAnswer(link, q.q, crypto.randomBytes(16));
+    expect(seal.decodeScReply(Buffer.from(seal.canonicalJson(rep), "utf8"))).toEqual(rep);
+  });
 });

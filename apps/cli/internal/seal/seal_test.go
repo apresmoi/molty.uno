@@ -2197,3 +2197,84 @@ func TestBoundaryNormalizationAndPendingNameBinding(t *testing.T) {
 		t.Fatalf("BlobForSend on expired sent mutation with tampered flags must fail with ErrOutcomeUnknown, got %v", err)
 	}
 }
+
+func TestSavedLinkBytesAndNonPositiveTimestamps(t *testing.T) {
+	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
+	want := fmt.Sprintf(`{"device_id":%q,"kid":%q,"name":"","paired_at":"","relay":"","root":%q,"v":1}`, link.DeviceID, link.Kid, link.Root)
+
+	for _, raw := range []string{
+		fmt.Sprintf(`{"device_id":%q,"kid":%q,"root":%q}`, link.DeviceID, link.Kid, link.Root),
+		fmt.Sprintf(`{"v":1,"device_id":%q,"kid":%q,"root":%q,"name":""}`, link.DeviceID, link.Kid, link.Root),
+		fmt.Sprintf(`{"v":1,"device_id":%q,"kid":%q,"root":%q,"name":"","relay":"","paired_at":""}`, link.DeviceID, link.Kid, link.Root),
+	} {
+		dec, err := DecodeLink([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeLink(%s): %v", raw, err)
+		}
+		enc, err := EncodeLink(dec)
+		if err != nil || string(enc) != want {
+			t.Fatalf("EncodeLink = %q, %v; want %q", enc, err, want)
+		}
+		cjson, err := CanonicalJSON(dec)
+		if err != nil || string(cjson) != want {
+			t.Fatalf("CanonicalJSON(dec) = %q, %v; want %q", cjson, err, want)
+		}
+		mjson, err := json.Marshal(dec)
+		if err != nil || string(mjson) != want {
+			t.Fatalf("json.Marshal(dec) = %q, %v; want %q", mjson, err, want)
+		}
+		reopened, err := DecodeLink(enc)
+		if err != nil || reopened != dec {
+			t.Fatalf("reopen saved link: got %+v, %v; want %+v", reopened, err, dec)
+		}
+	}
+
+	// Zero-value V in a Go struct literal saves as v:1 and reopens cleanly; invalid V fails.
+	omittedV := Link{DeviceID: link.DeviceID, Kid: link.Kid, Root: link.Root}
+	if enc, err := EncodeLink(omittedV); err != nil || string(enc) != want {
+		t.Fatalf("EncodeLink(V:0) = %q, %v; want %q", enc, err, want)
+	}
+	if _, err := EncodeLink(Link{V: 2, DeviceID: link.DeviceID, Kid: link.Kid, Root: link.Root}); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("EncodeLink(V:2) expected ErrBadSeal, got %v", err)
+	}
+	if _, err := DecodeLink([]byte(fmt.Sprintf(`{"v":0,"device_id":%q,"kid":%q,"root":%q}`, link.DeviceID, link.Kid, link.Root))); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("DecodeLink(v:0) expected ErrBadSeal, got %v", err)
+	}
+
+	// Non-positive Unix timestamps (including Unix millisecond 0) are invalid everywhere.
+	if SCIsFresh(time.UnixMilli(0), time.UnixMilli(1000)) {
+		t.Fatal("SCIsFresh(0, 1000) must be false")
+	}
+	if SCIsFresh(time.UnixMilli(0), time.UnixMilli(0)) {
+		t.Fatal("SCIsFresh(0, 0) must be false")
+	}
+	if SCIsFresh(time.UnixMilli(-1000), time.UnixMilli(1000)) {
+		t.Fatal("SCIsFresh(-1000, 1000) must be false")
+	}
+	if SCIsFresh(time.UnixMilli(1000), time.UnixMilli(0)) {
+		t.Fatal("SCIsFresh(1000, 0) must be false")
+	}
+	if !SCIsFresh(time.UnixMilli(1), time.UnixMilli(1000)) {
+		t.Fatal("SCIsFresh(1, 1000) must be true")
+	}
+	req, err := NewPendingRequest(link, sc, time.UnixMilli(0), "status", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := req.BlobForSend(time.UnixMilli(1000)); !errors.Is(err, ErrStaleSession) {
+		t.Fatalf("BlobForSend with UnixMilli(0) verifiedAt expected ErrStaleSession, got %v", err)
+	}
+	q, err := SCQuery(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qZero := SCQueryMsg{Kid: q.Kid, Q: q.Q, At: time.UnixMilli(0)}
+	scRaw, _ := B64URLDecode(sc, CodeBadSeal)
+	rep, _ := SCAnswer(link, q.Q, scRaw)
+	if _, err := SCVerify(link, qZero, rep, time.UnixMilli(1000)); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("SCVerify with UnixMilli(0) query.At expected ErrBadSeal, got %v", err)
+	}
+	if _, err := SCVerify(link, q, rep, time.UnixMilli(0)); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("SCVerify with UnixMilli(0) now expected ErrBadSeal, got %v", err)
+	}
+}

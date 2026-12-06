@@ -80,6 +80,7 @@ var (
 
 	zeroNonce12 = make([]byte, 12)
 	zeroBind16  = make([]byte, 16)
+	unixEpoch   = time.Unix(0, 0)
 
 	kindToName = map[byte]string{KindRequest: "request", KindAck: "ack", KindResult: "result", KindEvent: "event", KindFinal: "final"}
 	nameToKind = map[string]byte{"request": KindRequest, "ack": KindAck, "result": KindResult, "event": KindEvent, "final": KindFinal}
@@ -116,12 +117,12 @@ func setTrafficSealObserver(fn func(dir, kind byte, name string)) {
 
 type Link struct {
 	V        int    `json:"v"`
-	Relay    string `json:"relay,omitempty"`
+	Relay    string `json:"relay"`
 	DeviceID string `json:"device_id"`
 	Kid      string `json:"kid"`
 	Root     string `json:"root"`
-	Name     string `json:"name,omitempty"`
-	PairedAt string `json:"paired_at,omitempty"`
+	Name     string `json:"name"`
+	PairedAt string `json:"paired_at"`
 }
 
 func B64URLEncode(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -220,18 +221,16 @@ func DecodeLink(raw []byte) (Link, error) {
 	if err != nil {
 		return Link{}, err
 	}
-	var l Link
+	l := Link{V: 1}
 	strFields := map[string]*string{
 		"relay": &l.Relay, "device_id": &l.DeviceID, "kid": &l.Kid,
 		"root": &l.Root, "name": &l.Name, "paired_at": &l.PairedAt,
 	}
 	for k, v := range obj {
 		if k == "v" {
-			n, ok := asInt64InRange(v, 1, 1)
-			if !ok {
+			if _, ok := asInt64InRange(v, 1, 1); !ok {
 				return Link{}, newErr(CodeBadSeal, "invalid link version")
 			}
-			l.V = int(n)
 		} else if dst := strFields[k]; dst != nil {
 			s, ok := v.(string)
 			if !ok {
@@ -248,6 +247,22 @@ func DecodeLink(raw []byte) (Link, error) {
 	return l, nil
 }
 
+func (l Link) MarshalJSON() ([]byte, error) {
+	if l.V == 0 {
+		l.V = 1
+	} else if l.V != 1 {
+		return nil, newErr(CodeBadSeal, "invalid link version")
+	}
+	if _, _, _, err := parseLink(l, CodeBadSeal); err != nil {
+		return nil, err
+	}
+	return CanonicalJSON(map[string]any{
+		"v": l.V, "relay": l.Relay, "device_id": l.DeviceID,
+		"kid": l.Kid, "root": l.Root, "name": l.Name, "paired_at": l.PairedAt,
+	})
+}
+
+func EncodeLink(link Link) ([]byte, error)      { return link.MarshalJSON() }
 func (l *Link) UnmarshalJSON(data []byte) error { return unmarshalWith(l, data, DecodeLink) }
 
 func parseLink(link Link, code string) (devBytes, kidBytes, rootBytes []byte, err error) {
@@ -345,22 +360,22 @@ func scanJSONNumber(raw []byte, i int) (int, bool) {
 		i = scanDigits(raw, i+1)
 	}
 	if i < n && raw[i] == '.' {
-		if next := scanDigits(raw, i+1); next == i+1 {
+		next := scanDigits(raw, i+1)
+		if next == i+1 {
 			return next, false
-		} else {
-			i = next
 		}
+		i = next
 	}
 	if i < n && (raw[i] == 'e' || raw[i] == 'E') {
 		i++
 		if i < n && (raw[i] == '+' || raw[i] == '-') {
 			i++
 		}
-		if next := scanDigits(raw, i); next == i {
+		next := scanDigits(raw, i)
+		if next == i {
 			return next, false
-		} else {
-			i = next
 		}
+		i = next
 	}
 	return i, true
 }
@@ -1095,14 +1110,11 @@ func decodeSCReplyAny(reply any) (SCReplyMsg, error) {
 	case json.RawMessage:
 		return DecodeSCReply(v)
 	case map[string]any:
-		plain, err := normalizeJSONObject(v)
+		raw, err := CanonicalJSON(v)
 		if err != nil {
 			return SCReplyMsg{}, err
 		}
-		if err := requireExactStringKeys(plain, CodeBadSeal, "sc", "t"); err != nil {
-			return SCReplyMsg{}, err
-		}
-		return SCReplyMsg{SC: plain["sc"].(string), T: plain["t"].(string)}, nil
+		return DecodeSCReply(raw)
 	default:
 		return SCReplyMsg{}, newErr(CodeBadSeal, "invalid sc.get reply")
 	}
@@ -1114,9 +1126,14 @@ func scMac(rootBytes, devBytes, kidBytes, qBytes, scBytes []byte) []byte {
 	return hmacSHA256(kSc, []byte("molty/1 sc"), []byte{byte(len(devBytes))}, devBytes, kidBytes, qBytes, scBytes)[:16]
 }
 
+func isValidTimestamp(t time.Time) bool { return !t.IsZero() && t.After(unixEpoch) }
+
 func scQueryWithQ(link Link, qOpt []byte, at time.Time) (SCQueryMsg, error) {
 	if _, _, _, err := parseLink(link, CodeBadSeal); err != nil {
 		return SCQueryMsg{}, err
+	}
+	if !isValidTimestamp(at) {
+		return SCQueryMsg{}, newErr(CodeBadSeal, "invalid query timestamp")
 	}
 	q, err := pickRand(qOpt, 16, CodeBadSeal)
 	if err != nil {
@@ -1148,7 +1165,7 @@ func SCVerify(link Link, query SCQueryMsg, reply any, nowOpt ...time.Time) (stri
 	if err != nil {
 		return "", err
 	}
-	if query.At.IsZero() || query.Kid != link.Kid {
+	if !isValidTimestamp(query.At) || query.Kid != link.Kid {
 		return "", newErr(CodeBadSeal, "invalid sc.get query")
 	}
 	qBytes, err := decodeFixedB64(query.Q, 16, CodeBadSeal)
@@ -1169,12 +1186,9 @@ func SCVerify(link Link, query SCQueryMsg, reply any, nowOpt ...time.Time) (stri
 	}
 	now := time.Now()
 	if len(nowOpt) > 0 {
-		if nowOpt[0].IsZero() {
-			return "", newErr(CodeBadSeal, "sc.get invalid current time")
-		}
 		now = nowOpt[0]
 	}
-	if age := now.Sub(query.At); age < 0 || age > SCQueryTimeout {
+	if age := now.Sub(query.At); !isValidTimestamp(now) || age < 0 || age > SCQueryTimeout {
 		return "", newErr(CodeBadSeal, "sc.get reply expired")
 	}
 	expected := scMac(rootBytes, devBytes, kidBytes, qBytes, scBytes)
@@ -1188,7 +1202,7 @@ func SCVerify(link Link, query SCQueryMsg, reply any, nowOpt ...time.Time) (stri
 
 func SCIsFresh(verifiedAt, now time.Time) bool {
 	age := now.Sub(verifiedAt)
-	return !verifiedAt.IsZero() && !now.IsZero() && age >= 0 && age < SCFreshWindow
+	return isValidTimestamp(verifiedAt) && isValidTimestamp(now) && age >= 0 && age < SCFreshWindow
 }
 
 // ---- Sealed blobs & notes ----
@@ -1568,12 +1582,7 @@ func normalizeJSONObject(m map[string]any) (map[string]any, error) {
 
 func layoutHasAtlasItemPlain(layout map[string]any) bool {
 	items, _ := layout["items"].([]any)
-	for _, it := range items {
-		if m, ok := it.(map[string]any); ok && m["k"] == "atlas" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(items, func(it any) bool { m, ok := it.(map[string]any); return ok && m["k"] == "atlas" })
 }
 
 func LayoutHasAtlasItem(layout map[string]any) bool {
@@ -1725,14 +1734,7 @@ func checkRuleOK(val any, rule fieldRule, allArgs map[string]any) bool {
 				return false
 			}
 		}
-		if rule.Items != nil {
-			for _, it := range arr {
-				if !checkRuleOK(it, *rule.Items, allArgs) {
-					return false
-				}
-			}
-		}
-		return true
+		return rule.Items == nil || !slices.ContainsFunc(arr, func(it any) bool { return !checkRuleOK(it, *rule.Items, allArgs) })
 	case "tuple":
 		arr, ok := val.([]any)
 		if !ok || len(arr) != len(rule.Tuple) {
@@ -1897,11 +1899,9 @@ func isTerminalReplyWithOptions(op, kind, replyName string, data map[string]any,
 	case "ask":
 		return (kind == "final" && replyName == "answer" && isValidAnswerPayload(data, optionLabels)) || (kind == "result" && replyName == "ask" && isValidResultError(data))
 	case "pkg.install":
-		if kind == "final" && replyName == "end" {
-			st, _ := data["state"].(string)
-			return st == "installed" || st == "declined" || st == "failed"
-		}
-		return kind == "result" && replyName == "pkg.install" && isValidResultError(data)
+		st, _ := data["state"].(string)
+		return (kind == "final" && replyName == "end" && (st == "installed" || st == "declined" || st == "failed")) ||
+			(kind == "result" && replyName == "pkg.install" && isValidResultError(data))
 	default:
 		okVal, hasOK := data["ok"].(bool)
 		return kind == "result" && replyName == op && hasOK && (okVal || isValidResultError(data))

@@ -144,15 +144,13 @@ func (hs *noiseState) mixHash(data []byte) { hs.h = sha256Sum(hs.h, data) }
 
 func (hs *noiseState) mixKey(ikm []byte) {
 	ck, tempK, _ := noiseHKDF(hs.ck, ikm, 2)
-	Zeroize(hs.ck)
-	Zeroize(hs.k)
+	zeroizeAll(hs.ck, hs.k)
 	hs.ck, hs.k, hs.n = ck, tempK, 0
 }
 
 func (hs *noiseState) mixKeyAndHash(ikm []byte) {
 	ck, tempH, tempK := noiseHKDF(hs.ck, ikm, 3)
-	Zeroize(hs.ck)
-	Zeroize(hs.k)
+	zeroizeAll(hs.ck, hs.k)
 	hs.ck = ck
 	hs.mixHash(tempH)
 	Zeroize(tempH)
@@ -180,13 +178,9 @@ func (hs *noiseState) decryptAndHash(ciphertext []byte) ([]byte, error) {
 }
 
 func (hs *noiseState) erase() {
-	if hs == nil {
-		return
+	if hs != nil {
+		zeroizeAll(hs.ck, hs.k, hs.psk, hs.ePriv)
 	}
-	Zeroize(hs.ck)
-	Zeroize(hs.k)
-	Zeroize(hs.psk)
-	Zeroize(hs.ePriv)
 }
 
 func noiseInit(psk, prologue []byte) (*noiseState, error) {

@@ -777,11 +777,9 @@ export function pairFinish(state, receiptInput, opts = {}) {
   zeroize(expected);
   if (!ok) throw new SealError("not_confirmed", "invalid receipt tag");
 
-  const link = {
-    v: 1, device_id: state.deviceId, kid: state.kidHex, root: b64urlEncode(state.root),
-    name: state.name, paired_at: opts.pairedAt ?? new Date().toISOString(),
-  };
-  if (opts.relay) link.relay = opts.relay;
+  const relay = opts.relay ?? "", paired_at = opts.pairedAt || new Date().toISOString();
+  if (typeof relay !== "string" || typeof paired_at !== "string") throw new SealError("bad_seal", "invalid link option");
+  const link = { v: 1, device_id: state.deviceId, kid: state.kidHex, root: b64urlEncode(state.root), name: state.name, relay, paired_at };
   zeroizeAll(state.kRcpt, state.h, state.crid, state.root);
   state.stage = "finished";
   return link;
@@ -852,21 +850,23 @@ export function responderReceipt(state, approved) {
 
 // ---- sc.get ----
 
+const decodeJsonObj = (v) => Buffer.isBuffer(v) || v instanceof Uint8Array ? parseJsonObject(v, "bad_seal", true) : normalizeJsonObject(v);
+const decodeExactPair = (input, k1, k2) => { const o = decodeJsonObj(input); requireExactStringKeys(o, "bad_seal", k1, k2); return { [k1]: o[k1], [k2]: o[k2] }; };
 const LINK_OPT_STR = new Set(["relay", "name", "paired_at"]);
 const LINK_KEYS = new Set(["v", "device_id", "kid", "root", ...LINK_OPT_STR]);
 export function decodeLink(input) {
-  const obj = Buffer.isBuffer(input) || input instanceof Uint8Array ? parseJsonObject(input, "bad_seal", true) : normalizeJsonObject(input);
+  const obj = decodeJsonObj(input);
   for (const k of Object.keys(obj)) {
     if (!LINK_KEYS.has(k) || (k === "v" && obj[k] !== 1) || (LINK_OPT_STR.has(k) && typeof obj[k] !== "string")) {
       throw new SealError("bad_seal", "invalid link field");
     }
   }
-  if (typeof obj.device_id !== "string" || typeof obj.kid !== "string" || typeof obj.root !== "string") {
-    throw new SealError("bad_seal", "missing link field");
-  }
   parseLink(obj, "bad_seal");
-  return obj;
+  return { v: 1, device_id: obj.device_id, kid: obj.kid, root: obj.root, name: obj.name ?? "", relay: obj.relay ?? "", paired_at: obj.paired_at ?? "" };
 }
+export const encodeLink = (link) => canonicalJson(decodeLink(link));
+export const decodeScQuery = (input) => decodeExactPair(input, "kid", "q");
+export const decodeScReply = (input) => decodeExactPair(input, "sc", "t");
 
 function parseLink(link, code = "bad_seal") {
   if (!isPlainObject(link)) throw new SealError(code, "invalid link");
@@ -907,13 +907,10 @@ export function scVerify(link, query, reply, opts = {}) {
   const meta = query && typeof query === "object" ? SC_QUERY_TIMES.get(query) : undefined;
   if (!meta) throw new SealError("bad_seal", "sc.get query missing valid timestamp");
   const plainQuery = normalizeJsonObject(query);
-  const plainReply = Buffer.isBuffer(reply) || reply instanceof Uint8Array
-    ? parseJsonObject(reply, "bad_seal", true)
-    : normalizeJsonObject(reply);
+  const plainReply = decodeScReply(reply);
   if (plainQuery.kid !== meta.kid || plainQuery.q !== meta.q || plainQuery.kid !== kidHex) {
     throw new SealError("bad_seal", "sc.get query mismatch");
   }
-  requireExactStringKeys(plainReply, "bad_seal", "sc", "t");
   const qBytes = asBytes(plainQuery.q, 16, "bad_seal");
   const scBytes = asBytes(plainReply.sc, 16, "bad_seal");
   const tBytes = asBytes(plainReply.t, 16, "bad_seal");
@@ -934,7 +931,7 @@ export function scVerify(link, query, reply, opts = {}) {
 
 export function scIsFresh(verifiedAtMs, nowMs = Date.now()) {
   if (typeof verifiedAtMs !== "number" || !Number.isFinite(verifiedAtMs) || verifiedAtMs <= 0) return false;
-  if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) return false;
+  if (typeof nowMs !== "number" || !Number.isFinite(nowMs) || nowMs <= 0) return false;
   const age = nowMs - verifiedAtMs;
   return age >= 0 && age < SC_FRESH_MS;
 }
