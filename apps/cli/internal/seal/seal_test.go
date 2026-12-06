@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -594,7 +595,7 @@ func makePairedLink(t *testing.T, deviceID string) (Link, string) {
 	return link, scStr
 }
 
-func sealRawReplyJSON(t *testing.T, link Link, scB64, name, ridB64, rawJSON string) string {
+func sealRawReplyBytes(t *testing.T, link Link, scB64, name, ridB64 string, raw []byte) string {
 	t.Helper()
 	devBytes, kidBytes, rootBytes, err := parseLink(link, CodeBadSeal)
 	if err != nil {
@@ -605,7 +606,7 @@ func sealRawReplyJSON(t *testing.T, link Link, scB64, name, ridB64, rawJSON stri
 	nBytes, _ := randBytes(16)
 	header := BuildBlobHeader(KindResult, kidBytes, scBytes, nBytes)
 	ad := BuildBlobAD(DirD2A, devBytes, []byte(name), ridBytes, header)
-	padded, err := padPlaintext([]byte(rawJSON), MaxSealedPlaintext)
+	padded, err := padPlaintext(raw, MaxSealedPlaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,6 +617,11 @@ func sealRawReplyJSON(t *testing.T, link Link, scB64, name, ridB64, rawJSON stri
 		t.Fatal(err)
 	}
 	return B64URLEncode(append(header, ct...))
+}
+
+func sealRawReplyJSON(t *testing.T, link Link, scB64, name, ridB64, rawJSON string) string {
+	t.Helper()
+	return sealRawReplyBytes(t, link, scB64, name, ridB64, []byte(rawJSON))
 }
 
 func TestCanonicalJSONContract(t *testing.T) {
@@ -1156,7 +1162,7 @@ func TestReplayRetrySubscriptionsAndCompletion(t *testing.T) {
 	}
 
 	// Ask: empty answer does not finish ask; valid answer completes once.
-	askReq, err := NewPendingRequest(link, sc1, t0, "ask", map[string]any{"text": "ok?"})
+	askReq, err := NewPendingRequest(link, sc1, t0, "ask", map[string]any{"title": "ok?", "options": []string{"yes", "no"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1185,7 +1191,14 @@ func TestReplayRetrySubscriptionsAndCompletion(t *testing.T) {
 	}
 
 	// pkg.install: unknown end state must not finish install.
-	pkgReq, err := NewPendingRequest(link, sc1, t0, "pkg.install", map[string]any{"id": "cat"})
+	validPkgArgs := map[string]any{
+		"id":     "cat",
+		"url":    "https://raw.githubusercontent.com/org/repo/main/cat.json",
+		"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"size":   1024,
+		"name":   "Cat",
+	}
+	pkgReq, err := NewPendingRequest(link, sc1, t0, "pkg.install", validPkgArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1292,7 +1305,7 @@ func TestConcurrentReplayAndCompletion(t *testing.T) {
 	}
 
 	// PendingRequest: exactly one goroutine completes an ask on concurrent answer delivery.
-	askReq, err := NewPendingRequest(link, sc, time.Now(), "ask", map[string]any{"text": "race?"})
+	askReq, err := NewPendingRequest(link, sc, time.Now(), "ask", map[string]any{"title": "race?", "options": []string{"yes", "no"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1350,4 +1363,619 @@ func TestConcurrentReplayAndCompletion(t *testing.T) {
 	if subEnded.Load() != 1 || subDup.Load() != workers-1 {
 		t.Fatalf("Subscription race: want 1 ended / %d dup, got %d / %d", workers-1, subEnded.Load(), subDup.Load())
 	}
+}
+
+type conformanceFile struct {
+	Version int               `json:"version"`
+	Cases   []conformanceCase `json:"cases"`
+}
+
+type conformanceCase struct {
+	ID     string         `json:"id"`
+	Role   string         `json:"role"`
+	Input  map[string]any `json:"input"`
+	Expect map[string]any `json:"expect"`
+}
+
+func expectSealErrCode(t *testing.T, ctx string, err error, wantCode string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: expected error %q, got nil", ctx, wantCode)
+	}
+	var se *Error
+	if !errors.As(err, &se) || se.Code != wantCode {
+		t.Fatalf("%s: expected SealError(%q), got %v", ctx, wantCode, err)
+	}
+}
+
+func cloneJSONMap(t *testing.T, m map[string]any) map[string]any {
+	t.Helper()
+	if m == nil {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func jsonIntField(m map[string]any, key string) (int, bool) {
+	v, ok := m[key]
+	if !ok {
+		return 0, false
+	}
+	n, ok := asInt64InRange(v, -MaxSafeJSONInt, MaxSafeJSONInt)
+	return int(n), ok
+}
+
+func applyRepeatFieldGo(args map[string]any, field, ch string, length int) {
+	val := strings.Repeat(ch, length)
+	parts := strings.Split(field, ".")
+	cur := args
+	for i := 0; i < len(parts)-1; i++ {
+		next, ok := cur[parts[i]].(map[string]any)
+		if !ok || next == nil {
+			next = map[string]any{}
+			cur[parts[i]] = next
+		}
+		cur = next
+	}
+	cur[parts[len(parts)-1]] = val
+}
+
+func buildNestedArrayGo(depth int) any {
+	var cur any = 0
+	for i := 0; i < depth; i++ {
+		cur = []any{cur}
+	}
+	return cur
+}
+
+func buildNestedObjectGo(depth int) any {
+	var cur any = 0
+	for i := 0; i < depth; i++ {
+		cur = map[string]any{"a": cur}
+	}
+	return cur
+}
+
+func TestSharedConformanceTable(t *testing.T) {
+	confPath := filepath.Join(repoRoot(t), "tools", "e2e-fixture", "conformance.json")
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("failed to read conformance.json: %v", err)
+	}
+	var table conformanceFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&table); err != nil {
+		t.Fatalf("failed to parse conformance.json: %v", err)
+	}
+	if len(table.Cases) == 0 {
+		t.Fatal("conformance table must not be empty")
+	}
+
+	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
+	sc2Bytes, _ := randBytes(16)
+	sc2 := B64URLEncode(sc2Bytes)
+	sc3Bytes, _ := randBytes(16)
+	sc3 := B64URLEncode(sc3Bytes)
+	t0 := time.Unix(1700000000, 0)
+	replayed := 0
+
+	for _, tc := range table.Cases {
+		ctx := fmt.Sprintf("case %s (%s)", tc.ID, tc.Role)
+		wantAccept, _ := tc.Expect["accept"].(bool)
+		wantErr, _ := tc.Expect["error"].(string)
+
+		switch tc.Role {
+		case "canonical_encode":
+			var val any
+			if sp, ok := tc.Input["special"].(string); ok {
+				switch sp {
+				case "repeat_u2028":
+					cnt, _ := jsonIntField(tc.Input, "count")
+					val = map[string]any{"x": strings.Repeat("\u2028", cnt)}
+				case "neg_zero":
+					val = map[string]any{"z": math.Copysign(0, -1)}
+				case "unsafe_int_pos":
+					val = map[string]any{"x": int64(9007199254740992)}
+				case "unsafe_int_odd":
+					val = map[string]any{"x": int64(9007199254740993)}
+				case "unsafe_int_neg":
+					val = map[string]any{"x": int64(-9007199254740992)}
+				case "float_too_large":
+					val = map[string]any{"x": 1e20}
+				case "nan":
+					val = map[string]any{"x": math.NaN()}
+				case "pos_inf":
+					val = map[string]any{"x": math.Inf(1)}
+				case "neg_inf":
+					val = map[string]any{"x": math.Inf(-1)}
+				case "lone_high_surrogate":
+					val = map[string]any{"x": "\xed\xa0\x80"}
+				case "lone_low_surrogate":
+					val = map[string]any{"x": "\xed\xb0\x80"}
+				case "lone_surrogate_key":
+					val = map[string]any{"\xed\xa0\x80": 1}
+				case "nested_arrays":
+					d, _ := jsonIntField(tc.Input, "depth")
+					val = buildNestedArrayGo(d)
+				case "nested_objects":
+					d, _ := jsonIntField(tc.Input, "depth")
+					val = buildNestedObjectGo(d)
+				case "cycle_object":
+					m := map[string]any{}
+					m["self"] = m
+					val = m
+				case "cycle_array":
+					a := make([]any, 1)
+					a[0] = a
+					val = a
+				case "dag_shared":
+					shared := []any{1, 2}
+					val = map[string]any{"a": shared, "b": shared}
+				case "invalid_json_number_hex":
+					val = map[string]any{"x": json.Number("0x1.ep0")}
+				case "sparse_array_2":
+					// Node rejects new Array(2) at encode; Go rejects sparse [,] at decode boundary.
+					ridBytes, _ := randBytes(16)
+					rid := B64URLEncode(ridBytes)
+					blob := sealRawReplyJSON(t, link, sc, "status", rid, `{"x":[,]}`)
+					_, err := Open(link, "status", blob, rid)
+					expectSealErrCode(t, ctx, err, wantErr)
+					replayed++
+					continue
+				default:
+					t.Fatalf("%s: unknown special %q", ctx, sp)
+				}
+			} else {
+				val = tc.Input["value"]
+			}
+			out, err := CanonicalJSON(val)
+			if wantAccept {
+				if err != nil {
+					t.Fatalf("%s: expected accept, got %v", ctx, err)
+				}
+				if wantJSON, ok := tc.Expect["json"].(string); ok && string(out) != wantJSON {
+					t.Fatalf("%s: json mismatch:\n  got:  %s\n  want: %s", ctx, out, wantJSON)
+				}
+				if wantLen, ok := jsonIntField(tc.Expect, "byte_len"); ok && len(out) != wantLen {
+					t.Fatalf("%s: byte_len got %d want %d", ctx, len(out), wantLen)
+				}
+			} else {
+				expectSealErrCode(t, ctx, err, wantErr)
+			}
+
+		case "canonical_decode":
+			ridBytes, _ := randBytes(16)
+			rid := B64URLEncode(ridBytes)
+			var rawBytes []byte
+			if hexStr, ok := tc.Input["raw_hex"].(string); ok {
+				rawBytes = mustHex(t, hexStr)
+			} else if d, ok := jsonIntField(tc.Input, "array_depth"); ok {
+				rawBytes = []byte(`{"ok":true,"result":{"x":` + strings.Repeat("[", d) + "0" + strings.Repeat("]", d) + `}}`)
+			} else {
+				s, _ := tc.Input["raw_utf8"].(string)
+				rawBytes = []byte(s)
+			}
+			blob := sealRawReplyBytes(t, link, sc, "status", rid, rawBytes)
+			opened, err := Open(link, "status", blob, rid)
+			if wantAccept {
+				if err != nil {
+					t.Fatalf("%s: expected accept, got %v", ctx, err)
+				}
+				if ck, ok := tc.Expect["check_key"].(string); ok {
+					wantVal := tc.Expect["check_value"]
+					gotVal := opened.Data[ck]
+					gotJSON, _ := CanonicalJSON(gotVal)
+					wantJSON, _ := CanonicalJSON(wantVal)
+					if string(gotJSON) != string(wantJSON) {
+						t.Fatalf("%s: key %q got %s want %s", ctx, ck, gotJSON, wantJSON)
+					}
+				}
+			} else {
+				expectSealErrCode(t, ctx, err, wantErr)
+			}
+
+		case "private_command":
+			name, _ := tc.Input["name"].(string)
+			argsMap, _ := tc.Input["args"].(map[string]any)
+			args := cloneJSONMap(t, argsMap)
+			if rf, ok := tc.Input["repeat_field"].(string); ok {
+				rc, _ := tc.Input["repeat_char"].(string)
+				rl, _ := jsonIntField(tc.Input, "repeat_len")
+				applyRepeatFieldGo(args, rf, rc, rl)
+			}
+			var opts []PrivateCommandOpts
+			if layoutRaw, ok := tc.Input["layout"].(map[string]any); ok {
+				layout := cloneJSONMap(t, layoutRaw)
+				if variant, _ := tc.Input["layout_variant"].(string); variant == "typed_slice" {
+					if itemsAny, ok := layout["items"].([]any); ok {
+						typed := make([]map[string]any, 0, len(itemsAny))
+						for _, it := range itemsAny {
+							if m, ok := it.(map[string]any); ok {
+								typed = append(typed, m)
+							}
+						}
+						layout["items"] = typed
+					}
+				}
+				opts = append(opts, PrivateCommandOpts{Layout: layout})
+			}
+			err := ValidatePrivateCommand(name, args, opts...)
+			if wantAccept {
+				if err != nil {
+					t.Fatalf("%s: expected accept, got %v", ctx, err)
+				}
+			} else {
+				expectSealErrCode(t, ctx, err, wantErr)
+			}
+
+		case "seal_reply_kind":
+			ridBytes, _ := randBytes(16)
+			rid := B64URLEncode(ridBytes)
+			kindStr := fmt.Sprint(tc.Input["kind"])
+			name, _ := tc.Input["name"].(string)
+			data, _ := tc.Input["data"].(map[string]any)
+			blob, err := SealReply(link, sc, kindStr, name, rid, cloneJSONMap(t, data))
+			if wantAccept {
+				if err != nil {
+					t.Fatalf("%s: expected accept, got %v", ctx, err)
+				}
+				opened, err := Open(link, name, blob, rid)
+				if err != nil || opened.Kind != kindStr {
+					t.Fatalf("%s: round-trip failed: opened=%+v err=%v", ctx, opened, err)
+				}
+			} else {
+				expectSealErrCode(t, ctx, err, wantErr)
+			}
+
+		case "pending_reply":
+			op, _ := tc.Input["op"].(string)
+			argsMap, _ := tc.Input["args"].(map[string]any)
+			req, err := NewPendingRequest(link, sc, t0, op, cloneJSONMap(t, argsMap))
+			if err != nil {
+				t.Fatalf("%s: NewPendingRequest failed: %v", ctx, err)
+			}
+			steps, _ := tc.Input["steps"].([]any)
+			for si, rawStep := range steps {
+				st := rawStep.(map[string]any)
+				sCtx := fmt.Sprintf("%s step %d", ctx, si)
+				kind, _ := st["kind"].(string)
+				replyName, _ := st["reply_name"].(string)
+				data, _ := st["data"].(map[string]any)
+				exp := st["expect"].(map[string]any)
+				rid := req.RID
+				if wr, _ := st["wrong_rid"].(bool); wr {
+					b, _ := randBytes(16)
+					rid = B64URLEncode(b)
+				}
+				blob, err := SealReply(link, sc, kind, replyName, rid, cloneJSONMap(t, data))
+				if err != nil {
+					t.Fatalf("%s: SealReply failed: %v", sCtx, err)
+				}
+				out, err := req.AcceptReply(replyName, blob)
+				if stepErr, ok := exp["error"].(string); ok {
+					expectSealErrCode(t, sCtx, err, stepErr)
+				} else {
+					if err != nil {
+						t.Fatalf("%s: unexpected error: %v", sCtx, err)
+					}
+					expAccept, _ := exp["accept"].(bool)
+					if out.Accepted != expAccept {
+						t.Fatalf("%s: accepted=%v want %v", sCtx, out.Accepted, expAccept)
+					}
+					if expTerm, ok := exp["terminal"].(bool); ok && out.Terminal != expTerm {
+						t.Fatalf("%s: terminal=%v want %v", sCtx, out.Terminal, expTerm)
+					}
+					if expDup, ok := exp["duplicate"].(bool); ok && out.Duplicate != expDup {
+						t.Fatalf("%s: duplicate=%v want %v", sCtx, out.Duplicate, expDup)
+					}
+				}
+				if expDone, ok := exp["done"].(bool); ok && req.Done != expDone {
+					t.Fatalf("%s: req.Done=%v want %v", sCtx, req.Done, expDone)
+				}
+			}
+
+		case "subscription":
+			ridBytes, _ := randBytes(16)
+			rid := B64URLEncode(ridBytes)
+			sub, err := NewSubscription(link, rid, nil)
+			if err != nil {
+				t.Fatalf("%s: NewSubscription: %v", ctx, err)
+			}
+			steps, _ := tc.Input["steps"].([]any)
+			for si, rawStep := range steps {
+				st := rawStep.(map[string]any)
+				sCtx := fmt.Sprintf("%s step %d", ctx, si)
+				kind, _ := st["kind"].(string)
+				evName, _ := st["event_name"].(string)
+				data, _ := st["data"].(map[string]any)
+				exp := st["expect"].(map[string]any)
+				blob, err := SealReply(link, sc, kind, evName, rid, cloneJSONMap(t, data))
+				if err != nil {
+					t.Fatalf("%s: SealReply failed: %v", sCtx, err)
+				}
+				out, err := sub.AcceptEvent(evName, blob)
+				if stepErr, ok := exp["error"].(string); ok {
+					expectSealErrCode(t, sCtx, err, stepErr)
+				} else {
+					if err != nil {
+						t.Fatalf("%s: unexpected error: %v", sCtx, err)
+					}
+					expAccept, _ := exp["accept"].(bool)
+					if out.Accepted != expAccept {
+						t.Fatalf("%s: accepted=%v want %v", sCtx, out.Accepted, expAccept)
+					}
+					if expEnded, ok := exp["ended"].(bool); ok && out.Ended != expEnded {
+						t.Fatalf("%s: ended=%v want %v", sCtx, out.Ended, expEnded)
+					}
+					if expDup, ok := exp["duplicate"].(bool); ok && out.Duplicate != expDup {
+						t.Fatalf("%s: duplicate=%v want %v", sCtx, out.Duplicate, expDup)
+					}
+				}
+			}
+
+		case "reseal":
+			op, _ := tc.Input["op"].(string)
+			argsMap, _ := tc.Input["args"].(map[string]any)
+			args := cloneJSONMap(t, argsMap)
+			req, err := NewPendingRequest(link, sc, t0, op, args)
+			if err != nil {
+				t.Fatalf("%s: NewPendingRequest: %v", ctx, err)
+			}
+			oldRID, oldBlob := req.RID, req.Blob
+			if sbr, _ := tc.Input["send_before_reseal"].(bool); sbr {
+				if _, err := req.BlobForSend(t0.Add(time.Second)); err != nil {
+					t.Fatalf("%s: BlobForSend: %v", ctx, err)
+				}
+			}
+			if cbr, _ := tc.Input["complete_before_reseal"].(bool); cbr {
+				resBlob, _ := SealReply(link, sc, "result", op, req.RID, map[string]any{"ok": true, "result": map[string]any{}})
+				if out, err := req.AcceptReply(op, resBlob); err != nil || !out.Terminal {
+					t.Fatalf("%s: complete before reseal failed: %+v err=%v", ctx, out, err)
+				}
+			}
+			switch mf, _ := tc.Input["mutate_field"].(string); mf {
+			case "text":
+				mc, _ := tc.Input["mutate_char"].(string)
+				ml, _ := jsonIntField(tc.Input, "mutate_len")
+				mutated := strings.Repeat(mc, ml)
+				args["text"] = mutated
+				req.Args["text"] = mutated
+			case "options_push":
+				pushAny, _ := tc.Input["mutate_push"].([]any)
+				if opts, ok := args["options"].([]any); ok {
+					args["options"] = append(opts, pushAny...)
+				}
+				if opts, ok := req.Args["options"].([]any); ok {
+					req.Args["options"] = append(opts, pushAny...)
+				}
+			}
+			nextSC := sc2
+			if bad, _ := tc.Input["bad_sc"].(bool); bad {
+				nextSC = "AQ"
+			}
+			err = req.ResealRead(nextSC, t0.Add(5*time.Second))
+			if wantAccept {
+				if err != nil {
+					t.Fatalf("%s: expected reseal accept, got %v", ctx, err)
+				}
+				if req.RID == oldRID || req.SC != sc2 {
+					t.Fatalf("%s: reseal did not update rid/sc", ctx)
+				}
+				if wantText, ok := tc.Expect["opened_text"].(string); ok {
+					opened, err := OpenRequest(link, op, req.Blob)
+					if err != nil || opened.Args["text"] != wantText {
+						t.Fatalf("%s: opened text got %v (err=%v) want %q", ctx, opened.Args["text"], err, wantText)
+					}
+				}
+				if ram, ok := tc.Input["reply_after_mutate"].(map[string]any); ok {
+					kind, _ := ram["kind"].(string)
+					rName, _ := ram["reply_name"].(string)
+					rData, _ := ram["data"].(map[string]any)
+					expErr, _ := ram["expect_error"].(string)
+					repBlob, _ := SealReply(link, sc2, kind, rName, req.RID, cloneJSONMap(t, rData))
+					_, err := req.AcceptReply(rName, repBlob)
+					expectSealErrCode(t, ctx, err, expErr)
+					if req.Done {
+						t.Fatalf("%s: request must remain not done after rejected reply", ctx)
+					}
+				}
+			} else {
+				expectSealErrCode(t, ctx, err, wantErr)
+				if su, _ := tc.Expect["state_unchanged"].(bool); su {
+					if req.SC != sc || req.RID != oldRID || req.Blob != oldBlob {
+						t.Fatalf("%s: failed reseal mutated live state", ctx)
+					}
+				}
+			}
+
+		case "size_limits":
+			target, _ := tc.Input["target"].(string)
+			maxEnc, hasMaxEnc := jsonIntField(tc.Expect, "max_encoded_len")
+			if target == "traffic" {
+				ptTarget, _ := jsonIntField(tc.Input, "padded_target")
+				overhead := len(`{"args":{"x":""},"rid":"`) + 22 + len(`"}`)
+				val := strings.Repeat("a", ptTarget-overhead)
+				blob, _, err := Seal(link, sc, "show", map[string]any{"x": val})
+				if wantAccept {
+					if err != nil {
+						t.Fatalf("%s: expected accept, got %v", ctx, err)
+					}
+					if hasMaxEnc && len(blob) > maxEnc {
+						t.Fatalf("%s: encoded len %d > %d", ctx, len(blob), maxEnc)
+					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
+				}
+			} else {
+				mode, _ := tc.Input["payload_mode"].(string)
+				var doc map[string]any
+				if mode == "repeat_u2028" {
+					cnt, _ := jsonIntField(tc.Input, "count")
+					doc = map[string]any{"x": strings.Repeat("\u2028", cnt)}
+				} else {
+					ptTarget, _ := jsonIntField(tc.Input, "padded_target")
+					doc = map[string]any{"d": strings.Repeat("n", ptTarget-len(`{"d":""}`))}
+				}
+				rec, err := NotesSeal(link, doc)
+				if wantAccept {
+					if err != nil {
+						t.Fatalf("%s: expected accept, got %v", ctx, err)
+					}
+					if hasMaxEnc && len(rec) > maxEnc {
+						t.Fatalf("%s: encoded len %d > %d", ctx, len(rec), maxEnc)
+					}
+					opened, err := NotesOpen(link, rec)
+					if err != nil {
+						t.Fatalf("%s: NotesOpen failed: %v", ctx, err)
+					}
+					gotJSON, _ := CanonicalJSON(opened)
+					wantJSON, _ := CanonicalJSON(doc)
+					if string(gotJSON) != string(wantJSON) {
+						t.Fatalf("%s: notes round-trip mismatch", ctx)
+					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
+				}
+			}
+
+		case "sc_verify":
+			scBytes, _ := randBytes(16)
+			q, err := SCQuery(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.At = t0
+			rep, err := SCAnswer(link, q.Q, scBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkLink := link
+			checkQ := q
+			checkRep := rep
+			if ma, _ := tc.Input["missing_at"].(bool); ma {
+				checkQ.At = time.Time{}
+			}
+			if rt, _ := tc.Input["bare_query_or_wire_roundtrip"].(bool); rt {
+				wire, _ := json.Marshal(q)
+				var restored SCQueryMsg
+				_ = json.Unmarshal(wire, &restored)
+				checkQ = restored
+			}
+			if wk, _ := tc.Input["wrong_kid"].(bool); wk {
+				checkQ.Kid = "deadbeef01234567"
+			}
+			if wq, _ := tc.Input["wrong_q"].(bool); wq {
+				q2, _ := SCQuery(link)
+				q2.At = t0
+				checkQ = q2
+			}
+			if wd, _ := tc.Input["wrong_device"].(bool); wd {
+				checkLink.DeviceID = "molty-fedcba9876543210fedcba9876543210"
+			}
+			if tt, _ := tc.Input["tamper_tag"].(bool); tt {
+				tRaw, _ := B64URLDecode(rep.T, CodeBadSeal)
+				tRaw[0] ^= 0x01
+				checkRep = SCReplyMsg{SC: rep.SC, T: B64URLEncode(tRaw)}
+			}
+			deltaMS, _ := jsonIntField(tc.Input, "delta_ms")
+			gotSC, err := SCVerify(checkLink, checkQ, checkRep, t0.Add(time.Duration(deltaMS)*time.Millisecond))
+			if wantAccept {
+				if err != nil || gotSC != B64URLEncode(scBytes) {
+					t.Fatalf("%s: expected accept, got sc=%q err=%v", ctx, gotSC, err)
+				}
+			} else {
+				expectSealErrCode(t, ctx, err, wantErr)
+			}
+
+		case "cues":
+			text, _ := tc.Input["text"].(string)
+			got := ParseCues(text)
+			gotArgs, err := CanonicalJSON(map[string]any{"text": got.Text, "marks": got.Marks})
+			if err != nil {
+				t.Fatalf("%s: CanonicalJSON(got): %v", ctx, err)
+			}
+			wantText, _ := tc.Expect["text"].(string)
+			wantMarks := tc.Expect["marks"]
+			if wantMarks == nil {
+				wantMarks = []any{}
+			}
+			wantArgs, err := CanonicalJSON(map[string]any{"text": wantText, "marks": wantMarks})
+			if err != nil {
+				t.Fatalf("%s: CanonicalJSON(want): %v", ctx, err)
+			}
+			if string(gotArgs) != string(wantArgs) {
+				t.Fatalf("%s: mismatch:\n  got:  %s\n  want: %s", ctx, gotArgs, wantArgs)
+			}
+			if wantCanon, ok := tc.Expect["canonical_show_args"].(string); ok && string(gotArgs) != wantCanon {
+				t.Fatalf("%s: canonical_show_args got %s want %s", ctx, gotArgs, wantCanon)
+			}
+
+		case "replay_window":
+			win, err := NewReplayWindow(sc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r1Bytes, _ := randBytes(16)
+			r1 := B64URLEncode(r1Bytes)
+			action, _ := tc.Input["action"].(string)
+			switch action {
+			case "dup_same_sc":
+				_ = win.CheckAndReserve(sc, r1)
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc, r1), wantErr)
+			case "invalid_roll_sc":
+				_ = win.CheckAndReserve(sc, r1)
+				expectSealErrCode(t, ctx, win.Roll("AQ"), wantErr)
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc, r1), CodeReplay)
+			case "idempotent_roll_current":
+				_ = win.CheckAndReserve(sc, r1)
+				if err := win.Roll(sc); err != nil {
+					t.Fatalf("%s: idempotent roll failed: %v", ctx, err)
+				}
+				if err := win.Roll(sc2); err != nil {
+					t.Fatalf("%s: roll sc2 failed: %v", ctx, err)
+				}
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc, r1), wantErr)
+			case "rollback_prev_sc":
+				_ = win.Roll(sc2)
+				expectSealErrCode(t, ctx, win.Roll(sc), wantErr)
+			case "dup_across_roll":
+				_ = win.CheckAndReserve(sc, r1)
+				_ = win.Roll(sc2)
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc2, r1), wantErr)
+			case "unknown_sc_preserves":
+				_ = win.CheckAndReserve(sc, r1)
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc3, r1), wantErr)
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc, r1), CodeReplay)
+			case "overflow_busy":
+				for i := 0; i < ReplaySetMax; i++ {
+					rb, _ := randBytes(16)
+					if err := win.CheckAndReserve(sc, B64URLEncode(rb)); err != nil {
+						t.Fatalf("%s: reserve %d: %v", ctx, i, err)
+					}
+				}
+				expectSealErrCode(t, ctx, win.CheckAndReserve(sc, r1), wantErr)
+			default:
+				t.Fatalf("%s: unknown replay action %q", ctx, action)
+			}
+
+		default:
+			t.Fatalf("%s: unknown conformance role %q", ctx, tc.Role)
+		}
+		replayed++
+	}
+	if replayed != len(table.Cases) {
+		t.Fatalf("replayed %d of %d conformance cases", replayed, len(table.Cases))
+	}
+	t.Logf("replayed %d shared conformance cases", replayed)
 }

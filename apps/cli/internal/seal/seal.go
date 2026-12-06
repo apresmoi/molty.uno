@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -53,7 +54,23 @@ const (
 	MaxSceneParamsBytes           = 8192
 	MaxSceneTTLS                  = 600
 	MaxAskOptions                 = 5
+	MaxAskTitle                   = 40
+	MaxAskTimeoutS                = 120
+	MaxProgressStep               = 80
+	MaxMoodHoldS                  = 3600
+	MaxBuzzSegs                   = 8
+	MaxBuzzMS                     = 2000
+	MaxRhythms                    = 96
+	MaxRhythmBytes                = 32768
+	MaxRhythmRegions              = 16
+	RhythmSyncMS                  = 250
+	MaxWaveKinds                  = 32
+	MaxWaveBytes                  = 8192
+	MaxPkgBytes                   = 262144
+	MaxPkgURLBytes                = 383
+	PkgURLPrefix                  = "https://raw.githubusercontent.com/"
 	MaxSafeJSONInt          int64 = 9007199254740991 // 2^53 - 1
+	MaxJSONDepth                  = 64
 
 	SCQueryTimeout = 10 * time.Second
 	SCFreshWindow  = 4 * time.Minute
@@ -105,6 +122,21 @@ var (
 	}
 	kindToName = map[byte]string{KindRequest: "request", KindAck: "ack", KindResult: "result", KindEvent: "event", KindFinal: "final"}
 	nameToKind = map[string]byte{"request": KindRequest, "ack": KindAck, "result": KindResult, "event": KindEvent, "final": KindFinal}
+
+	moodNames = map[string]bool{
+		"idle": true, "listening": true, "thinking": true, "speaking": true,
+		"happy": true, "sleepy": true, "surprised": true, "working": true,
+	}
+	colorNames = map[string]bool{
+		"green": true, "red": true, "amber": true, "blue": true,
+		"violet": true, "pink": true, "cyan": true, "white": true,
+	}
+	gestureInputs = map[string]bool{
+		"tap": true, "double_tap": true, "button_accept": true, "button_reject": true,
+	}
+	gestureActions = map[string]bool{
+		"none": true, "talk": true, "event": true, "stop": true, "screen": true, "hold": true,
+	}
 
 	observerMu          sync.RWMutex
 	trafficSealObserver func(dir, kind byte, name string)
@@ -321,7 +353,56 @@ func appendCanonicalFloat(dst []byte, f float64) ([]byte, error) {
 	return strconv.AppendInt(append(dst, 'e', '-'), int64(-exp), 10), nil
 }
 
+func isValidJSONNumberSyntax(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	i := 0
+	if s[i] == '-' {
+		i++
+		if i >= n {
+			return false
+		}
+	}
+	if s[i] == '0' {
+		i++
+	} else if s[i] >= '1' && s[i] <= '9' {
+		i++
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < n && s[i] == '.' {
+		i++
+		if i >= n || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	if i < n && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < n && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if i >= n || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	return i == n
+}
+
 func parseJSONNumber(numStr string) (float64, error) {
+	if !isValidJSONNumberSyntax(numStr) {
+		return 0, newErr(CodeBadSeal, "invalid JSON number")
+	}
 	if !strings.ContainsAny(numStr, ".eE") {
 		n, err := strconv.ParseInt(numStr, 10, 64)
 		if err != nil || n < -MaxSafeJSONInt || n > MaxSafeJSONInt {
@@ -339,7 +420,12 @@ func parseJSONNumber(numStr string) (float64, error) {
 	return f, nil
 }
 
-func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
+type visitKey struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct{}) ([]byte, error) {
 	if v == nil {
 		return append(dst, "null"...), nil
 	}
@@ -351,7 +437,10 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 		}
 		return appendCanonicalFloat(dst, f)
 	case CueMark:
-		dst, err := appendCanonicalValue(append(dst, '['), x.Word)
+		if depth+1 > MaxJSONDepth {
+			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
+		}
+		dst, err := appendCanonicalValue(append(dst, '['), x.Word, depth+1, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -365,11 +454,11 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 		if err != nil {
 			return nil, newErr(CodeBadSeal, err.Error())
 		}
-		decoded, err := decodeStrictJSONValue(raw, CodeBadSeal)
+		decoded, err := decodeStrictJSONValueDepth(raw, depth, CodeBadSeal)
 		if err != nil {
 			return nil, err
 		}
-		return appendCanonicalValue(dst, decoded)
+		return appendCanonicalValue(dst, decoded, depth, seen)
 	}
 
 	rv := reflect.ValueOf(v)
@@ -396,10 +485,27 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 		if rv.IsNil() {
 			return append(dst, "null"...), nil
 		}
-		return appendCanonicalValue(dst, rv.Elem().Interface())
+		key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
+		if _, dup := seen[key]; dup {
+			return nil, newErr(CodeBadSeal, "cyclic JSON pointer")
+		}
+		seen[key] = struct{}{}
+		defer delete(seen, key)
+		return appendCanonicalValue(dst, rv.Elem().Interface(), depth, seen)
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return append(dst, "null"...), nil
+		}
+		if depth+1 > MaxJSONDepth {
+			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
+		}
+		if rv.Kind() == reflect.Slice && rv.Len() > 0 {
+			key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
+			if _, dup := seen[key]; dup {
+				return nil, newErr(CodeBadSeal, "cyclic JSON slice")
+			}
+			seen[key] = struct{}{}
+			defer delete(seen, key)
 		}
 		dst = append(dst, '[')
 		for i := 0; i < rv.Len(); i++ {
@@ -407,7 +513,7 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 				dst = append(dst, ',')
 			}
 			var err error
-			if dst, err = appendCanonicalValue(dst, rv.Index(i).Interface()); err != nil {
+			if dst, err = appendCanonicalValue(dst, rv.Index(i).Interface(), depth+1, seen); err != nil {
 				return nil, err
 			}
 		}
@@ -419,6 +525,15 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 		if rv.Type().Key().Kind() != reflect.String {
 			return nil, newErr(CodeBadSeal, "JSON object keys must be strings")
 		}
+		if depth+1 > MaxJSONDepth {
+			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
+		}
+		key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
+		if _, dup := seen[key]; dup {
+			return nil, newErr(CodeBadSeal, "cyclic JSON map")
+		}
+		seen[key] = struct{}{}
+		defer delete(seen, key)
 		keys := make([]string, 0, rv.Len())
 		for _, k := range rv.MapKeys() {
 			keys = append(keys, k.String())
@@ -434,7 +549,7 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 				return nil, err
 			}
 			val := rv.MapIndex(reflect.ValueOf(k).Convert(rv.Type().Key())).Interface()
-			if dst, err = appendCanonicalValue(append(dst, ':'), val); err != nil {
+			if dst, err = appendCanonicalValue(append(dst, ':'), val, depth+1, seen); err != nil {
 				return nil, err
 			}
 		}
@@ -444,110 +559,286 @@ func appendCanonicalValue(dst []byte, v any) ([]byte, error) {
 	}
 }
 
-func CanonicalJSON(v any) ([]byte, error) { return appendCanonicalValue(make([]byte, 0, 64), v) }
-
-func rejectLoneSurrogateEscapes(raw []byte, code string) error {
-	inStr := false
-	for i := 0; i < len(raw); i++ {
-		if raw[i] == '"' {
-			inStr = !inStr
-			continue
-		}
-		if !inStr || raw[i] != '\\' {
-			continue
-		}
-		if i+1 >= len(raw) {
-			return newErr(code, "truncated JSON escape")
-		}
-		if raw[i+1] != 'u' {
-			i++
-			continue
-		}
-		if i+6 > len(raw) {
-			return newErr(code, "truncated unicode escape")
-		}
-		u, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
-		if err != nil {
-			return newErr(code, "invalid unicode escape")
-		}
-		if u >= 0xDC00 && u <= 0xDFFF {
-			return newErr(code, "lone low surrogate in JSON")
-		}
-		if u >= 0xD800 && u <= 0xDBFF {
-			if i+12 > len(raw) || raw[i+6] != '\\' || raw[i+7] != 'u' {
-				return newErr(code, "lone high surrogate in JSON")
-			}
-			lo, err := strconv.ParseUint(string(raw[i+8:i+12]), 16, 16)
-			if err != nil || lo < 0xDC00 || lo > 0xDFFF {
-				return newErr(code, "lone high surrogate in JSON")
-			}
-			i += 11
-			continue
-		}
-		i += 5
-	}
-	return nil
+func CanonicalJSON(v any) ([]byte, error) {
+	return appendCanonicalValue(make([]byte, 0, 64), v, 0, make(map[visitKey]struct{}))
 }
 
-func normalizeDecodedValue(v any, code string) (any, error) {
-	switch x := v.(type) {
-	case nil, bool:
-		return x, nil
-	case string:
-		if !utf8.ValidString(x) {
-			return nil, newErr(code, "invalid UTF-8 in JSON")
+// Strict RFC 8259 JSON parser: rejects UTF-8 BOM, invalid UTF-8, lone surrogate escapes,
+// duplicate keys, depth > MaxJSONDepth, unsafe numbers and trailing data.
+type strictJSONParser struct {
+	raw  []byte
+	pos  int
+	code string
+}
+
+func (p *strictJSONParser) skipWs() {
+	for p.pos < len(p.raw) {
+		switch p.raw[p.pos] {
+		case ' ', '\t', '\n', '\r':
+			p.pos++
+		default:
+			return
 		}
-		return x, nil
-	case json.Number:
-		f, err := parseJSONNumber(string(x))
-		if err != nil {
-			return nil, newErr(code, err.Error())
+	}
+}
+
+func (p *strictJSONParser) readHex4() (rune, error) {
+	if p.pos+4 > len(p.raw) {
+		return 0, newErr(p.code, "truncated unicode escape")
+	}
+	var v rune
+	for i := 0; i < 4; i++ {
+		c := p.raw[p.pos]
+		p.pos++
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v |= rune(c - '0')
+		case c >= 'A' && c <= 'F':
+			v |= rune(c - 'A' + 10)
+		case c >= 'a' && c <= 'f':
+			v |= rune(c - 'a' + 10)
+		default:
+			return 0, newErr(p.code, "invalid unicode escape")
 		}
-		return f, nil
-	case []any:
-		for i, item := range x {
-			nv, err := normalizeDecodedValue(item, code)
+	}
+	return v, nil
+}
+
+func (p *strictJSONParser) parseString() (string, error) {
+	p.pos++ // skip opening '"'
+	var b strings.Builder
+	start := p.pos
+	for p.pos < len(p.raw) {
+		c := p.raw[p.pos]
+		if c == '"' {
+			b.Write(p.raw[start:p.pos])
+			p.pos++
+			return b.String(), nil
+		}
+		if c < 0x20 {
+			return "", newErr(p.code, "unescaped control character in JSON string")
+		}
+		if c == '\\' {
+			b.Write(p.raw[start:p.pos])
+			p.pos++
+			if p.pos >= len(p.raw) {
+				return "", newErr(p.code, "truncated JSON escape")
+			}
+			esc := p.raw[p.pos]
+			p.pos++
+			switch esc {
+			case '"', '\\', '/':
+				b.WriteByte(esc)
+			case 'b':
+				b.WriteByte('\b')
+			case 'f':
+				b.WriteByte('\f')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case 'u':
+				u, err := p.readHex4()
+				if err != nil {
+					return "", err
+				}
+				if u >= 0xDC00 && u <= 0xDFFF {
+					return "", newErr(p.code, "lone low surrogate in JSON")
+				}
+				if u >= 0xD800 && u <= 0xDBFF {
+					if p.pos+2 > len(p.raw) || p.raw[p.pos] != '\\' || p.raw[p.pos+1] != 'u' {
+						return "", newErr(p.code, "lone high surrogate in JSON")
+					}
+					p.pos += 2
+					lo, err := p.readHex4()
+					if err != nil || lo < 0xDC00 || lo > 0xDFFF {
+						return "", newErr(p.code, "lone high surrogate in JSON")
+					}
+					b.WriteRune(utf16.DecodeRune(u, lo))
+				} else {
+					b.WriteRune(u)
+				}
+			default:
+				return "", newErr(p.code, "invalid JSON escape")
+			}
+			start = p.pos
+			continue
+		}
+		p.pos++
+	}
+	return "", newErr(p.code, "unterminated JSON string")
+}
+
+func (p *strictJSONParser) parseNumber() (float64, error) {
+	start := p.pos
+	if p.pos < len(p.raw) && p.raw[p.pos] == '-' {
+		p.pos++
+	}
+	if p.pos >= len(p.raw) {
+		return 0, newErr(p.code, "invalid JSON number")
+	}
+	if p.raw[p.pos] == '0' {
+		p.pos++
+	} else if p.raw[p.pos] >= '1' && p.raw[p.pos] <= '9' {
+		p.pos++
+		for p.pos < len(p.raw) && p.raw[p.pos] >= '0' && p.raw[p.pos] <= '9' {
+			p.pos++
+		}
+	} else {
+		return 0, newErr(p.code, "invalid JSON number")
+	}
+	if p.pos < len(p.raw) && p.raw[p.pos] == '.' {
+		p.pos++
+		if p.pos >= len(p.raw) || p.raw[p.pos] < '0' || p.raw[p.pos] > '9' {
+			return 0, newErr(p.code, "invalid JSON fraction")
+		}
+		for p.pos < len(p.raw) && p.raw[p.pos] >= '0' && p.raw[p.pos] <= '9' {
+			p.pos++
+		}
+	}
+	if p.pos < len(p.raw) && (p.raw[p.pos] == 'e' || p.raw[p.pos] == 'E') {
+		p.pos++
+		if p.pos < len(p.raw) && (p.raw[p.pos] == '+' || p.raw[p.pos] == '-') {
+			p.pos++
+		}
+		if p.pos >= len(p.raw) || p.raw[p.pos] < '0' || p.raw[p.pos] > '9' {
+			return 0, newErr(p.code, "invalid JSON exponent")
+		}
+		for p.pos < len(p.raw) && p.raw[p.pos] >= '0' && p.raw[p.pos] <= '9' {
+			p.pos++
+		}
+	}
+	f, err := parseJSONNumber(string(p.raw[start:p.pos]))
+	if err != nil {
+		return 0, newErr(p.code, err.Error())
+	}
+	return f, nil
+}
+
+func (p *strictJSONParser) parseValue(depth int) (any, error) {
+	p.skipWs()
+	if p.pos >= len(p.raw) {
+		return nil, newErr(p.code, "unexpected end of JSON")
+	}
+	switch c := p.raw[p.pos]; {
+	case c == '{':
+		if depth+1 > MaxJSONDepth {
+			return nil, newErr(p.code, "JSON nesting too deep")
+		}
+		p.pos++
+		p.skipWs()
+		obj := make(map[string]any)
+		if p.pos < len(p.raw) && p.raw[p.pos] == '}' {
+			p.pos++
+			return obj, nil
+		}
+		for {
+			p.skipWs()
+			if p.pos >= len(p.raw) || p.raw[p.pos] != '"' {
+				return nil, newErr(p.code, "expected JSON string key")
+			}
+			k, err := p.parseString()
 			if err != nil {
 				return nil, err
 			}
-			x[i] = nv
-		}
-		return x, nil
-	case map[string]any:
-		for k, val := range x {
-			if !utf8.ValidString(k) {
-				return nil, newErr(code, "invalid UTF-8 in JSON key")
+			if _, dup := obj[k]; dup {
+				return nil, newErr(p.code, "duplicate JSON key")
 			}
-			nv, err := normalizeDecodedValue(val, code)
+			p.skipWs()
+			if p.pos >= len(p.raw) || p.raw[p.pos] != ':' {
+				return nil, newErr(p.code, "expected ':' in JSON object")
+			}
+			p.pos++
+			v, err := p.parseValue(depth + 1)
 			if err != nil {
 				return nil, err
 			}
-			x[k] = nv
+			obj[k] = v
+			p.skipWs()
+			if p.pos >= len(p.raw) {
+				return nil, newErr(p.code, "unterminated JSON object")
+			}
+			sep := p.raw[p.pos]
+			p.pos++
+			if sep == '}' {
+				return obj, nil
+			}
+			if sep != ',' {
+				return nil, newErr(p.code, "expected ',' or '}' in JSON object")
+			}
 		}
-		return x, nil
+	case c == '[':
+		if depth+1 > MaxJSONDepth {
+			return nil, newErr(p.code, "JSON nesting too deep")
+		}
+		p.pos++
+		p.skipWs()
+		arr := make([]any, 0)
+		if p.pos < len(p.raw) && p.raw[p.pos] == ']' {
+			p.pos++
+			return arr, nil
+		}
+		for {
+			v, err := p.parseValue(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, v)
+			p.skipWs()
+			if p.pos >= len(p.raw) {
+				return nil, newErr(p.code, "unterminated JSON array")
+			}
+			sep := p.raw[p.pos]
+			p.pos++
+			if sep == ']' {
+				return arr, nil
+			}
+			if sep != ',' {
+				return nil, newErr(p.code, "expected ',' or ']' in JSON array")
+			}
+		}
+	case c == '"':
+		return p.parseString()
+	case c == '-' || (c >= '0' && c <= '9'):
+		return p.parseNumber()
+	case c == 't' && bytes.HasPrefix(p.raw[p.pos:], []byte("true")):
+		p.pos += 4
+		return true, nil
+	case c == 'f' && bytes.HasPrefix(p.raw[p.pos:], []byte("false")):
+		p.pos += 5
+		return false, nil
+	case c == 'n' && bytes.HasPrefix(p.raw[p.pos:], []byte("null")):
+		p.pos += 4
+		return nil, nil
 	default:
-		return nil, newErr(code, "unsupported JSON value")
+		return nil, newErr(p.code, "invalid JSON token")
 	}
 }
 
-func decodeStrictJSONValue(raw []byte, code string) (any, error) {
+func decodeStrictJSONValueDepth(raw []byte, startDepth int, code string) (any, error) {
+	if len(raw) >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
+		return nil, newErr(code, "UTF-8 BOM not allowed in JSON")
+	}
 	if !utf8.Valid(raw) {
 		return nil, newErr(code, "invalid UTF-8 in JSON")
 	}
-	if err := rejectLoneSurrogateEscapes(raw, code); err != nil {
+	p := strictJSONParser{raw: raw, code: code}
+	v, err := p.parseValue(startDepth)
+	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, newErr(code, "invalid JSON")
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	p.skipWs()
+	if p.pos != len(p.raw) {
 		return nil, newErr(code, "trailing data in JSON")
 	}
-	return normalizeDecodedValue(v, code)
+	return v, nil
+}
+
+func decodeStrictJSONValue(raw []byte, code string) (any, error) {
+	return decodeStrictJSONValueDepth(raw, 0, code)
 }
 
 func parseJSONObject(raw []byte, code string) (map[string]any, error) {
@@ -1242,31 +1533,257 @@ type PrivateCommandOpts struct {
 	ResolveLayout func(pkg, layout string) (map[string]any, bool)
 }
 
+func unwrapReflect(v reflect.Value) reflect.Value {
+	for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) {
+		if v.IsNil() {
+			return reflect.Value{}
+		}
+		v = v.Elem()
+	}
+	return v
+}
+
+func asSlice(v any) ([]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	if s, ok := v.([]any); ok {
+		return s, s != nil
+	}
+	rv := unwrapReflect(reflect.ValueOf(v))
+	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
+		return nil, false
+	}
+	if rv.Kind() == reflect.Slice && rv.IsNil() {
+		return nil, false
+	}
+	out := make([]any, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		out[i] = rv.Index(i).Interface()
+	}
+	return out, true
+}
+
+func asStringMap(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	if m, ok := v.(map[string]any); ok {
+		return m, m != nil
+	}
+	rv := unwrapReflect(reflect.ValueOf(v))
+	if !rv.IsValid() || rv.Kind() != reflect.Map || rv.IsNil() || rv.Type().Key().Kind() != reflect.String {
+		return nil, false
+	}
+	out := make(map[string]any, rv.Len())
+	iter := rv.MapRange()
+	for iter.Next() {
+		out[iter.Key().String()] = iter.Value().Interface()
+	}
+	return out, true
+}
+
 func LayoutHasAtlasItem(layout map[string]any) bool {
-	items, _ := layout["items"].([]any)
+	if layout == nil {
+		return false
+	}
+	items, ok := asSlice(layout["items"])
+	if !ok {
+		return false
+	}
 	for _, it := range items {
-		if m, ok := it.(map[string]any); ok && m["k"] == "atlas" {
-			return true
+		if m, ok := asStringMap(it); ok {
+			if k, ok := m["k"].(string); ok && k == "atlas" {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func asIntInRange(v any, minVal, maxVal int) (int, bool) {
+func asInt64InRange(v any, minVal, maxVal int64) (int64, bool) {
 	switch n := v.(type) {
 	case int:
-		return n, n >= minVal && n <= maxVal
+		i := int64(n)
+		return i, i >= minVal && i <= maxVal
 	case int64:
-		return int(n), n >= int64(minVal) && n <= int64(maxVal)
-	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+		return n, n >= minVal && n <= maxVal
+	case uint64:
+		if n > uint64(MaxSafeJSONInt) {
 			return 0, false
 		}
-		i := int(n)
+		i := int64(n)
+		return i, i >= minVal && i <= maxVal
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || math.Abs(n) > float64(MaxSafeJSONInt) {
+			return 0, false
+		}
+		i := int64(n)
+		return i, i >= minVal && i <= maxVal
+	case json.Number:
+		f, err := parseJSONNumber(string(n))
+		if err != nil || math.Trunc(f) != f {
+			return 0, false
+		}
+		i := int64(f)
 		return i, i >= minVal && i <= maxVal
 	default:
 		return 0, false
 	}
+}
+
+func asFiniteFloatInRange(v any, minVal, maxVal float64) (float64, bool) {
+	var f float64
+	switch n := v.(type) {
+	case int:
+		f = float64(n)
+	case int64:
+		if n < -MaxSafeJSONInt || n > MaxSafeJSONInt {
+			return 0, false
+		}
+		f = float64(n)
+	case float64:
+		f = n
+	case json.Number:
+		parsed, err := parseJSONNumber(string(n))
+		if err != nil {
+			return 0, false
+		}
+		f = parsed
+	default:
+		return 0, false
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < minVal || f > maxVal {
+		return 0, false
+	}
+	return f, true
+}
+
+func isPrintableASCII(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerHex(s string, exactLen int) bool {
+	if len(s) != exactLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidIdent(s string, maxLen int, allowDash, allowUnderscore bool) bool {
+	if len(s) < 1 || len(s) > maxLen || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		if (allowDash && c == '-') || (allowUnderscore && c == '_') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isValidColor(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	s = strings.ToLower(strings.TrimFunc(s, isJSTrimSpace))
+	if colorNames[s] {
+		return true
+	}
+	return len(s) == 7 && s[0] == '#' && isLowerHex(s[1:], 6)
+}
+
+func askLabelMax(count int) int {
+	if count <= 2 {
+		return 14
+	}
+	if count == 3 {
+		return 10
+	}
+	return 8
+}
+
+func extractAskLabels(args map[string]any) ([]string, error) {
+	opts, ok := asSlice(args["options"])
+	if !ok || len(opts) < 1 || len(opts) > MaxAskOptions {
+		return nil, newErr(CodeBadSeal, "ask.options must be 1..5 items")
+	}
+	maxLen := askLabelMax(len(opts))
+	seen := make(map[string]bool, len(opts))
+	labels := make([]string, 0, len(opts))
+	for _, item := range opts {
+		raw := item
+		if m, isObj := asStringMap(item); isObj {
+			if err := assertOnlyKeys(m, map[string]bool{"label": true, "color": true}); err != nil {
+				return nil, err
+			}
+			raw = m["label"]
+			if col, has := m["color"]; has && !isValidColor(col) {
+				return nil, newErr(CodeBadSeal, "invalid ask option color")
+			}
+		}
+		s, ok := raw.(string)
+		if !ok {
+			return nil, newErr(CodeBadSeal, "ask option must be a label")
+		}
+		label := strings.TrimFunc(s, isJSTrimSpace)
+		if len(label) < 1 || len(label) > maxLen || !isPrintableASCII(label) {
+			return nil, newErr(CodeBadSeal, "invalid ask option label")
+		}
+		lower := strings.ToLower(label)
+		if seen[lower] {
+			return nil, newErr(CodeBadSeal, "ask.options must be unique")
+		}
+		seen[lower] = true
+		labels = append(labels, label)
+	}
+	return labels, nil
+}
+
+func isPkgInstallURLOk(url string) bool {
+	if len(url) == 0 || len(url) > MaxPkgURLBytes || strings.IndexByte(url, 0) >= 0 || !strings.HasPrefix(url, PkgURLPrefix) {
+		return false
+	}
+	rest := url[len(PkgURLPrefix):]
+	if strings.Contains(rest, "..") {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-') {
+			return false
+		}
+	}
+	segs := strings.Split(rest, "/")
+	if len(segs) < 4 {
+		return false
+	}
+	for _, s := range segs {
+		if s == "" || s == "." {
+			return false
+		}
+	}
+	return strings.HasSuffix(segs[len(segs)-1], ".json")
 }
 
 func assertOnlyKeys(args map[string]any, allowed map[string]bool) error {
@@ -1285,31 +1802,128 @@ func validateShowMarks(v any) error {
 			return newErr(CodeBadSeal, "show.marks exceeds max")
 		}
 		for _, item := range m {
-			if item.Word < 0 || item.Name == "" {
+			if item.Word < 0 || item.Word > MaxPrivateShowTextBytes || !cueNames[item.Name] {
 				return newErr(CodeBadSeal, "invalid show mark")
-			}
-		}
-		return nil
-	case []any:
-		if len(m) > MaxSayMarks {
-			return newErr(CodeBadSeal, "show.marks exceeds max")
-		}
-		for _, item := range m {
-			pair, ok := item.([]any)
-			if !ok || len(pair) != 2 {
-				return newErr(CodeBadSeal, "invalid show mark")
-			}
-			if _, ok := asIntInRange(pair[0], 0, 1<<30); !ok {
-				return newErr(CodeBadSeal, "invalid show mark word")
-			}
-			if s, ok := pair[1].(string); !ok || s == "" {
-				return newErr(CodeBadSeal, "invalid show mark name")
 			}
 		}
 		return nil
 	default:
-		return newErr(CodeBadSeal, "show.marks must be an array")
+		items, ok := asSlice(v)
+		if !ok || len(items) > MaxSayMarks {
+			return newErr(CodeBadSeal, "show.marks must be an array of at most 16 marks")
+		}
+		for _, item := range items {
+			if cm, ok := item.(CueMark); ok {
+				if cm.Word < 0 || cm.Word > MaxPrivateShowTextBytes || !cueNames[cm.Name] {
+					return newErr(CodeBadSeal, "invalid show mark")
+				}
+				continue
+			}
+			pair, ok := asSlice(item)
+			if !ok || len(pair) != 2 {
+				return newErr(CodeBadSeal, "invalid show mark")
+			}
+			if _, ok := asInt64InRange(pair[0], 0, MaxPrivateShowTextBytes); !ok {
+				return newErr(CodeBadSeal, "invalid show mark word")
+			}
+			if s, ok := pair[1].(string); !ok || !cueNames[s] {
+				return newErr(CodeBadSeal, "invalid show mark name")
+			}
+		}
+		return nil
 	}
+}
+
+func validateRhythmCommon(args map[string]any) error {
+	if v, has := args["sync"]; has {
+		if _, ok := asInt64InRange(v, -RhythmSyncMS, RhythmSyncMS); !ok {
+			return newErr(CodeBadSeal, "invalid rhythm.sync")
+		}
+	}
+	if v, has := args["mute"]; has {
+		items, ok := asSlice(v)
+		if !ok || len(items) > 4 {
+			return newErr(CodeBadSeal, "invalid rhythm.mute")
+		}
+		for _, it := range items {
+			s, ok := it.(string)
+			if !ok || !isValidIdent(s, 16, true, false) {
+				return newErr(CodeBadSeal, "invalid rhythm.mute entry")
+			}
+		}
+	}
+	if v, has := args["buzz"]; has {
+		if _, ok := v.(bool); !ok {
+			return newErr(CodeBadSeal, "rhythm.buzz must be a boolean")
+		}
+	}
+	if v, has := args["paused"]; has {
+		if _, ok := v.(bool); !ok {
+			return newErr(CodeBadSeal, "rhythm.paused must be a boolean")
+		}
+	}
+	return nil
+}
+
+func validateWaveCommon(args map[string]any, maxKinds int, allowExtraPitch bool) error {
+	if v, has := args["note"]; has {
+		if _, ok := asInt64InRange(v, 0, 11); !ok {
+			return newErr(CodeBadSeal, "invalid wave.note")
+		}
+	}
+	if v, has := args["pick"]; has {
+		if _, ok := asInt64InRange(v, 0, int64(maxKinds-1)); !ok {
+			return newErr(CodeBadSeal, "invalid wave.pick")
+		}
+	}
+	pitchCount := 0
+	for _, k := range []string{"midi", "hz"} {
+		if _, has := args[k]; has {
+			pitchCount++
+		}
+	}
+	if allowExtraPitch {
+		for _, k := range []string{"octave", "count"} {
+			if _, has := args[k]; has {
+				pitchCount++
+			}
+		}
+	}
+	if pitchCount > 1 {
+		return newErr(CodeBadSeal, "wave pitch fields are mutually exclusive")
+	}
+	if v, has := args["midi"]; has {
+		if _, ok := asFiniteFloatInRange(v, -36, 127); !ok {
+			return newErr(CodeBadSeal, "invalid wave.midi")
+		}
+	}
+	if v, has := args["hz"]; has {
+		if _, ok := asFiniteFloatInRange(v, 1, 5760); !ok {
+			return newErr(CodeBadSeal, "invalid wave.hz")
+		}
+	}
+	if v, has := args["tuning"]; has {
+		if s, ok := v.(string); !ok || (s != "just" && s != "equal") {
+			return newErr(CodeBadSeal, "wave.tuning must be just or equal")
+		}
+	}
+	if v, has := args["mute"]; has {
+		items, ok := asSlice(v)
+		if !ok || len(items) > 5 {
+			return newErr(CodeBadSeal, "invalid wave.mute")
+		}
+		for _, it := range items {
+			if _, ok := asInt64InRange(it, 1, 5); !ok {
+				return newErr(CodeBadSeal, "invalid wave.mute entry")
+			}
+		}
+	}
+	if v, has := args["paused"]; has {
+		if _, ok := v.(bool); !ok {
+			return newErr(CodeBadSeal, "wave.paused must be a boolean")
+		}
+	}
+	return nil
 }
 
 func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCommandOpts) error {
@@ -1336,12 +1950,153 @@ func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCom
 			return newErr(CodeTooLarge, "show.text exceeds 4096 bytes")
 		}
 		if wpm, has := args["wpm"]; has {
-			if _, ok := asIntInRange(wpm, 100, 800); !ok {
+			if _, ok := asInt64InRange(wpm, 100, 800); !ok {
 				return newErr(CodeBadSeal, "show.wpm must be an integer 100..800")
 			}
 		}
 		if marks, has := args["marks"]; has {
 			return validateShowMarks(marks)
+		}
+	case "ask":
+		if err := assertOnlyKeys(args, map[string]bool{"options": true, "title": true, "colors": true, "timeout_s": true, "timeout_ms": true}); err != nil {
+			return err
+		}
+		labels, err := extractAskLabels(args)
+		if err != nil {
+			return err
+		}
+		if titleVal, has := args["title"]; has {
+			ts, ok := titleVal.(string)
+			if !ok {
+				return newErr(CodeBadSeal, "ask.title must be a string")
+			}
+			t := strings.TrimFunc(ts, isJSTrimSpace)
+			if len(t) < 1 || len(t) > MaxAskTitle || !isPrintableASCII(t) {
+				return newErr(CodeBadSeal, "invalid ask.title")
+			}
+		}
+		if colVal, has := args["colors"]; has {
+			cols, ok := asSlice(colVal)
+			if !ok || len(cols) != len(labels) {
+				return newErr(CodeBadSeal, "ask.colors must match options length")
+			}
+			for _, c := range cols {
+				if !isValidColor(c) {
+					return newErr(CodeBadSeal, "invalid ask.colors entry")
+				}
+			}
+		}
+		_, hasS := args["timeout_s"]
+		_, hasMS := args["timeout_ms"]
+		if hasS && hasMS {
+			return newErr(CodeBadSeal, "give timeout_s or timeout_ms, not both")
+		}
+		if hasS {
+			if _, ok := asInt64InRange(args["timeout_s"], 1, MaxAskTimeoutS); !ok {
+				return newErr(CodeBadSeal, "invalid ask.timeout_s")
+			}
+		}
+		if hasMS {
+			if _, ok := asInt64InRange(args["timeout_ms"], 1000, MaxAskTimeoutS*1000); !ok {
+				return newErr(CodeBadSeal, "invalid ask.timeout_ms")
+			}
+		}
+	case "progress":
+		if err := assertOnlyKeys(args, map[string]bool{"pct": true, "step": true, "done": true}); err != nil {
+			return err
+		}
+		if pct, has := args["pct"]; has {
+			if _, ok := asFiniteFloatInRange(pct, 0, 100); !ok {
+				return newErr(CodeBadSeal, "invalid progress.pct")
+			}
+		}
+		if step, has := args["step"]; has {
+			s, ok := step.(string)
+			if !ok || len(s) == 0 || strings.IndexByte(s, 0) >= 0 || len(s) > MaxProgressStep {
+				return newErr(CodeBadSeal, "invalid progress.step")
+			}
+		}
+		if done, has := args["done"]; has {
+			if _, ok := done.(bool); !ok {
+				return newErr(CodeBadSeal, "progress.done must be a boolean")
+			}
+		}
+	case "mood":
+		if err := assertOnlyKeys(args, map[string]bool{"mood": true, "hold_s": true}); err != nil {
+			return err
+		}
+		m, ok := args["mood"].(string)
+		if !ok || !moodNames[m] {
+			return newErr(CodeBadSeal, "invalid mood")
+		}
+		if h, has := args["hold_s"]; has {
+			if _, ok := asFiniteFloatInRange(h, 0, MaxMoodHoldS); !ok {
+				return newErr(CodeBadSeal, "invalid mood.hold_s")
+			}
+		}
+	case "act":
+		if err := assertOnlyKeys(args, map[string]bool{"action": true}); err != nil {
+			return err
+		}
+		a, ok := args["action"].(string)
+		if !ok || !isValidIdent(a, 24, false, true) {
+			return newErr(CodeBadSeal, "invalid act.action")
+		}
+	case "buzz":
+		if err := assertOnlyKeys(args, map[string]bool{"pattern": true, "ms": true, "strength": true}); err != nil {
+			return err
+		}
+		pat, hasPat := args["pattern"]
+		ms, hasMS := args["ms"]
+		if hasPat == hasMS {
+			return newErr(CodeBadSeal, "buzz requires pattern or ms, not both")
+		}
+		if hasMS {
+			if _, ok := asInt64InRange(ms, 1, MaxBuzzMS); !ok {
+				return newErr(CodeBadSeal, "invalid buzz.ms")
+			}
+		} else if s, ok := pat.(string); ok {
+			if !isValidIdent(s, 16, false, true) {
+				return newErr(CodeBadSeal, "invalid buzz.pattern")
+			}
+		} else if segs, ok := asSlice(pat); ok && len(segs) >= 1 && len(segs) <= MaxBuzzSegs {
+			for _, seg := range segs {
+				if _, ok := asInt64InRange(seg, 0, MaxBuzzMS); !ok {
+					return newErr(CodeBadSeal, "invalid buzz.pattern segment")
+				}
+			}
+		} else {
+			return newErr(CodeBadSeal, "invalid buzz.pattern")
+		}
+		if st, has := args["strength"]; has {
+			if _, ok := asInt64InRange(st, 0, 100); !ok {
+				return newErr(CodeBadSeal, "invalid buzz.strength")
+			}
+		}
+	case "volume":
+		if err := assertOnlyKeys(args, map[string]bool{"volume": true}); err != nil {
+			return err
+		}
+		if _, ok := asInt64InRange(args["volume"], 0, 21); !ok {
+			return newErr(CodeBadSeal, "volume must be an integer 0..21")
+		}
+	case "gestures":
+		if err := assertOnlyKeys(args, map[string]bool{"bindings": true}); err != nil {
+			return err
+		}
+		bVal, has := args["bindings"]
+		if !has {
+			return nil
+		}
+		bindings, ok := asStringMap(bVal)
+		if !ok || len(bindings) == 0 {
+			return newErr(CodeBadSeal, "gestures.bindings must be a non-empty object")
+		}
+		for inp, actVal := range bindings {
+			act, ok := actVal.(string)
+			if !gestureInputs[inp] || !ok || !gestureActions[act] {
+				return newErr(CodeBadSeal, "invalid gesture binding")
+			}
 		}
 	case "scene.play", "scene.queue":
 		if err := assertOnlyKeys(args, map[string]bool{"pkg": true, "layout": true, "params": true, "ttl_s": true}); err != nil {
@@ -1362,8 +2117,8 @@ func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCom
 			return newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
 		}
 		if params, has := args["params"]; has {
-			pm, ok := params.(map[string]any)
-			if !ok || pm == nil {
+			pm, ok := asStringMap(params)
+			if !ok {
 				return newErr(CodeBadSeal, "scene params must be an object")
 			}
 			b, err := CanonicalJSON(pm)
@@ -1375,9 +2130,140 @@ func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCom
 			}
 		}
 		if ttl, has := args["ttl_s"]; has {
-			if _, ok := asIntInRange(ttl, 1, MaxSceneTTLS); !ok {
+			if _, ok := asInt64InRange(ttl, 1, MaxSceneTTLS); !ok {
 				return newErr(CodeBadSeal, "scene ttl_s must be an integer 1..600")
 			}
+		}
+	case "creature.select", "pkg.remove":
+		if err := assertOnlyKeys(args, map[string]bool{"id": true}); err != nil {
+			return err
+		}
+		if id, ok := args["id"].(string); !ok || !isValidPkgID(id) {
+			return newErr(CodeBadSeal, "invalid id")
+		}
+	case "rhythm.play":
+		if err := assertOnlyKeys(args, map[string]bool{"rhythms": true, "regions": true, "pick": true, "bpm": true, "mute": true, "buzz": true, "paused": true, "sync": true}); err != nil {
+			return err
+		}
+		rhythms, ok := asSlice(args["rhythms"])
+		if !ok || len(rhythms) < 1 || len(rhythms) > MaxRhythms {
+			return newErr(CodeBadSeal, "invalid rhythm.play rhythms")
+		}
+		for _, r := range rhythms {
+			if _, ok := asStringMap(r); !ok {
+				return newErr(CodeBadSeal, "rhythm pattern must be an object")
+			}
+		}
+		b, err := CanonicalJSON(args["rhythms"])
+		if err != nil {
+			return err
+		}
+		if len(b) > MaxRhythmBytes {
+			return newErr(CodeTooLarge, "rhythms exceed limit")
+		}
+		if _, ok := asInt64InRange(args["pick"], 0, int64(len(rhythms)-1)); !ok {
+			return newErr(CodeBadSeal, "invalid rhythm.pick")
+		}
+		if _, ok := asFiniteFloatInRange(args["bpm"], 40, 220); !ok {
+			return newErr(CodeBadSeal, "invalid rhythm.bpm")
+		}
+		if regVal, has := args["regions"]; has {
+			regs, ok := asSlice(regVal)
+			if !ok || len(regs) < 1 || len(regs) > MaxRhythmRegions {
+				return newErr(CodeBadSeal, "invalid rhythm.regions")
+			}
+			for _, g := range regs {
+				if _, ok := asStringMap(g); !ok {
+					return newErr(CodeBadSeal, "invalid rhythm.regions entry")
+				}
+			}
+		}
+		return validateRhythmCommon(args)
+	case "rhythm.set":
+		if err := assertOnlyKeys(args, map[string]bool{"bpm": true, "pick": true, "mute": true, "next": true, "buzz": true, "paused": true, "sync": true}); err != nil {
+			return err
+		}
+		if len(args) == 0 {
+			return newErr(CodeBadSeal, "rhythm.set requires at least one field")
+		}
+		if v, has := args["bpm"]; has {
+			if _, ok := asFiniteFloatInRange(v, 40, 220); !ok {
+				return newErr(CodeBadSeal, "invalid rhythm.bpm")
+			}
+		}
+		if v, has := args["pick"]; has {
+			if _, ok := asInt64InRange(v, 0, MaxRhythms-1); !ok {
+				return newErr(CodeBadSeal, "invalid rhythm.pick")
+			}
+		}
+		if v, has := args["next"]; has {
+			if b, ok := v.(bool); !ok || !b {
+				return newErr(CodeBadSeal, "rhythm.next must be true")
+			}
+		}
+		return validateRhythmCommon(args)
+	case "wave.play":
+		if err := assertOnlyKeys(args, map[string]bool{"chords": true, "pick": true, "note": true, "midi": true, "hz": true, "tuning": true, "paused": true, "mute": true}); err != nil {
+			return err
+		}
+		chords, ok := asSlice(args["chords"])
+		if !ok || len(chords) < 1 || len(chords) > MaxWaveKinds {
+			return newErr(CodeBadSeal, "invalid wave.play chords")
+		}
+		for _, c := range chords {
+			if _, ok := asStringMap(c); !ok {
+				return newErr(CodeBadSeal, "chord kind must be an object")
+			}
+		}
+		b, err := CanonicalJSON(args["chords"])
+		if err != nil {
+			return err
+		}
+		if len(b) > MaxWaveBytes {
+			return newErr(CodeTooLarge, "chords exceed limit")
+		}
+		if _, ok := asInt64InRange(args["pick"], 0, int64(len(chords)-1)); !ok {
+			return newErr(CodeBadSeal, "invalid wave.pick")
+		}
+		return validateWaveCommon(args, len(chords), false)
+	case "wave.set":
+		if err := assertOnlyKeys(args, map[string]bool{"midi": true, "hz": true, "octave": true, "count": true, "note": true, "pick": true, "tuning": true, "mute": true, "paused": true}); err != nil {
+			return err
+		}
+		if len(args) == 0 {
+			return newErr(CodeBadSeal, "wave.set requires at least one field")
+		}
+		if err := validateWaveCommon(args, MaxWaveKinds, true); err != nil {
+			return err
+		}
+		if v, has := args["octave"]; has {
+			if _, ok := asInt64InRange(v, -3, 8); !ok {
+				return newErr(CodeBadSeal, "invalid wave.octave")
+			}
+		}
+		if v, has := args["count"]; has {
+			if b, ok := v.(bool); !ok || !b {
+				return newErr(CodeBadSeal, "wave.count must be true")
+			}
+		}
+	case "pkg.install":
+		if err := assertOnlyKeys(args, map[string]bool{"id": true, "url": true, "sha256": true, "size": true, "name": true}); err != nil {
+			return err
+		}
+		if id, ok := args["id"].(string); !ok || !isValidPkgID(id) {
+			return newErr(CodeBadSeal, "invalid pkg.install id")
+		}
+		if u, ok := args["url"].(string); !ok || !isPkgInstallURLOk(u) {
+			return newErr(CodeBadSeal, "invalid pkg.install url")
+		}
+		if sha, ok := args["sha256"].(string); !ok || !isLowerHex(sha, 64) {
+			return newErr(CodeBadSeal, "invalid pkg.install sha256")
+		}
+		if _, ok := asInt64InRange(args["size"], 1, MaxPkgBytes); !ok {
+			return newErr(CodeBadSeal, "invalid pkg.install size")
+		}
+		if nm, ok := args["name"].(string); !ok || len(nm) < 1 || len(nm) > 32 || !isPrintableASCII(nm) {
+			return newErr(CodeBadSeal, "invalid pkg.install name")
 		}
 	}
 	return nil
@@ -1389,19 +2275,41 @@ func isValidResultError(data map[string]any) bool {
 	return hasOK && !okVal && errStr != ""
 }
 
-func isValidAnswerPayload(data map[string]any) bool {
+func isValidAnswerPayload(data map[string]any, optionLabels []string) bool {
+	maxOpts := MaxAskOptions
+	if len(optionLabels) > 0 {
+		maxOpts = len(optionLabels)
+	}
 	if idxVal, has := data["index"]; has && idxVal != nil {
-		_, ok := asIntInRange(idxVal, 0, MaxAskOptions-1)
-		return ok
+		idx, ok := asInt64InRange(idxVal, 0, int64(maxOpts-1))
+		if !ok {
+			return false
+		}
+		if rVal, hasR := data["reason"]; hasR && rVal != nil {
+			return false
+		}
+		if lVal, hasL := data["label"]; hasL {
+			ls, ok := lVal.(string)
+			if !ok {
+				return false
+			}
+			if len(optionLabels) > 0 && ls != optionLabels[int(idx)] {
+				return false
+			}
+		}
+		return true
+	}
+	if lVal, hasL := data["label"]; hasL && lVal != nil {
+		return false
 	}
 	reason, _ := data["reason"].(string)
 	return reason == "timeout" || reason == "cancelled"
 }
 
-func IsTerminalReply(op, kind, replyName string, data map[string]any) bool {
+func isTerminalReplyWithOptions(op, kind, replyName string, data map[string]any, optionLabels []string) bool {
 	switch op {
 	case "ask":
-		return (kind == "final" && replyName == "answer" && isValidAnswerPayload(data)) || (kind == "result" && replyName == "ask" && isValidResultError(data))
+		return (kind == "final" && replyName == "answer" && isValidAnswerPayload(data, optionLabels)) || (kind == "result" && replyName == "ask" && isValidResultError(data))
 	case "pkg.install":
 		if kind == "final" && replyName == "end" {
 			st, _ := data["state"].(string)
@@ -1412,6 +2320,14 @@ func IsTerminalReply(op, kind, replyName string, data map[string]any) bool {
 		okVal, hasOK := data["ok"].(bool)
 		return kind == "result" && replyName == op && hasOK && (okVal || isValidResultError(data))
 	}
+}
+
+func IsTerminalReply(op, kind, replyName string, data map[string]any) bool {
+	return isTerminalReplyWithOptions(op, kind, replyName, data, nil)
+}
+
+func isNonTerminalReply(op, kind, replyName string) bool {
+	return (op == "ask" || op == "pkg.install") && kind == "ack" && replyName == op
 }
 
 func IsSubscriptionEnd(kind, replyName string, data ...map[string]any) bool {
@@ -1495,16 +2411,16 @@ func (w *ReplayWindow) CheckAndReserve(sc, rid string) error {
 
 type SeqTracker struct {
 	mu      sync.Mutex
-	highest map[string]int
+	highest map[string]int64
 }
 
-func NewSeqTracker() *SeqTracker { return &SeqTracker{highest: make(map[string]int)} }
+func NewSeqTracker() *SeqTracker { return &SeqTracker{highest: make(map[string]int64)} }
 
-func (s *SeqTracker) Accept(sc string, seq int) error {
+func (s *SeqTracker) Accept(sc string, seq int64) error {
 	if _, err := decodeFixedB64(sc, 16, CodeBadSeal); err != nil {
 		return err
 	}
-	if seq < 1 {
+	if seq < 1 || seq > MaxSafeJSONInt {
 		return newErr(CodeBadSeal, "invalid event seq")
 	}
 	s.mu.Lock()
@@ -1516,7 +2432,7 @@ func (s *SeqTracker) Accept(sc string, seq int) error {
 	return nil
 }
 
-func (s *SeqTracker) Highest(sc string) int {
+func (s *SeqTracker) Highest(sc string) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.highest[sc]
@@ -1562,7 +2478,7 @@ func (s *Subscription) AcceptEvent(eventName, blob string) (SubscriptionOutcome,
 		return SubscriptionOutcome{Duplicate: true, Ended: true, Opened: opened}, nil
 	}
 	if opened.Kind == "event" {
-		seqVal, ok := asIntInRange(opened.Data["seq"], 1, math.MaxInt32)
+		seqVal, ok := asInt64InRange(opened.Data["seq"], 1, MaxSafeJSONInt)
 		if !ok {
 			return SubscriptionOutcome{}, newErr(CodeBadSeal, "invalid event seq")
 		}
@@ -1576,7 +2492,7 @@ func (s *Subscription) AcceptEvent(eventName, blob string) (SubscriptionOutcome,
 			return SubscriptionOutcome{}, newErr(CodeBadSeal, "invalid subscription end state")
 		}
 		if rawSeq, has := opened.Data["seq"]; has {
-			seqVal, ok := asIntInRange(rawSeq, 1, math.MaxInt32)
+			seqVal, ok := asInt64InRange(rawSeq, 1, MaxSafeJSONInt)
 			if !ok {
 				return SubscriptionOutcome{}, newErr(CodeBadSeal, "invalid event seq")
 			}
@@ -1602,6 +2518,9 @@ type PendingRequest struct {
 	Blob       string
 	Sent       bool
 	Done       bool
+
+	argsSnapshot map[string]any
+	askOptions   []string
 }
 
 type ReplyOutcome struct {
@@ -1609,17 +2528,44 @@ type ReplyOutcome struct {
 	Opened                        Opened
 }
 
+func snapshotArgsMap(args map[string]any) (map[string]any, error) {
+	if args == nil {
+		return map[string]any{}, nil
+	}
+	raw, err := CanonicalJSON(args)
+	if err != nil {
+		return nil, err
+	}
+	return parseJSONObject(raw, CodeBadSeal)
+}
+
 func NewPendingRequest(link Link, sc string, scVerifiedAt time.Time, name string, args map[string]any, opts ...PrivateCommandOpts) (*PendingRequest, error) {
 	if err := ValidatePrivateCommand(name, args, opts...); err != nil {
 		return nil, err
 	}
-	blob, rid, err := Seal(link, sc, name, args)
+	snapshot, err := snapshotArgsMap(args)
+	if err != nil {
+		return nil, err
+	}
+	publicCopy, err := snapshotArgsMap(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	var askOpts []string
+	if name == "ask" {
+		askOpts, err = extractAskLabels(snapshot)
+		if err != nil {
+			return nil, err
+		}
+	}
+	blob, rid, err := Seal(link, sc, name, snapshot)
 	if err != nil {
 		return nil, err
 	}
 	return &PendingRequest{
-		Link: link, Name: name, Args: args, Mutation: IsMutation(name),
+		Link: link, Name: name, Args: publicCopy, Mutation: IsMutation(name),
 		SC: sc, SCVerified: scVerifiedAt, RID: rid, Blob: blob,
+		argsSnapshot: snapshot, askOptions: askOpts,
 	}, nil
 }
 
@@ -1648,7 +2594,7 @@ func (p *PendingRequest) ResealRead(newSC string, newSCVerifiedAt time.Time) err
 	if p.Mutation && p.Sent {
 		return newErr(CodeOutcomeUnknown, "never reseal a mutation after it may have left")
 	}
-	blob, rid, err := Seal(p.Link, newSC, p.Name, p.Args)
+	blob, rid, err := Seal(p.Link, newSC, p.Name, p.argsSnapshot)
 	if err != nil {
 		return err
 	}
@@ -1666,8 +2612,8 @@ func (p *PendingRequest) AcceptReply(replyName, replyBlob string) (ReplyOutcome,
 	if p.Done {
 		return ReplyOutcome{Duplicate: true, Opened: opened}, nil
 	}
-	terminal := IsTerminalReply(p.Name, opened.Kind, replyName, opened.Data)
-	if !terminal && (opened.Kind == "final" || opened.Kind == "result") {
+	terminal := isTerminalReplyWithOptions(p.Name, opened.Kind, replyName, opened.Data, p.askOptions)
+	if !terminal && !isNonTerminalReply(p.Name, opened.Kind, replyName) {
 		return ReplyOutcome{}, newErr(CodeBadSeal, "invalid "+opened.Kind+" reply for "+p.Name)
 	}
 	if terminal {

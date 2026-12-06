@@ -59,7 +59,7 @@ func isJSTrimSpace(r rune) bool {
 }
 
 func normalizeCueName(raw string) string {
-	s := strings.ToLower(strings.TrimFunc(raw, isJSTrimSpace))
+	s := strings.TrimFunc(raw, isJSTrimSpace)
 	var b strings.Builder
 	inSep := false
 	for _, r := range s {
@@ -71,7 +71,13 @@ func normalizeCueName(raw string) string {
 			continue
 		}
 		inSep = false
-		b.WriteRune(r)
+		if r >= 'A' && r <= 'Z' {
+			b.WriteByte(byte(r + ('a' - 'A')))
+		} else if r == '\u212a' { // Kelvin sign lowercases to ASCII 'k' in JS String.prototype.toLowerCase()
+			b.WriteByte('k')
+		} else {
+			b.WriteRune(r)
+		}
 	}
 	return b.String()
 }

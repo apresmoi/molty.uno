@@ -1,0 +1,1245 @@
+{
+  "version": 1,
+  "description": "Shared Molty phase 1 E2E conformance table replayed by both Node (skills/molty/scripts/lib/seal.mjs) and Go (apps/cli/internal/seal). Every validation rule is added here first.",
+  "cases": [
+    {
+      "id": "cjson_enc_utf8_key_order",
+      "role": "canonical_encode",
+      "input": { "value": { "\ud800\udc00": 1, "\ue000": 2, "a": 3 } },
+      "expect": { "accept": true, "json": "{\"a\":3,\"\ue000\":2,\"\ud800\udc00\":1}" }
+    },
+    {
+      "id": "cjson_enc_literal_separators_and_html",
+      "role": "canonical_encode",
+      "input": { "value": { "html": "<a>&b</a>", "ls": "\u2028\u2029" } },
+      "expect": { "accept": true, "json": "{\"html\":\"<a>&b</a>\",\"ls\":\"\u2028\u2029\"}" }
+    },
+    {
+      "id": "cjson_enc_repeat_1500_u2028",
+      "role": "canonical_encode",
+      "input": { "special": "repeat_u2028", "count": 1500 },
+      "expect": { "accept": true, "byte_len": 4508 }
+    },
+    {
+      "id": "cjson_enc_neg_zero",
+      "role": "canonical_encode",
+      "input": { "special": "neg_zero" },
+      "expect": { "accept": true, "json": "{\"z\":0}" }
+    },
+    {
+      "id": "cjson_enc_safe_int_bounds",
+      "role": "canonical_encode",
+      "input": { "value": { "max": 9007199254740991, "min": -9007199254740991 } },
+      "expect": { "accept": true, "json": "{\"max\":9007199254740991,\"min\":-9007199254740991}" }
+    },
+    {
+      "id": "cjson_enc_float_spellings",
+      "role": "canonical_encode",
+      "input": { "value": { "a": 0.5, "b": 0.000001, "c": 1e-7, "d": 1.25e-7, "e": 123456.789 } },
+      "expect": { "accept": true, "json": "{\"a\":0.5,\"b\":0.000001,\"c\":1e-7,\"d\":1.25e-7,\"e\":123456.789}" }
+    },
+    {
+      "id": "cjson_enc_unsafe_int_pos",
+      "role": "canonical_encode",
+      "input": { "special": "unsafe_int_pos" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_unsafe_int_odd",
+      "role": "canonical_encode",
+      "input": { "special": "unsafe_int_odd" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_unsafe_int_neg",
+      "role": "canonical_encode",
+      "input": { "special": "unsafe_int_neg" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_float_too_large",
+      "role": "canonical_encode",
+      "input": { "special": "float_too_large" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_nan",
+      "role": "canonical_encode",
+      "input": { "special": "nan" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_pos_inf",
+      "role": "canonical_encode",
+      "input": { "special": "pos_inf" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_neg_inf",
+      "role": "canonical_encode",
+      "input": { "special": "neg_inf" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_lone_high_surrogate",
+      "role": "canonical_encode",
+      "input": { "special": "lone_high_surrogate" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_lone_low_surrogate",
+      "role": "canonical_encode",
+      "input": { "special": "lone_low_surrogate" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_lone_surrogate_key",
+      "role": "canonical_encode",
+      "input": { "special": "lone_surrogate_key" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_depth_64_ok",
+      "role": "canonical_encode",
+      "input": { "special": "nested_arrays", "depth": 64 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cjson_enc_depth_65_fail",
+      "role": "canonical_encode",
+      "input": { "special": "nested_arrays", "depth": 65 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_depth_8000_fail",
+      "role": "canonical_encode",
+      "input": { "special": "nested_arrays", "depth": 8000 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_depth_10001_fail",
+      "role": "canonical_encode",
+      "input": { "special": "nested_arrays", "depth": 10001 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_object_depth_64_ok",
+      "role": "canonical_encode",
+      "input": { "special": "nested_objects", "depth": 64 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cjson_enc_object_depth_65_fail",
+      "role": "canonical_encode",
+      "input": { "special": "nested_objects", "depth": 65 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_cycle_object",
+      "role": "canonical_encode",
+      "input": { "special": "cycle_object" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_cycle_array",
+      "role": "canonical_encode",
+      "input": { "special": "cycle_array" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_dag_shared_ok",
+      "role": "canonical_encode",
+      "input": { "special": "dag_shared" },
+      "expect": { "accept": true, "json": "{\"a\":[1,2],\"b\":[1,2]}" }
+    },
+    {
+      "id": "cjson_enc_invalid_hex_number",
+      "role": "canonical_encode",
+      "input": { "special": "invalid_json_number_hex" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_enc_sparse_array_2",
+      "role": "canonical_encode",
+      "input": { "special": "sparse_array_2" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_valid_object",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true}" },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cjson_dec_valid_surrogate_pair",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":\"\\ud83d\\ude00\"}" },
+      "expect": { "accept": true, "check_key": "x", "check_value": "\ud83d\ude00" }
+    },
+    {
+      "id": "cjson_dec_neg_zero_normalized",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"z\":-0}" },
+      "expect": { "accept": true, "check_key": "z", "check_value": 0 }
+    },
+    {
+      "id": "cjson_dec_safe_int_bounds",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"a\":9007199254740991,\"b\":-9007199254740991}" },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cjson_dec_depth_64_ok",
+      "role": "canonical_decode",
+      "input": { "array_depth": 62 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cjson_dec_depth_65_fail",
+      "role": "canonical_decode",
+      "input": { "array_depth": 63 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_depth_8000_fail",
+      "role": "canonical_decode",
+      "input": { "array_depth": 8000 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_depth_10001_fail",
+      "role": "canonical_decode",
+      "input": { "array_depth": 10001 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_leading_bom",
+      "role": "canonical_decode",
+      "input": { "raw_hex": "efbbbf7b7d" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_duplicate_key",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"x\":1,\"x\":2}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_duplicate_key_escaped",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"a\":1,\"\\u0061\":2}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_shadowed_lone_surrogate",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"x\":\"\\ud800\",\"x\":\"ok\"}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_lone_high_surrogate",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":\"\\ud800\"}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_lone_low_surrogate",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":\"\\udc00\"}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_reversed_surrogate_pair",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":\"\\udc00\\ud800\"}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_unsafe_int_9007199254740993",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":9007199254740993}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_unsafe_int_neg",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":-9007199254740992}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_hex_float",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":0x1.ep0}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_sparse_array",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true,\"x\":[,]}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_trailing_garbage",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "{\"ok\":true} 1" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_non_object_root",
+      "role": "canonical_decode",
+      "input": { "raw_utf8": "[1,2,3]" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_invalid_utf8",
+      "role": "canonical_decode",
+      "input": { "raw_hex": "7b2278223a22ff227d" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_disallowed_atlas_load",
+      "role": "private_command",
+      "input": { "name": "atlas.load", "args": {} },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_disallowed_atlas_show",
+      "role": "private_command",
+      "input": { "name": "atlas.show", "args": {} },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_disallowed_say",
+      "role": "private_command",
+      "input": { "name": "say", "args": { "text": "hi" } },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_disallowed_state",
+      "role": "private_command",
+      "input": { "name": "state", "args": {} },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_disallowed_unknown",
+      "role": "private_command",
+      "input": { "name": "future.cmd", "args": {} },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_status_ok",
+      "role": "private_command",
+      "input": { "name": "status", "args": {} },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_status_extra_arg",
+      "role": "private_command",
+      "input": { "name": "status", "args": { "extra": 1 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_unpair_ok",
+      "role": "private_command",
+      "input": { "name": "unpair", "args": {} },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_show_4096_ok",
+      "role": "private_command",
+      "input": { "name": "show", "args": {}, "repeat_field": "text", "repeat_char": "s", "repeat_len": 4096 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_show_4097_too_large",
+      "role": "private_command",
+      "input": { "name": "show", "args": {}, "repeat_field": "text", "repeat_char": "s", "repeat_len": 4097 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cmd_show_with_marks_and_wpm_ok",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "hello world", "wpm": 300, "marks": [[0, "happy"], [1, "nod"]] } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_show_empty_text",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_nul_text",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "a\u0000b" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_wpm_low",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "hi", "wpm": 99 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_wpm_high",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "hi", "wpm": 801 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_unknown_mark_name",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "hi", "marks": [[0, "not_a_cue"]] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_too_many_marks",
+      "role": "private_command",
+      "input": {
+        "name": "show",
+        "args": {
+          "text": "hi",
+          "marks": [[0,"nod"],[1,"nod"],[2,"nod"],[3,"nod"],[4,"nod"],[5,"nod"],[6,"nod"],[7,"nod"],[8,"nod"],[9,"nod"],[10,"nod"],[11,"nod"],[12,"nod"],[13,"nod"],[14,"nod"],[15,"nod"],[16,"nod"]]
+        }
+      },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_two_options_ok",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "title": "Merge now?", "options": ["yes", "no"], "timeout_s": 30 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_ask_object_options_ok",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": [{ "label": "ok", "color": "green" }, { "label": "stop", "color": "#ff6b6b" }] } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_ask_five_options_max_label_ok",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["12345678", "22345678", "32345678", "42345678", "52345678"] } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_ask_five_options_label_too_long",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["123456789", "b", "c", "d", "e"] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_three_options_label_too_long",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["12345678901", "b", "c"] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_missing_options",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "title": "hello" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_unknown_text_arg",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "text": "q1" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_six_options",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["a", "b", "c", "d", "e", "f"] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_duplicate_options_ci",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["Yes", "yes"] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_bad_color",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": [{ "label": "yes", "color": "chartreuse" }] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_timeout_high",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["yes"], "timeout_s": 121 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_both_timeouts",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["yes"], "timeout_s": 10, "timeout_ms": 10000 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_volume_0_ok",
+      "role": "private_command",
+      "input": { "name": "volume", "args": { "volume": 0 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_volume_21_ok",
+      "role": "private_command",
+      "input": { "name": "volume", "args": { "volume": 21 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_volume_22_fail",
+      "role": "private_command",
+      "input": { "name": "volume", "args": { "volume": 22 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_volume_neg_fail",
+      "role": "private_command",
+      "input": { "name": "volume", "args": { "volume": -1 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_volume_float_fail",
+      "role": "private_command",
+      "input": { "name": "volume", "args": { "volume": 10.5 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_volume_missing_fail",
+      "role": "private_command",
+      "input": { "name": "volume", "args": {} },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_mood_ok",
+      "role": "private_command",
+      "input": { "name": "mood", "args": { "mood": "happy", "hold_s": 60 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_mood_unknown",
+      "role": "private_command",
+      "input": { "name": "mood", "args": { "mood": "angry" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_mood_hold_s_high",
+      "role": "private_command",
+      "input": { "name": "mood", "args": { "mood": "idle", "hold_s": 3601 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_act_builtin_ok",
+      "role": "private_command",
+      "input": { "name": "act", "args": { "action": "nod" } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_act_pkg_gesture_ok",
+      "role": "private_command",
+      "input": { "name": "act", "args": { "action": "eat_snack" } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_act_invalid_chars",
+      "role": "private_command",
+      "input": { "name": "act", "args": { "action": "Bad!" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_progress_ok",
+      "role": "private_command",
+      "input": { "name": "progress", "args": { "pct": 42.5, "step": "compiling", "done": false } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_progress_pct_over",
+      "role": "private_command",
+      "input": { "name": "progress", "args": { "pct": 101 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_progress_step_too_long",
+      "role": "private_command",
+      "input": { "name": "progress", "args": {}, "repeat_field": "step", "repeat_char": "a", "repeat_len": 81 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_buzz_ms_ok",
+      "role": "private_command",
+      "input": { "name": "buzz", "args": { "ms": 200, "strength": 80 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_buzz_pattern_array_ok",
+      "role": "private_command",
+      "input": { "name": "buzz", "args": { "pattern": [100, 50, 100] } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_buzz_neither",
+      "role": "private_command",
+      "input": { "name": "buzz", "args": { "strength": 50 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_buzz_both",
+      "role": "private_command",
+      "input": { "name": "buzz", "args": { "ms": 100, "pattern": "tap" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_buzz_strength_over",
+      "role": "private_command",
+      "input": { "name": "buzz", "args": { "ms": 100, "strength": 101 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_gestures_read_ok",
+      "role": "private_command",
+      "input": { "name": "gestures", "args": {} },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_gestures_set_ok",
+      "role": "private_command",
+      "input": { "name": "gestures", "args": { "bindings": { "tap": "event", "double_tap": "none" } } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_gestures_empty_bindings",
+      "role": "private_command",
+      "input": { "name": "gestures", "args": { "bindings": {} } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_gestures_unknown_input",
+      "role": "private_command",
+      "input": { "name": "gestures", "args": { "bindings": { "shake": "event" } } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_scene_play_bundled_atlas_refused",
+      "role": "private_command",
+      "input": { "name": "scene.play", "args": { "pkg": "atlas", "layout": "atlas" } },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_scene_queue_bundled_atlas_refused",
+      "role": "private_command",
+      "input": { "name": "scene.queue", "args": { "pkg": "atlas", "layout": "atlas" } },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_scene_play_resolved_atlas_any_slice",
+      "role": "private_command",
+      "input": {
+        "name": "scene.play",
+        "args": { "pkg": "custom", "layout": "sky" },
+        "layout": { "items": [{ "k": "atlas", "r": 1 }] }
+      },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_scene_play_resolved_atlas_typed_slice",
+      "role": "private_command",
+      "input": {
+        "name": "scene.play",
+        "args": { "pkg": "custom", "layout": "sky" },
+        "layout": { "items": [{ "k": "atlas", "r": 1 }] },
+        "layout_variant": "typed_slice"
+      },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_scene_play_non_atlas_ok",
+      "role": "private_command",
+      "input": {
+        "name": "scene.play",
+        "args": { "pkg": "rhythm", "layout": "clock", "ttl_s": 60 },
+        "layout": { "items": [{ "k": "beat", "r": 0.672 }] },
+        "layout_variant": "typed_slice"
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_scene_play_params_too_large",
+      "role": "private_command",
+      "input": {
+        "name": "scene.play",
+        "args": { "pkg": "rhythm", "layout": "clock", "params": {} },
+        "repeat_field": "params.x",
+        "repeat_char": "p",
+        "repeat_len": 8190
+      },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cmd_creature_select_ok",
+      "role": "private_command",
+      "input": { "name": "creature.select", "args": { "id": "cat" } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_creature_select_bad_id",
+      "role": "private_command",
+      "input": { "name": "creature.select", "args": { "id": "CAT!" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_rhythm_play_ok",
+      "role": "private_command",
+      "input": { "name": "rhythm.play", "args": { "rhythms": [{ "id": "clave" }], "pick": 0, "bpm": 120, "sync": -20, "mute": ["kick"] } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_rhythm_play_pick_oob",
+      "role": "private_command",
+      "input": { "name": "rhythm.play", "args": { "rhythms": [{ "id": "clave" }], "pick": 1, "bpm": 120 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_rhythm_play_bpm_low",
+      "role": "private_command",
+      "input": { "name": "rhythm.play", "args": { "rhythms": [{ "id": "clave" }], "pick": 0, "bpm": 39 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_rhythm_set_ok",
+      "role": "private_command",
+      "input": { "name": "rhythm.set", "args": { "bpm": 100, "next": true } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_rhythm_set_empty",
+      "role": "private_command",
+      "input": { "name": "rhythm.set", "args": {} },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_rhythm_set_next_false",
+      "role": "private_command",
+      "input": { "name": "rhythm.set", "args": { "next": false } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_wave_play_ok",
+      "role": "private_command",
+      "input": { "name": "wave.play", "args": { "chords": [{ "id": "maj" }], "pick": 0, "note": 0, "midi": 60, "tuning": "just", "mute": [1, 3] } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_wave_play_both_midi_hz",
+      "role": "private_command",
+      "input": { "name": "wave.play", "args": { "chords": [{ "id": "maj" }], "pick": 0, "midi": 60, "hz": 440 } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_wave_set_ok",
+      "role": "private_command",
+      "input": { "name": "wave.set", "args": { "octave": 4, "tuning": "equal" } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_wave_set_empty",
+      "role": "private_command",
+      "input": { "name": "wave.set", "args": {} },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_pkg_install_ok",
+      "role": "private_command",
+      "input": {
+        "name": "pkg.install",
+        "args": {
+          "id": "astro",
+          "url": "https://raw.githubusercontent.com/org/repo/main/astro.json",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "size": 1024,
+          "name": "Astro"
+        }
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_pkg_install_bad_url",
+      "role": "private_command",
+      "input": {
+        "name": "pkg.install",
+        "args": {
+          "id": "astro",
+          "url": "https://example.com/org/repo/main/astro.json",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "size": 1024,
+          "name": "Astro"
+        }
+      },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_pkg_install_bad_sha256",
+      "role": "private_command",
+      "input": {
+        "name": "pkg.install",
+        "args": {
+          "id": "astro",
+          "url": "https://raw.githubusercontent.com/org/repo/main/astro.json",
+          "sha256": "ABCD",
+          "size": 1024,
+          "name": "Astro"
+        }
+      },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_pkg_install_size_over",
+      "role": "private_command",
+      "input": {
+        "name": "pkg.install",
+        "args": {
+          "id": "astro",
+          "url": "https://raw.githubusercontent.com/org/repo/main/astro.json",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "size": 262145,
+          "name": "Astro"
+        }
+      },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_pkg_remove_ok",
+      "role": "private_command",
+      "input": { "name": "pkg.remove", "args": { "id": "astro" } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reply_kind_ack_ok",
+      "role": "seal_reply_kind",
+      "input": { "kind": "ack", "name": "ask", "data": { "id": "a1" } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reply_kind_result_ok",
+      "role": "seal_reply_kind",
+      "input": { "kind": "result", "name": "status", "data": { "ok": true } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reply_kind_event_ok",
+      "role": "seal_reply_kind",
+      "input": { "kind": "event", "name": "ring", "data": { "seq": 1 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reply_kind_final_ok",
+      "role": "seal_reply_kind",
+      "input": { "kind": "final", "name": "answer", "data": { "index": 0 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reply_kind_typo_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": "typo", "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reply_kind_float_3_5_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": 3.5, "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reply_kind_request_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": "request", "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reply_kind_empty_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": "", "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reply_kind_proto_toString_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": "toString", "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reply_kind_num_1_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": 1, "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reply_kind_num_6_fail",
+      "role": "seal_reply_kind",
+      "input": { "kind": 6, "name": "status", "data": { "ok": true } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "pending_ask_two_options_bounds",
+      "role": "pending_reply",
+      "input": {
+        "op": "ask",
+        "args": { "title": "Proceed?", "options": ["yes", "no"] },
+        "steps": [
+          { "kind": "final", "reply_name": "answer", "data": {}, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 4 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 2 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": -1 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 0.5 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 0, "reason": "timeout" }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 0, "label": "no" }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": null, "reason": "unknown" }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": null, "reason": "timeout", "label": "yes" }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "result", "reply_name": "ask", "data": { "ok": true }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "event", "reply_name": "ring", "data": { "seq": 1 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "ack", "reply_name": "ask", "data": { "id": "a1" }, "expect": { "accept": true, "terminal": false, "done": false } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 1, "label": "no" }, "expect": { "accept": true, "terminal": true, "done": true } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 1 }, "expect": { "accept": false, "duplicate": true, "done": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "pending_ask_five_options_index_4_ok",
+      "role": "pending_reply",
+      "input": {
+        "op": "ask",
+        "args": { "options": ["a", "b", "c", "d", "e"] },
+        "steps": [
+          { "kind": "final", "reply_name": "answer", "data": { "index": 5 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": 4 }, "expect": { "accept": true, "terminal": true, "done": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "pending_ask_timeout_and_error_result",
+      "role": "pending_reply",
+      "input": {
+        "op": "ask",
+        "args": { "options": ["yes", "no"] },
+        "steps": [
+          { "kind": "result", "reply_name": "ask", "data": { "ok": false }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "answer", "data": { "index": null, "reason": "timeout" }, "expect": { "accept": true, "terminal": true, "done": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "pending_ask_error_result_ok",
+      "role": "pending_reply",
+      "input": {
+        "op": "ask",
+        "args": { "options": ["yes"] },
+        "steps": [
+          { "kind": "result", "reply_name": "ask", "data": { "ok": false, "error": "busy" }, "expect": { "accept": true, "terminal": true, "done": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "pending_pkg_install_lifecycle",
+      "role": "pending_reply",
+      "input": {
+        "op": "pkg.install",
+        "args": {
+          "id": "astro",
+          "url": "https://raw.githubusercontent.com/org/repo/main/astro.json",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "size": 1024,
+          "name": "Astro"
+        },
+        "steps": [
+          { "kind": "ack", "reply_name": "pkg.install", "data": { "id": "astro" }, "expect": { "accept": true, "terminal": false, "done": false } },
+          { "kind": "final", "reply_name": "end", "data": { "state": "pending" }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "result", "reply_name": "pkg.install", "data": { "ok": true }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "end", "data": { "state": "installed", "version": "1.0.0" }, "expect": { "accept": true, "terminal": true, "done": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "pending_status_rejects_non_result_kinds",
+      "role": "pending_reply",
+      "input": {
+        "op": "status",
+        "args": {},
+        "steps": [
+          { "kind": "ack", "reply_name": "status", "data": {}, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "event", "reply_name": "ring", "data": { "seq": 1 }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "final", "reply_name": "end", "data": { "state": "done" }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "result", "reply_name": "status", "data": {}, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "result", "reply_name": "status", "data": { "ok": false }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "result", "reply_name": "show", "data": { "ok": true }, "expect": { "accept": false, "done": false, "error": "bad_seal" } },
+          { "kind": "result", "reply_name": "status", "data": { "ok": true, "result": { "fw": "1.0" } }, "expect": { "accept": true, "terminal": true, "done": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "sub_seq_limits_and_replay",
+      "role": "subscription",
+      "input": {
+        "steps": [
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1 }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 0 }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": -1 }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 1.5 }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 1 }, "expect": { "accept": true, "ended": false } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 1 }, "expect": { "accept": false, "error": "replay" } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 2147483648 }, "expect": { "accept": true, "ended": false } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 2147483648 }, "expect": { "accept": false, "error": "replay" } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 4294967295 }, "expect": { "accept": true, "ended": false } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 9007199254740991 }, "expect": { "accept": true, "ended": false } },
+          { "kind": "ack", "event_name": "ring", "data": { "seq": 1 }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "result", "event_name": "scene.play", "data": { "ok": true }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "final", "event_name": "answer", "data": { "state": "done" }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "final", "event_name": "end", "data": { "state": "unknown" }, "expect": { "accept": false, "error": "bad_seal" } },
+          { "kind": "final", "event_name": "end", "data": { "state": "done", "seq": 1 }, "expect": { "accept": false, "error": "replay" } },
+          { "kind": "final", "event_name": "end", "data": { "state": "replaced" }, "expect": { "accept": true, "ended": true } },
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 9007199254740991 }, "expect": { "accept": false, "duplicate": true, "ended": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "sub_end_with_high_seq_ok",
+      "role": "subscription",
+      "input": {
+        "steps": [
+          { "kind": "event", "event_name": "ring", "data": { "delta": 1, "seq": 2147483648 }, "expect": { "accept": true, "ended": false } },
+          { "kind": "final", "event_name": "end", "data": { "state": "cleared", "seq": 2147483649 }, "expect": { "accept": true, "ended": true } }
+        ]
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reseal_read_ok",
+      "role": "reseal",
+      "input": { "op": "status", "args": {} },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "reseal_read_bad_sc_atomic",
+      "role": "reseal",
+      "input": { "op": "status", "args": {}, "bad_sc": true },
+      "expect": { "accept": false, "error": "bad_seal", "state_unchanged": true }
+    },
+    {
+      "id": "reseal_completed_read_refused",
+      "role": "reseal",
+      "input": { "op": "status", "args": {}, "complete_before_reseal": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "reseal_sent_mutation_refused",
+      "role": "reseal",
+      "input": { "op": "show", "args": { "text": "once" }, "send_before_reseal": true },
+      "expect": { "accept": false, "error": "outcome_unknown" }
+    },
+    {
+      "id": "reseal_show_mutated_caller_args_snapshot_preserved",
+      "role": "reseal",
+      "input": {
+        "op": "show",
+        "args": { "text": "short" },
+        "mutate_field": "text",
+        "mutate_char": "s",
+        "mutate_len": 4097
+      },
+      "expect": { "accept": true, "opened_text": "short" }
+    },
+    {
+      "id": "reseal_ask_mutated_options_bounds_preserved",
+      "role": "reseal",
+      "input": {
+        "op": "ask",
+        "args": { "options": ["yes", "no"] },
+        "mutate_field": "options_push",
+        "mutate_push": ["c", "d", "e"],
+        "reply_after_mutate": { "kind": "final", "reply_name": "answer", "data": { "index": 2 }, "expect_error": "bad_seal" }
+      },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "size_traffic_exact_33792_ok",
+      "role": "size_limits",
+      "input": { "target": "traffic", "payload_mode": "exact_bytes", "padded_target": 33792 },
+      "expect": { "accept": true, "max_encoded_len": 65535 }
+    },
+    {
+      "id": "size_traffic_33793_too_large",
+      "role": "size_limits",
+      "input": { "target": "traffic", "payload_mode": "exact_bytes", "padded_target": 33793 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "size_notes_exact_6080_ok",
+      "role": "size_limits",
+      "input": { "target": "notes", "payload_mode": "exact_bytes", "padded_target": 6080 },
+      "expect": { "accept": true, "max_encoded_len": 8192 }
+    },
+    {
+      "id": "size_notes_6081_too_large",
+      "role": "size_limits",
+      "input": { "target": "notes", "payload_mode": "exact_bytes", "padded_target": 6081 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "size_notes_1500_u2028_ok",
+      "role": "size_limits",
+      "input": { "target": "notes", "payload_mode": "repeat_u2028", "count": 1500 },
+      "expect": { "accept": true, "max_encoded_len": 8192 }
+    },
+    {
+      "id": "sc_verify_exact_10000ms_ok",
+      "role": "sc_verify",
+      "input": { "delta_ms": 10000 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "sc_verify_expired_10001ms",
+      "role": "sc_verify",
+      "input": { "delta_ms": 10001 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_clock_before_query",
+      "role": "sc_verify",
+      "input": { "delta_ms": -1 },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_missing_local_time",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "missing_at": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_bare_or_wire_query",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "bare_query_or_wire_roundtrip": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_wrong_kid",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "wrong_kid": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_wrong_q",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "wrong_q": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_wrong_device",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "wrong_device": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_tampered_tag",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "tamper_tag": true },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cues_capital_dotted_i_no_mark",
+      "role": "cues",
+      "input": { "text": "[\u0130dle] hi" },
+      "expect": { "accept": true, "text": "hi", "marks": [], "canonical_show_args": "{\"marks\":[],\"text\":\"hi\"}" }
+    },
+    {
+      "id": "cues_kelvin_sign_matches_peek",
+      "role": "cues",
+      "input": { "text": "[pee\u212a] hi" },
+      "expect": { "accept": true, "text": "hi", "marks": [[0, "peek"]], "canonical_show_args": "{\"marks\":[[0,\"peek\"]],\"text\":\"hi\"}" }
+    },
+    {
+      "id": "cues_13_emoji_preserved",
+      "role": "cues",
+      "input": { "text": "a [\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00] b" },
+      "expect": { "accept": true, "text": "a \ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00 b", "marks": [] }
+    },
+    {
+      "id": "cues_12_emoji_stripped",
+      "role": "cues",
+      "input": { "text": "a [\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00] b" },
+      "expect": { "accept": true, "text": "a b", "marks": [] }
+    },
+    {
+      "id": "cues_ufeff_trimmed",
+      "role": "cues",
+      "input": { "text": "\ufeff [nod] hello \ufeff" },
+      "expect": { "accept": true, "text": "hello", "marks": [[0, "nod"]], "canonical_show_args": "{\"marks\":[[0,\"nod\"]],\"text\":\"hello\"}" }
+    },
+    {
+      "id": "cues_u0085_not_trimmed",
+      "role": "cues",
+      "input": { "text": "\u0085[nod] hello" },
+      "expect": { "accept": true, "text": "\u0085 hello", "marks": [[1, "nod"]] }
+    },
+    {
+      "id": "cues_wire_tuple_shape",
+      "role": "cues",
+      "input": { "text": "[nod] hello" },
+      "expect": { "accept": true, "text": "hello", "marks": [[0, "nod"]], "canonical_show_args": "{\"marks\":[[0,\"nod\"]],\"text\":\"hello\"}" }
+    },
+    {
+      "id": "cues_case_and_separators",
+      "role": "cues",
+      "input": { "text": "[Shake Head] a [shake-head] b [ HAPPY ] c [glance - left] d" },
+      "expect": { "accept": true, "text": "a b c d", "marks": [[0, "shake_head"], [1, "shake_head"], [2, "happy"], [3, "glance_left"]] }
+    },
+    {
+      "id": "replay_dup_same_session",
+      "role": "replay_window",
+      "input": { "action": "dup_same_sc" },
+      "expect": { "accept": false, "error": "replay" }
+    },
+    {
+      "id": "replay_invalid_roll_preserves_window",
+      "role": "replay_window",
+      "input": { "action": "invalid_roll_sc" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "replay_idempotent_roll_current",
+      "role": "replay_window",
+      "input": { "action": "idempotent_roll_current" },
+      "expect": { "accept": false, "error": "replay" }
+    },
+    {
+      "id": "replay_rollback_prev_refused",
+      "role": "replay_window",
+      "input": { "action": "rollback_prev_sc" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "replay_dup_across_live_sessions",
+      "role": "replay_window",
+      "input": { "action": "dup_across_roll" },
+      "expect": { "accept": false, "error": "replay" }
+    },
+    {
+      "id": "replay_unknown_sc_stale_session",
+      "role": "replay_window",
+      "input": { "action": "unknown_sc_preserves" },
+      "expect": { "accept": false, "error": "stale_session" }
+    },
+    {
+      "id": "replay_overflow_129th_busy",
+      "role": "replay_window",
+      "input": { "action": "overflow_busy" },
+      "expect": { "accept": false, "error": "busy" }
+    }
+  ]
+}

@@ -25,7 +25,12 @@ export const KIND_NAMES = Object.freeze({
   [KIND_EVENT]: "event",
   [KIND_FINAL]: "final",
 });
-const NAME_TO_KIND = Object.freeze({ request: 1, ack: 2, result: 3, event: 4, final: 5 });
+const REPLY_KIND_MAP = new Map([
+  ["ack", KIND_ACK],
+  ["result", KIND_RESULT],
+  ["event", KIND_EVENT],
+  ["final", KIND_FINAL],
+]);
 
 export const PAD_BLOCK = 64;
 export const BLOB_HEADER_BYTES = 42;
@@ -43,7 +48,23 @@ export const MAX_PRIVATE_SHOW_TEXT_BYTES = 4096;
 export const MAX_SCENE_PARAMS_BYTES = 8192;
 export const MAX_SCENE_TTL_S = 600;
 export const MAX_ASK_OPTIONS = 5;
+export const MAX_ASK_TITLE = 40;
+export const MAX_ASK_TIMEOUT_S = 120;
+export const MAX_PROGRESS_STEP = 80;
+export const MAX_MOOD_HOLD_S = 3600;
+export const MAX_BUZZ_SEGS = 8;
+export const MAX_BUZZ_MS = 2000;
+export const MAX_RHYTHMS = 96;
+export const MAX_RHYTHM_BYTES = 32768;
+export const MAX_RHYTHM_REGIONS = 16;
+export const RHYTHM_SYNC_MS = 250;
+export const MAX_WAVE_KINDS = 32;
+export const MAX_WAVE_BYTES = 8192;
+export const MAX_PKG_BYTES = 262144;
+export const MAX_PKG_URL_BYTES = 383;
+export const PKG_URL_PREFIX = "https://raw.githubusercontent.com/";
 export const MAX_SAFE_JSON_INT = Number.MAX_SAFE_INTEGER; // 9007199254740991
+export const MAX_JSON_DEPTH = 64;
 export const SC_QUERY_TIMEOUT_MS = 10_000;
 export const SC_FRESH_MS = 4 * 60 * 1000;
 export const REPLAY_SET_MAX = 128;
@@ -75,8 +96,27 @@ const ZERO_ARG_COMMANDS = new Set([
 const INSTALL_END_STATES = new Set(["installed", "declined", "failed"]);
 const SUBSCRIPTION_END_STATES = new Set(["done", "replaced", "cleared"]);
 const ANSWER_REASONS = new Set(["timeout", "cancelled"]);
+const MOOD_SET = new Set(MOODS);
+const CUE_NAMES = new Set([...MOODS, ...ACTIONS]);
+const COLOR_NAMES = new Set(["green", "red", "amber", "blue", "violet", "pink", "cyan", "white"]);
+const GESTURE_INPUTS = new Set(["tap", "double_tap", "button_accept", "button_reject"]);
+const GESTURE_ACTIONS = new Set(["none", "talk", "event", "stop", "screen", "hold"]);
 const SHOW_KEYS = new Set(["text", "marks", "wpm"]);
+const ASK_KEYS = new Set(["options", "title", "colors", "timeout_s", "timeout_ms"]);
+const ASK_OPT_KEYS = new Set(["label", "color"]);
 const SCENE_KEYS = new Set(["pkg", "layout", "params", "ttl_s"]);
+const PROGRESS_KEYS = new Set(["pct", "step", "done"]);
+const MOOD_KEYS = new Set(["mood", "hold_s"]);
+const ACT_KEYS = new Set(["action"]);
+const BUZZ_KEYS = new Set(["pattern", "ms", "strength"]);
+const VOLUME_KEYS = new Set(["volume"]);
+const GESTURES_KEYS = new Set(["bindings"]);
+const ID_KEYS = new Set(["id"]);
+const RHYTHM_PLAY_KEYS = new Set(["rhythms", "regions", "pick", "bpm", "mute", "buzz", "paused", "sync"]);
+const RHYTHM_SET_KEYS = new Set(["bpm", "pick", "mute", "next", "buzz", "paused", "sync"]);
+const WAVE_PLAY_KEYS = new Set(["chords", "pick", "note", "midi", "hz", "tuning", "paused", "mute"]);
+const WAVE_SET_KEYS = new Set(["midi", "hz", "octave", "count", "note", "pick", "tuning", "mute", "paused"]);
+const PKG_INSTALL_KEYS = new Set(["id", "url", "sha256", "size", "name"]);
 const EMPTY_KEYS = new Set();
 
 const ZERO_NONCE_12 = Buffer.alloc(12);
@@ -88,9 +128,15 @@ const X25519_SPKI_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 const INVITE_PREFIX = "mi1.";
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 const HEX_KID_RE = /^[0-9a-f]{16}$/;
+const HEX_SHA256_RE = /^[0-9a-f]{64}$/;
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/;
 const PKG_ID_RE = /^[a-z0-9-]{1,32}$/;
+const GESTURE_RE = /^[a-z][a-z0-9_]{0,23}$/;
+const BUZZ_NAME_RE = /^[a-z][a-z0-9_]{0,15}$/;
+const RHYTHM_LAYER_RE = /^[a-z][a-z0-9-]{0,15}$/;
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const ascii = (s) => Buffer.from(s, "ascii");
 
 let trafficSealObserver = null;
@@ -166,9 +212,13 @@ function validateAgentName(name) {
   }
 }
 
-const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const isPlainObject = (v) => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
 
-// ---- Canonical JSON (UTF-8 key order, valid Unicode scalar strings, safe IEEE-754 numbers) ----
+// ---- Canonical JSON (UTF-8 key order, valid Unicode scalar strings, safe IEEE-754 numbers, depth & cycle limits) ----
 
 function assertValidUnicode(s, code = "bad_seal") {
   if (LONE_SURROGATE_RE.test(s)) throw new SealError(code, "lone surrogate in JSON string");
@@ -176,7 +226,7 @@ function assertValidUnicode(s, code = "bad_seal") {
 
 const compareUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
-export function canonicalJson(value) {
+function encodeCanonical(value, depth, seen) {
   if (value === null) return "null";
   const t = typeof value;
   if (t === "boolean") return value ? "true" : "false";
@@ -190,51 +240,240 @@ export function canonicalJson(value) {
     assertValidUnicode(value);
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
-  if (t === "object") {
-    const keys = Object.keys(value).filter((k) => value[k] !== undefined);
-    for (const k of keys) assertValidUnicode(k);
-    keys.sort(compareUtf8);
-    return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(value[k])).join(",") + "}";
+  if (Array.isArray(value)) {
+    if (depth + 1 > MAX_JSON_DEPTH) throw new SealError("bad_seal", "JSON nesting too deep");
+    if (seen.has(value)) throw new SealError("bad_seal", "cyclic JSON array");
+    seen.add(value);
+    try {
+      const parts = new Array(value.length);
+      for (let i = 0; i < value.length; i++) {
+        if (!(i in value)) throw new SealError("bad_seal", "sparse array not supported");
+        parts[i] = encodeCanonical(value[i], depth + 1, seen);
+      }
+      return "[" + parts.join(",") + "]";
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (isPlainObject(value)) {
+    if (depth + 1 > MAX_JSON_DEPTH) throw new SealError("bad_seal", "JSON nesting too deep");
+    if (seen.has(value)) throw new SealError("bad_seal", "cyclic JSON object");
+    seen.add(value);
+    try {
+      const keys = Object.keys(value).filter((k) => value[k] !== undefined);
+      for (const k of keys) assertValidUnicode(k);
+      keys.sort(compareUtf8);
+      return "{" + keys.map((k) => JSON.stringify(k) + ":" + encodeCanonical(value[k], depth + 1, seen)).join(",") + "}";
+    } finally {
+      seen.delete(value);
+    }
   }
   throw new SealError("bad_seal", "unsupported JSON value");
 }
 
-function validateDecodedJson(value, code) {
-  if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || Math.abs(value) > MAX_SAFE_JSON_INT) {
+export function canonicalJson(value) {
+  return encodeCanonical(value, 0, new Set());
+}
+
+// Strict RFC 8259 JSON parser: rejects leading UTF-8 BOM, lone surrogate escapes,
+// duplicate object keys, depth > MAX_JSON_DEPTH, unsafe numbers and trailing data.
+function parseStrictJson(bytes, code = "bad_seal") {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    throw new SealError(code, "UTF-8 BOM not allowed in JSON");
+  }
+  let str;
+  try {
+    str = UTF8_DECODER.decode(bytes);
+  } catch {
+    throw new SealError(code, "invalid UTF-8 in JSON");
+  }
+  const len = str.length;
+  let pos = 0;
+
+  const skipWs = () => {
+    while (pos < len) {
+      const c = str.charCodeAt(pos);
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) pos++;
+      else break;
+    }
+  };
+
+  const readHex4 = () => {
+    if (pos + 4 > len) throw new SealError(code, "truncated unicode escape");
+    let v = 0;
+    for (let i = 0; i < 4; i++) {
+      const c = str.charCodeAt(pos++);
+      v <<= 4;
+      if (c >= 0x30 && c <= 0x39) v |= c - 0x30;
+      else if (c >= 0x41 && c <= 0x46) v |= c - 0x37;
+      else if (c >= 0x61 && c <= 0x66) v |= c - 0x57;
+      else throw new SealError(code, "invalid unicode escape");
+    }
+    return v;
+  };
+
+  const parseString = () => {
+    pos++; // skip opening '"'
+    let out = "";
+    let chunkStart = pos;
+    while (pos < len) {
+      const c = str.charCodeAt(pos);
+      if (c === 0x22) {
+        out += str.slice(chunkStart, pos);
+        pos++;
+        return out;
+      }
+      if (c < 0x20) throw new SealError(code, "unescaped control character in JSON string");
+      if (c === 0x5c) {
+        out += str.slice(chunkStart, pos);
+        pos++;
+        if (pos >= len) throw new SealError(code, "truncated JSON escape");
+        const esc = str.charCodeAt(pos++);
+        switch (esc) {
+          case 0x22: out += '"'; break;
+          case 0x5c: out += "\\"; break;
+          case 0x2f: out += "/"; break;
+          case 0x62: out += "\b"; break;
+          case 0x66: out += "\f"; break;
+          case 0x6e: out += "\n"; break;
+          case 0x72: out += "\r"; break;
+          case 0x74: out += "\t"; break;
+          case 0x75: {
+            const u = readHex4();
+            if (u >= 0xdc00 && u <= 0xdfff) throw new SealError(code, "lone low surrogate in JSON");
+            if (u >= 0xd800 && u <= 0xdbff) {
+              if (pos + 2 > len || str.charCodeAt(pos) !== 0x5c || str.charCodeAt(pos + 1) !== 0x75) {
+                throw new SealError(code, "lone high surrogate in JSON");
+              }
+              pos += 2;
+              const lo = readHex4();
+              if (lo < 0xdc00 || lo > 0xdfff) throw new SealError(code, "lone high surrogate in JSON");
+              out += String.fromCharCode(u, lo);
+            } else {
+              out += String.fromCharCode(u);
+            }
+            break;
+          }
+          default:
+            throw new SealError(code, "invalid JSON escape");
+        }
+        chunkStart = pos;
+      } else {
+        pos++;
+      }
+    }
+    throw new SealError(code, "unterminated JSON string");
+  };
+
+  const parseNumber = () => {
+    const start = pos;
+    if (str.charCodeAt(pos) === 0x2d) pos++;
+    if (pos >= len) throw new SealError(code, "invalid JSON number");
+    const first = str.charCodeAt(pos);
+    if (first === 0x30) {
+      pos++;
+    } else if (first >= 0x31 && first <= 0x39) {
+      pos++;
+      while (pos < len && str.charCodeAt(pos) >= 0x30 && str.charCodeAt(pos) <= 0x39) pos++;
+    } else {
+      throw new SealError(code, "invalid JSON number");
+    }
+    let isFloat = false;
+    if (pos < len && str.charCodeAt(pos) === 0x2e) {
+      isFloat = true;
+      pos++;
+      if (pos >= len || str.charCodeAt(pos) < 0x30 || str.charCodeAt(pos) > 0x39) {
+        throw new SealError(code, "invalid JSON fraction");
+      }
+      while (pos < len && str.charCodeAt(pos) >= 0x30 && str.charCodeAt(pos) <= 0x39) pos++;
+    }
+    if (pos < len && (str.charCodeAt(pos) === 0x65 || str.charCodeAt(pos) === 0x45)) {
+      isFloat = true;
+      pos++;
+      if (pos < len && (str.charCodeAt(pos) === 0x2b || str.charCodeAt(pos) === 0x2d)) pos++;
+      if (pos >= len || str.charCodeAt(pos) < 0x30 || str.charCodeAt(pos) > 0x39) {
+        throw new SealError(code, "invalid JSON exponent");
+      }
+      while (pos < len && str.charCodeAt(pos) >= 0x30 && str.charCodeAt(pos) <= 0x39) pos++;
+    }
+    const raw = str.slice(start, pos);
+    if (!isFloat) {
+      const bi = BigInt(raw);
+      if (bi < -9007199254740991n || bi > 9007199254740991n) {
+        throw new SealError(code, "JSON integer out of safe range");
+      }
+      const n = Number(bi);
+      return Object.is(n, -0) ? 0 : n;
+    }
+    const f = Number(raw);
+    if (!Number.isFinite(f) || Math.abs(f) > MAX_SAFE_JSON_INT) {
       throw new SealError(code, "JSON number out of safe range");
     }
-    return Object.is(value, -0) ? 0 : value;
-  }
-  if (typeof value === "string") {
-    assertValidUnicode(value, code);
-    return value;
-  }
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) value[i] = validateDecodedJson(value[i], code);
-    return value;
-  }
-  if (isPlainObject(value)) {
-    for (const k of Object.keys(value)) {
-      assertValidUnicode(k, code);
-      value[k] = validateDecodedJson(value[k], code);
+    return Object.is(f, -0) ? 0 : f;
+  };
+
+  const parseValue = (depth) => {
+    skipWs();
+    if (pos >= len) throw new SealError(code, "unexpected end of JSON");
+    const c = str.charCodeAt(pos);
+    if (c === 0x7b) {
+      if (depth + 1 > MAX_JSON_DEPTH) throw new SealError(code, "JSON nesting too deep");
+      pos++;
+      skipWs();
+      const obj = {};
+      if (pos < len && str.charCodeAt(pos) === 0x7d) { pos++; return obj; }
+      const keysSeen = new Set();
+      for (;;) {
+        skipWs();
+        if (pos >= len || str.charCodeAt(pos) !== 0x22) throw new SealError(code, "expected JSON string key");
+        const k = parseString();
+        if (keysSeen.has(k)) throw new SealError(code, "duplicate JSON key");
+        keysSeen.add(k);
+        skipWs();
+        if (pos >= len || str.charCodeAt(pos) !== 0x3a) throw new SealError(code, "expected ':' in JSON object");
+        pos++;
+        const v = parseValue(depth + 1);
+        Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true });
+        skipWs();
+        if (pos >= len) throw new SealError(code, "unterminated JSON object");
+        const sep = str.charCodeAt(pos++);
+        if (sep === 0x7d) return obj;
+        if (sep !== 0x2c) throw new SealError(code, "expected ',' or '}' in JSON object");
+      }
     }
-    return value;
-  }
-  throw new SealError(code, "unsupported JSON value");
+    if (c === 0x5b) {
+      if (depth + 1 > MAX_JSON_DEPTH) throw new SealError(code, "JSON nesting too deep");
+      pos++;
+      skipWs();
+      const arr = [];
+      if (pos < len && str.charCodeAt(pos) === 0x5d) { pos++; return arr; }
+      for (;;) {
+        arr.push(parseValue(depth + 1));
+        skipWs();
+        if (pos >= len) throw new SealError(code, "unterminated JSON array");
+        const sep = str.charCodeAt(pos++);
+        if (sep === 0x5d) return arr;
+        if (sep !== 0x2c) throw new SealError(code, "expected ',' or ']' in JSON array");
+      }
+    }
+    if (c === 0x22) return parseString();
+    if (c === 0x2d || (c >= 0x30 && c <= 0x39)) return parseNumber();
+    if (c === 0x74 && str.startsWith("true", pos)) { pos += 4; return true; }
+    if (c === 0x66 && str.startsWith("false", pos)) { pos += 5; return false; }
+    if (c === 0x6e && str.startsWith("null", pos)) { pos += 4; return null; }
+    throw new SealError(code, "invalid JSON token");
+  };
+
+  const value = parseValue(0);
+  skipWs();
+  if (pos !== len) throw new SealError(code, "trailing data in JSON");
+  return value;
 }
 
 function parseJsonObject(bytes, code = "bad_seal") {
-  let parsed;
-  try {
-    parsed = JSON.parse(UTF8_DECODER.decode(bytes));
-  } catch {
-    throw new SealError(code, "invalid UTF-8 or JSON");
-  }
+  const parsed = parseStrictJson(bytes, code);
   if (!isPlainObject(parsed)) throw new SealError(code, "JSON must be an object");
-  return validateDecodedJson(parsed, code);
+  return parsed;
 }
 
 // ---- Primitives ----
@@ -856,9 +1095,20 @@ export function openRequest(link, name, blob) {
   return { kind: opened.kind, kindByte: opened.kindByte, sc: opened.sc, rid: opened.data.rid, args: opened.data.args };
 }
 
+function resolveReplyKind(kind) {
+  if (typeof kind === "string") {
+    const b = REPLY_KIND_MAP.get(kind);
+    if (b !== undefined) return b;
+    throw new SealError("bad_seal", "invalid reply kind");
+  }
+  if (typeof kind === "number" && Number.isInteger(kind) && kind >= KIND_ACK && kind <= KIND_FINAL) {
+    return kind;
+  }
+  throw new SealError("bad_seal", "invalid reply kind");
+}
+
 function sealReplyInternal(link, sc, kind, name, rid, data, nOpt) {
-  const kindByte = typeof kind === "number" ? kind : NAME_TO_KIND[kind];
-  if (kindByte < KIND_ACK || kindByte > KIND_FINAL) throw new SealError("bad_seal", "invalid reply kind");
+  const kindByte = resolveReplyKind(kind);
   if (!isPlainObject(data)) throw new SealError("bad_seal", "reply data must be an object");
   return { blob: sealWithDir(link, sc, DIR_D2A, kindByte, name, asBytes(rid, 16, "bad_seal"), data, nOpt) };
 }
@@ -911,6 +1161,100 @@ function assertOnlyKeys(obj, allowed) {
   }
 }
 
+function assertIntRange(v, min, max, label) {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+    throw new SealError("bad_seal", `${label} must be an integer ${min}..${max}`);
+  }
+  return v;
+}
+
+function assertFiniteRange(v, min, max, label) {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) {
+    throw new SealError("bad_seal", `${label} must be a number ${min}..${max}`);
+  }
+  return v;
+}
+
+function assertColor(v, label) {
+  if (typeof v !== "string") throw new SealError("bad_seal", `invalid ${label}`);
+  const s = v.trim().toLowerCase();
+  if (!COLOR_NAMES.has(s) && !HEX_COLOR_RE.test(s)) throw new SealError("bad_seal", `invalid ${label}`);
+}
+
+function askLabelMax(count) {
+  return count <= 2 ? 14 : count === 3 ? 10 : 8;
+}
+
+function extractAskLabels(args) {
+  const opts = args.options;
+  if (!Array.isArray(opts) || opts.length < 1 || opts.length > MAX_ASK_OPTIONS) {
+    throw new SealError("bad_seal", `ask.options must be 1..${MAX_ASK_OPTIONS} items`);
+  }
+  const maxLen = askLabelMax(opts.length);
+  const seen = new Set();
+  const labels = [];
+  for (let i = 0; i < opts.length; i++) {
+    const item = opts[i];
+    let raw = item;
+    if (isPlainObject(item)) {
+      assertOnlyKeys(item, ASK_OPT_KEYS);
+      raw = item.label;
+      if (item.color !== undefined) assertColor(item.color, `options[${i}].color`);
+    }
+    if (typeof raw !== "string") throw new SealError("bad_seal", `options[${i}] must be a label`);
+    const label = raw.trim();
+    if (label.length < 1 || label.length > maxLen || !PRINTABLE_ASCII_RE.test(label)) {
+      throw new SealError("bad_seal", `options[${i}] label invalid`);
+    }
+    const lower = label.toLowerCase();
+    if (seen.has(lower)) throw new SealError("bad_seal", "ask.options must be unique");
+    seen.add(lower);
+    labels.push(label);
+  }
+  return labels;
+}
+
+function isPkgInstallUrlOk(url) {
+  if (typeof url !== "string" || url.length === 0 || url.includes("\u0000") || Buffer.byteLength(url, "utf8") > MAX_PKG_URL_BYTES) {
+    return false;
+  }
+  if (!url.startsWith(PKG_URL_PREFIX)) return false;
+  const rest = url.slice(PKG_URL_PREFIX.length);
+  if (/[^A-Za-z0-9._/-]/.test(rest) || rest.includes("..")) return false;
+  const segs = rest.split("/");
+  return segs.length >= 4 && segs.every((s) => s.length > 0 && s !== ".") && segs[segs.length - 1].endsWith(".json");
+}
+
+function validateWaveCommon(args, maxKinds, allowExtraPitch) {
+  if (args.note !== undefined) assertIntRange(args.note, 0, 11, "wave.note");
+  if (args.pick !== undefined) assertIntRange(args.pick, 0, maxKinds - 1, "wave.pick");
+  const pitchKeys = allowExtraPitch ? ["midi", "hz", "octave", "count"] : ["midi", "hz"];
+  if (pitchKeys.filter((k) => args[k] !== undefined).length > 1) {
+    throw new SealError("bad_seal", "wave pitch fields are mutually exclusive");
+  }
+  if (args.midi !== undefined) assertFiniteRange(args.midi, -36, 127, "wave.midi");
+  if (args.hz !== undefined) assertFiniteRange(args.hz, 1, 5760, "wave.hz");
+  if (args.tuning !== undefined && args.tuning !== "just" && args.tuning !== "equal") {
+    throw new SealError("bad_seal", "wave.tuning must be just or equal");
+  }
+  if (args.mute !== undefined) {
+    if (!Array.isArray(args.mute) || args.mute.length > 5) throw new SealError("bad_seal", "invalid wave.mute");
+    for (const v of args.mute) assertIntRange(v, 1, 5, "wave.mute");
+  }
+  if (args.paused !== undefined && typeof args.paused !== "boolean") throw new SealError("bad_seal", "wave.paused must be a boolean");
+}
+
+function validateRhythmCommon(args) {
+  if (args.sync !== undefined) assertIntRange(args.sync, -RHYTHM_SYNC_MS, RHYTHM_SYNC_MS, "rhythm.sync");
+  if (args.mute !== undefined) {
+    if (!Array.isArray(args.mute) || args.mute.length > 4 || !args.mute.every((x) => typeof x === "string" && RHYTHM_LAYER_RE.test(x))) {
+      throw new SealError("bad_seal", "invalid rhythm.mute");
+    }
+  }
+  if (args.buzz !== undefined && typeof args.buzz !== "boolean") throw new SealError("bad_seal", "rhythm.buzz must be a boolean");
+  if (args.paused !== undefined && typeof args.paused !== "boolean") throw new SealError("bad_seal", "rhythm.paused must be a boolean");
+}
+
 export function validatePrivateCommand(name, args = {}, opts = {}) {
   if (!isPrivateAllowed(name)) throw new SealError("private_mode", `command ${name} is not allowed in private mode`);
   if (!isPlainObject(args)) throw new SealError("bad_seal", "args must be an object");
@@ -918,58 +1262,221 @@ export function validatePrivateCommand(name, args = {}, opts = {}) {
     assertOnlyKeys(args, EMPTY_KEYS);
     return;
   }
-  if (name === "show") {
-    assertOnlyKeys(args, SHOW_KEYS);
-    if (typeof args.text !== "string" || args.text.length === 0 || args.text.includes("\u0000")) {
-      throw new SealError("bad_seal", "show.text must be a non-empty string without NUL");
-    }
-    if (Buffer.byteLength(args.text, "utf8") > MAX_PRIVATE_SHOW_TEXT_BYTES) {
-      throw new SealError("too_large", `show.text exceeds ${MAX_PRIVATE_SHOW_TEXT_BYTES} bytes`);
-    }
-    if (args.wpm !== undefined && (!Number.isInteger(args.wpm) || args.wpm < 100 || args.wpm > 800)) {
-      throw new SealError("bad_seal", "show.wpm must be an integer 100..800");
-    }
-    if (args.marks !== undefined) {
-      if (!Array.isArray(args.marks) || args.marks.length > MAX_SAY_MARKS) throw new SealError("bad_seal", "invalid show.marks");
-      for (const m of args.marks) {
-        if (!Array.isArray(m) || m.length !== 2 || !Number.isInteger(m[0]) || m[0] < 0 || typeof m[1] !== "string" || !m[1]) {
-          throw new SealError("bad_seal", "invalid show mark");
+  switch (name) {
+    case "show": {
+      assertOnlyKeys(args, SHOW_KEYS);
+      if (typeof args.text !== "string" || args.text.length === 0 || args.text.includes("\u0000")) {
+        throw new SealError("bad_seal", "show.text must be a non-empty string without NUL");
+      }
+      if (Buffer.byteLength(args.text, "utf8") > MAX_PRIVATE_SHOW_TEXT_BYTES) {
+        throw new SealError("too_large", `show.text exceeds ${MAX_PRIVATE_SHOW_TEXT_BYTES} bytes`);
+      }
+      if (args.wpm !== undefined) assertIntRange(args.wpm, 100, 800, "show.wpm");
+      if (args.marks !== undefined) {
+        if (!Array.isArray(args.marks) || args.marks.length > MAX_SAY_MARKS) throw new SealError("bad_seal", "invalid show.marks");
+        for (const m of args.marks) {
+          if (!Array.isArray(m) || m.length !== 2 || !Number.isInteger(m[0]) || m[0] < 0 || m[0] > MAX_PRIVATE_SHOW_TEXT_BYTES || typeof m[1] !== "string" || !CUE_NAMES.has(m[1])) {
+            throw new SealError("bad_seal", "invalid show mark");
+          }
         }
       }
+      return;
     }
-    return;
-  }
-  if (name === "scene.play" || name === "scene.queue") {
-    assertOnlyKeys(args, SCENE_KEYS);
-    if (typeof args.pkg !== "string" || !PKG_ID_RE.test(args.pkg) || typeof args.layout !== "string" || !PKG_ID_RE.test(args.layout)) {
-      throw new SealError("bad_seal", "scene pkg and layout must be valid package identifiers");
-    }
-    const resolved = opts.layout ?? (typeof opts.resolveLayout === "function" ? opts.resolveLayout(args.pkg, args.layout) : undefined);
-    if ((args.pkg === "atlas" && args.layout === "atlas") || layoutHasAtlasItem(resolved)) {
-      throw new SealError("private_mode", "atlas layouts are not allowed in private mode");
-    }
-    if (args.params !== undefined) {
-      if (!isPlainObject(args.params)) throw new SealError("bad_seal", "scene params must be an object");
-      if (Buffer.byteLength(canonicalJson(args.params), "utf8") > MAX_SCENE_PARAMS_BYTES) {
-        throw new SealError("too_large", `scene params exceed ${MAX_SCENE_PARAMS_BYTES} bytes`);
+    case "ask": {
+      assertOnlyKeys(args, ASK_KEYS);
+      const labels = extractAskLabels(args);
+      if (args.title !== undefined) {
+        if (typeof args.title !== "string") throw new SealError("bad_seal", "ask.title must be a string");
+        const t = args.title.trim();
+        if (t.length < 1 || t.length > MAX_ASK_TITLE || !PRINTABLE_ASCII_RE.test(t)) {
+          throw new SealError("bad_seal", "invalid ask.title");
+        }
       }
+      if (args.colors !== undefined) {
+        if (!Array.isArray(args.colors) || args.colors.length !== labels.length) {
+          throw new SealError("bad_seal", "ask.colors must match options length");
+        }
+        for (let i = 0; i < args.colors.length; i++) assertColor(args.colors[i], `colors[${i}]`);
+      }
+      if (args.timeout_s !== undefined && args.timeout_ms !== undefined) {
+        throw new SealError("bad_seal", "give timeout_s or timeout_ms, not both");
+      }
+      if (args.timeout_s !== undefined) assertIntRange(args.timeout_s, 1, MAX_ASK_TIMEOUT_S, "ask.timeout_s");
+      if (args.timeout_ms !== undefined) assertIntRange(args.timeout_ms, 1000, MAX_ASK_TIMEOUT_S * 1000, "ask.timeout_ms");
+      return;
     }
-    if (args.ttl_s !== undefined && (!Number.isInteger(args.ttl_s) || args.ttl_s < 1 || args.ttl_s > MAX_SCENE_TTL_S)) {
-      throw new SealError("bad_seal", "scene ttl_s must be an integer 1..600");
+    case "progress": {
+      assertOnlyKeys(args, PROGRESS_KEYS);
+      if (args.pct !== undefined) assertFiniteRange(args.pct, 0, 100, "progress.pct");
+      if (args.step !== undefined) {
+        if (typeof args.step !== "string" || args.step.length === 0 || args.step.includes("\u0000") || Buffer.byteLength(args.step, "utf8") > MAX_PROGRESS_STEP) {
+          throw new SealError("bad_seal", "invalid progress.step");
+        }
+      }
+      if (args.done !== undefined && typeof args.done !== "boolean") throw new SealError("bad_seal", "progress.done must be a boolean");
+      return;
+    }
+    case "mood": {
+      assertOnlyKeys(args, MOOD_KEYS);
+      if (typeof args.mood !== "string" || !MOOD_SET.has(args.mood)) throw new SealError("bad_seal", "invalid mood");
+      if (args.hold_s !== undefined) assertFiniteRange(args.hold_s, 0, MAX_MOOD_HOLD_S, "mood.hold_s");
+      return;
+    }
+    case "act": {
+      assertOnlyKeys(args, ACT_KEYS);
+      if (typeof args.action !== "string" || !GESTURE_RE.test(args.action)) throw new SealError("bad_seal", "invalid act.action");
+      return;
+    }
+    case "buzz": {
+      assertOnlyKeys(args, BUZZ_KEYS);
+      if ((args.pattern === undefined) === (args.ms === undefined)) {
+        throw new SealError("bad_seal", "buzz requires pattern or ms, not both");
+      }
+      if (args.ms !== undefined) {
+        assertIntRange(args.ms, 1, MAX_BUZZ_MS, "buzz.ms");
+      } else if (typeof args.pattern === "string") {
+        if (!BUZZ_NAME_RE.test(args.pattern)) throw new SealError("bad_seal", "invalid buzz.pattern");
+      } else if (Array.isArray(args.pattern) && args.pattern.length >= 1 && args.pattern.length <= MAX_BUZZ_SEGS) {
+        for (let i = 0; i < args.pattern.length; i++) assertIntRange(args.pattern[i], 0, MAX_BUZZ_MS, `buzz.pattern[${i}]`);
+      } else {
+        throw new SealError("bad_seal", "invalid buzz.pattern");
+      }
+      if (args.strength !== undefined) assertIntRange(args.strength, 0, 100, "buzz.strength");
+      return;
+    }
+    case "volume": {
+      assertOnlyKeys(args, VOLUME_KEYS);
+      assertIntRange(args.volume, 0, 21, "volume");
+      return;
+    }
+    case "gestures": {
+      assertOnlyKeys(args, GESTURES_KEYS);
+      if (args.bindings === undefined) return;
+      if (!isPlainObject(args.bindings) || Object.keys(args.bindings).length === 0) {
+        throw new SealError("bad_seal", "gestures.bindings must be a non-empty object");
+      }
+      for (const [input, action] of Object.entries(args.bindings)) {
+        if (!GESTURE_INPUTS.has(input) || typeof action !== "string" || !GESTURE_ACTIONS.has(action)) {
+          throw new SealError("bad_seal", "invalid gesture binding");
+        }
+      }
+      return;
+    }
+    case "scene.play":
+    case "scene.queue": {
+      assertOnlyKeys(args, SCENE_KEYS);
+      if (typeof args.pkg !== "string" || !PKG_ID_RE.test(args.pkg) || typeof args.layout !== "string" || !PKG_ID_RE.test(args.layout)) {
+        throw new SealError("bad_seal", "scene pkg and layout must be valid package identifiers");
+      }
+      const resolved = opts.layout ?? (typeof opts.resolveLayout === "function" ? opts.resolveLayout(args.pkg, args.layout) : undefined);
+      if ((args.pkg === "atlas" && args.layout === "atlas") || layoutHasAtlasItem(resolved)) {
+        throw new SealError("private_mode", "atlas layouts are not allowed in private mode");
+      }
+      if (args.params !== undefined) {
+        if (!isPlainObject(args.params)) throw new SealError("bad_seal", "scene params must be an object");
+        if (Buffer.byteLength(canonicalJson(args.params), "utf8") > MAX_SCENE_PARAMS_BYTES) {
+          throw new SealError("too_large", `scene params exceed ${MAX_SCENE_PARAMS_BYTES} bytes`);
+        }
+      }
+      if (args.ttl_s !== undefined) assertIntRange(args.ttl_s, 1, MAX_SCENE_TTL_S, "scene.ttl_s");
+      return;
+    }
+    case "creature.select":
+    case "pkg.remove": {
+      assertOnlyKeys(args, ID_KEYS);
+      if (typeof args.id !== "string" || !PKG_ID_RE.test(args.id)) throw new SealError("bad_seal", "invalid id");
+      return;
+    }
+    case "rhythm.play": {
+      assertOnlyKeys(args, RHYTHM_PLAY_KEYS);
+      if (!Array.isArray(args.rhythms) || args.rhythms.length < 1 || args.rhythms.length > MAX_RHYTHMS || !args.rhythms.every(isPlainObject)) {
+        throw new SealError("bad_seal", "invalid rhythm.play rhythms");
+      }
+      if (Buffer.byteLength(canonicalJson(args.rhythms), "utf8") > MAX_RHYTHM_BYTES) {
+        throw new SealError("too_large", "rhythms exceed limit");
+      }
+      assertIntRange(args.pick, 0, args.rhythms.length - 1, "rhythm.pick");
+      assertFiniteRange(args.bpm, 40, 220, "rhythm.bpm");
+      if (args.regions !== undefined) {
+        if (!Array.isArray(args.regions) || args.regions.length < 1 || args.regions.length > MAX_RHYTHM_REGIONS || !args.regions.every(isPlainObject)) {
+          throw new SealError("bad_seal", "invalid rhythm.regions");
+        }
+      }
+      validateRhythmCommon(args);
+      return;
+    }
+    case "rhythm.set": {
+      assertOnlyKeys(args, RHYTHM_SET_KEYS);
+      if (Object.keys(args).filter((k) => args[k] !== undefined).length === 0) {
+        throw new SealError("bad_seal", "rhythm.set requires at least one field");
+      }
+      if (args.bpm !== undefined) assertFiniteRange(args.bpm, 40, 220, "rhythm.bpm");
+      if (args.pick !== undefined) assertIntRange(args.pick, 0, MAX_RHYTHMS - 1, "rhythm.pick");
+      if (args.next !== undefined && args.next !== true) throw new SealError("bad_seal", "rhythm.next must be true");
+      validateRhythmCommon(args);
+      return;
+    }
+    case "wave.play": {
+      assertOnlyKeys(args, WAVE_PLAY_KEYS);
+      if (!Array.isArray(args.chords) || args.chords.length < 1 || args.chords.length > MAX_WAVE_KINDS || !args.chords.every(isPlainObject)) {
+        throw new SealError("bad_seal", "invalid wave.play chords");
+      }
+      if (Buffer.byteLength(canonicalJson(args.chords), "utf8") > MAX_WAVE_BYTES) {
+        throw new SealError("too_large", "chords exceed limit");
+      }
+      assertIntRange(args.pick, 0, args.chords.length - 1, "wave.pick");
+      validateWaveCommon(args, args.chords.length, false);
+      return;
+    }
+    case "wave.set": {
+      assertOnlyKeys(args, WAVE_SET_KEYS);
+      if (Object.keys(args).filter((k) => args[k] !== undefined).length === 0) {
+        throw new SealError("bad_seal", "wave.set requires at least one field");
+      }
+      validateWaveCommon(args, MAX_WAVE_KINDS, true);
+      if (args.octave !== undefined) assertIntRange(args.octave, -3, 8, "wave.octave");
+      if (args.count !== undefined && args.count !== true) throw new SealError("bad_seal", "wave.count must be true");
+      return;
+    }
+    case "pkg.install": {
+      assertOnlyKeys(args, PKG_INSTALL_KEYS);
+      if (typeof args.id !== "string" || !PKG_ID_RE.test(args.id)) throw new SealError("bad_seal", "invalid pkg.install id");
+      if (!isPkgInstallUrlOk(args.url)) throw new SealError("bad_seal", "invalid pkg.install url");
+      if (typeof args.sha256 !== "string" || !HEX_SHA256_RE.test(args.sha256)) throw new SealError("bad_seal", "invalid pkg.install sha256");
+      assertIntRange(args.size, 1, MAX_PKG_BYTES, "pkg.install size");
+      if (typeof args.name !== "string" || args.name.length < 1 || args.name.length > 32 || !PRINTABLE_ASCII_RE.test(args.name)) {
+        throw new SealError("bad_seal", "invalid pkg.install name");
+      }
+      return;
     }
   }
 }
 
 const isValidResultError = (d) => isPlainObject(d) && d.ok === false && typeof d.error === "string" && d.error.length > 0;
-const isValidAnswer = (d) =>
-  isPlainObject(d) &&
-  (typeof d.index === "number"
-    ? Number.isInteger(d.index) && d.index >= 0 && d.index < MAX_ASK_OPTIONS
-    : (d.index === null || d.index === undefined) && typeof d.reason === "string" && ANSWER_REASONS.has(d.reason));
+const isValidResult = (d) => isPlainObject(d) && typeof d.ok === "boolean" && (d.ok || isValidResultError(d));
 
-export function isTerminalReply(op, kind, replyName, data) {
+function isValidAnswer(d, optionLabels = null, optionCount = MAX_ASK_OPTIONS) {
+  if (!isPlainObject(d)) return false;
+  const maxOpts = optionLabels ? optionLabels.length : optionCount;
+  if (typeof d.index === "number") {
+    if (!Number.isInteger(d.index) || d.index < 0 || d.index >= maxOpts) return false;
+    if (d.reason !== undefined && d.reason !== null) return false;
+    if (d.label !== undefined) {
+      if (typeof d.label !== "string") return false;
+      if (optionLabels && d.label !== optionLabels[d.index]) return false;
+    }
+    return true;
+  }
+  if (d.index !== null && d.index !== undefined) return false;
+  if (d.label !== undefined && d.label !== null) return false;
+  return typeof d.reason === "string" && ANSWER_REASONS.has(d.reason);
+}
+
+export function isTerminalReply(op, kind, replyName, data, opts = {}) {
   if (op === "ask") {
-    return (kind === "final" && replyName === "answer" && isValidAnswer(data)) || (kind === "result" && replyName === "ask" && isValidResultError(data));
+    const labels = Array.isArray(opts.options) ? opts.options : null;
+    const count = typeof opts.optionCount === "number" ? opts.optionCount : MAX_ASK_OPTIONS;
+    return (kind === "final" && replyName === "answer" && isValidAnswer(data, labels, count)) || (kind === "result" && replyName === "ask" && isValidResultError(data));
   }
   if (op === "pkg.install") {
     return (
@@ -977,7 +1484,11 @@ export function isTerminalReply(op, kind, replyName, data) {
       (kind === "result" && replyName === "pkg.install" && isValidResultError(data))
     );
   }
-  return kind === "result" && replyName === op && isPlainObject(data) && typeof data.ok === "boolean" && (data.ok || isValidResultError(data));
+  return kind === "result" && replyName === op && isValidResult(data);
+}
+
+function isNonTerminalReply(op, kind, replyName) {
+  return (op === "ask" || op === "pkg.install") && kind === "ack" && replyName === op;
 }
 
 export function isSubscriptionEnd(kind, replyName, data) {
@@ -1013,11 +1524,11 @@ export function createReplayWindow(initialSc) {
 
 export function createSeqTracker(initial = {}) {
   const highest = new Map();
-  for (const [k, v] of Object.entries(initial)) if (Number.isInteger(v) && v >= 0) highest.set(k, v);
+  for (const [k, v] of Object.entries(initial)) if (Number.isSafeInteger(v) && v >= 0) highest.set(k, v);
   return {
     accept(scInput, seq) {
       const sc = b64urlEncode(asBytes(scInput, 16, "bad_seal"));
-      if (!Number.isInteger(seq) || seq < 1) throw new SealError("bad_seal", "invalid event seq");
+      if (!Number.isSafeInteger(seq) || seq < 1) throw new SealError("bad_seal", "invalid event seq");
       if (seq <= (highest.get(sc) ?? 0)) throw new SealError("replay", "replayed event seq");
       highest.set(sc, seq);
       return seq;
@@ -1059,10 +1570,13 @@ export function createSubscription(link, rid, seqTracker = createSeqTracker()) {
 
 export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, opts = {}) {
   validatePrivateCommand(name, args, opts);
+  // Deep immutable snapshot of the validated arguments (prevents caller mutation before reseal).
+  const snapshotArgs = parseJsonObject(Buffer.from(canonicalJson(args), "utf8"), "bad_seal");
+  const askOptionLabels = name === "ask" ? Object.freeze(extractAskLabels(snapshotArgs)) : null;
   const mutation = isMutation(name);
   let curSc = b64urlEncode(asBytes(sc, 16, "bad_seal"));
   let curScAt = scVerifiedAt;
-  let sealed = seal(link, curSc, name, args);
+  let sealed = seal(link, curSc, name, snapshotArgs);
   let sent = false;
   let done = false;
 
@@ -1087,7 +1601,7 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
       if (done) throw new SealError("bad_seal", "cannot reseal a completed request");
       if (mutation && sent) throw new SealError("outcome_unknown", "never reseal a mutation after it may have left");
       const nextSc = b64urlEncode(asBytes(newSc, 16, "bad_seal"));
-      const nextSealed = seal(link, nextSc, name, args);
+      const nextSealed = seal(link, nextSc, name, snapshotArgs);
       curSc = nextSc;
       curScAt = newScVerifiedAt;
       sealed = nextSealed;
@@ -1097,8 +1611,8 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
     acceptReply(replyName, replyBlob) {
       const opened = open(link, replyName, replyBlob, sealed.rid);
       if (done) return { accepted: false, duplicate: true, terminal: false, ...opened };
-      const terminal = isTerminalReply(name, opened.kind, replyName, opened.data);
-      if (!terminal && (opened.kind === "final" || opened.kind === "result")) {
+      const terminal = isTerminalReply(name, opened.kind, replyName, opened.data, askOptionLabels ? { options: askOptionLabels } : {});
+      if (!terminal && !isNonTerminalReply(name, opened.kind, replyName)) {
         throw new SealError("bad_seal", `invalid ${opened.kind} reply for ${name}`);
       }
       if (terminal) done = true;
@@ -1110,7 +1624,6 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
 // ---- Inline cues (port of services/relay/src/core/speech.ts parseCues) ----
 
 const CUE_MAX_CHARS = 24;
-const CUE_NAMES = new Set([...MOODS, ...ACTIONS]);
 const isAsciiWs = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\v" || c === "\f";
 
 export function parseCues(text) {

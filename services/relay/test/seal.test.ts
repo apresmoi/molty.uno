@@ -22,6 +22,7 @@ const ROOT = path.resolve(HERE, "../../..");
 const FIXTURE_DIR = path.join(ROOT, "tools/e2e-fixture");
 const FIXTURE_PATH = path.join(FIXTURE_DIR, "noise-nnpsk0.json");
 const VECTORS_PATH = path.join(FIXTURE_DIR, "vectors.json");
+const CONFORMANCE_PATH = path.join(FIXTURE_DIR, "conformance.json");
 const SEAL_PATH = path.join(ROOT, "skills/molty/scripts/lib/seal.mjs");
 
 function replayNoiseFixture(
@@ -91,8 +92,8 @@ function expectCode(fn: () => unknown, code: string) {
   expect(caught.code).toBe(code);
 }
 
-/** Seals raw JSON bytes directly as a traffic reply for testing decode-side rejection of invalid JSON/numbers/surrogates. */
-function sealRawReplyJson(link: any, scB64: string, name: string, ridB64: string, rawJson: string) {
+/** Seals raw bytes directly as a traffic reply for testing decode-side rejection of invalid JSON/BOM/depth/surrogates. */
+function sealRawReplyBytes(link: any, scB64: string, name: string, ridB64: string, raw: Buffer) {
   const scBytes = seal.b64urlDecode(scB64);
   const ridBytes = seal.b64urlDecode(ridB64);
   const kidBytes = Buffer.from(link.kid, "hex");
@@ -106,7 +107,6 @@ function sealRawReplyJson(link: any, scB64: string, name: string, ridB64: string
     ridBytes,
     header,
   );
-  const raw = Buffer.from(rawJson, "utf8");
   const padded = Buffer.alloc(Math.ceil(raw.length / seal.PAD_BLOCK) * seal.PAD_BLOCK);
   raw.copy(padded);
   const { kD2a } = seal.deriveSessionKeys(rootBytes, scBytes);
@@ -115,6 +115,10 @@ function sealRawReplyJson(link: any, scB64: string, name: string, ridB64: string
   cipher.setAAD(ad);
   const ct = Buffer.concat([cipher.update(padded), cipher.final(), cipher.getAuthTag()]);
   return seal.b64urlEncode(Buffer.concat([header, ct]));
+}
+
+function sealRawReplyJson(link: any, scB64: string, name: string, ridB64: string, rawJson: string) {
+  return sealRawReplyBytes(link, scB64, name, ridB64, Buffer.from(rawJson, "utf8"));
 }
 
 describe("seal.mjs: module constraints and public API surface", () => {
@@ -639,8 +643,8 @@ describe("seal.mjs: replay sets, atomic state transitions, subscriptions and com
     expectCode(() => rd.resealRead(sc1, t0 + 400_000), "bad_seal");
 
     // Ask: empty answer does NOT consume request; valid answer completes once.
-    const ask1 = seal.createPendingRequest(link, sc1, t0, "ask", { text: "q1" });
-    const ask2 = seal.createPendingRequest(link, sc1, t0, "ask", { text: "q2" });
+    const ask1 = seal.createPendingRequest(link, sc1, t0, "ask", { title: "q1", options: ["yes", "no"] });
+    const ask2 = seal.createPendingRequest(link, sc1, t0, "ask", { title: "q2", options: ["yes", "no"] });
     const ack1 = seal.sealReply(link, sc1, "ack", "ask", ask1.rid, { id: "a1" }).blob;
     const emptyAns = seal.sealReply(link, sc1, "final", "answer", ask1.rid, {}).blob;
     const okResultOnAsk = seal.sealReply(link, sc1, "result", "ask", ask1.rid, { ok: true }).blob;
@@ -661,7 +665,14 @@ describe("seal.mjs: replay sets, atomic state transitions, subscriptions and com
     expect(ask2.acceptReply("answer", ans2).terminal).toBe(true);
 
     // pkg.install: unknown end state does NOT consume request; valid state finishes it.
-    const pkg = seal.createPendingRequest(link, sc1, t0, "pkg.install", { id: "cat" });
+    const validPkgArgs = {
+      id: "cat",
+      url: "https://raw.githubusercontent.com/org/repo/main/cat.json",
+      sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      size: 1024,
+      name: "Cat",
+    };
+    const pkg = seal.createPendingRequest(link, sc1, t0, "pkg.install", validPkgArgs);
     const pAck = seal.sealReply(link, sc1, "ack", "pkg.install", pkg.rid, { id: "cat" }).blob;
     const pBadEnd = seal.sealReply(link, sc1, "final", "end", pkg.rid, { state: "pending" }).blob;
     const pEnd = seal.sealReply(link, sc1, "final", "end", pkg.rid, { state: "declined" }).blob;
@@ -693,5 +704,320 @@ describe("seal.mjs: replay sets, atomic state transitions, subscriptions and com
     expect(endOut.ended).toBe(true);
     expect(sub.ended).toBe(true);
     expect(sub.acceptEvent("end", goodEnd).duplicate).toBe(true);
+  });
+});
+
+function buildNestedArray(depth: number): unknown {
+  let cur: unknown = 0;
+  for (let i = 0; i < depth; i++) cur = [cur];
+  return cur;
+}
+
+function buildNestedObject(depth: number): unknown {
+  let cur: unknown = 0;
+  for (let i = 0; i < depth; i++) cur = { a: cur };
+  return cur;
+}
+
+function applyRepeatField(args: Record<string, any>, field: string, ch: string, len: number) {
+  const val = ch.repeat(len);
+  const parts = field.split(".");
+  let cur: any = args;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i];
+    if (cur[k] === undefined) cur[k] = {};
+    cur = cur[k];
+  }
+  cur[parts[parts.length - 1]] = val;
+}
+
+describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json)", () => {
+  it("replays every single conformance case identically with Go", () => {
+    const table = JSON.parse(fs.readFileSync(CONFORMANCE_PATH, "utf8"));
+    expect(Array.isArray(table.cases)).toBe(true);
+    expect(table.cases.length).toBeGreaterThan(0);
+
+    const { link, sc } = makePairedLink();
+    const sc2 = seal.b64urlEncode(crypto.randomBytes(16));
+    const sc3 = seal.b64urlEncode(crypto.randomBytes(16));
+    const t0 = 1700000000000;
+    let replayed = 0;
+
+    for (const tc of table.cases) {
+      const ctx = `case ${tc.id} (${tc.role})`;
+      switch (tc.role) {
+        case "canonical_encode": {
+          let val: any;
+          if (tc.input.special) {
+            switch (tc.input.special) {
+              case "repeat_u2028": val = { x: "\u2028".repeat(tc.input.count) }; break;
+              case "neg_zero": val = { z: -0 }; break;
+              case "unsafe_int_pos": val = { x: 9007199254740992 }; break;
+              case "unsafe_int_odd": val = { x: 9007199254740993 }; break;
+              case "unsafe_int_neg": val = { x: -9007199254740992 }; break;
+              case "float_too_large": val = { x: 1e20 }; break;
+              case "nan": val = { x: Number.NaN }; break;
+              case "pos_inf": val = { x: Number.POSITIVE_INFINITY }; break;
+              case "neg_inf": val = { x: Number.NEGATIVE_INFINITY }; break;
+              case "lone_high_surrogate": val = { x: "\uD800" }; break;
+              case "lone_low_surrogate": val = { x: "\uDC00" }; break;
+              case "lone_surrogate_key": val = { "\uD800": 1 }; break;
+              case "nested_arrays": val = buildNestedArray(tc.input.depth); break;
+              case "nested_objects": val = buildNestedObject(tc.input.depth); break;
+              case "cycle_object": { const m: any = {}; m.self = m; val = m; break; }
+              case "cycle_array": { const a: any[] = []; a.push(a); val = a; break; }
+              case "dag_shared": { const shared = [1, 2]; val = { a: shared, b: shared }; break; }
+              case "invalid_json_number_hex": {
+                // Go tests json.Number("0x1.ep0") on encode; Node rejects non-JSON number literal at decode boundary.
+                const rid = seal.b64urlEncode(crypto.randomBytes(16));
+                const blob = sealRawReplyJson(link, sc, "status", rid, '{"x":0x1.ep0}');
+                expectCode(() => seal.open(link, "status", blob, rid), tc.expect.error);
+                replayed++;
+                continue;
+              }
+              case "sparse_array_2": { val = new Array(2); break; }
+              default: throw new Error(`unknown special ${tc.input.special} in ${ctx}`);
+            }
+          } else {
+            val = tc.input.value;
+          }
+          if (tc.expect.accept) {
+            const out = seal.canonicalJson(val);
+            if (tc.expect.json !== undefined) expect(out, ctx).toBe(tc.expect.json);
+            if (tc.expect.byte_len !== undefined) expect(Buffer.byteLength(out, "utf8"), ctx).toBe(tc.expect.byte_len);
+          } else {
+            expectCode(() => seal.canonicalJson(val), tc.expect.error);
+          }
+          break;
+        }
+        case "canonical_decode": {
+          const rid = seal.b64urlEncode(crypto.randomBytes(16));
+          let raw: Buffer;
+          if (tc.input.raw_hex !== undefined) {
+            raw = Buffer.from(tc.input.raw_hex, "hex");
+          } else if (tc.input.array_depth !== undefined) {
+            const d = tc.input.array_depth;
+            raw = Buffer.from(`{"ok":true,"result":{"x":${"[".repeat(d)}0${"]".repeat(d)}}}`, "utf8");
+          } else {
+            raw = Buffer.from(tc.input.raw_utf8, "utf8");
+          }
+          const blob = sealRawReplyBytes(link, sc, "status", rid, raw);
+          if (tc.expect.accept) {
+            const opened = seal.open(link, "status", blob, rid);
+            if (tc.expect.check_key !== undefined) {
+              expect(opened.data[tc.expect.check_key], ctx).toBe(tc.expect.check_value);
+            }
+          } else {
+            expectCode(() => seal.open(link, "status", blob, rid), tc.expect.error);
+          }
+          break;
+        }
+        case "private_command": {
+          const args = structuredClone(tc.input.args ?? {});
+          if (tc.input.repeat_field) {
+            applyRepeatField(args, tc.input.repeat_field, tc.input.repeat_char, tc.input.repeat_len);
+          }
+          const opts = tc.input.layout ? { layout: tc.input.layout } : {};
+          if (tc.expect.accept) {
+            expect(() => seal.validatePrivateCommand(tc.input.name, args, opts), ctx).not.toThrow();
+          } else {
+            expectCode(() => seal.validatePrivateCommand(tc.input.name, args, opts), tc.expect.error);
+          }
+          break;
+        }
+        case "seal_reply_kind": {
+          const rid = seal.b64urlEncode(crypto.randomBytes(16));
+          if (tc.expect.accept) {
+            const { blob } = seal.sealReply(link, sc, tc.input.kind, tc.input.name, rid, tc.input.data);
+            const opened = seal.open(link, tc.input.name, blob, rid);
+            expect(opened.kind, ctx).toBe(tc.input.kind);
+          } else {
+            expectCode(() => seal.sealReply(link, sc, tc.input.kind, tc.input.name, rid, tc.input.data), tc.expect.error);
+          }
+          break;
+        }
+        case "pending_reply": {
+          const req = seal.createPendingRequest(link, sc, t0, tc.input.op, structuredClone(tc.input.args));
+          for (let si = 0; si < tc.input.steps.length; si++) {
+            const st = tc.input.steps[si];
+            const rid = st.wrong_rid ? seal.b64urlEncode(crypto.randomBytes(16)) : req.rid;
+            const blob = seal.sealReply(link, sc, st.kind, st.reply_name, rid, st.data).blob;
+            if (st.expect.error) {
+              expectCode(() => req.acceptReply(st.reply_name, blob), st.expect.error);
+            } else {
+              const out = req.acceptReply(st.reply_name, blob);
+              expect(out.accepted, `${ctx} step ${si}`).toBe(st.expect.accept);
+              if (st.expect.terminal !== undefined) expect(out.terminal, `${ctx} step ${si}`).toBe(st.expect.terminal);
+              if (st.expect.duplicate !== undefined) expect(out.duplicate, `${ctx} step ${si}`).toBe(st.expect.duplicate);
+            }
+            if (st.expect.done !== undefined) expect(req.done, `${ctx} step ${si}`).toBe(st.expect.done);
+          }
+          break;
+        }
+        case "subscription": {
+          const rid = seal.b64urlEncode(crypto.randomBytes(16));
+          const sub = seal.createSubscription(link, rid);
+          for (let si = 0; si < tc.input.steps.length; si++) {
+            const st = tc.input.steps[si];
+            const blob = seal.sealReply(link, sc, st.kind, st.event_name, rid, st.data).blob;
+            if (st.expect.error) {
+              expectCode(() => sub.acceptEvent(st.event_name, blob), st.expect.error);
+            } else {
+              const out = sub.acceptEvent(st.event_name, blob);
+              expect(out.accepted, `${ctx} step ${si}`).toBe(st.expect.accept);
+              if (st.expect.ended !== undefined) expect(out.ended, `${ctx} step ${si}`).toBe(st.expect.ended);
+              if (st.expect.duplicate !== undefined) expect(out.duplicate, `${ctx} step ${si}`).toBe(st.expect.duplicate);
+            }
+          }
+          break;
+        }
+        case "reseal": {
+          const args = structuredClone(tc.input.args);
+          const req = seal.createPendingRequest(link, sc, t0, tc.input.op, args);
+          const oldRid = req.rid;
+          const oldBlob = req.blob;
+          if (tc.input.send_before_reseal) req.blobForSend(t0 + 1000);
+          if (tc.input.complete_before_reseal) {
+            const resBlob = seal.sealReply(link, sc, "result", tc.input.op, req.rid, { ok: true, result: {} }).blob;
+            expect(req.acceptReply(tc.input.op, resBlob).terminal, ctx).toBe(true);
+          }
+          if (tc.input.mutate_field === "text") {
+            args.text = tc.input.mutate_char.repeat(tc.input.mutate_len);
+          } else if (tc.input.mutate_field === "options_push") {
+            args.options.push(...tc.input.mutate_push);
+          }
+          const nextSc = tc.input.bad_sc ? Buffer.from([0x01]) : sc2;
+          if (tc.expect.accept) {
+            req.resealRead(nextSc, t0 + 5000);
+            expect(req.rid, ctx).not.toBe(oldRid);
+            expect(req.sc, ctx).toBe(sc2);
+            if (tc.expect.opened_text !== undefined) {
+              const opened = seal.openRequest(link, tc.input.op, req.blob);
+              expect(opened.args.text, ctx).toBe(tc.expect.opened_text);
+            }
+            if (tc.input.reply_after_mutate) {
+              const r = tc.input.reply_after_mutate;
+              const repBlob = seal.sealReply(link, sc2, r.kind, r.reply_name, req.rid, r.data).blob;
+              expectCode(() => req.acceptReply(r.reply_name, repBlob), r.expect_error);
+              expect(req.done, ctx).toBe(false);
+            }
+          } else {
+            expectCode(() => req.resealRead(nextSc, t0 + 5000), tc.expect.error);
+            if (tc.expect.state_unchanged) {
+              expect(req.sc, ctx).toBe(sc);
+              expect(req.rid, ctx).toBe(oldRid);
+              expect(req.blob, ctx).toBe(oldBlob);
+            }
+          }
+          break;
+        }
+        case "size_limits": {
+          if (tc.input.target === "traffic") {
+            const overhead = '{"args":{"x":""},"rid":""}'.length + 22;
+            const val = "a".repeat(tc.input.padded_target - overhead);
+            if (tc.expect.accept) {
+              const res = seal.seal(link, sc, "show", { x: val });
+              if (tc.expect.max_encoded_len) expect(res.blob.length, ctx).toBeLessThanOrEqual(tc.expect.max_encoded_len);
+            } else {
+              expectCode(() => seal.seal(link, sc, "show", { x: val }), tc.expect.error);
+            }
+          } else {
+            const doc =
+              tc.input.payload_mode === "repeat_u2028"
+                ? { x: "\u2028".repeat(tc.input.count) }
+                : { d: "n".repeat(tc.input.padded_target - '{"d":""}'.length) };
+            if (tc.expect.accept) {
+              const rec = seal.notesSeal(link, doc);
+              if (tc.expect.max_encoded_len) expect(rec.length, ctx).toBeLessThanOrEqual(tc.expect.max_encoded_len);
+              expect(seal.notesOpen(link, rec), ctx).toEqual(doc);
+            } else {
+              expectCode(() => seal.notesSeal(link, doc), tc.expect.error);
+            }
+          }
+          break;
+        }
+        case "sc_verify": {
+          const scBytes = crypto.randomBytes(16);
+          const q = seal.scQuery(link, { now: t0 });
+          const rep = seal.scAnswer(link, q.q, scBytes);
+          let checkLink: any = link;
+          let checkQ: any = q;
+          let checkRep: any = rep;
+          if (tc.input.missing_at) checkQ = { kid: q.kid, q: q.q };
+          if (tc.input.bare_query_or_wire_roundtrip) checkQ = q.q;
+          if (tc.input.wrong_kid) checkQ = { ...q, kid: "deadbeef01234567" };
+          if (tc.input.wrong_q) checkQ = seal.scQuery(link, { now: t0 });
+          if (tc.input.wrong_device) checkLink = { ...link, device_id: "molty-fedcba9876543210fedcba9876543210" };
+          if (tc.input.tamper_tag) {
+            const tRaw = seal.b64urlDecode(rep.t);
+            tRaw[0] ^= 0x01;
+            checkRep = { sc: rep.sc, t: seal.b64urlEncode(tRaw) };
+          }
+          const now = t0 + tc.input.delta_ms;
+          if (tc.expect.accept) {
+            expect(seal.scVerify(checkLink, checkQ, checkRep, { now }), ctx).toBe(seal.b64urlEncode(scBytes));
+          } else {
+            expectCode(() => seal.scVerify(checkLink, checkQ, checkRep, { now }), tc.expect.error);
+          }
+          break;
+        }
+        case "cues": {
+          const got = seal.parseCues(tc.input.text);
+          expect(got, ctx).toEqual({ text: tc.expect.text, marks: tc.expect.marks });
+          expect(relayParseCues(tc.input.text), `${ctx} (relay speech.ts)`).toEqual({ text: tc.expect.text, marks: tc.expect.marks });
+          if (tc.expect.canonical_show_args !== undefined) {
+            expect(seal.canonicalJson({ text: got.text, marks: got.marks }), ctx).toBe(tc.expect.canonical_show_args);
+          }
+          break;
+        }
+        case "replay_window": {
+          const win = seal.createReplayWindow(sc);
+          const r1 = seal.b64urlEncode(crypto.randomBytes(16));
+          switch (tc.input.action) {
+            case "dup_same_sc":
+              win.checkAndReserve(sc, r1);
+              expectCode(() => win.checkAndReserve(sc, r1), tc.expect.error);
+              break;
+            case "invalid_roll_sc":
+              win.checkAndReserve(sc, r1);
+              expectCode(() => win.roll(Buffer.from([0x01])), tc.expect.error);
+              expect(win.currentSc, ctx).toBe(sc);
+              expectCode(() => win.checkAndReserve(sc, r1), "replay");
+              break;
+            case "idempotent_roll_current":
+              win.checkAndReserve(sc, r1);
+              win.roll(sc);
+              win.roll(sc2);
+              expectCode(() => win.checkAndReserve(sc, r1), tc.expect.error);
+              break;
+            case "rollback_prev_sc":
+              win.roll(sc2);
+              expectCode(() => win.roll(sc), tc.expect.error);
+              break;
+            case "dup_across_roll":
+              win.checkAndReserve(sc, r1);
+              win.roll(sc2);
+              expectCode(() => win.checkAndReserve(sc2, r1), tc.expect.error);
+              break;
+            case "unknown_sc_preserves":
+              win.checkAndReserve(sc, r1);
+              expectCode(() => win.checkAndReserve(sc3, r1), tc.expect.error);
+              expectCode(() => win.checkAndReserve(sc, r1), "replay");
+              break;
+            case "overflow_busy":
+              for (let i = 0; i < seal.REPLAY_SET_MAX; i++) win.checkAndReserve(sc, seal.b64urlEncode(crypto.randomBytes(16)));
+              expectCode(() => win.checkAndReserve(sc, r1), tc.expect.error);
+              break;
+            default:
+              throw new Error(`unknown replay action ${tc.input.action}`);
+          }
+          break;
+        }
+        default:
+          throw new Error(`unknown conformance role ${tc.role} in ${ctx}`);
+      }
+      replayed++;
+    }
+    expect(replayed).toBe(table.cases.length);
   });
 });
