@@ -5,11 +5,12 @@ import { admitEnrollment } from "../src/core/enrollment.js";
 import { b64Decode, sha256Hex } from "../src/core/crypto.js";
 import { githubMetadata } from "../src/core/github.js";
 import { encodeAudioFrame } from "../src/core/protocol.js";
+import type { ReleaseSource } from "../src/core/releases.js";
 import { MemoryKV, realClock } from "../src/core/store.js";
 import { servePublicRelease } from "../src/surfaces/releases.js";
 import { D1WaitlistStore } from "../src/waitlist-host.js";
 import worker, { MoltyDevice } from "../src/worker.js";
-import { connect, DEVICE, FakeVoice, flush, KEY, LINK, makeRoom, OWNER } from "./helpers.js";
+import { connect, DEVICE, FakeHost, FakeVoice, flush, KEY, LINK, makeRoom, OWNER } from "./helpers.js";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -524,7 +525,8 @@ describe("room launch safeguards", () => {
     await w.room.events(token, { wait_ms: 0 });
     const stop = new AbortController();
     const waits = [0, 0].map(() => w.room.events(token, { wait_ms: 10_000, signal: stop.signal }));
-    await flush();
+    const openPolls = () => [...((w.room as unknown as { polls: Map<string, number> }).polls).values()].reduce((x, y) => x + y, 0);
+    await vi.waitFor(() => expect(openPolls()).toBe(2));
     expect(await w.room.job(token, `${DEVICE}.j_example`, 1000)).toMatchObject({ error: "too_many_polls" });
     stop.abort();
     await Promise.all(waits);
@@ -611,6 +613,111 @@ describe("room launch safeguards", () => {
     expect(linkWrites()).toBe(5);
     expect(await w.kv.get("link")).toMatchObject({ code: "GGGG2222" });
     update.mockRestore();
+  });
+
+  const updateBoard = "waveshare-esp32-s3-touch-lcd-1.46";
+  const updateReleases: ReleaseSource = {
+    latest: async () => ({
+      state: "fresh",
+      checked_at: 1,
+      release: {
+        version: "0.2.0",
+        tag: "v0.2.0",
+        prerelease: false,
+        published_at: "2026-11-01T10:00:00Z",
+        notes_url: "https://github.com/example/molty/releases/tag/v0.2.0",
+        notes: "notes",
+        boards: {
+          [updateBoard]: {
+            name: `molty-0.2.0-${updateBoard}-ota.bin`,
+            url: `https://github.com/example/molty/releases/download/v0.2.0/molty-0.2.0-${updateBoard}-ota.bin`,
+            size: 1234567,
+            sha256: "d".repeat(64),
+          },
+        },
+      },
+    }),
+  };
+
+  it("keeps the accepted update deadline under a full frame budget and settles as updated on reconnect", async () => {
+    const voice = new FakeVoice();
+    voice.name = "none";
+    let now = 100_000;
+    const clock = { ...realClock, now: () => now };
+    const timings = { talkBudgetMs: 0, updateConfirmMs: 60_000, askGraceMs: 5_000, updateMs: 300_000 };
+    const w = makeRoom({ voice, clock, releases: updateReleases, timings });
+    const hello = { fw: "0.1.0", board: updateBoard, caps: ["ask", "pkg", "update"] };
+    const s = await connect(w.room, w.host, KEY, LINK, hello);
+    autoCommands(w, s);
+    const token = await claim(w, await pair(w, s));
+
+    const started = await w.room.update(token, {});
+    expect(started).toMatchObject({ ok: true, result: { status: "pending", phase: "confirm" } });
+    const job = (started as { ok: true; result: { job: string } }).result.job;
+    await vi.waitFor(() => expect(s.last("cmd")?.name).toBe("update"));
+    await flush();
+
+    // Exhaust the ordinary frame allowance before the owner accepts.
+    for (let i = 0; i < 40; i++) await w.room.socketMessage(s, '{"t":"ping"}');
+    await w.room.socketMessage(s, JSON.stringify({ t: "evt", name: "update", data: { job, state: "accepted" } }));
+
+    // Advance past the shorter confirmation window, still inside the longer update window.
+    now += 70_000;
+    expect(await w.room.job(token, job, 0)).toMatchObject({
+      ok: true,
+      result: { job, status: "running", phase: "accepted" },
+    });
+
+    // Board comes back on the requested firmware and settles the update as done.
+    s.close(1000, "restart");
+    await connect(w.room, w.host, KEY, null, { ...hello, fw: "0.2.0" });
+    expect(await w.room.job(token, job, 0)).toMatchObject({
+      ok: true,
+      result: { job, status: "done", result: { outcome: "updated", from: "0.1.0", to: "0.2.0" } },
+    });
+  });
+
+  it("settles a declined or failed update from stored state after room recreation with an empty frame budget", async () => {
+    const voice = new FakeVoice();
+    voice.name = "none";
+    const clock = { ...realClock, now: () => 100_000 };
+    const timings = { talkBudgetMs: 0, updateConfirmMs: 60_000, askGraceMs: 5_000, updateMs: 300_000 };
+    const kv = new MemoryKV();
+    const host = new FakeHost();
+    const w = makeRoom({ kv, host, voice, clock, releases: updateReleases, timings });
+    const s = await connect(w.room, host, KEY, LINK, { fw: "0.1.0", board: updateBoard, caps: ["update"] });
+    autoCommands(w, s);
+    const token = await claim(w, await pair(w, s));
+
+    // Start an update, recreate the room with the live socket and stored job, exhaust frames, then decline.
+    const first = await w.room.update(token, {});
+    expect(first).toMatchObject({ ok: true, result: { status: "pending", phase: "confirm" } });
+    const declineJob = (first as { ok: true; result: { job: string } }).result.job;
+    await vi.waitFor(() => expect(s.last("cmd")?.name).toBe("update"));
+    await flush();
+
+    const recreated1 = makeRoom({ kv, host, voice, clock, releases: updateReleases, timings });
+    for (let i = 0; i < 40; i++) await recreated1.room.socketMessage(s, '{"t":"ping"}');
+    await recreated1.room.socketMessage(s, JSON.stringify({ t: "evt", name: "update", data: { job: declineJob, state: "declined" } }));
+    expect(await recreated1.room.job(token, declineJob, 0)).toMatchObject({
+      ok: true,
+      result: { job: declineJob, status: "done", result: { outcome: "declined", current: "0.1.0", latest: "0.2.0" } },
+    });
+
+    // Repeat for a device-reported failure after room recreation with the frame allowance empty.
+    autoCommands(recreated1, s);
+    const second = await recreated1.room.update(token, {});
+    expect(second).toMatchObject({ ok: true, result: { status: "pending", phase: "confirm" } });
+    const failJob = (second as { ok: true; result: { job: string } }).result.job;
+    await flush();
+
+    const recreated2 = makeRoom({ kv, host, voice, clock, releases: updateReleases, timings });
+    for (let i = 0; i < 40; i++) await recreated2.room.socketMessage(s, '{"t":"ping"}');
+    await recreated2.room.socketMessage(s, JSON.stringify({ t: "evt", name: "update", data: { job: failJob, state: "failed", error: "sha256 mismatch" } }));
+    expect(await recreated2.room.job(token, failJob, 0)).toMatchObject({
+      ok: true,
+      result: { job: failJob, status: "failed", error: "update_failed" },
+    });
   });
 
   it("keeps legacy board pairings working after switching to a bound-id relay and back", async () => {

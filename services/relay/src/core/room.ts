@@ -691,7 +691,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** The fallback has claimed these words; its `delivered_as` marker lands when the promise does. */
   private readonly delivering = new Map<string, Promise<void>>();
   private updTimer: unknown;
-  private activeUpdateJob: string | undefined;
   /** The human is talking (an adopted shake listen): agents may only draft and react. */
   private openTurn: OpenTurn | undefined;
   /** A queued job waiting for the audio lock of `after` (the owner's follow-up behind its opener). */
@@ -929,17 +928,20 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
     if (frame.t === "evt" && isRecord(frame.data)) {
       if (frame.name === "link_code") return this.announceLink(sock, frame.data.link_code);
-      if (this.isPendingTerminalJobEvent(frame.name, frame.data)) {
-        if (frame.name === "update") this.activeUpdateJob = undefined;
+      if (this.isPendingTerminalJobEvent(frame.name, frame.data)) return this.onEvt(frame);
+      if (frame.name === "update" && (await this.isPendingUpdateEvent(frame.data))) {
+        if (sock.getMeta()?.retired) return;
         return this.onEvt(frame);
       }
     }
     if (this.textOnly) {
+      const cur = sock.getMeta();
+      if (!cur || cur.retired) return;
       const now = this.clock.now();
-      const last = meta.frames ?? { at: now, left: 40 };
+      const last = cur.frames ?? { at: now, left: 40 };
       const left = Math.min(40, last.left + Math.max(0, now - last.at) / 50);
       if (left < 1) return;
-      sock.setMeta({ ...meta, frames: { at: now, left: left - 1 } });
+      sock.setMeta({ ...cur, frames: { at: now, left: left - 1 } });
     }
     switch (frame.t) {
       case "ping":
@@ -973,11 +975,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const p = job ? this.pendingPkgs.get(job) : undefined;
       return !!p && data.id === p.id;
     }
-    if (name === "update") {
-      return (data.state === "declined" || data.state === "failed") &&
-        typeof data.job === "string" && data.job === this.activeUpdateJob;
-    }
     return false;
+  }
+
+  /** Matches an in-flight update's forward phase transition or terminal outcome from stored state. */
+  private async isPendingUpdateEvent(data: Record<string, unknown>): Promise<boolean> {
+    if (typeof data.job !== "string" || typeof data.state !== "string") return false;
+    const terminal = data.state === "declined" || data.state === "failed";
+    const nextPhase = UPDATE_PHASES.indexOf(data.state);
+    if (!terminal && nextPhase < 0) return false;
+    const u = await this.kv.get<UpdateRecord>(K.upd);
+    if (!u || data.job !== u.job) return false;
+    return terminal || nextPhase > UPDATE_PHASES.indexOf(u.phase);
   }
 
   private takeLinkCodeBudget(sock: DeviceSocket): boolean {
@@ -1874,7 +1883,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async runUpdate(id: string, args: JsonObject) {
     const now = this.clock.now();
     await this.setJob(id, { status: "running", phase: "confirm" });
-    this.activeUpdateJob = id;
     await this.kv.put<UpdateRecord>(K.upd, { job: id, from: args.from as string, to: args.version as string, phase: "confirm", deadline: now + this.t.updateConfirmMs + this.t.askGraceMs });
     this.armUpdateTimer(this.t.updateConfirmMs + this.t.askGraceMs);
     const { from: _from, ...wire } = args;
@@ -1927,7 +1935,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async endUpdate(job: string, patch: Partial<JobRecord> & { status: "done" | "failed" }) {
-    if (this.activeUpdateJob === job) this.activeUpdateJob = undefined;
     await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === job ? { next: null, result: undefined } : { result: undefined }));
     if (this.updTimer !== undefined) {
       this.clock.clearTimeout(this.updTimer);
@@ -1967,7 +1974,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async settleUpdate(fw: string | null) {
     const u = await this.kv.get<UpdateRecord>(K.upd);
     if (!u) return;
-    this.activeUpdateJob = u.job;
     if (fw !== null && compareVersions(fw, u.to) === 0) {
       return this.endUpdate(u.job, { status: "done", result: { outcome: "updated", from: u.from, to: u.to } });
     }
