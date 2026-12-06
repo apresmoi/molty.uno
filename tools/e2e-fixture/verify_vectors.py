@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Independently recomputes all non-AEAD derivations (SHA-256, HMAC-SHA256,
-# HKDF-SHA256, ADs, headers, padded plaintexts) in tools/e2e-fixture/vectors.json
-# from tools/e2e-fixture/noise-nnpsk0.json and (h, k1, k2) using Python stdlib only.
+# HKDF-SHA256, ADs, headers, canonical JSON, padded plaintexts and envelope
+# lengths) in tools/e2e-fixture/vectors.json from tools/e2e-fixture/noise-nnpsk0.json
+# and (h, k1, k2) using Python stdlib only. AEAD ciphertexts/tags are verified
+# independently by Node and Go vector replay tests.
 
 import base64
 import hashlib
@@ -39,8 +41,63 @@ def hkdf_sha256(salt: bytes, ikm: bytes, info: bytes, length: int = 32) -> bytes
     return out[:length]
 
 
+def _format_float(f: float) -> str:
+    if not math.isfinite(f) or abs(f) > 9007199254740991:
+        raise ValueError(f"float out of safe range: {f!r}")
+    if f == 0.0:
+        return "0"
+    if f.is_integer():
+        return str(int(f))
+    sign = "-" if f < 0 else ""
+    s = repr(abs(f))
+    if "e" in s or "E" in s:
+        mant, exp_s = s.lower().split("e")
+        exp = int(exp_s)
+    else:
+        int_p, frac_p = s.split(".")
+        if int_p != "0":
+            exp = len(int_p) - 1
+            mant = int_p[0] + "." + (int_p[1:] + frac_p).rstrip("0")
+        else:
+            nz = len(frac_p) - len(frac_p.lstrip("0"))
+            exp = -(nz + 1)
+            rem = frac_p[nz:]
+            mant = rem[0] + ("." + rem[1:] if len(rem) > 1 else "")
+    digits = mant.replace(".", "")
+    if -6 <= exp < 21:
+        if exp < 0:
+            return f"{sign}0.{'0' * (-exp - 1)}{digits}"
+        int_digits = exp + 1
+        if int_digits >= len(digits):
+            return f"{sign}{digits}{'0' * (int_digits - len(digits))}"
+        return f"{sign}{digits[:int_digits]}.{digits[int_digits:]}"
+    rest = f".{digits[1:]}" if len(digits) > 1 else ""
+    return f"{sign}{digits[0]}{rest}e-{abs(exp)}"
+
+
+def _encode_canonical(obj) -> str:
+    if obj is None:
+        return "null"
+    if isinstance(obj, bool):
+        return "true" if obj else "false"
+    if isinstance(obj, int):
+        if abs(obj) > 9007199254740991:
+            raise ValueError(f"int out of safe range: {obj!r}")
+        return str(obj)
+    if isinstance(obj, float):
+        return _format_float(obj)
+    if isinstance(obj, str):
+        return json.dumps(obj, ensure_ascii=False)
+    if isinstance(obj, list):
+        return "[" + ",".join(_encode_canonical(x) for x in obj) + "]"
+    if isinstance(obj, dict):
+        items = sorted(obj.items(), key=lambda kv: kv[0].encode("utf-8"))
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + _encode_canonical(v) for k, v in items) + "}"
+    raise TypeError(f"unsupported JSON value: {type(obj)}")
+
+
 def canonical_json(obj) -> bytes:
-    return json.dumps(obj, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return _encode_canonical(obj).encode("utf-8")
 
 
 def pad64(raw: bytes) -> bytes:
@@ -171,6 +228,11 @@ def main() -> None:
     raw_rec = b64url_decode(notes["record"])
     check_eq("notes.header", raw_rec[:17], b"\x01" + notes_n)
     check_eq("notes.len", len(raw_rec), 17 + len(notes_pt) + 16)
+
+    # Canonical JSON edge-case vectors (UTF-8 key order, literal U+2028/U+2029, numbers)
+    for i, entry in enumerate(vec["canonical_json"]):
+        got_hex = canonical_json(entry["value"]).hex()
+        check_eq(f"canonical_json[{i}]", got_hex, entry["hex"])
 
     print("verify_vectors.py: ok")
 

@@ -2,6 +2,7 @@
 package seal
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode"
@@ -13,50 +14,52 @@ const (
 )
 
 var cueNames = map[string]bool{
-	// Moods
-	"idle":      true,
-	"listening": true,
-	"thinking":  true,
-	"speaking":  true,
-	"happy":     true,
-	"sleepy":    true,
-	"surprised": true,
-	"working":   true,
-	// Actions
-	"wiggle":       true,
-	"nod":          true,
-	"shake_head":   true,
-	"bounce":       true,
-	"peek":         true,
-	"glance_left":  true,
-	"glance_right": true,
-	"blink":        true,
-	"wobble":       true,
-	"stretch":      true,
-	"look_up":      true,
-	"yawn":         true,
-	"inspect":      true,
-	"paddle":       true,
+	"idle": true, "listening": true, "thinking": true, "speaking": true,
+	"happy": true, "sleepy": true, "surprised": true, "working": true,
+	"wiggle": true, "nod": true, "shake_head": true, "bounce": true,
+	"peek": true, "glance_left": true, "glance_right": true, "blink": true,
+	"wobble": true, "stretch": true, "look_up": true, "yawn": true,
+	"inspect": true, "paddle": true,
 }
 
-// CueMark is one [word, name] mark extracted from inline cues.
+// CueMark is one [word, name] mark extracted from inline cues, marshaling as a JSON 2-tuple.
 type CueMark struct {
 	Word int
 	Name string
 }
 
-// ParsedCues is the result of ParseCues.
+func (m CueMark) MarshalJSON() ([]byte, error) { return CanonicalJSON([]any{m.Word, m.Name}) }
+
+func (m *CueMark) UnmarshalJSON(data []byte) error {
+	var pair [2]json.RawMessage
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return newErr(CodeBadSeal, "cue mark must be a [word, name] tuple")
+	}
+	if err := json.Unmarshal(pair[0], &m.Word); err != nil {
+		return newErr(CodeBadSeal, "invalid cue mark word")
+	}
+	if err := json.Unmarshal(pair[1], &m.Name); err != nil {
+		return newErr(CodeBadSeal, "invalid cue mark name")
+	}
+	return nil
+}
+
 type ParsedCues struct {
-	Text  string
-	Marks []CueMark
+	Text  string    `json:"text"`
+	Marks []CueMark `json:"marks"`
 }
 
 func isASCIIWs(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f'
 }
 
+// Matches JS String.prototype.trim() across all Unicode code points (includes U+FEFF, excludes U+0085).
+func isJSTrimSpace(r rune) bool {
+	return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
+}
+
 func normalizeCueName(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
+	s := strings.ToLower(strings.TrimFunc(raw, isJSTrimSpace))
 	var b strings.Builder
 	inSep := false
 	for _, r := range s {
@@ -85,7 +88,6 @@ func ParseCues(text string) ParsedCues {
 	}
 	var found []foundMark
 
-	remove := func() { cut = true }
 	appendRune := func(c rune) {
 		if cut && isASCIIWs(c) && (len(out) == 0 || isASCIIWs(out[len(out)-1])) {
 			if c != '\n' && c != '\r' {
@@ -116,7 +118,7 @@ func ParseCues(text string) ParsedCues {
 			continue
 		}
 		if c == ']' {
-			remove()
+			cut = true
 			i++
 			continue
 		}
@@ -125,8 +127,8 @@ func ParseCues(text string) ParsedCues {
 			i++
 			continue
 		}
-		closeIdx := -1
-		for j := i + 1; j <= i+cueMaxChars+1 && j < len(runes); j++ {
+		closeIdx, utf16Units := -1, 0
+		for j := i + 1; j < len(runes); j++ {
 			d := runes[j]
 			if d == ']' {
 				if j > i+1 {
@@ -134,51 +136,47 @@ func ParseCues(text string) ParsedCues {
 				}
 				break
 			}
-			if d == '[' || d == '\n' || d == '\r' {
+			if d == '[' || d == '\n' || d == '\r' || (d == '\\' && j+1 < len(runes) && (runes[j+1] == '[' || runes[j+1] == ']')) {
 				break
 			}
-			if d == '\\' && j+1 < len(runes) && (runes[j+1] == '[' || runes[j+1] == ']') {
+			if d > 0xFFFF {
+				utf16Units += 2
+			} else {
+				utf16Units++
+			}
+			if utf16Units > cueMaxChars {
 				break
 			}
 		}
 		if closeIdx < 0 {
-			remove()
+			cut = true
 			i++
 			continue
 		}
-		name := normalizeCueName(string(runes[i+1 : closeIdx]))
-		if cueNames[name] {
+		if name := normalizeCueName(string(runes[i+1 : closeIdx])); cueNames[name] {
 			found = append(found, foundMark{pos: len(out), name: name})
 		}
-		remove()
+		cut = true
 		i = closeIdx + 1
 	}
 
-	// Trim Unicode whitespace just like JS String.prototype.trim / trimStart.
-	lead := 0
-	for lead < len(out) && unicode.IsSpace(out[lead]) {
+	lead, trail := 0, len(out)
+	for lead < trail && isJSTrimSpace(out[lead]) {
 		lead++
 	}
-	trail := len(out)
-	for trail > lead && unicode.IsSpace(out[trail-1]) {
+	for trail > lead && isJSTrimSpace(out[trail-1]) {
 		trail--
 	}
 	resRunes := out[lead:trail]
 	for idx := range found {
-		if found[idx].pos > lead {
-			found[idx].pos -= lead
-		} else {
-			found[idx].pos = 0
-		}
+		found[idx].pos = max(0, found[idx].pos-lead)
 	}
-
 	var starts []int
 	for k := 0; k < len(resRunes); k++ {
 		if !isASCIIWs(resRunes[k]) && (k == 0 || isASCIIWs(resRunes[k-1])) {
 			starts = append(starts, k)
 		}
 	}
-
 	marks := make([]CueMark, 0, len(found))
 	seen := make(map[string]bool)
 	for _, f := range found {

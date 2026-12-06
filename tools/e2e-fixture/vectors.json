@@ -123,6 +123,37 @@
     "plaintext": "7b226772656574696e67223a2268656c6c6f222c227468656d65223a2263616c6d227d0000000000000000000000000000000000000000000000000000000000",
     "record": "AfDx8vP09fb3-Pn6-_z9_v-Wz-VlmUF9DnD7LLsTMrmMrVEkFD9bD4EfKuEt9tRo__nUQrbC3jLyS3H1hYFY2pDMS_6VsGGhGbeUKe1C-KBtXtJ305ELNuNVaQzLa3WNWg"
   },
+  "canonical_json": [
+    {
+      "value": {
+        "𐀀": 1,
+        "": 2,
+        "a": 3
+      },
+      "hex": "7b2261223a332c22ee8080223a322c22f0908080223a317d"
+    },
+    {
+      "value": {
+        "ls": "  ",
+        "html": "<a>&b</a>",
+        "ctrl": "\b\t\n\f\r\u0001"
+      },
+      "hex": "7b226374726c223a225c625c745c6e5c665c725c7530303031222c2268746d6c223a223c613e26623c2f613e222c226c73223a22e280a8e280a9227d"
+    },
+    {
+      "value": {
+        "zero": 0,
+        "max": 9007199254740991,
+        "min": -9007199254740991,
+        "f1": 0.5,
+        "f2": 0.000001,
+        "f3": 1e-7,
+        "f4": 1.25e-7,
+        "f5": 123456.789
+      },
+      "hex": "7b226631223a302e352c226632223a302e3030303030312c226633223a31652d372c226634223a312e3235652d372c226635223a3132333435362e3738392c226d6178223a393030373139393235343734303939312c226d696e223a2d393030373139393235343734303939312c227a65726f223a307d"
+    }
+  ],
   "cues": [
     {
       "input": "[happy] Build passed! [thinking] Three tests were flaky… [surprised] wait, one is new.",
@@ -266,6 +297,16 @@
       "marks": []
     },
     {
+      "input": "a [😀😀😀😀😀😀😀😀😀😀😀😀😀] b",
+      "text": "a 😀😀😀😀😀😀😀😀😀😀😀😀😀 b",
+      "marks": []
+    },
+    {
+      "input": "a [😀😀😀😀😀😀😀😀😀😀😀😀] b",
+      "text": "a b",
+      "marks": []
+    },
+    {
       "input": "a [nod\n] b",
       "text": "a nod\nb",
       "marks": []
@@ -283,6 +324,26 @@
     {
       "input": " a [nod] b",
       "text": "a b",
+      "marks": [
+        [
+          1,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "﻿ [nod] hello ﻿",
+      "text": "hello",
+      "marks": [
+        [
+          0,
+          "nod"
+        ]
+      ]
+    },
+    {
+      "input": "[nod] hello",
+      "text": " hello",
       "marks": [
         [
           1,

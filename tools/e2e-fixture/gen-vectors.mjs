@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as seal from "../../skills/molty/scripts/lib/seal.mjs";
 
+const fxApi = seal._fixture;
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const fixturePath = path.join(dir, "noise-nnpsk0.json");
 const outPath = process.argv[2] === "--out" && process.argv[3] ? process.argv[3] : path.join(dir, "vectors.json");
@@ -18,40 +19,37 @@ const prologue = Buffer.from(fx.prologue, "hex");
 const p = Buffer.from(fx.p, "hex");
 
 // Replay Noise NNpsk0 in both roles and verify byte-for-byte match against the flynn/noise fixture.
-const initHs = seal.noiseInit(psk, prologue);
-const m1 = seal.noiseWriteM1(initHs, Buffer.from(fx.m1_payload, "utf8"), Buffer.from(fx.e_init_priv, "hex"));
+const initHs = fxApi.noiseInit(psk, prologue);
+const m1 = fxApi.noiseWriteM1(initHs, Buffer.from(fx.m1_payload, "utf8"), Buffer.from(fx.e_init_priv, "hex"));
 if (m1.toString("hex") !== fx.m1) throw new Error("m1 mismatch against fixture");
 
-const respHs = seal.noiseInit(psk, prologue);
-const gotP1 = seal.noiseReadM1(respHs, m1);
+const respHs = fxApi.noiseInit(psk, prologue);
+const gotP1 = fxApi.noiseReadM1(respHs, m1);
 if (gotP1.toString("utf8") !== fx.m1_payload) throw new Error("m1 payload mismatch");
 
-const respOut = seal.noiseWriteM2(respHs, Buffer.from(fx.m2_payload, "utf8"), Buffer.from(fx.e_resp_priv, "hex"));
+const respOut = fxApi.noiseWriteM2(respHs, Buffer.from(fx.m2_payload, "utf8"), Buffer.from(fx.e_resp_priv, "hex"));
 if (respOut.m2.toString("hex") !== fx.m2) throw new Error("m2 mismatch against fixture");
 
-const initOut = seal.noiseReadM2(initHs, respOut.m2);
+const initOut = fxApi.noiseReadM2(initHs, respOut.m2);
 if (initOut.payload.toString("utf8") !== fx.m2_payload) throw new Error("m2 payload mismatch");
 if (initOut.h.toString("hex") !== fx.h || respOut.h.toString("hex") !== fx.h) throw new Error("h mismatch");
 if (!initOut.k1.equals(respOut.k1) || !initOut.k2.equals(respOut.k2)) throw new Error("k1/k2 role mismatch");
-if (seal.noiseAeadEncrypt(initOut.k1, 0, Buffer.alloc(0), p).toString("hex") !== fx.c1) throw new Error("c1 mismatch");
-if (seal.noiseAeadEncrypt(initOut.k2, 0, Buffer.alloc(0), p).toString("hex") !== fx.c2) throw new Error("c2 mismatch");
+if (fxApi.noiseAeadEncrypt(initOut.k1, 0, Buffer.alloc(0), p).toString("hex") !== fx.c1) throw new Error("c1 mismatch");
+if (fxApi.noiseAeadEncrypt(initOut.k1, 1, Buffer.alloc(0), p).toString("hex") !== fx.c1_n1) throw new Error("c1_n1 mismatch");
+if (fxApi.noiseAeadEncrypt(initOut.k2, 0, Buffer.alloc(0), p).toString("hex") !== fx.c2) throw new Error("c2 mismatch");
 
 const derived = seal.deriveRootAndSubkeys(initOut.h, initOut.k1, initOut.k2);
 
 // Full high-level pairing vectors (fixed crid).
 const cridHex = "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
 const crid = Buffer.from(cridHex, "hex");
-const ps = seal.pairStart(fx.invite, fx.device_id, "test-agent", { ephemeralPriv: Buffer.from(fx.e_init_priv, "hex") });
-const ra = seal.responderAccept(fx.invite, fx.device_id, ps.m1, Buffer.from(fx.sc, "hex"), {
-  ephemeralPriv: Buffer.from(fx.e_resp_priv, "hex"),
-});
-const po = seal.pairOffer(ps.state, ra.m2, { crid });
+const ps = fxApi.pairStart(fx.invite, fx.device_id, "test-agent", Buffer.from(fx.e_init_priv, "hex"));
+const ra = fxApi.responderAccept(fx.invite, fx.device_id, ps.m1, Buffer.from(fx.sc, "hex"), Buffer.from(fx.e_resp_priv, "hex"));
+const po = fxApi.pairOffer(ps.state, ra.m2, crid);
 seal.responderVerifyConfirm(ra.state, po.confirm);
 
 // Compute both approved and rejected receipts on separate responder states.
-const raReject = seal.responderAccept(fx.invite, fx.device_id, ps.m1, Buffer.from(fx.sc, "hex"), {
-  ephemeralPriv: Buffer.from(fx.e_resp_priv, "hex"),
-});
+const raReject = fxApi.responderAccept(fx.invite, fx.device_id, ps.m1, Buffer.from(fx.sc, "hex"), Buffer.from(fx.e_resp_priv, "hex"));
 seal.responderVerifyConfirm(raReject.state, po.confirm);
 const receiptOk = seal.responderReceipt(ra.state, true);
 const receiptReject = seal.responderReceipt(raReject.state, false);
@@ -62,7 +60,7 @@ const link = seal.pairFinish(po.state, receiptOk, { pairedAt: "2026-12-06T00:00:
 const qHex = "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf";
 const qBytes = Buffer.from(qHex, "hex");
 const scBytes = Buffer.from(fx.sc, "hex");
-const scQueryObj = seal.scQuery(link, { q: qBytes, now: 1700000000000 });
+const scQueryObj = fxApi.scQuery(link, qBytes, 1700000000000);
 const scReply = seal.scAnswer(link, scQueryObj.q, scBytes);
 const verifiedSc = seal.scVerify(link, scQueryObj, scReply, { now: 1700000001000 });
 if (verifiedSc !== seal.b64urlEncode(scBytes)) throw new Error("scVerify mismatch");
@@ -87,7 +85,7 @@ const ridB64 = seal.b64urlEncode(ridBytes);
 const reqNHex = "e0e1e2e3e4e5e6e7e8e9eaebecedeeef";
 const reqN = Buffer.from(reqNHex, "hex");
 const reqArgs = { text: "hello", wpm: 250 };
-const reqSealed = seal.seal(link, scBytes, "show", reqArgs, { rid: ridBytes, n: reqN });
+const reqSealed = fxApi.seal(link, scBytes, "show", reqArgs, ridBytes, reqN);
 const reqHeader = seal.buildBlobHeader(seal.KIND_REQUEST, derived.kid, scBytes, reqN);
 const reqAd = seal.buildBlobAd(seal.DIR_A2D, deviceIdBytes, Buffer.from("show", "ascii"), Buffer.alloc(16), reqHeader);
 const reqPt = padJson({ rid: ridB64, args: reqArgs });
@@ -95,7 +93,7 @@ const reqKMsg = seal.deriveMessageKey(kA2d, reqN);
 
 function replyVector(kind, kindByte, name, nHex, data) {
   const n = Buffer.from(nHex, "hex");
-  const { blob } = seal.sealReply(link, scBytes, kind, name, ridBytes, data, { n });
+  const { blob } = fxApi.sealReply(link, scBytes, kind, name, ridBytes, data, n);
   const header = seal.buildBlobHeader(kindByte, derived.kid, scBytes, n);
   const ad = seal.buildBlobAd(seal.DIR_D2A, deviceIdBytes, Buffer.from(name, "ascii"), ridBytes, header);
   const pt = padJson(data);
@@ -119,10 +117,20 @@ function replyVector(kind, kindByte, name, nHex, data) {
 const notesNHex = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
 const notesN = Buffer.from(notesNHex, "hex");
 const notesDoc = { greeting: "hello", theme: "calm" };
-const notesRecord = seal.notesSeal(link, notesDoc, { n: notesN });
+const notesRecord = fxApi.notesSeal(link, notesDoc, notesN);
 const notesAd = seal.buildNotesAd(deviceIdBytes, derived.kid);
 const notesPt = padJson(notesDoc);
 const notesKMsg = seal.deriveMessageKey(derived.kNotes, notesN);
+
+// Canonical JSON cross-language vectors (UTF-8 key order, literal U+2028/U+2029, safe numbers).
+const canonicalCases = [
+  { "\u{10000}": 1, "\uE000": 2, a: 3 },
+  { ls: "\u2028\u2029", html: "<a>&b</a>", ctrl: "\b\t\n\f\r\u0001" },
+  { zero: -0, max: 9007199254740991, min: -9007199254740991, f1: 0.5, f2: 0.000001, f3: 1e-7, f4: 1.25e-7, f5: 123456.789 },
+].map((value) => ({
+  value,
+  hex: Buffer.from(seal.canonicalJson(value), "utf8").toString("hex"),
+}));
 
 // Shared parseCues goldens (matching services/relay/src/core/speech.ts)
 const cueInputs = [
@@ -142,9 +150,13 @@ const cueInputs = [
   "a [abc[nod] b",
   `x [${"a".repeat(25)}] y`,
   `x [${"a".repeat(24)}] y`,
+  `a [${"\u{1F600}".repeat(13)}] b`,
+  `a [${"\u{1F600}".repeat(12)}] b`,
   "a [nod\n] b",
   "\u00a0 [happy] Hello there",
   "\u2003a [nod] b",
+  "\ufeff [nod] hello \ufeff",
+  "\u0085[nod] hello",
   "say \\[happy\\] literally",
   "a\\b \\n [nod] c",
   "[nod\\] x",
@@ -219,6 +231,7 @@ const vectors = {
     plaintext: notesPt.toString("hex"),
     record: notesRecord,
   },
+  canonical_json: canonicalCases,
   cues,
 };
 

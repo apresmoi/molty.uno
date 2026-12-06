@@ -53,6 +53,7 @@ type fixture struct {
 	M2             string `json:"m2"`
 	H              string `json:"h"`
 	C1             string `json:"c1"`
+	C1N1           string `json:"c1_n1"`
 	C2             string `json:"c2"`
 }
 
@@ -192,7 +193,7 @@ func main() {
 	}
 
 	// Pin k1 (first CipherState, initiator->responder) and k2 (second CipherState, responder->initiator)
-	// by sealing P at nonce 0 with empty AD, and verifying both peers agree.
+	// by sealing P at nonce 0 with empty AD, plus a second call under k1 at nonce 1 to pin BE counter byte order.
 	c1, err := initCS1.Encrypt(nil, nil, p)
 	if err != nil {
 		die(err)
@@ -200,6 +201,15 @@ func main() {
 	p1, err := respCS1.Decrypt(nil, nil, c1)
 	if err != nil || !bytes.Equal(p1, p) {
 		die(fmt.Errorf("respCS1 failed to open c1: %v", err))
+	}
+
+	c1n1, err := initCS1.Encrypt(nil, nil, p)
+	if err != nil {
+		die(err)
+	}
+	p1n1, err := respCS1.Decrypt(nil, nil, c1n1)
+	if err != nil || !bytes.Equal(p1n1, p) {
+		die(fmt.Errorf("respCS1 failed to open c1_n1: %v", err))
 	}
 
 	c2, err := respCS2.Encrypt(nil, nil, p)
@@ -232,6 +242,7 @@ func main() {
 		M2:             hex.EncodeToString(m2),
 		H:              hex.EncodeToString(hInit),
 		C1:             hex.EncodeToString(c1),
+		C1N1:           hex.EncodeToString(c1n1),
 		C2:             hex.EncodeToString(c2),
 	}
 

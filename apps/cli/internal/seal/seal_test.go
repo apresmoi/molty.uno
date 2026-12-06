@@ -3,16 +3,31 @@ package seal
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+)
+
+// Compile-time checks: public seal/pair/sc methods accept no caller-supplied nonce or randomness.
+var (
+	_ func(Link, string, string, map[string]any) (string, string, error)            = Seal
+	_ func(Link, string, string, string, string, map[string]any) (string, error)    = SealReply
+	_ func(Link, map[string]any) (string, error)                                    = NotesSeal
+	_ func(string, string, string) (*PairState, string, string, error)              = PairStart
+	_ func(*PairState, string) (*PairState, string, string, error)                  = PairOffer
+	_ func(string, string, string, []byte) (*ResponderState, string, string, error) = ResponderAccept
+	_ func(Link) (SCQueryMsg, error)                                                = SCQuery
 )
 
 func repoRoot(t *testing.T) string {
@@ -45,6 +60,7 @@ type noiseFixture struct {
 	M2             string `json:"m2"`
 	H              string `json:"h"`
 	C1             string `json:"c1"`
+	C1N1           string `json:"c1_n1"`
 	C2             string `json:"c2"`
 }
 
@@ -57,7 +73,7 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*noiseFixture, *NoiseSplitResult, *NoiseSplitResult, error) {
+func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*noiseFixture, *noiseSplitResult, *noiseSplitResult, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, nil, err
@@ -81,6 +97,7 @@ func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*no
 	wantM2, _ := hex.DecodeString(fx.M2)
 	wantH, _ := hex.DecodeString(fx.H)
 	wantC1, _ := hex.DecodeString(fx.C1)
+	wantC1N1, _ := hex.DecodeString(fx.C1N1)
 	wantC2, _ := hex.DecodeString(fx.C2)
 
 	if flipPrologue {
@@ -90,11 +107,11 @@ func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*no
 		psk[0] ^= 0x01
 	}
 
-	initHS, err := NoiseInit(psk, prologue)
+	initHS, err := noiseInit(psk, prologue)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	m1, err := NoiseWriteM1(initHS, []byte(fx.M1Payload), eInitPriv)
+	m1, err := noiseWriteM1(initHS, []byte(fx.M1Payload), eInitPriv)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -102,18 +119,18 @@ func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*no
 		return nil, nil, nil, errors.New("m1 mismatch")
 	}
 
-	respHS, err := NoiseInit(psk, prologue)
+	respHS, err := noiseInit(psk, prologue)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	gotP1, err := NoiseReadM1(respHS, wantM1)
+	gotP1, err := noiseReadM1(respHS, wantM1)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if string(gotP1) != fx.M1Payload {
 		return nil, nil, nil, errors.New("m1 payload mismatch")
 	}
-	respOut, err := NoiseWriteM2(respHS, []byte(fx.M2Payload), eRespPriv)
+	respOut, err := noiseWriteM2(respHS, []byte(fx.M2Payload), eRespPriv)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -121,7 +138,7 @@ func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*no
 		return nil, nil, nil, errors.New("m2 mismatch")
 	}
 
-	initOut, err := NoiseReadM2(initHS, wantM2)
+	initOut, err := noiseReadM2(initHS, wantM2)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -132,16 +149,20 @@ func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*no
 		return nil, nil, nil, errors.New("h mismatch")
 	}
 
-	for _, pair := range []*NoiseSplitResult{initOut, respOut} {
+	for _, pair := range []*noiseSplitResult{initOut, respOut} {
 		k1, k2 := pair.K1, pair.K2
 		if swapSplit {
 			k1, k2 = k2, k1
 		}
-		c1, err := NoiseAEADEncrypt(k1, 0, nil, p)
+		c1, err := noiseAEADEncrypt(k1, 0, nil, p)
 		if err != nil || !bytes.Equal(c1, wantC1) {
 			return nil, nil, nil, errors.New("c1 mismatch")
 		}
-		c2, err := NoiseAEADEncrypt(k2, 0, nil, p)
+		c1n1, err := noiseAEADEncrypt(k1, 1, nil, p)
+		if err != nil || !bytes.Equal(c1n1, wantC1N1) {
+			return nil, nil, nil, errors.New("c1_n1 mismatch")
+		}
+		c2, err := noiseAEADEncrypt(k2, 0, nil, p)
 		if err != nil || !bytes.Equal(c2, wantC2) {
 			return nil, nil, nil, errors.New("c2 mismatch")
 		}
@@ -149,7 +170,7 @@ func replayNoiseFixture(path string, flipPrologue, flipPSK, swapSplit bool) (*no
 	return &fx, initOut, respOut, nil
 }
 
-func TestNoiseFixtureReplay(t *testing.T) {
+func TestNoiseFixtureReplayAndCounterOneOracle(t *testing.T) {
 	fxPath := filepath.Join(repoRoot(t), "tools", "e2e-fixture", "noise-nnpsk0.json")
 	fx, initOut, respOut, err := replayNoiseFixture(fxPath, false, false, false)
 	if err != nil {
@@ -161,9 +182,19 @@ func TestNoiseFixtureReplay(t *testing.T) {
 	if !bytes.Equal(initOut.K1, respOut.K1) || !bytes.Equal(initOut.K2, respOut.K2) {
 		t.Fatal("initiator and responder split keys differ")
 	}
+	// Confirm little-endian counter 1 does not match the big-endian c1_n1 oracle.
+	var leNonce [12]byte
+	binary.LittleEndian.PutUint64(leNonce[4:], 1)
+	leCt, err := aesGCMEncrypt(initOut.K1, leNonce[:], nil, mustHex(t, fx.P), CodeBadInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(leCt) == fx.C1N1 {
+		t.Fatal("little-endian counter 1 must not match big-endian c1_n1")
+	}
 }
 
-func TestNoiseFixtureNegativeControls(t *testing.T) {
+func TestNoiseFixtureNegativeControlsAndCleanup(t *testing.T) {
 	fxPath := filepath.Join(repoRoot(t), "tools", "e2e-fixture", "noise-nnpsk0.json")
 
 	if _, _, _, err := replayNoiseFixture(fxPath, false, false, true); err == nil {
@@ -180,14 +211,12 @@ func TestNoiseFixtureNegativeControls(t *testing.T) {
 		t.Fatal("deleted/missing fixture must fail, never skip")
 	}
 
-	// Verify all-zero X25519 peer public key is rejected.
 	zeroPub := make([]byte, 32)
 	ePriv := mustHex(t, "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
 	if _, err := X25519DH(ePriv, zeroPub); !errors.Is(err, ErrBadInvite) {
 		t.Fatalf("expected ErrBadInvite for all-zero X25519 output, got %v", err)
 	}
 
-	// Verify Noise handshake secrets are erased after Split.
 	raw, err := os.ReadFile(fxPath)
 	if err != nil {
 		t.Fatal(err)
@@ -196,20 +225,50 @@ func TestNoiseFixtureNegativeControls(t *testing.T) {
 	if err := json.Unmarshal(raw, &fx); err != nil {
 		t.Fatal(err)
 	}
-	hs, err := NoiseInit(mustHex(t, fx.PSK), mustHex(t, fx.Prologue))
+	hs, err := noiseInit(mustHex(t, fx.PSK), mustHex(t, fx.Prologue))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NoiseWriteM1(hs, []byte(fx.M1Payload), ePriv); err != nil {
+	if _, err := noiseWriteM1(hs, []byte(fx.M1Payload), ePriv); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NoiseReadM2(hs, mustHex(t, fx.M2)); err != nil {
+	if _, err := noiseReadM2(hs, mustHex(t, fx.M2)); err != nil {
 		t.Fatal(err)
 	}
 	for name, buf := range map[string][]byte{"ck": hs.ck, "k": hs.k, "psk": hs.psk, "ePriv": hs.ePriv} {
 		if !isAllZero(buf) {
 			t.Fatalf("handshake secret %s was not zeroized after Split", name)
 		}
+	}
+
+	// Bad m1 tag zeroes responder handshake state.
+	respHS, err := noiseInit(mustHex(t, fx.PSK), mustHex(t, fx.Prologue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badM1 := mustHex(t, fx.M1)
+	badM1[len(badM1)-1] ^= 0xff
+	if _, err := noiseReadM1(respHS, badM1); !errors.Is(err, ErrBadInvite) {
+		t.Fatalf("expected ErrBadInvite on bad m1 tag, got %v", err)
+	}
+	for name, buf := range map[string][]byte{"ck": respHS.ck, "k": respHS.k, "psk": respHS.psk} {
+		if !isAllZero(buf) {
+			t.Fatalf("responder secret %s was not zeroized after bad m1", name)
+		}
+	}
+
+	// Failed PairOffer retires initiator state so a follow-up PairOffer with valid m2 fails.
+	ps, _, _, err := pairStartWithKey(fx.Invite, fx.DeviceID, "test-agent", ePriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badM2 := mustHex(t, fx.M2)
+	badM2[len(badM2)-1] ^= 0x01
+	if _, _, _, err := PairOffer(ps, B64URLEncode(badM2)); !errors.Is(err, ErrBadInvite) {
+		t.Fatalf("expected ErrBadInvite on bad m2, got %v", err)
+	}
+	if _, _, _, err := PairOffer(ps, B64URLEncode(mustHex(t, fx.M2))); !errors.Is(err, ErrBadInvite) {
+		t.Fatalf("retired PairState must fail subsequent PairOffer, got %v", err)
 	}
 }
 
@@ -282,6 +341,10 @@ type vectorsFile struct {
 		Plaintext string         `json:"plaintext"`
 		Record    string         `json:"record"`
 	} `json:"notes"`
+	CanonicalJSON []struct {
+		Value any    `json:"value"`
+		Hex   string `json:"hex"`
+	} `json:"canonical_json"`
 	Cues []struct {
 		Input string  `json:"input"`
 		Text  string  `json:"text"`
@@ -296,7 +359,9 @@ func TestVectorsByteForByte(t *testing.T) {
 		t.Fatalf("failed to read vectors.json: %v", err)
 	}
 	var v vectorsFile
-	if err := json.Unmarshal(raw, &v); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
 		t.Fatalf("failed to parse vectors.json: %v", err)
 	}
 
@@ -309,7 +374,6 @@ func TestVectorsByteForByte(t *testing.T) {
 		t.Fatal("h/k1/k2 disagree with vectors.json")
 	}
 
-	// Derivations
 	derived, err := DeriveRootAndSubkeys(initOut.H, initOut.K1, initOut.K2)
 	if err != nil {
 		t.Fatalf("DeriveRootAndSubkeys: %v", err)
@@ -327,7 +391,6 @@ func TestVectorsByteForByte(t *testing.T) {
 	check("k_sc", hex.EncodeToString(derived.KSc), v.KSc)
 	check("k_notes", hex.EncodeToString(derived.KNotes), v.KNotes)
 
-	// Swapped k1/k2 must produce a different root.
 	swapped, err := DeriveRootAndSubkeys(initOut.H, initOut.K2, initOut.K1)
 	if err != nil {
 		t.Fatal(err)
@@ -336,29 +399,28 @@ func TestVectorsByteForByte(t *testing.T) {
 		t.Fatal("swapped k1/k2 must not produce the same root")
 	}
 
-	// High-level pairing reproduces confirm, receipt_ok, receipt_reject byte for byte.
 	eInitPriv := mustHex(t, fx.EInitPriv)
 	eRespPriv := mustHex(t, fx.ERespPriv)
 	scBytes := mustHex(t, fx.SC)
 	cridBytes := mustHex(t, v.CRID)
 
-	ps, m1, invID, err := PairStart(v.Invite, v.DeviceID, "test-agent", PairOpts{EphemeralPriv: eInitPriv})
+	ps, m1, invID, err := pairStartWithKey(v.Invite, v.DeviceID, "test-agent", eInitPriv)
 	if err != nil {
-		t.Fatalf("PairStart: %v", err)
+		t.Fatalf("pairStartWithKey: %v", err)
 	}
 	check("invite_id", invID, v.InviteID)
 	check("m1", B64URLEncode(mustHex(t, fx.M1)), m1)
 
-	rs, gotName, m2, err := ResponderAccept(v.Invite, v.DeviceID, m1, scBytes, PairOpts{EphemeralPriv: eRespPriv})
+	rs, gotName, m2, err := responderAcceptWithKey(v.Invite, v.DeviceID, m1, scBytes, eRespPriv)
 	if err != nil {
-		t.Fatalf("ResponderAccept: %v", err)
+		t.Fatalf("responderAcceptWithKey: %v", err)
 	}
 	check("agent name", gotName, "test-agent")
 	check("m2", B64URLEncode(mustHex(t, fx.M2)), m2)
 
-	ps2, confirm, scStr, err := PairOffer(ps, m2, PairOpts{CRID: cridBytes})
+	ps2, confirm, scStr, err := pairOfferWithCRID(ps, m2, cridBytes)
 	if err != nil {
-		t.Fatalf("PairOffer: %v", err)
+		t.Fatalf("pairOfferWithCRID: %v", err)
 	}
 	check("confirm", confirm, v.Confirm)
 	check("sc", scStr, v.Session.SC)
@@ -372,7 +434,7 @@ func TestVectorsByteForByte(t *testing.T) {
 	}
 	check("receipt_ok", rcptOk, v.ReceiptOk)
 
-	rsRej, _, _, err := ResponderAccept(v.Invite, v.DeviceID, m1, scBytes, PairOpts{EphemeralPriv: eRespPriv})
+	rsRej, _, _, err := responderAcceptWithKey(v.Invite, v.DeviceID, m1, scBytes, eRespPriv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,21 +446,22 @@ func TestVectorsByteForByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("receipt_reject", rcptRej, v.ReceiptReject)
+	if !isAllZero(rsRej.root) {
+		t.Fatal("declined responder must zeroize unused root")
+	}
 
-	link, err := PairFinish(ps2, rcptOk, PairOpts{PairedAt: "2026-12-06T00:00:00.000Z"})
+	link, err := PairFinish(ps2, rcptOk, PairFinishOpts{PairedAt: "2026-12-06T00:00:00.000Z"})
 	if err != nil {
 		t.Fatalf("PairFinish: %v", err)
 	}
 	check("link.root", link.Root, v.RootB64)
 	check("link.kid", link.Kid, v.Kid)
 
-	// sc.get
 	now := time.Unix(1700000000, 0)
-	qMsg, err := SCQuery(link, mustHex(t, v.SCGet.QHex))
+	qMsg, err := scQueryWithQ(link, mustHex(t, v.SCGet.QHex), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	qMsg.At = now
 	check("sc_get.q", qMsg.Q, v.SCGet.Q)
 	scRep, err := SCAnswer(link, qMsg.Q, scBytes)
 	if err != nil {
@@ -412,7 +475,6 @@ func TestVectorsByteForByte(t *testing.T) {
 	}
 	check("sc_get.verified", gotSC, v.SCGet.SC)
 
-	// Session keys
 	kA2d, kD2a, err := DeriveSessionKeys(derived.Root, scBytes)
 	if err != nil {
 		t.Fatal(err)
@@ -420,14 +482,10 @@ func TestVectorsByteForByte(t *testing.T) {
 	check("k_a2d", hex.EncodeToString(kA2d), v.Session.KA2D)
 	check("k_d2a", hex.EncodeToString(kD2a), v.Session.KD2A)
 
-	// All 5 blobs
 	reqVec := v.Blobs["request"]
-	reqBlob, reqRID, err := Seal(link, v.Session.SC, reqVec.Name, reqVec.Args, SealOpts{
-		RID: mustHex(t, reqVec.RIDHex),
-		N:   mustHex(t, reqVec.NHex),
-	})
+	reqBlob, reqRID, err := sealWithRandom(link, v.Session.SC, reqVec.Name, reqVec.Args, mustHex(t, reqVec.RIDHex), mustHex(t, reqVec.NHex))
 	if err != nil {
-		t.Fatalf("Seal request: %v", err)
+		t.Fatalf("sealWithRandom request: %v", err)
 	}
 	check("blobs.request.rid", reqRID, reqVec.RID)
 	check("blobs.request.blob", reqBlob, reqVec.Blob)
@@ -442,9 +500,9 @@ func TestVectorsByteForByte(t *testing.T) {
 
 	for _, k := range []string{"ack", "result", "event", "final"} {
 		bv := v.Blobs[k]
-		gotBlob, err := SealReply(link, v.Session.SC, bv.Kind, bv.Name, bv.RID, bv.Data, SealOpts{N: mustHex(t, bv.NHex)})
+		gotBlob, err := sealReplyWithRandom(link, v.Session.SC, bv.Kind, bv.Name, bv.RID, bv.Data, mustHex(t, bv.NHex))
 		if err != nil {
-			t.Fatalf("SealReply %s: %v", k, err)
+			t.Fatalf("sealReplyWithRandom %s: %v", k, err)
 		}
 		check("blobs."+k+".blob", gotBlob, bv.Blob)
 		opened, err := Open(link, bv.Name, gotBlob, bv.RID)
@@ -457,10 +515,9 @@ func TestVectorsByteForByte(t *testing.T) {
 		}
 	}
 
-	// Notes record
-	gotNotes, err := NotesSeal(link, v.Notes.Doc, mustHex(t, v.Notes.NHex))
+	gotNotes, err := notesSealWithRandom(link, v.Notes.Doc, mustHex(t, v.Notes.NHex))
 	if err != nil {
-		t.Fatalf("NotesSeal: %v", err)
+		t.Fatalf("notesSealWithRandom: %v", err)
 	}
 	check("notes.record", gotNotes, v.Notes.Record)
 	openedDoc, err := NotesOpen(link, gotNotes)
@@ -471,21 +528,34 @@ func TestVectorsByteForByte(t *testing.T) {
 		t.Fatalf("unexpected notes doc: %v", openedDoc)
 	}
 
-	// ParseCues goldens
+	// Canonical JSON vectors
+	for i, c := range v.CanonicalJSON {
+		gotBytes, err := CanonicalJSON(c.Value)
+		if err != nil {
+			t.Fatalf("canonical_json[%d] failed: %v", i, err)
+		}
+		if hex.EncodeToString(gotBytes) != c.Hex {
+			t.Fatalf("canonical_json[%d] mismatch:\n  got:  %s\n  want: %s", i, hex.EncodeToString(gotBytes), c.Hex)
+		}
+	}
+
+	// ParseCues goldens: compare serialized show arguments (wire shape) as well as fields.
 	for i, c := range v.Cues {
 		got := ParseCues(c.Input)
-		if got.Text != c.Text {
-			t.Fatalf("cue[%d] text mismatch for %q: got %q want %q", i, c.Input, got.Text, c.Text)
+		gotArgs, err := CanonicalJSON(map[string]any{"text": got.Text, "marks": got.Marks})
+		if err != nil {
+			t.Fatalf("cue[%d] CanonicalJSON(got): %v", i, err)
 		}
-		if len(got.Marks) != len(c.Marks) {
-			t.Fatalf("cue[%d] marks len mismatch for %q: got %v want %v", i, c.Input, got.Marks, c.Marks)
+		wantMarks := c.Marks
+		if wantMarks == nil {
+			wantMarks = [][]any{}
 		}
-		for j, m := range got.Marks {
-			wantWord := int(c.Marks[j][0].(float64))
-			wantName := c.Marks[j][1].(string)
-			if m.Word != wantWord || m.Name != wantName {
-				t.Fatalf("cue[%d] mark[%d] mismatch: got %v want [%d %s]", i, j, m, wantWord, wantName)
-			}
+		wantArgs, err := CanonicalJSON(map[string]any{"text": c.Text, "marks": wantMarks})
+		if err != nil {
+			t.Fatalf("cue[%d] CanonicalJSON(want): %v", i, err)
+		}
+		if string(gotArgs) != string(wantArgs) {
+			t.Fatalf("cue[%d] show args mismatch for %q:\n  got:  %s\n  want: %s", i, c.Input, gotArgs, wantArgs)
 		}
 	}
 }
@@ -524,12 +594,153 @@ func makePairedLink(t *testing.T, deviceID string) (Link, string) {
 	return link, scStr
 }
 
+func sealRawReplyJSON(t *testing.T, link Link, scB64, name, ridB64, rawJSON string) string {
+	t.Helper()
+	devBytes, kidBytes, rootBytes, err := parseLink(link, CodeBadSeal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scBytes, _ := decodeFixedB64(scB64, 16, CodeBadSeal)
+	ridBytes, _ := decodeFixedB64(ridB64, 16, CodeBadSeal)
+	nBytes, _ := randBytes(16)
+	header := BuildBlobHeader(KindResult, kidBytes, scBytes, nBytes)
+	ad := BuildBlobAD(DirD2A, devBytes, []byte(name), ridBytes, header)
+	padded, err := padPlaintext([]byte(rawJSON), MaxSealedPlaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kMsg := deriveTrafficMsgKey(rootBytes, scBytes, DirD2A, nBytes)
+	defer Zeroize(kMsg)
+	ct, err := aesGCMEncrypt(kMsg, zeroNonce12, ad, padded, CodeBadSeal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return B64URLEncode(append(header, ct...))
+}
+
+func TestCanonicalJSONContract(t *testing.T) {
+	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
+
+	// Blocker 2: 1,500 U+2028 line separators encode literally to 4,508 bytes and round-trip in notes.
+	lsDoc := map[string]any{"x": strings.Repeat("\u2028", 1500)}
+	encoded, err := CanonicalJSON(lsDoc)
+	if err != nil {
+		t.Fatalf("CanonicalJSON(lsDoc): %v", err)
+	}
+	if len(encoded) != 4508 {
+		t.Fatalf("expected 4,508 bytes for 1,500 U+2028 note, got %d", len(encoded))
+	}
+	rec, err := NotesSeal(link, lsDoc)
+	if err != nil {
+		t.Fatalf("NotesSeal(lsDoc): %v", err)
+	}
+	opened, err := NotesOpen(link, rec)
+	if err != nil || opened["x"] != lsDoc["x"] {
+		t.Fatalf("NotesOpen(lsDoc) failed: %v", err)
+	}
+
+	// UTF-8 byte order (code point order): U+E000 before U+10000.
+	sorted, err := CanonicalJSON(map[string]any{"\U00010000": 1, "\uE000": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sorted) != "{\"\uE000\":2,\"\U00010000\":1}" {
+		t.Fatalf("unexpected key order: %s", sorted)
+	}
+
+	// -0 normalizes to 0; safe integer boundaries round-trip exactly.
+	negZero := math.Copysign(0, -1)
+	zOut, err := CanonicalJSON(map[string]any{"z": negZero})
+	if err != nil || string(zOut) != `{"z":0}` {
+		t.Fatalf("expected -0 -> 0, got %s err=%v", zOut, err)
+	}
+	safeOut, err := CanonicalJSON(map[string]any{"max": int64(MaxSafeJSONInt), "min": int64(-MaxSafeJSONInt)})
+	if err != nil || string(safeOut) != `{"max":9007199254740991,"min":-9007199254740991}` {
+		t.Fatalf("safe int boundary mismatch: %s err=%v", safeOut, err)
+	}
+
+	// Unsafe integers, non-finite floats and invalid UTF-8 / surrogates are refused on encode.
+	for _, bad := range []any{
+		map[string]any{"x": int64(9007199254740993)},
+		map[string]any{"x": int64(9007199254740992)},
+		map[string]any{"x": int64(-9007199254740992)},
+		map[string]any{"x": uint64(9007199254740992)},
+		map[string]any{"x": float64(9007199254740992)},
+		map[string]any{"x": math.NaN()},
+		map[string]any{"x": math.Inf(1)},
+		map[string]any{"x": "\xed\xa0\x80"}, // WTF-8 lone high surrogate
+	} {
+		if _, err := CanonicalJSON(bad); !errors.Is(err, ErrBadSeal) {
+			t.Fatalf("expected ErrBadSeal for %#v, got %v", bad, err)
+		}
+	}
+
+	// On decode: unsafe integer 9007199254740993 and escaped lone high surrogate \ud800 are refused, never rounded or replaced with U+FFFD.
+	ridBytes, _ := randBytes(16)
+	rid := B64URLEncode(ridBytes)
+	unsafeIntBlob := sealRawReplyJSON(t, link, sc, "status", rid, `{"ok":true,"x":9007199254740993}`)
+	if _, err := Open(link, "status", unsafeIntBlob, rid); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("expected ErrBadSeal decoding 9007199254740993, got %v", err)
+	}
+	loneSurrogateBlob := sealRawReplyJSON(t, link, sc, "status", rid, `{"ok":true,"x":"\ud800"}`)
+	if _, err := Open(link, "status", loneSurrogateBlob, rid); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("expected ErrBadSeal decoding lone surrogate, got %v", err)
+	}
+}
+
+func TestPublicSealingFreshRandomness(t *testing.T) {
+	// Blocker 3: public Seal, SealReply and NotesSeal always draw distinct n (and rid) per call.
+	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
+
+	b1, r1, err := Seal(link, sc, "show", map[string]any{"text": "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, r2, err := Seal(link, sc, "show", map[string]any{"text": "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw1, _ := B64URLDecode(b1, CodeBadSeal)
+	raw2, _ := B64URLDecode(b2, CodeBadSeal)
+	if bytes.Equal(raw1[26:42], raw2[26:42]) || r1 == r2 {
+		t.Fatal("Seal must draw fresh n and rid on every call")
+	}
+
+	rep1, err := SealReply(link, sc, "result", "show", r1, map[string]any{"ok": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep2, err := SealReply(link, sc, "result", "show", r1, map[string]any{"ok": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr1, _ := B64URLDecode(rep1, CodeBadSeal)
+	rr2, _ := B64URLDecode(rep2, CodeBadSeal)
+	if bytes.Equal(rr1[26:42], rr2[26:42]) {
+		t.Fatal("SealReply must draw fresh n on every call")
+	}
+
+	n1, err := NotesSeal(link, map[string]any{"k": "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := NotesSeal(link, map[string]any{"k": "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nr1, _ := B64URLDecode(n1, CodeBadSeal)
+	nr2, _ := B64URLDecode(n2, CodeBadSeal)
+	if bytes.Equal(nr1[1:17], nr2[1:17]) {
+		t.Fatal("NotesSeal must draw fresh n on every call")
+	}
+}
+
 func TestPairingSecurityAndNoTrafficGCM(t *testing.T) {
 	trafficCalls := 0
-	SetTrafficSealObserver(func(dir, kind byte, name string) {
+	setTrafficSealObserver(func(dir, kind byte, name string) {
 		trafficCalls++
 	})
-	defer SetTrafficSealObserver(nil)
+	defer setTrafficSealObserver(nil)
 
 	s, _ := randBytes(32)
 	inv, _ := FormatInvite(s)
@@ -555,40 +766,33 @@ func TestPairingSecurityAndNoTrafficGCM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Spy must count zero traffic GCM sealer calls across the entire pairing flow.
 	if trafficCalls != 0 {
 		t.Fatalf("expected 0 traffic GCM calls during pairing, got %d", trafficCalls)
 	}
 
-	// Owner rejects (valid 0x00 receipt), missing receipt, another pairing's receipt, confirm tag as receipt: all ErrNotConfirmed.
-	rsRej, _, m2Rej, _ := ResponderAccept(inv, devID, m1, sc)
 	psRejStart, m1Rej, _, _ := PairStart(inv, devID, "agent-b")
 	rsRej2, _, m2Rej2, _ := ResponderAccept(inv, devID, m1Rej, sc)
-	psRej2, confRej2, _, _ := PairOffer(psRejStart, m2Rej2)
+	_, confRej2, _, _ := PairOffer(psRejStart, m2Rej2)
 	_ = ResponderVerifyConfirm(rsRej2, confRej2)
 	otherApproved, _ := ResponderReceipt(rsRej2, true)
-	_, _ = rsRej, m2Rej
 
-	// Rejected 0x00 receipt for this exact pairing:
 	psRejTestStart, m1RejTest, _, _ := PairStart(inv, devID, "agent-rej")
 	rsRejTest, _, m2RejTest, _ := ResponderAccept(inv, devID, m1RejTest, sc)
 	psRejTest, confRejTest, _, _ := PairOffer(psRejTestStart, m2RejTest)
 	_ = ResponderVerifyConfirm(rsRejTest, confRejTest)
 	rcptRejected, _ := ResponderReceipt(rsRejTest, false)
+	if !isAllZero(rsRejTest.root) {
+		t.Fatal("ResponderReceipt(false) must erase unused root")
+	}
 	if _, err := PairFinish(psRejTest, rcptRejected); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("rejected receipt must fail with ErrNotConfirmed, got %v", err)
 	}
-
-	// Missing receipt (commit failed / withheld):
 	if _, err := PairFinish(ps2, ""); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("missing receipt must fail with ErrNotConfirmed, got %v", err)
 	}
-	// Another pairing's approved receipt:
 	if _, err := PairFinish(ps2, otherApproved); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("another pairing's receipt must fail with ErrNotConfirmed, got %v", err)
 	}
-	// Confirm tag as receipt (raw and prefixed with 0x01):
 	confRaw, _ := B64URLDecode(conf, CodeBadSeal)
 	fakeRcpt := append([]byte{0x01}, confRaw[16:]...)
 	if _, err := PairFinish(ps2, conf); !errors.Is(err, ErrNotConfirmed) {
@@ -597,9 +801,7 @@ func TestPairingSecurityAndNoTrafficGCM(t *testing.T) {
 	if _, err := PairFinish(ps2, B64URLEncode(fakeRcpt)); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("0x01||confirmTag must fail with ErrNotConfirmed, got %v", err)
 	}
-	_ = psRej2
 
-	// Real approved receipt succeeds and still 0 traffic GCM calls.
 	link, err := PairFinish(ps2, rcptOk)
 	if err != nil {
 		t.Fatalf("PairFinish failed: %v", err)
@@ -607,8 +809,6 @@ func TestPairingSecurityAndNoTrafficGCM(t *testing.T) {
 	if trafficCalls != 0 {
 		t.Fatalf("expected 0 traffic GCM calls after PairFinish, got %d", trafficCalls)
 	}
-
-	// First traffic seal increments the spy (proving the spy works!).
 	if _, _, err := Seal(link, scStr, "show", map[string]any{"text": "hi"}); err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +816,6 @@ func TestPairingSecurityAndNoTrafficGCM(t *testing.T) {
 		t.Fatalf("expected 1 traffic GCM call after Seal, got %d", trafficCalls)
 	}
 
-	// Invalid invites rejected.
 	for _, bad := range []string{"", "ABCDEF12", "mi1.short", "mi2." + inv[4:], "mi1." + strings.Repeat("!", 43)} {
 		if _, _, _, err := PairStart(bad, devID, "a"); !errors.Is(err, ErrBadInvite) {
 			t.Fatalf("invite %q must fail with ErrBadInvite, got %v", bad, err)
@@ -648,7 +847,27 @@ func TestSCGetRules(t *testing.T) {
 		t.Fatalf("SCVerify before sentAt must fail with ErrBadSeal, got %v", err)
 	}
 
-	// Wrong q, wrong device_id, wrong kid, tampered tag all fail.
+	// Blocker 1: fail closed on zero At (including after JSON round-trip) or zero nowOpt.
+	zeroAtQ := q
+	zeroAtQ.At = time.Time{}
+	if _, err := SCVerify(link, zeroAtQ, rep, t0); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("SCVerify with zero At must fail closed with ErrBadSeal, got %v", err)
+	}
+	wireBytes, _ := json.Marshal(q)
+	var rtQ SCQueryMsg
+	_ = json.Unmarshal(wireBytes, &rtQ)
+	if _, err := SCVerify(link, rtQ, rep, t0); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("SCVerify on JSON round-tripped SCQueryMsg must fail closed with ErrBadSeal, got %v", err)
+	}
+	if _, err := SCVerify(link, q, rep, time.Time{}); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("SCVerify with zero nowOpt must fail closed with ErrBadSeal, got %v", err)
+	}
+	wrongKidQ := q
+	wrongKidQ.Kid = "deadbeef01234567"
+	if _, err := SCVerify(link, wrongKidQ, rep, t0); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("SCVerify with mismatched kid must fail with ErrBadSeal, got %v", err)
+	}
+
 	q2, _ := SCQuery(link)
 	q2.At = t0
 	if _, err := SCVerify(link, q2, rep, t0); !errors.Is(err, ErrBadSeal) {
@@ -674,11 +893,13 @@ func TestSCGetRules(t *testing.T) {
 	}
 }
 
-func TestBlobBindingAndLimits(t *testing.T) {
+func TestBlobBindingLimitsAndPrivateBoundary(t *testing.T) {
 	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
 	otherLink, _ := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
 	otherDev := link
 	otherDev.DeviceID = "molty-fedcba9876543210fedcba9876543210"
+	sameRootOtherKid := link
+	sameRootOtherKid.Kid = "deadbeef01234567"
 
 	blob, rid, err := Seal(link, sc, "show", map[string]any{"text": "secret"})
 	if err != nil {
@@ -690,11 +911,14 @@ func TestBlobBindingAndLimits(t *testing.T) {
 	if _, err := OpenRequest(otherLink, "show", blob); !errors.Is(err, ErrBadSeal) {
 		t.Fatal("moved to another slot must fail")
 	}
+	if _, err := OpenRequest(sameRootOtherKid, "show", blob); !errors.Is(err, ErrBadSeal) {
+		t.Fatal("moved to another kid with same root must fail")
+	}
 	if _, err := OpenRequest(link, "ask", blob); !errors.Is(err, ErrBadSeal) {
 		t.Fatal("renamed command must fail")
 	}
 	if _, err := Open(link, "show", blob, rid); !errors.Is(err, ErrBadSeal) {
-		t.Fatal("request opened as reply (wrong direction/kind) must fail")
+		t.Fatal("request opened as reply must fail")
 	}
 
 	replyBlob, err := SealReply(link, sc, "result", "show", rid, map[string]any{"ok": true})
@@ -709,14 +933,13 @@ func TestBlobBindingAndLimits(t *testing.T) {
 		t.Fatal("reply opened as request must fail")
 	}
 
-	// Flip header kind byte
 	rawReply, _ := B64URLDecode(replyBlob, CodeBadSeal)
 	rawReply[1] = KindFinal
 	if _, err := Open(link, "show", B64URLEncode(rawReply), rid); !errors.Is(err, ErrBadSeal) {
 		t.Fatal("modified header kind must fail")
 	}
 
-	// Size limits: synthetic 32,768-byte arguments fit 33,792 padded and frame < 64 KiB.
+	// Format-only Seal accepts synthetic 32,768-byte args and enforces 33,792-byte ceiling.
 	synthVal := strings.Repeat("a", 32768-len(`{"x":""}`))
 	synthBlob, _, err := Seal(link, sc, "show", map[string]any{"x": synthVal})
 	if err != nil {
@@ -726,23 +949,44 @@ func TestBlobBindingAndLimits(t *testing.T) {
 		t.Fatalf("sealed blob base64 length %d exceeds 64 KiB", len(synthBlob))
 	}
 
-	// Exact ceiling (33,792 bytes plaintext) fits; one byte more (33,793) fails with ErrTooLarge.
 	overhead := len(`{"args":{"x":""},"rid":"`) + 22 + len(`"}`)
 	exactVal := strings.Repeat("b", MaxSealedPlaintext-overhead)
 	if _, _, err := Seal(link, sc, "show", map[string]any{"x": exactVal}); err != nil {
 		t.Fatalf("exact 33,792-byte plaintext must fit: %v", err)
 	}
-	overVal := exactVal + "b"
-	if _, _, err := Seal(link, sc, "show", map[string]any{"x": overVal}); !errors.Is(err, ErrTooLarge) {
+	if _, _, err := Seal(link, sc, "show", map[string]any{"x": exactVal + "b"}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("33,793-byte plaintext must fail with ErrTooLarge, got %v", err)
 	}
 
-	// Private client refuses atlas.load with ErrPrivateMode.
+	// Private client boundary checks: show.text 4,096-byte limit and atlas layouts.
+	now := time.Now()
+	if _, err := NewPendingRequest(link, sc, now, "show", map[string]any{"text": strings.Repeat("s", 4096)}); err != nil {
+		t.Fatalf("4,096-byte show.text must be allowed: %v", err)
+	}
+	if _, err := NewPendingRequest(link, sc, now, "show", map[string]any{"text": strings.Repeat("s", 4097)}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("4,097-byte show.text must fail with ErrTooLarge, got %v", err)
+	}
 	if IsPrivateAllowed("atlas.load") {
 		t.Fatal("atlas.load must not be in private allowlist")
 	}
-	if _, err := NewPendingRequest(link, sc, time.Now(), "atlas.load", map[string]any{}); !errors.Is(err, ErrPrivateMode) {
+	if _, err := NewPendingRequest(link, sc, now, "atlas.load", map[string]any{}); !errors.Is(err, ErrPrivateMode) {
 		t.Fatalf("atlas.load must fail with ErrPrivateMode, got %v", err)
+	}
+	if _, err := NewPendingRequest(link, sc, now, "scene.play", map[string]any{"pkg": "atlas", "layout": "atlas"}); !errors.Is(err, ErrPrivateMode) {
+		t.Fatalf("bundled atlas/atlas scene.play must fail with ErrPrivateMode, got %v", err)
+	}
+	if _, err := NewPendingRequest(link, sc, now, "scene.queue", map[string]any{"pkg": "atlas", "layout": "atlas"}); !errors.Is(err, ErrPrivateMode) {
+		t.Fatalf("bundled atlas/atlas scene.queue must fail with ErrPrivateMode, got %v", err)
+	}
+	if _, err := NewPendingRequest(link, sc, now, "scene.play", map[string]any{"pkg": "custom", "layout": "sky"}, PrivateCommandOpts{
+		Layout: map[string]any{"items": []any{map[string]any{"k": "atlas", "r": 1}}},
+	}); !errors.Is(err, ErrPrivateMode) {
+		t.Fatalf("resolved layout with atlas item must fail with ErrPrivateMode, got %v", err)
+	}
+	if _, err := NewPendingRequest(link, sc, now, "scene.play", map[string]any{"pkg": "rhythm", "layout": "clock"}, PrivateCommandOpts{
+		Layout: map[string]any{"items": []any{map[string]any{"k": "beat", "r": 0.672}}},
+	}); err != nil {
+		t.Fatalf("non-atlas layout must be allowed: %v", err)
 	}
 }
 
@@ -751,19 +995,23 @@ func TestNotesBindingAndLimits(t *testing.T) {
 	otherSlot, _ := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
 	otherDev := link
 	otherDev.DeviceID = "molty-fedcba9876543210fedcba9876543210"
+	sameRootOtherKid := link
+	sameRootOtherKid.Kid = "deadbeef01234567"
 
 	rec, err := NotesSeal(link, map[string]any{"k": "v"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NotesOpen(otherSlot, rec); !errors.Is(err, ErrBadSeal) {
-		t.Fatal("notes copied to another kid must fail")
+		t.Fatal("notes copied to another slot must fail")
+	}
+	if _, err := NotesOpen(sameRootOtherKid, rec); !errors.Is(err, ErrBadSeal) {
+		t.Fatal("notes opened with same root and different kid must fail (kid binding)")
 	}
 	if _, err := NotesOpen(otherDev, rec); !errors.Is(err, ErrBadSeal) {
 		t.Fatal("notes copied to another device must fail")
 	}
 
-	// Exact 6,080-byte document fits under 8 KiB (8192 bytes) after encoding; +1 byte fails ErrTooLarge.
 	exactVal := strings.Repeat("n", MaxNotesPlaintext-len(`{"d":""}`))
 	bigRec, err := NotesSeal(link, map[string]any{"d": exactVal})
 	if err != nil {
@@ -781,14 +1029,13 @@ func TestNotesBindingAndLimits(t *testing.T) {
 	}
 }
 
-func TestReplayRetryAndCompletion(t *testing.T) {
+func TestReplayRetrySubscriptionsAndCompletion(t *testing.T) {
 	link, sc1 := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
 	sc2Bytes, _ := randBytes(16)
 	sc2 := B64URLEncode(sc2Bytes)
 	sc3Bytes, _ := randBytes(16)
 	sc3 := B64URLEncode(sc3Bytes)
 
-	// Board-side replay window across session roll and slot isolation.
 	winA, err := NewReplayWindow(sc1)
 	if err != nil {
 		t.Fatal(err)
@@ -807,7 +1054,13 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 		t.Fatalf("duplicate rid in same session must be ErrReplay, got %v", err)
 	}
 
-	// Roll session; same rid under new session OR old session is still ErrReplay!
+	// Repeat roll with current sc1 is idempotent and preserves rid1 across the next roll.
+	if err := winA.Roll("AQ"); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("invalid 1-byte sc to Roll must fail with ErrBadSeal, got %v", err)
+	}
+	if err := winA.Roll(sc1); err != nil {
+		t.Fatalf("idempotent Roll(sc1) failed: %v", err)
+	}
 	if err := winA.Roll(sc2); err != nil {
 		t.Fatal(err)
 	}
@@ -817,8 +1070,6 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 	if err := winA.CheckAndReserve(sc1, rid1); !errors.Is(err, ErrReplay) {
 		t.Fatalf("same rid under previous live session must be ErrReplay, got %v", err)
 	}
-
-	// Unknown/pre-restart sc is ErrStaleSession and never clears the replay sets.
 	if err := winA.CheckAndReserve(sc3, rid1); !errors.Is(err, ErrStaleSession) {
 		t.Fatalf("unknown sc must be ErrStaleSession, got %v", err)
 	}
@@ -826,7 +1077,6 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 		t.Fatal("stale_session must not clear replay sets")
 	}
 
-	// Slot B flood hits ErrBusy at 129 while slot A still catches rid1 replay.
 	for i := 0; i < ReplaySetMax; i++ {
 		r, _ := randBytes(16)
 		if err := winB.CheckAndReserve(sc1, B64URLEncode(r)); err != nil {
@@ -841,7 +1091,6 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 		t.Fatal("slot B flood must not affect slot A replay set")
 	}
 
-	// SeqTracker
 	seq := NewSeqTracker()
 	if err := seq.Accept(sc1, 1); err != nil {
 		t.Fatal(err)
@@ -859,7 +1108,6 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 		t.Fatalf("seq 0 must be ErrBadSeal, got %v", err)
 	}
 
-	// PendingRequest: mutation never resealed after send; identical blob resent while fresh; outcome_unknown once expired.
 	t0 := time.Unix(1700000000, 0)
 	req, err := NewPendingRequest(link, sc1, t0, "show", map[string]any{"text": "hi"})
 	if err != nil {
@@ -880,28 +1128,45 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 		t.Fatalf("expired mutation retry must fail with ErrOutcomeUnknown, got %v", err)
 	}
 
-	// Read may be resealed with fresh sc and rid.
+	// Read reseal atomicity and refusal after completion.
 	readReq, err := NewPendingRequest(link, sc1, t0, "status", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldRID := readReq.RID
-	_, _ = readReq.BlobForSend(t0.Add(time.Second))
+	oldBlob := readReq.Blob
+	if err := readReq.ResealRead("AQ", t0.Add(5*time.Minute)); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("invalid sc to ResealRead must fail: %v", err)
+	}
+	if readReq.SC != sc1 || readReq.RID != oldRID || readReq.Blob != oldBlob {
+		t.Fatal("failed ResealRead must not mutate state")
+	}
 	if err := readReq.ResealRead(sc2, t0.Add(5*time.Minute)); err != nil {
 		t.Fatalf("resealing a read must succeed: %v", err)
 	}
 	if readReq.RID == oldRID || readReq.SC != sc2 {
 		t.Fatal("resealed read must get a new rid and sc")
 	}
+	statusRes, _ := SealReply(link, sc2, "result", "status", readReq.RID, map[string]any{"ok": true, "result": map[string]any{}})
+	if out, err := readReq.AcceptReply("status", statusRes); err != nil || !out.Terminal {
+		t.Fatalf("status result must complete read: %+v err=%v", out, err)
+	}
+	if err := readReq.ResealRead(sc1, t0.Add(6*time.Minute)); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("resealing completed read must fail with ErrBadSeal, got %v", err)
+	}
 
-	// Completion rules: ask ignores ack as non-terminal, completes once on final answer.
+	// Ask: empty answer does not finish ask; valid answer completes once.
 	askReq, err := NewPendingRequest(link, sc1, t0, "ask", map[string]any{"text": "ok?"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ackBlob, _ := SealReply(link, sc1, "ack", "ask", askReq.RID, map[string]any{"id": "a1"})
+	emptyAns, _ := SealReply(link, sc1, "final", "answer", askReq.RID, map[string]any{})
 	ansBlob, _ := SealReply(link, sc1, "final", "answer", askReq.RID, map[string]any{"index": 1})
 
+	if _, err := askReq.AcceptReply("answer", emptyAns); !errors.Is(err, ErrBadSeal) || askReq.Done {
+		t.Fatalf("empty answer must fail with ErrBadSeal without finishing ask: err=%v done=%v", err, askReq.Done)
+	}
 	outAck, err := askReq.AcceptReply("ask", ackBlob)
 	if err != nil || !outAck.Accepted || outAck.Terminal || askReq.Done {
 		t.Fatalf("ask ack must be accepted non-terminal: %+v", outAck)
@@ -910,7 +1175,6 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 	if err != nil || !outAns.Accepted || !outAns.Terminal || !askReq.Done {
 		t.Fatalf("ask final answer must be terminal: %+v", outAns)
 	}
-	// Reordered ack and duplicate answer after completion are duplicates.
 	outLateAck, err := askReq.AcceptReply("ask", ackBlob)
 	if err != nil || outLateAck.Accepted || !outLateAck.Duplicate {
 		t.Fatalf("late ack after completion must be duplicate: %+v", outLateAck)
@@ -920,19 +1184,170 @@ func TestReplayRetryAndCompletion(t *testing.T) {
 		t.Fatalf("duplicate answer must be ignored: %+v", outDupAns)
 	}
 
-	// pkg.install: ack is non-terminal; final end is terminal.
+	// pkg.install: unknown end state must not finish install.
 	pkgReq, err := NewPendingRequest(link, sc1, t0, "pkg.install", map[string]any{"id": "cat"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pkgAck, _ := SealReply(link, sc1, "ack", "pkg.install", pkgReq.RID, map[string]any{"id": "cat"})
+	pkgBadEnd, _ := SealReply(link, sc1, "final", "end", pkgReq.RID, map[string]any{"state": "unknown"})
 	pkgEnd, _ := SealReply(link, sc1, "final", "end", pkgReq.RID, map[string]any{"state": "declined"})
-	o1, err := pkgReq.AcceptReply("pkg.install", pkgAck)
-	if err != nil || o1.Terminal || pkgReq.Done {
+	if o1, err := pkgReq.AcceptReply("pkg.install", pkgAck); err != nil || o1.Terminal || pkgReq.Done {
 		t.Fatal("pkg.install ack must not be terminal")
 	}
-	o2, err := pkgReq.AcceptReply("end", pkgEnd)
-	if err != nil || !o2.Terminal || !pkgReq.Done {
+	if _, err := pkgReq.AcceptReply("end", pkgBadEnd); !errors.Is(err, ErrBadSeal) || pkgReq.Done {
+		t.Fatalf("unknown install end state must fail without finishing install: err=%v done=%v", err, pkgReq.Done)
+	}
+	if o2, err := pkgReq.AcceptReply("end", pkgEnd); err != nil || !o2.Terminal || !pkgReq.Done {
 		t.Fatal("pkg.install end must be terminal")
+	}
+
+	// Subscriptions: ring events and final end route through Subscription after command result.
+	sceneReq, err := NewPendingRequest(link, sc1, t0, "scene.play", map[string]any{"pkg": "rhythm", "layout": "clock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sceneRes, _ := SealReply(link, sc1, "result", "scene.play", sceneReq.RID, map[string]any{"ok": true})
+	if out, err := sceneReq.AcceptReply("scene.play", sceneRes); err != nil || !out.Terminal {
+		t.Fatalf("scene.play result must be terminal: %+v err=%v", out, err)
+	}
+	sub, err := NewSubscription(link, sceneReq.RID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring1, _ := SealReply(link, sc1, "event", "ring", sceneReq.RID, map[string]any{"delta": 1, "seq": 1})
+	badEnd, _ := SealReply(link, sc1, "final", "end", sceneReq.RID, map[string]any{"state": "bogus"})
+	goodEnd, _ := SealReply(link, sc1, "final", "end", sceneReq.RID, map[string]any{"state": "replaced"})
+	if ev, err := sub.AcceptEvent("ring", ring1); err != nil || !ev.Accepted || ev.Ended {
+		t.Fatalf("first ring event must be accepted: %+v err=%v", ev, err)
+	}
+	if _, err := sub.AcceptEvent("ring", ring1); !errors.Is(err, ErrReplay) {
+		t.Fatalf("replayed ring seq must fail with ErrReplay, got %v", err)
+	}
+	if _, err := sub.AcceptEvent("end", badEnd); !errors.Is(err, ErrBadSeal) || sub.Ended() {
+		t.Fatalf("unknown subscription end state must fail without ending: err=%v ended=%v", err, sub.Ended())
+	}
+	if endOut, err := sub.AcceptEvent("end", goodEnd); err != nil || !endOut.Accepted || !endOut.Ended || !sub.Ended() {
+		t.Fatalf("valid subscription end must finish subscription: %+v err=%v", endOut, err)
+	}
+	if dupOut, err := sub.AcceptEvent("end", goodEnd); err != nil || dupOut.Accepted || !dupOut.Duplicate {
+		t.Fatalf("duplicate subscription end must be duplicate: %+v err=%v", dupOut, err)
+	}
+}
+
+func TestConcurrentReplayAndCompletion(t *testing.T) {
+	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
+	const workers = 32
+
+	// ReplayWindow: exactly one goroutine reserves the same rid.
+	win, err := NewReplayWindow(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ridBytes, _ := randBytes(16)
+	rid := B64URLEncode(ridBytes)
+	var winOK, winReplay atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			err := win.CheckAndReserve(sc, rid)
+			if err == nil {
+				winOK.Add(1)
+			} else if errors.Is(err, ErrReplay) {
+				winReplay.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if winOK.Load() != 1 || winReplay.Load() != workers-1 {
+		t.Fatalf("ReplayWindow race: want 1 ok / %d replay, got %d / %d", workers-1, winOK.Load(), winReplay.Load())
+	}
+
+	// SeqTracker: exactly one goroutine accepts seq 1.
+	seq := NewSeqTracker()
+	var seqOK, seqReplay atomic.Int32
+	start = make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			err := seq.Accept(sc, 1)
+			if err == nil {
+				seqOK.Add(1)
+			} else if errors.Is(err, ErrReplay) {
+				seqReplay.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if seqOK.Load() != 1 || seqReplay.Load() != workers-1 {
+		t.Fatalf("SeqTracker race: want 1 ok / %d replay, got %d / %d", workers-1, seqOK.Load(), seqReplay.Load())
+	}
+
+	// PendingRequest: exactly one goroutine completes an ask on concurrent answer delivery.
+	askReq, err := NewPendingRequest(link, sc, time.Now(), "ask", map[string]any{"text": "race?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ansBlob, _ := SealReply(link, sc, "final", "answer", askReq.RID, map[string]any{"index": 0})
+	var reqAccepted, reqDup atomic.Int32
+	start = make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			out, err := askReq.AcceptReply("answer", ansBlob)
+			if err != nil {
+				return
+			}
+			if out.Accepted && out.Terminal {
+				reqAccepted.Add(1)
+			} else if !out.Accepted && out.Duplicate {
+				reqDup.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if reqAccepted.Load() != 1 || reqDup.Load() != workers-1 {
+		t.Fatalf("PendingRequest race: want 1 accepted / %d dup, got %d / %d", workers-1, reqAccepted.Load(), reqDup.Load())
+	}
+
+	// Subscription: exactly one goroutine ends a subscription on concurrent end delivery.
+	sub, err := NewSubscription(link, askReq.RID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endBlob, _ := SealReply(link, sc, "final", "end", askReq.RID, map[string]any{"state": "done"})
+	var subEnded, subDup atomic.Int32
+	start = make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			out, err := sub.AcceptEvent("end", endBlob)
+			if err != nil {
+				return
+			}
+			if out.Accepted && out.Ended {
+				subEnded.Add(1)
+			} else if !out.Accepted && out.Duplicate {
+				subDup.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if subEnded.Load() != 1 || subDup.Load() != workers-1 {
+		t.Fatalf("Subscription race: want 1 ended / %d dup, got %d / %d", workers-1, subEnded.Load(), subDup.Load())
 	}
 }
