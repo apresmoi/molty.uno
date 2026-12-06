@@ -54,6 +54,7 @@ interface DeviceRpc {
   notes(id: string, token: string, req: Parameters<AgentApi["notes"]>[1]): ReturnType<AgentApi["notes"]>;
   speechStats(id: string, ownerKey: string, req: Parameters<OwnerApi["speechStats"]>[1]): ReturnType<OwnerApi["speechStats"]>;
   phrases(id: string, token: string, req: unknown): ReturnType<AgentApi["phrases"]>;
+  burnInvite(id: string, inviteId: string): Promise<void>;
 }
 
 function backendFor(env: Env): RelayBackend {
@@ -83,6 +84,7 @@ function backendFor(env: Env): RelayBackend {
         notes: (token, req) => stub.notes(id, token, req),
         speechStats: (ownerKey, req) => stub.speechStats(id, ownerKey, req),
         phrases: (token, req) => stub.phrases(id, token, req),
+        burnInvite: (inviteId) => stub.burnInvite(id, inviteId),
       };
     },
   };

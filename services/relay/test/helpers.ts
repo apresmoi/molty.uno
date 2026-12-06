@@ -84,7 +84,7 @@ export class FakeVoice implements VoiceProvider {
 /** The skill's CHANGES.md on GitHub: tests that don't pass `skillChanges` never see the room read it. */
 const CHANGES_RE = /\/skills\/molty\/CHANGES\.md$/;
 
-export function makeRoom(opts: { kv?: MemoryKV; deviceId?: string; host?: FakeHost; voice?: FakeVoice; timings?: Partial<RoomTimings>; skillChanges?: string } & Partial<Pick<RoomDeps, "github" | "enroll" | "requireBoundId" | "admitDevice" | "webhooksEnabled" | "clock" | "scheduler" | "fetch" | "resolveHost" | "log" | "releases" | "classifier" | "reflexKeys" | "packagesRef" | "voiced">> = {}) {
+export function makeRoom(opts: { kv?: MemoryKV; deviceId?: string; host?: FakeHost; voice?: FakeVoice; timings?: Partial<RoomTimings>; skillChanges?: string } & Partial<Pick<RoomDeps, "github" | "enroll" | "requireBoundId" | "admitDevice" | "webhooksEnabled" | "e2eMode" | "clock" | "scheduler" | "fetch" | "resolveHost" | "log" | "releases" | "classifier" | "reflexKeys" | "packagesRef" | "voiced">> = {}) {
   const kv = opts.kv ?? new MemoryKV();
   const host = opts.host ?? new FakeHost();
   const voice = opts.voice ?? new FakeVoice();
@@ -100,6 +100,7 @@ export function makeRoom(opts: { kv?: MemoryKV; deviceId?: string; host?: FakeHo
     requireBoundId: opts.requireBoundId,
     admitDevice: opts.admitDevice,
     webhooksEnabled: opts.webhooksEnabled,
+    e2eMode: opts.e2eMode,
     github: opts.github,
     fetch: async (req: Request) => {
       if (CHANGES_RE.test(req.url)) return opts.skillChanges ? new Response(opts.skillChanges) : new Response("offline in tests", { status: 503 });

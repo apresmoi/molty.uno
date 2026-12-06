@@ -34,6 +34,19 @@ export type ErrorCode =
   | "unknown_version"
   | "forbidden"
   | "voice_box_offline"
+  | "private_mode"
+  | "e2e_required"
+  | "bad_seal"
+  | "replay"
+  | "stale_session"
+  | "busy"
+  | "not_owner"
+  | "unknown_key"
+  | "bad_invite"
+  | "invite_used"
+  | "invite_expired"
+  | "slots_full"
+  | "downgrade"
   | "internal"
   | (string & {}); // device-reported codes pass through verbatim
 
@@ -93,8 +106,11 @@ export interface JobView {
 export interface PairRequest {
   device_id: string;
   link_code?: string;
+  invite_id?: string;
+  m1?: string;
+  confirm?: string;
   agent_name?: string;
-  /** Resume waiting on an earlier request that returned `pending`. */
+  /** Resume waiting on an earlier request that returned `pending` or `offered`. */
   pair_id?: string;
   /** How long to hold the call open (ms). Capped at the pairing window. */
   wait_ms?: number;
@@ -107,8 +123,9 @@ export interface PairRequest {
 }
 
 export type PairResult =
-  | { status: "approved"; agent_token: string; device_id: string; agent_name: string; code: string; api_version: number; role?: "voice" }
-  | { status: "pending"; pair_id: string; code: string; expires_in_s: number };
+  | { status: "approved"; agent_token: string; device_id: string; agent_name: string; code?: string; kid?: string; receipt?: string; api_version: number; role?: "voice" }
+  | { status: "offered"; pair_id: string; m2: string; expires_in_s: number }
+  | { status: "pending"; pair_id: string; code?: string; expires_in_s: number };
 
 export interface AgentApi {
   pair(req: PairRequest): Promise<Outcome<PairResult>>;
@@ -170,6 +187,8 @@ export interface AgentApi {
    * ids}` (raw; validated here). Always answers the list: `{phrases, builtins, limits, voice}`.
    */
   phrases(token: string, req: unknown): Promise<Outcome>;
+  /** Burns a misplaced invite on the device without logging or storing the invite secret. */
+  burnInvite?(inviteId: string): Promise<void>;
 }
 
 /** off: text only. Molty shows what agents say and never listens. */

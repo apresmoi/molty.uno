@@ -138,9 +138,9 @@ const KEY = {
 /** Every activity key starts with this (onForget wipes the prefix). */
 export const ACTIVITY_PREFIX = "al:";
 
-const SECRET_KEY = /secret|token|key|auth|passw|cookie|signature|credential|link_code|^headers$|^code$/i;
+const SECRET_KEY = /secret|token|key|auth|passw|cookie|signature|credential|link_code|invite|sealed|^headers$|^code$/i;
 /** An agent token, or anything shaped like a bearer credential. */
-const SECRET_VALUE = new RegExp(`^(?:Bearer\\s+\\S+|${DEVICE_ID_PATTERN}\\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{40,})$`);
+const SECRET_VALUE = new RegExp(`^(?:Bearer\\s+\\S+|mi1\\.[A-Za-z0-9_-]{43}|${DEVICE_ID_PATTERN}\\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{40,})$`);
 /** Transcript-bearing fields: of call args (say / talk / ask / show) and of job data. */
 const TRANSCRIPT_ARGS = ["text", "say", "opener"];
 const TRANSCRIPT_DATA = ["heard", "said", "text"];
@@ -154,7 +154,7 @@ const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ");
 const TRACE_HEX_KEYS = new Set(["lv", "pause"]);
 
 /** Credentials inside free text (a say, a heard line, a device log line): replaced in place. */
-const SECRET_IN_TEXT = new RegExp(`Bearer\\s+[A-Za-z0-9._~+/=-]+|${DEVICE_ID_PATTERN}\\.[A-Za-z0-9_-]{20,}`, "g");
+const SECRET_IN_TEXT = new RegExp(`Bearer\\s+[A-Za-z0-9._~+/=-]+|mi1\\.[A-Za-z0-9_-]{43}|${DEVICE_ID_PATTERN}\\.[A-Za-z0-9_-]{20,}`, "g");
 
 /**
  * THE sanitizer, applied to every entry at the single write path (append): any string under a
@@ -194,6 +194,12 @@ function sanitize(d: ActivityDraft): void {
  */
 export function summarizeArgs(op: string, args: unknown): JsonObject | undefined {
   if (!isRecord(args)) return undefined;
+  if (typeof args.sealed === "string") {
+    return {
+      sealed_bytes: args.sealed.length,
+      ...(typeof args.timeout_s === "number" && Number.isFinite(args.timeout_s) ? { timeout_s: args.timeout_s } : {}),
+    };
+  }
   if (op === "webhook") {
     const spec = isRecord(args.spec) ? args.spec : {};
     const out: JsonObject = { action: typeof args.action === "string" ? args.action : "get" };

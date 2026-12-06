@@ -64,13 +64,19 @@ import { CALIBRATION, type DraftOutcome, type SpeechStats, addOutcome, addTurn, 
 import { NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from "./notes.js";
 import { b64Decode, b64urlEncode, randomBytes, safeEqual, sha256Hex } from "./crypto.js";
 import {
+  B64URL_RE,
+  type BoardMode,
   CLOSE_FORGOTTEN,
   CLOSE_PROTOCOL,
   CLOSE_REPLACED,
   CLOSE_UNAUTHORIZED,
+  type E2EMode,
+  INVITE_ID_RE,
+  KID_RE,
   OWNER_KEY_RE,
   LINK_CODE_RE,
   MAX_LISTEN_BYTES,
+  MAX_SEALED_B64,
   PONG_TEXT,
   SAMPLE_RATE,
   type DecodedAudio,
@@ -146,6 +152,7 @@ export interface SocketMeta {
   fw?: string;
   caps?: string[];
   board?: string;
+  mode?: BoardMode;
   since?: number;
   /** voice: the box token's hash (revocation closes the socket). */
   tok?: string;
@@ -222,6 +229,8 @@ export interface RoomDeps {
   admitDevice?: (role: "agent" | "owner") => Promise<boolean>;
   enroll?: (ipHash: string) => Promise<boolean>;
   webhooksEnabled?: boolean;
+  /** E2E policy on this relay: "required" | "optional" | "off" (default "optional"). */
+  e2eMode?: E2EMode;
   /** The reflex's model engines (core/reflex.ts): Worker secrets TYPESAFE_API_KEY / OPENAI_API_KEY. Never logged. */
   reflexKeys?: { jev?: string; openai?: string };
   /**
@@ -258,6 +267,8 @@ interface TokenRecord {
   fw_seen?: string;
   calls?: { start: number; count: number };
   claimed?: true;
+  kid?: string;
+  private?: true;
 }
 
 /** The last hello's identity, kept for while the device is offline. */
@@ -265,6 +276,7 @@ interface DevInfo {
   fw: string | null;
   board: string | null;
   caps: string[] | null;
+  mode?: BoardMode | null;
   at: number;
 }
 
@@ -599,6 +611,7 @@ const fail = (error: string, message?: string, details?: JsonObject): { ok: fals
 const VOICE_OFF = "voice_off";
 const PUBLIC_STATUS_EVENTS = new Set(["shake", "tap", "double_tap", "button", "ring", "rhythm", "wave", CREATURE_EVENT, DND_EVENT, SCENE_EVENT]);
 const HUSHED: readonly string[] = ["say", "quick", "listen", "mood", "show", "act"];
+const PRIVATE_UNSEALED_ALLOWLIST = new Set(["status", "mood", "act", "progress", "scene.clear", "sc.get"]);
 
 /** An event as agents see it: the internal recipient (`to`) never leaves the relay. */
 const publicEvent = ({ to: _to, ...ev }: AgentEvent): AgentEvent => ev;
@@ -642,6 +655,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly sayWake = new Map<string, () => void>();
   /** Asks shown (or being shown) on the device, by job: the device's `answer` resolves them. */
   private readonly pendingAsks = new Map<string, PendingAsk>();
+  /** Sealed asks in flight, by job: routed only to the owning kid/token hash. */
+  private readonly pendingSealedAsks = new Map<string, { kid: string; ownerHash: string; resolve(a: { sealed?: string; reason?: string }): void }>();
   /** pkg.install jobs waiting for the device's `pkg` event: job -> {package id, settle}. */
   private readonly pendingPkgs = new Map<string, { id: string; settle(o: Outcome<JsonObject>): void }>();
   private listenBuf: ListenBuffer | undefined;
@@ -657,6 +672,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private screenInFlight = 0;
   private readonly textOnly: boolean;
   private readonly webhooksEnabled: boolean;
+  private readonly e2eMode: E2EMode;
   private readonly requireBoundId: boolean;
   private readonly admitDevice: RoomDeps["admitDevice"];
   private linkAnnouncement?: { sock: DeviceSocket; code: string; pending: boolean };
@@ -740,6 +756,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.voice = deps.voice;
     this.textOnly = deps.voice.name === "none";
     this.webhooksEnabled = deps.webhooksEnabled === true;
+    this.e2eMode = deps.e2eMode ?? "optional";
     this.enroll = deps.enroll;
     this.requireBoundId = deps.requireBoundId ?? false;
     this.admitDevice = deps.admitDevice;
@@ -817,6 +834,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       clock: this.clock,
       windowMs: this.t.pairWindowMs,
       textOnly: this.textOnly,
+      e2eMode: this.e2eMode,
+      deviceState: () => {
+        const meta = this.liveSocket()?.getMeta();
+        return { mode: meta?.mode, hasE2e: !!meta?.caps?.includes("e2e") };
+      },
       prompt: () => {
         const sock = this.liveSocket();
         if (!sock) return undefined;
@@ -824,6 +846,15 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           const meta = sock.getMeta()!;
           if (meta.retired) throw new Error("device offline");
           sock.setMeta({ ...meta, pairRequest: frame.req });
+          sock.sendText(JSON.stringify(frame));
+        };
+      },
+      sendConfirm: () => {
+        const sock = this.liveSocket();
+        if (!sock) return undefined;
+        return (frame) => {
+          const meta = sock.getMeta()!;
+          if (meta.retired) throw new Error("device offline");
           sock.sendText(JSON.stringify(frame));
         };
       },
@@ -905,6 +936,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       return;
     }
     if (typeof data !== "string") {
+      if (meta.mode === "private") return;
       if (!this.textOnly) return this.onAudio(data);
       return;
     }
@@ -915,18 +947,32 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     switch (frame.t) {
       case "res":
         return this.onRes(frame);
+      case "pair.offer":
+        if (!meta.pairRequest || frame.req !== meta.pairRequest) return;
+        return this.pairing.offer(frame);
       case "pair.result":
         if (!meta.pairRequest || frame.req !== meta.pairRequest) return;
-        sock.setMeta({ ...meta, pairRequest: undefined });
+        sock.setMeta({ ...meta, pairRequest: undefined, ...(frame.ok === true && frame.mode === "private" ? { mode: "private" as const } : {}) });
+        if (frame.ok === true && frame.mode === "private") {
+          const prevInfo = await this.kv.get<DevInfo>(K.devinfo);
+          if (prevInfo) await this.kv.put<DevInfo>(K.devinfo, { ...prevInfo, mode: "private" });
+        }
         return this.pairing.decide(frame);
       case "link_code":
         return this.announceLink(sock, frame.link_code);
+      case "invite_id":
+        return this.announceInvite(sock, frame.invite_id);
+      case "slot.revoke":
+        return this.revokeByKid(frame.kid);
       case "forget": {
         sock.setMeta({ ...meta, retired: true });
         const work = this.helloChain.then(() => this.pairing.exclusive(() => this.onForget(sock)));
         this.helloChain = work.catch(() => sock.close(1011, "retry revocation"));
         return this.helloChain;
       }
+    }
+    if (frame.t === "evt" && typeof frame.sealed === "string") {
+      return this.onSealedEvt(frame);
     }
     if (frame.t === "evt" && isRecord(frame.data)) {
       if (frame.name === "link_code") return this.announceLink(sock, frame.data.link_code);
@@ -954,6 +1000,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       case "evt":
         return this.onEvt(frame);
       case "log":
+        if (sock.getMeta()?.mode === "private") return;
         return this.activity.deviceLog(frame);
       default:
         return;
@@ -1028,6 +1075,32 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
   }
 
+  private async announceInvite(sock: DeviceSocket, inviteId: unknown) {
+    if (typeof inviteId !== "string" || !INVITE_ID_RE.test(inviteId)) return;
+    if (!this.takeLinkCodeBudget(sock)) return;
+    await this.pairing.announceInvite(inviteId);
+  }
+
+  private async revokeByKid(kid: unknown) {
+    if (typeof kid !== "string" || !KID_RE.test(kid)) return;
+    const tokens = await this.kv.list<TokenRecord>("tok:");
+    for (const [key, rec] of tokens) {
+      if (rec.kid === kid) {
+        await this.revokeToken({ rec, hash: key.slice(4) });
+      }
+    }
+  }
+
+  async burnInvite(inviteId: string): Promise<void> {
+    if (!INVITE_ID_RE.test(inviteId)) return;
+    await this.pairing.burnInvite(inviteId);
+    const sock = this.liveSocket();
+    if (sock) {
+      try { sock.sendText(JSON.stringify({ t: "pair.burn", invite_id: inviteId })); }
+      catch { /* socket closed */ }
+    }
+  }
+
   /** `code`: the WebSocket close code, when the host knows it. */
   socketClose(sock: DeviceSocket, code?: number): void {
     const stage = sock.getMeta()?.stage;
@@ -1069,6 +1142,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     for (const [job, p] of this.pendingAsks) {
       this.pendingAsks.delete(job);
       p.resolve({ index: null, label: null, reason: "offline" });
+    }
+    for (const [job, p] of this.pendingSealedAsks) {
+      this.pendingSealedAsks.delete(job);
+      p.resolve({ reason: "offline" });
     }
   }
 
@@ -1154,20 +1231,28 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
     if (!record) this.log("device claimed", { device: this.deviceId });
     const previous = this.liveSocket(sock);
-    sock.setMeta({ stage: "live", opened: sock.getMeta()?.opened ?? this.clock.now(), fw: hello.fw, caps: hello.caps, board: hello.board, since: this.clock.now() });
+    sock.setMeta({ stage: "live", opened: sock.getMeta()?.opened ?? this.clock.now(), fw: hello.fw, caps: hello.caps, board: hello.board, ...(hello.mode ? { mode: hello.mode } : {}), since: this.clock.now() });
     if (previous) {
       const resumable = !!previous.getMeta()?.caps?.includes(RESUME_CAP);
       previous.setMeta({ ...previous.getMeta()!, retired: true });
       previous.close(CLOSE_REPLACED, "replaced by a newer connection");
       this.dropInFlight("device_offline", resumable);
     }
-    const resume = this.textOnly ? undefined : this.settleResume(frame.resume);
-    if (hello.link_code) await this.pairing.announce(hello.link_code);
+    const isPrivate = hello.mode === "private";
+    const resume = this.textOnly || isPrivate ? undefined : this.settleResume(frame.resume);
+    if (hello.link_code && !isPrivate) await this.pairing.announce(hello.link_code);
+    if (hello.invite_id) await this.pairing.announceInvite(hello.invite_id);
     await this.screenTo(reconnected); // what the device said while away is lost
-    await this.kv.put<DevInfo>(K.devinfo, { fw: hello.fw ?? null, board: hello.board ?? null, caps: hello.caps ?? null, at: this.clock.now() });
+    await this.kv.put<DevInfo>(K.devinfo, { fw: hello.fw ?? null, board: hello.board ?? null, caps: hello.caps ?? null, mode: hello.mode ?? null, at: this.clock.now() });
     // features: what this relay does for the device (listen_adopt: shake to talk, core/turns.ts);
     // now: the relay's clock (the device's time sync for log uploads); log: uploads welcome (core/activity.ts)
-    sock.sendText(JSON.stringify({ t: "welcome", features: this.textOnly ? [] : [LISTEN_ADOPT_FEATURE, RESUME_FEATURE], ...(resume ? { resume } : {}), now: this.clock.now(), log: { max_lines: ACTIVITY_LIMITS.deviceLinesAdvertised } }));
+    sock.sendText(JSON.stringify({
+      t: "welcome",
+      features: this.textOnly || isPrivate ? [] : [LISTEN_ADOPT_FEATURE, RESUME_FEATURE],
+      ...(resume ? { resume } : {}),
+      now: this.clock.now(),
+      ...(isPrivate ? {} : { log: { max_lines: ACTIVITY_LIMITS.deviceLinesAdvertised } }),
+    }));
     await this.activity.device("connect", { fw: hello.fw ?? null, board: hello.board ?? null, ...(typeof frame.rssi === "number" ? { rssi: frame.rssi } : {}) });
     // Back from an update's reboot (or a reconnect during one): settle it by the version it runs.
     await this.settleUpdate(hello.fw ?? null);
@@ -1182,10 +1267,49 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.pendingCmds.delete(frame.id);
     this.clock.clearTimeout(pending.timer);
     if (frame.ok === true) {
+      if (typeof frame.sealed === "string") {
+        pending.resolve({
+          ok: true,
+          result: {
+            sealed: frame.sealed,
+            ...(frame.pending === true ? { pending: true } : {}),
+          },
+        });
+        return;
+      }
       pending.resolve({ ok: true, result: isRecord(frame.result) ? (frame.result as JsonObject) : {} });
     } else {
-      pending.resolve(fail(typeof frame.error === "string" && frame.error ? frame.error : "device_error"));
+      const err = typeof frame.error === "string" && frame.error ? frame.error : "device_error";
+      const sc = typeof frame.sc === "string" && B64URL_RE.test(frame.sc) && frame.sc.length === 22 ? frame.sc : undefined;
+      pending.resolve(fail(err, undefined, sc ? { sc } : undefined));
     }
+  }
+
+  private async onSealedEvt(frame: Record<string, unknown>) {
+    if (typeof frame.name !== "string" || frame.name.length === 0 || frame.name.length > 64) return;
+    if (typeof frame.sealed !== "string" || frame.sealed.length === 0 || frame.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(frame.sealed)) return;
+    if (typeof frame.kid !== "string" || !KID_RE.test(frame.kid)) return;
+    const job = typeof frame.job === "string" && frame.job.length > 0 && frame.job.length <= 128 ? frame.job : undefined;
+    // Resolve matching pending sealed ask (if any), verifying kid matches.
+    if (frame.name === "answer" && job) {
+      const p = this.pendingSealedAsks.get(job);
+      if (p && p.kid === frame.kid) {
+        this.pendingSealedAsks.delete(job);
+        p.resolve({ sealed: frame.sealed });
+      }
+    }
+    // Deliver ONLY to the token(s) matching kid, never to any other slot.
+    let targetHash: string | undefined;
+    for (const [key, tok] of await this.kv.list<TokenRecord>("tok:")) {
+      if (!tok.role && tok.kid === frame.kid) {
+        targetHash = key.slice(4);
+        break;
+      }
+    }
+    if (!targetHash) return;
+    const data: JsonObject = { sealed: frame.sealed, ...(job ? { job } : {}) };
+    await this.appendEvent(frame.name, data, true, targetHash);
+    await this.activity.device(frame.name, { sealed_bytes: frame.sealed.length });
   }
 
   private async onEvt(frame: Record<string, unknown>) {
@@ -1320,7 +1444,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const record = await this.kv.get<DeviceRecord>(K.device);
     if (!record) return;
     const { owner_hash: _, ...pin } = record;
-    const keys = ["room_id", K.link, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin,
+    const keys = ["room_id", K.link, K.invite, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin,
       K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.dnd, K.screen];
     for (const prefix of ["tok:", "pair:", "job:", "ev:", "cur:", "whq:", NOTES_PREFIX, ACTIVITY_PREFIX, AUDIO_PREFIX, ...PHRASE_PREFIXES]) {
       keys.push(...(await this.kv.list(prefix)).keys());
@@ -1342,6 +1466,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // =====================================================================
 
   private sendCmd(name: string, args: JsonObject, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
+    return this.sendRawCmd({ name, args }, timeoutMs);
+  }
+
+  private sendRawCmd(payload: Record<string, unknown>, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
     const sock = this.liveSocket();
     if (!sock) return Promise.resolve(fail("device_offline"));
     if (this.pendingCmds.size >= 4) return Promise.resolve(fail("rate_limited", "Molty already has four commands in flight"));
@@ -1353,7 +1481,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       }, timeoutMs);
       this.pendingCmds.set(id, { resolve, timer });
       try {
-        sock.sendText(JSON.stringify({ t: "cmd", id, name, args }));
+        sock.sendText(JSON.stringify({ t: "cmd", id, ...payload }));
       } catch {
         this.clock.clearTimeout(timer);
         this.pendingCmds.delete(id);
@@ -1436,7 +1564,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   async command(token: string, name: string, args: unknown): Promise<Outcome> {
     // the op is a known command name or "unknown_command": a caller-chosen string is never logged as an op
-    const op = typeof name === "string" && (COMMANDS as readonly string[]).includes(name) ? name : "unknown_command";
+    const op =
+      typeof name === "string" && ((COMMANDS as readonly string[]).includes(name) || name === "sc.get" || name === "unpair" || name === "ask")
+        ? name
+        : "unknown_command";
     return this.logged(token, op, args, () => this.commandNow(token, name, args));
   }
 
@@ -1446,7 +1577,40 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     return this.ride(a, await this.runCommand(a.rec, name, args, a.hash, this.who(a)));
   }
 
+  private unsealedBlocked(agent: TokenRecord, name: string, meta?: SocketMeta): ReturnType<typeof fail> | undefined {
+    if (PRIVATE_UNSEALED_ALLOWLIST.has(name)) return undefined;
+    if (agent.private === true || meta?.mode === "private") {
+      return fail(this.e2eMode === "required" && !agent.private ? "e2e_required" : "private_mode");
+    }
+    if (this.e2eMode === "required") {
+      return fail(meta?.caps?.includes("e2e") ? "e2e_required" : "firmware_too_old");
+    }
+    return undefined;
+  }
+
   private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who): Promise<Outcome> {
+    if (isRecord(args) && typeof args.sealed === "string") {
+      if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
+      if (typeof name !== "string" || name.length === 0 || name.length > 64 || !/^[\x21-\x7e]+$/.test(name)) {
+        return fail("invalid_args", "invalid command name");
+      }
+      if (args.sealed.length === 0 || args.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(args.sealed)) {
+        return fail("bad_seal", "invalid sealed blob");
+      }
+      if (!this.liveSocket()) return fail("device_offline");
+      return this.sendRawCmd({ name, sealed: args.sealed });
+    }
+    if (name === "sc.get") {
+      if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
+      if (!isRecord(args) || Object.keys(args).length !== 2 || typeof args.kid !== "string" || !KID_RE.test(args.kid) ||
+          typeof args.q !== "string" || args.q.length !== 22 || !B64URL_RE.test(args.q)) {
+        return fail("invalid_args", "sc.get requires {kid, q}");
+      }
+      if (!this.liveSocket()) return fail("device_offline");
+      return this.sendCmd("sc.get", { kid: args.kid, q: args.q });
+    }
+    const blocked = this.unsealedBlocked(agent, name, this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let cmd;
     try {
       cmd = validateCommand(name, name === "say" && isRecord(args) ? await this.continued(args as JsonObject, "text", hash) : args);
@@ -1644,6 +1808,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.unsealedBlocked(a.rec, "talk", this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args: TalkArgs;
     try {
       args = validateTalk(isRecord(req) ? await this.continued(req as JsonObject, "say", a.hash) : req);
@@ -1687,9 +1853,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (out.ok && out.result.status === "done" && (await this.collect(job))) out = await this.runJob(job, 0);
     if (!out.ok) return out;
     const v = out.result;
-    if (v.status === "failed") return fail(v.error ?? "failed", `${kind} job ${job} failed`, { job });
+    if (v.status === "failed") {
+      let extraDetails: JsonObject = { job };
+      if (typeof v.detail === "string" && v.detail.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(v.detail);
+          if (isRecord(parsed)) extraDetails = { ...parsed, job };
+        } catch { /* ignore */ }
+      }
+      return fail(v.error ?? "failed", `${kind} job ${job} failed`, extraDetails);
+    }
     if (v.status === "done") return this.ride(a, { ok: true, result: { ...extra, ...(v.result ?? {}), job, status: "done" } });
-    return this.ride(a, { ok: true, result: { job, status: "pending", state: v.status, hint, ...extra } });
+    return this.ride(a, { ok: true, result: { job, status: "pending", state: v.status, hint, ...(typeof v.result?.ack === "string" ? { ack: v.result.ack } : {}), ...extra } });
   }
 
   async ask(token: string, req: unknown): Promise<Outcome> {
@@ -1700,6 +1875,32 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    if (isRecord(req) && typeof req.sealed === "string") {
+      if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
+      const keys = Object.keys(req);
+      if (keys.some((k) => k !== "sealed" && k !== "timeout_s")) return fail("invalid_args", "sealed ask accepts only sealed and optional timeout_s");
+      if (req.sealed.length === 0 || req.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(req.sealed)) {
+        return fail("bad_seal", "invalid sealed blob");
+      }
+      let timeoutS = 60;
+      if (req.timeout_s !== undefined) {
+        if (typeof req.timeout_s !== "number" || !Number.isInteger(req.timeout_s) || req.timeout_s < 1 || req.timeout_s > 120) {
+          return fail("invalid_args", "timeout_s must be an integer 1..120");
+        }
+        timeoutS = req.timeout_s;
+      }
+      if (!this.liveSocket()) return fail("device_offline");
+      const started = await this.startJob(
+        "ask",
+        { __sealed: true, sealed: req.sealed, timeout_s: timeoutS, owner_hash: a.hash, kid: a.rec.kid ?? "" },
+        false,
+        this.who(a),
+      );
+      if (!started.ok) return started;
+      return this.jobAnswer(a, "ask", started.result.job as string, t0, "still waiting for the tap: call GET /v1/jobs/<job>?wait_s=8 until it is done");
+    }
+    const blocked = this.unsealedBlocked(a.rec, "ask", this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args: AskArgs;
     try {
       args = validateAsk(req);
@@ -2097,7 +2298,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         : kind === "listen"
           ? this.runListen(id, args, now)
           : kind === "ask"
-            ? this.runAsk(id, args as unknown as AskArgs, now)
+            ? args.__sealed === true
+              ? this.runSealedAsk(id, args.sealed as string, args.timeout_s as number, args.owner_hash as string, args.kid as string)
+              : this.runAsk(id, args as unknown as AskArgs, now)
             : kind === "update"
               ? this.runUpdate(id, args)
               : kind === "quick"
@@ -2405,6 +2608,44 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * job: a tap, or answer:null with reason timeout / cancelled (any later command
    * replaced it on the device) / offline. Each end is also one `answer` inbox event.
    */
+  private async runSealedAsk(id: string, sealed: string, timeoutS: number, ownerHash: string, kid: string) {
+    await this.setJob(id, { status: "running" });
+    let settle!: (a: { sealed?: string; reason?: string }) => void;
+    let ended: { sealed?: string; reason?: string } | undefined;
+    const answered = new Promise<{ sealed?: string; reason?: string }>((resolve) => (settle = (a) => resolve((ended ??= a))));
+    this.pendingSealedAsks.set(id, { kid, ownerHash, resolve: settle });
+    let ack: string | undefined;
+    try {
+      const res = await this.sendRawCmd({ name: "ask", sealed, job: id });
+      if (!res.ok) {
+        if (!ended) {
+          if (res.error !== "device_offline" && res.error !== "device_timeout") {
+            return this.finishJob(id, { status: "failed", error: res.error, ...(res.details ? { detail: JSON.stringify(res.details) } : {}) });
+          }
+          if (res.error === "device_offline") settle({ reason: "offline" });
+        }
+      } else if (typeof res.result.sealed === "string") {
+        if (res.result.pending !== true) {
+          // Device returned a terminal sealed result (e.g. replay / invalid_args / busy) without opening a prompt.
+          return this.finishJob(id, { status: "done", result: { sealed: res.result.sealed } });
+        }
+        ack = res.result.sealed;
+        await this.setJob(id, { result: { ack } });
+      }
+      const timer = this.clock.setTimeout(() => settle({ reason: "timeout" }), timeoutS * 1000 + this.t.askGraceMs);
+      const ans = await answered;
+      this.clock.clearTimeout(timer);
+      const out: JsonObject = {
+        ...(ack ? { ack } : {}),
+        ...(ans.sealed ? { sealed: ans.sealed } : {}),
+        ...(ans.reason ? { reason: ans.reason } : {}),
+      };
+      await this.finishJob(id, { status: "done", result: out });
+    } finally {
+      this.pendingSealedAsks.delete(id);
+    }
+  }
+
   private async runAsk(id: string, args: AskArgs, created: number) {
     await this.setJob(id, { status: "running" });
     const ms: JsonObject = {};
@@ -3665,6 +3906,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async draftNow(token: string, req: unknown): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.unsealedBlocked(a.rec, "draft", this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args;
     try {
       args = validateDraft(req);
@@ -3725,6 +3968,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async reactNow(token: string, req: unknown): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.unsealedBlocked(a.rec, "react", this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args;
     try {
       args = validateReact(req);
@@ -4065,7 +4310,13 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (req.action === "list") {
       const agents = [...await this.kv.list<TokenRecord>("tok:")]
         .filter(([, token]) => !token.role)
-        .map(([key, token]) => ({ id: key.slice(4), name: token.agent_name, created: token.created }));
+        .map(([key, token]) => ({
+          id: key.slice(4),
+          name: token.agent_name,
+          created: token.created,
+          ...(token.kid ? { kid: token.kid } : {}),
+          ...(token.private ? { private: true } : {}),
+        }));
       return { ok: true, result: { agents } };
     }
     return this.pairing.exclusive(async () => {

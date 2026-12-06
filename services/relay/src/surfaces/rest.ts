@@ -47,7 +47,8 @@ import { BodyTooLarge, readBody } from "./body.js";
 import { type ActivityOwnerRequest, type Inbox, type JobView, type Outcome, type RelayBackend, type VoiceOwnerRequest, bearer, jobDevice, tokenDevice } from "../core/api.js";
 import { TALK_BUDGET_MS } from "../core/commands.js";
 import { INBOX_LIMITS, seqOf } from "../core/events.js";
-import { DEVICE_ID_RE, isRecord } from "../core/protocol.js";
+import { DEVICE_ID_RE, findMisplacedInvite, isRecord } from "../core/protocol.js";
+import { inviteIdFromSecret } from "../core/crypto.js";
 
 const STATUS: Record<string, number> = {
   unauthorized: 401,
@@ -83,6 +84,18 @@ const STATUS: Record<string, number> = {
   too_many_polls: 429,
   conflict: 409,
   cancelled: 499,
+  private_mode: 409,
+  e2e_required: 409,
+  bad_seal: 400,
+  replay: 409,
+  stale_session: 409,
+  not_owner: 403,
+  unknown_key: 403,
+  bad_invite: 403,
+  invite_used: 409,
+  invite_expired: 409,
+  slots_full: 409,
+  downgrade: 409,
   internal: 500,
 };
 
@@ -164,6 +177,15 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
+    const leaked = findMisplacedInvite(b);
+    if (leaked) {
+      const devId = typeof b.device_id === "string" && DEVICE_ID_RE.test(b.device_id) ? b.device_id : undefined;
+      if (devId) {
+        const invId = await inviteIdFromSecret(leaked);
+        if (invId) await backend.device(devId).burnInvite?.(invId);
+      }
+      return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
+    }
     if (typeof b.device_id !== "string" || !DEVICE_ID_RE.test(b.device_id)) return failure({ error: "invalid_args", message: "invalid Molty device_id" });
     let waitMs: number | undefined;
     if (b.wait_s !== undefined) {
@@ -174,6 +196,9 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     const out = await backend.device(b.device_id).pair({
       device_id: b.device_id,
       link_code: b.link_code as string | undefined,
+      invite_id: b.invite_id as string | undefined,
+      m1: b.m1 as string | undefined,
+      confirm: b.confirm as string | undefined,
       agent_name: b.agent_name as string | undefined,
       pair_id: b.pair_id as string | undefined,
       wait_ms: waitMs,
@@ -181,8 +206,18 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     });
     if (!out.ok) return failed(out);
     if (out.result.status === "approved") {
-      const { agent_token, device_id, agent_name, code, api_version, role } = out.result;
-      return json({ ok: true, agent_token, device_id, agent_name, code, api_version, ...(role ? { role } : {}) });
+      const { agent_token, device_id, agent_name, code, kid, receipt, api_version, role } = out.result;
+      return json({
+        ok: true,
+        agent_token,
+        device_id,
+        agent_name,
+        ...(code !== undefined ? { code } : {}),
+        ...(kid !== undefined ? { kid } : {}),
+        ...(receipt !== undefined ? { receipt } : {}),
+        api_version,
+        ...(role ? { role } : {}),
+      });
     }
     return json({ ok: true, ...out.result }, 202);
   }
@@ -195,12 +230,20 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
+    const leaked = findMisplacedInvite(b);
+    if (leaked) {
+      const invId = await inviteIdFromSecret(leaked);
+      if (invId) await backend.device(id).burnInvite?.(invId);
+      return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
+    }
     if (b.wait !== undefined && typeof b.wait !== "boolean") return failure({ error: "invalid_args", message: "wait must be a boolean" });
+    if (b.sealed !== undefined && b.args !== undefined) return failure({ error: "invalid_args", message: "provide either sealed or args, not both" });
     const api = backend.device(id);
     const t0 = Date.now();
-    const out: Outcome = await api.command(token!, b.name as string, b.args);
+    const cmdArgs = b.sealed !== undefined ? { sealed: b.sealed } : b.args;
+    const out: Outcome = await api.command(token!, b.name as string, cmdArgs);
     if (!out.ok) return failed(out);
-    if (b.wait !== true || (b.name !== "say" && b.name !== "listen" && b.name !== "pkg.install")) return json({ ok: true, result: out.result, ...extra(out) });
+    if (b.sealed !== undefined || b.wait !== true || (b.name !== "say" && b.name !== "listen" && b.name !== "pkg.install")) return json({ ok: true, result: out.result, ...extra(out) });
     // Block on the job. Both outcomes may carry ride-alongs (already marked read): hand over both,
     // whatever the job's outcome.
     const waited = await api.job(token!, out.result.job as string, Math.max(0, TALK_BUDGET_MS - (Date.now() - t0)));
@@ -218,6 +261,12 @@ async function routeRest(request: Request, backend: RelayBackend, invite?: (id: 
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
+    const leaked = findMisplacedInvite(b);
+    if (leaked) {
+      const invId = await inviteIdFromSecret(leaked);
+      if (invId) await backend.device(id).burnInvite?.(invId);
+      return failure({ error: "bad_invite", message: "never send an Invite secret to the relay" });
+    }
     const api = backend.device(id);
     const out = await (turn[2] === "ask" ? api.ask(token!, b) : turn[2] === "draft" ? api.draft(token!, b) : turn[2] === "react" ? api.react(token!, b) : api.talk(token!, b));
     if (!out.ok) return failed(out);

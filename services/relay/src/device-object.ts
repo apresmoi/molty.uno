@@ -7,7 +7,7 @@ import { type ActivityOwnerRequest, type AgentOwnerRequest, type EventsRequest, 
 import { sha256Hex } from "./core/crypto.js";
 import { admitEnrollment } from "./core/enrollment.js";
 import { githubMetadata, type GithubMetadata } from "./core/github.js";
-import { PING_TEXT, PONG_TEXT } from "./core/protocol.js";
+import { PING_TEXT, PONG_TEXT, parseE2EMode } from "./core/protocol.js";
 import { type DeviceSocket, DeviceRoom, type SocketMeta } from "./core/room.js";
 import { type KV, realClock } from "./core/store.js";
 import { dohResolver } from "./core/webhook.js";
@@ -25,6 +25,7 @@ export interface Env extends VoiceEnv, ReleaseEnv {
   PACKAGES_REF?: string;
   WEBHOOKS_ENABLED?: string;
   REQUIRE_BOUND_DEVICE_ID?: string;
+  E2E?: string;
   ROOM_DEVICE_RATE?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
   /** Dev only (never set in production): the repo's raw files from here instead of GitHub (the sim serves its worktree). */
   RAW_MIRROR?: string;
@@ -167,6 +168,7 @@ export class MoltyDevice extends DurableObject<Env> {
       admitDevice: deviceRate ? async (role) => (await deviceRate.limit({ key: `${role}:${deviceId}` })).success : undefined,
       enroll: (ipHash) => this.services("enrollment").enroll(ipHash),
       webhooksEnabled: this.env.WEBHOOKS_ENABLED === "true",
+      e2eMode: parseE2EMode(this.env.E2E),
       reflexKeys: { jev: this.env.TYPESAFE_API_KEY, openai: this.env.OPENAI_API_KEY },
     });
     return this.#room;
@@ -287,6 +289,9 @@ export class MoltyDevice extends DurableObject<Env> {
   }
   phrases(deviceId: string, token: string, req: unknown): Promise<Outcome> {
     return this.room(deviceId).phrases(token, req);
+  }
+  burnInvite(deviceId: string, inviteId: string): Promise<void> {
+    return this.room(deviceId).burnInvite(inviteId);
   }
 
   // ---- the `releases` singleton (never a device room) ----

@@ -21,7 +21,8 @@ const CUES_DOC = `The text may carry inline cues like [happy] or [nod] (a mood: 
 /** ms (listen) / listen_ms (talk): the window is a ceiling; leaving it out is the usual choice. */
 const LISTEN_MS_DOC = `Listen window ceiling in ms: 1..${MAX_LISTEN_MS}, or 0 = unlimited (ends only on end of speech / turn, no_speech, or a ${LISTEN_CEILING_MS / 60000} min safety ceiling, reason max). Omit it: the human's own setting applies (${DEFAULT_LISTEN_MS} ms out of the box). The listen ends early when they finish.`;
 import { AGENT_EVENT_TYPES, type AgentEvent, INBOX_LIMITS, eventsLine, seqOf } from "../core/events.js";
-import { DEVICE_ID_RE, isRecord, type JsonObject } from "../core/protocol.js";
+import { DEVICE_ID_RE, findMisplacedInvite, isRecord, type JsonObject } from "../core/protocol.js";
+import { inviteIdFromSecret } from "../core/crypto.js";
 import { API_VERSION, RELAY_VERSION } from "../core/version.js";
 
 /** Where agents read the skill (the relay does not serve it). */
@@ -690,6 +691,17 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
     case "tools/list":
       return rpcResult(m.id, { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case "tools/call": {
+      const leaked = findMisplacedInvite(m.params);
+      if (leaked) {
+        const invId = await inviteIdFromSecret(leaked);
+        const argsObj = isRecord(m.params) && isRecord(m.params.arguments) ? m.params.arguments : undefined;
+        const devId = tokenDevice(token) ?? (argsObj && typeof argsObj.device_id === "string" && DEVICE_ID_RE.test(argsObj.device_id) ? argsObj.device_id : undefined);
+        if (devId && invId) await backend.device(devId).burnInvite?.(invId);
+        return rpcResult(m.id, {
+          content: [{ type: "text", text: "error (bad_invite): never send an Invite secret to hosted MCP" }],
+          isError: true,
+        });
+      }
       const out = await callTool(backend, token, m.params, invite);
       return "error" in out && out.error ? rpcError(m.id, out.error[0], out.error[1]) : rpcResult(m.id, out.result);
     }

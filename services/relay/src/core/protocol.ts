@@ -7,6 +7,45 @@ export const DEVICE_ID_RE = new RegExp(`^${DEVICE_ID_PATTERN}$`);
 export const OWNER_KEY_RE = /^[0-9a-f]{32}$/;
 export const LINK_CODE_RE = /^[A-Z2-9]{8}$/;
 export const LINK_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789";
+export const INVITE_ID_RE = /^[0-9a-f]{16}$/;
+export const KID_RE = /^[0-9a-f]{16}$/;
+export const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+export const MAX_PAIR_M1_B64 = 1366;
+export const MAX_SEALED_B64 = 45134;
+export const MISPLACED_INVITE_RE = /\bmi1\.([A-Za-z0-9_-]{43})\b/;
+
+export type E2EMode = "required" | "optional" | "off";
+export type BoardMode = "legacy" | "private";
+
+export function parseE2EMode(raw: string | undefined): E2EMode {
+  if (raw === "required" || raw === "optional" || raw === "off") return raw;
+  return "optional";
+}
+
+/** Recursively scans a parsed JSON value for a misplaced `mi1.<43 b64url>` invite secret. */
+export function findMisplacedInvite(value: unknown, depth = 0): string | undefined {
+  if (depth > 16 || value === null || value === undefined) return undefined;
+  if (typeof value === "string") {
+    const m = MISPLACED_INVITE_RE.exec(value);
+    return m ? m[0] : undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = findMisplacedInvite(item, depth + 1);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (isRecord(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      const kh = findMisplacedInvite(k, depth + 1);
+      if (kh) return kh;
+      const vh = findMisplacedInvite(v, depth + 1);
+      if (vh) return vh;
+    }
+  }
+  return undefined;
+}
 
 /** Binary audio frame limits: `<JSON header>\n<payload>`. */
 export const MAX_AUDIO_HEADER_BYTES = 512;
@@ -40,6 +79,8 @@ export interface HelloFrame {
   /** device/firmware/boards/ name of the hardware, e.g. "waveshare-esp32-s3-touch-lcd-1.28". */
   board?: string;
   link_code?: string;
+  invite_id?: string;
+  mode?: BoardMode;
   owner_key?: string;
 }
 
@@ -136,6 +177,8 @@ export function parseHello(frame: Record<string, unknown>): HelloFrame | undefin
   if (frame.caps !== undefined && !(Array.isArray(frame.caps) && frame.caps.every((c) => typeof c === "string"))) return undefined;
   if (frame.board !== undefined && (typeof frame.board !== "string" || !BOARD_RE.test(frame.board))) return undefined;
   if (frame.link_code !== undefined && (typeof frame.link_code !== "string" || !LINK_CODE_RE.test(frame.link_code))) return undefined;
+  if (frame.invite_id !== undefined && (typeof frame.invite_id !== "string" || !INVITE_ID_RE.test(frame.invite_id))) return undefined;
+  if (frame.mode !== undefined && frame.mode !== "legacy" && frame.mode !== "private") return undefined;
   if (frame.owner_key !== undefined && (typeof frame.owner_key !== "string" || !OWNER_KEY_RE.test(frame.owner_key))) return undefined;
   return frame as unknown as HelloFrame;
 }
