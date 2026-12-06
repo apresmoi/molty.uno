@@ -512,6 +512,7 @@ static esp_err_t http_get(httpd_req_t *r)
     xSemaphoreTake(s_config, portMAX_DELAY);
     cJSON_AddStringToObject(j, "device_id", link_identity_id());
     cJSON_AddStringToObject(j, "link_code", link_identity_code());
+    cJSON_AddStringToObject(j, "owner_key", link_identity_owner_key());
     cJSON_AddStringToObject(j, "relay_url", s_url);
     link_pair_status(j);
     xSemaphoreGive(s_config);
@@ -519,6 +520,7 @@ static esp_err_t http_get(httpd_req_t *r)
     if (link_client_connected()) cJSON_AddStringToObject(j, "via", atomic_load(&s_via_usb) ? "usb" : "wifi");
     cJSON_AddBoolToObject(j, "auth_failed", atomic_load(&s_auth));
     cJSON_AddNumberToObject(j, "close_code", atomic_load(&s_close_code));
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     return reply(r, j);
 }
 

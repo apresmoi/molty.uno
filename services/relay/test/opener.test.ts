@@ -1,3 +1,4 @@
+import { OWNER } from "./helpers.js";
 // First words (core/opener.ts): the guard, and the relay's path from the box's line to the agent's continuation.
 
 import { describe, expect, it } from "vitest";
@@ -11,13 +12,13 @@ const LINE = "Hmm, the weather in Berlin,";
 async function world(o: { line?: string | null; openerMs?: number; on?: boolean; ttsMs?: number; timings?: Record<string, number> } = {}) {
   const line = o.line === undefined ? LINE : o.line;
   const w = await setup({ ttsMs: o.ttsMs, box: { openerLine: () => line ?? undefined, openerMs: o.openerMs }, timings: { openerDeadlineMs: 60, openerHangMs: 400, fillerDefault: 0, ...o.timings } });
-  if (o.on !== false) expect(((await w.room.voiceSettings(w.link, { action: "set", first_words: "opener" } as any)) as any).ok).toBe(true);
+  if (o.on !== false) expect(((await w.room.voiceSettings(OWNER, { action: "set", first_words: "opener" } as any)) as any).ok).toBe(true);
   return w;
 }
 const says = (w: any) => w.dev.log.filter((l: any) => l.name === "say").map((l: any) => l.args.text);
 const utterance = async (w: any) => (await readUntil(w.room, w.a, (e) => e.type === "utterance")).find((e) => e.type === "utterance") as any;
 const traces = async (w: any, turn: string) => {
-  const out = (await w.room.ownerActivity(w.link, { action: "get", query: { job: turn } })) as any;
+  const out = (await w.room.ownerActivity(OWNER, { action: "get", query: { job: turn } })) as any;
   return out.result.entries.filter((e: any) => e.ev === "opener");
 };
 
@@ -163,7 +164,7 @@ describe("first words", () => {
 
   it("no box that offers it: the setting does nothing, the filler still works", async () => {
     const w = await setup({ timings: { fillerDefault: 0 } });
-    await w.room.voiceSettings(w.link, { action: "set", first_words: "opener" } as any);
+    await w.room.voiceSettings(OWNER, { action: "set", first_words: "opener" } as any);
     await w.shake(SPEECH);
     const u = await utterance(w);
     expect(u.data.opener).toBeUndefined();
@@ -244,7 +245,7 @@ describe("first words", () => {
     expect(w.box.openers[1].history.map((m: any) => m.role)).toContain("molty");
 
     const off = await world({ line: "Hmm, first," });
-    await off.room.ownerActivity(off.link, { action: "set", transcripts: false } as any);
+    await off.room.ownerActivity(OWNER, { action: "set", transcripts: false } as any);
     await off.shake({ words: ["first", "question"] });
     await until(() => off.box.openers.length === 1);
     await new Promise((r) => setTimeout(r, 40));
@@ -261,7 +262,7 @@ describe("first words", () => {
     await w.shake({ words: ["first", "question"] });
     await until(() => (w.room as any).history.some((m: any) => m.role === "molty"));
     await new Promise((r) => setTimeout(r, 30));
-    await w.room.ownerActivity(w.link, { action: "set", transcripts: false } as any);
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: false } as any);
     await w.shake({ words: ["and", "another"] }, "shake-2");
     await until(() => w.box.openers.length === 2);
     expect(w.box.openers[1].history).toEqual([]);
@@ -278,7 +279,7 @@ describe("first words", () => {
   it("a new listen ends the wait: no closing for the turn before it", async () => {
     let n = 0;
     const w = await setup({ box: { openerLine: () => (n++ ? undefined : LINE) }, timings: { openerDeadlineMs: 60, openerHangMs: 400 } });
-    await w.room.voiceSettings(w.link, { action: "set", first_words: "opener" } as any);
+    await w.room.voiceSettings(OWNER, { action: "set", first_words: "opener" } as any);
     await w.shake(SPEECH);
     await until(() => says(w).includes(LINE));
     await new Promise((r) => setTimeout(r, 40));

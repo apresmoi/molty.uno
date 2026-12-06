@@ -12,10 +12,12 @@
 
 static char s_id[LINK_ID_LEN + 1], s_code[9];
 static uint8_t s_key[32];
+static char s_owner_key[33];
 static int64_t s_rotated;
 
 const char *link_identity_id(void) { return s_id; }
 const char *link_identity_code(void) { return s_code; }
+const char *link_identity_owner_key(void) { return s_owner_key; }
 
 static uint32_t random_word(void *ctx) { (void)ctx; return esp_random(); }
 
@@ -37,6 +39,7 @@ esp_err_t link_identity_init(void)
     nvs_handle_t n;
     esp_err_t e = nvs_open("agent_link", NVS_READWRITE, &n);
     if (e != ESP_OK) return e;
+    bool dirty = false;
     size_t len = sizeof(s_key);
     esp_err_t key_err = nvs_get_blob(n, "device_key", s_key, &len);
     size_t id_len = sizeof(s_id);
@@ -50,10 +53,22 @@ esp_err_t link_identity_init(void)
         esp_fill_random(s_key, sizeof(s_key));
         e = nvs_set_str(n, "device_id", s_id);
         if (e == ESP_OK) e = nvs_set_blob(n, "device_key", s_key, sizeof(s_key));
-        if (e == ESP_OK) e = nvs_commit(n);
+        dirty = true;
     } else if (key_err != ESP_OK) e = key_err;
     else if (id_err != ESP_OK) e = id_err;
     else if (len != sizeof(s_key) || !link_id_valid(s_id)) e = ESP_ERR_INVALID_SIZE;
+    if (e == ESP_OK) {
+        size_t owner_len = sizeof(s_owner_key);
+        e = nvs_get_str(n, "owner_key", s_owner_key, &owner_len);
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            uint8_t bytes[16];
+            esp_fill_random(bytes, sizeof(bytes));
+            for (size_t i = 0; i < sizeof(bytes); i++) snprintf(s_owner_key + i * 2, 3, "%02x", bytes[i]);
+            e = nvs_set_str(n, "owner_key", s_owner_key);
+            dirty = true;
+        } else if (e == ESP_OK && owner_len != sizeof(s_owner_key)) e = ESP_ERR_INVALID_SIZE;
+    }
+    if (e == ESP_OK && dirty) e = nvs_commit(n);
     nvs_close(n);
     if (e == ESP_OK) link_identity_rotate();
     return e;
@@ -123,5 +138,6 @@ cJSON *link_identity_hello(void)
     cJSON_AddItemToObject(j, "caps", cJSON_CreateStringArray(caps, n));
     cJSON_AddStringToObject(j, "board", molty_board_id());
     cJSON_AddStringToObject(j, "link_code", s_code);
+    cJSON_AddStringToObject(j, "owner_key", s_owner_key);
     return j;
 }

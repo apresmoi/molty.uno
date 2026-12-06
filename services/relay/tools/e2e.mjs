@@ -1,15 +1,8 @@
 #!/usr/bin/env node
-// Local end-to-end run. Nothing leaves this machine: `wrangler dev --local`
-// (workerd + local Durable Object storage), a fake device, and scripted agents.
+// Local Worker and Durable Object end-to-end run with a fake device.
+// Checks text-only operation and persistence across a restart.
 //
 //   node tools/e2e.mjs [--go-cli /path/to/molty]
-//
-// Phase 1  VOICE_PROVIDER=none: fake device pairs, agent-e2e drives every MCP
-//          tool and REST command (incl. say/listen jobs), a wrong-key device
-//          gets 4401, optional Go CLI run (HOME redirected to a temp dir).
-// Phase 2  restart on the same storage with VOICE_PROVIDER=workers-ai: the
-//          device reconnects, the phase-1 token still works (DO storage
-//          persisted), and say fails cleanly because Workers AI is remote-only.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
@@ -92,7 +85,6 @@ function goCli(port, linkFile) {
     ["--json", "diag", "--timeline", "5"],
     ["--json", "log", "--since", "0"],
     ["--json", "say", "Hello from the Go CLI"],
-    ["--json", "listen", "--ms", "1000"],
   ];
   for (const args of steps) {
     const r = spawnSync(o["go-cli"], args, { env, encoding: "utf8", timeout: 150000 });
@@ -121,17 +113,10 @@ try {
   const agentCode = await agent.done;
   if (agentCode !== 0 || !agent.lines.some((l) => l.startsWith("AGENT E2E PASSED"))) throw new Error(`agent failed (exit ${agentCode})`);
 
-  section("device-side audio checks");
-  const ev = events(dev);
-  const says = ev.filter((e) => e.event === "say.audio");
-  const bad = ev.filter((e) => ["audio.bad_frame", "audio.seq_gap", "audio.unexpected"].includes(e.event));
-  console.log(`    say streams received: ${says.length}; e.g. ${JSON.stringify(says[0])}`);
-  console.log(`    listen streams sent: ${ev.filter((e) => e.event === "listen.audio").length}; pair requests shown: ${JSON.stringify(ev.filter((e) => e.event === "pair.request").map((e) => e.agent_name))}`);
-  if (says.length < 3 || bad.length) throw new Error(`audio problems: ${JSON.stringify(bad)}`);
-  // `ms` in cmd say is exact only when synthesis finished before the first frame (single-segment
-  // text); streamed multi-sentence says announce an estimate. Completeness = end flag + no seq gaps.
-  if (!says.every((s) => s.played_ms > 0)) throw new Error("say: a stream carried no audio");
-  console.log(`ok  every say stream complete, in order, frames within limits; exact-ms streams: ${says.filter((s) => s.played_ms === s.announced_ms).length}/${says.length}`);
+  section("device-side text-only checks");
+  const audio = events(dev).filter((e) => ["say.audio", "listen.audio"].includes(e.event));
+  if (audio.length) throw new Error("text-only relay produced audio activity");
+  console.log("ok  zero speech or microphone streams");
 
   section("wrong device key -> 4401");
   const evil = run("node", ["tools/fake-device.mjs", "--relay", `ws://127.0.0.1:${port}`, "--id", DEVICE, "--once", "--key", Buffer.alloc(32, 1).toString("base64")]);
@@ -147,9 +132,9 @@ try {
 
   if (o["go-cli"]) goCli(port, linkFile);
 
-  section("phase 2: restart on the same storage, VOICE_PROVIDER=workers-ai");
+  section("phase 2: restart on the same storage");
   await stop(relay);
-  relay = await startRelay(port, "workers-ai");
+  relay = await startRelay(port, "none");
   const welcomes = () => events(dev).filter((e) => e.event === "welcome").length;
   const before = welcomes();
   await waitFor(() => welcomes() > before, 20000, "device reconnect");
@@ -158,19 +143,8 @@ try {
   const call = async (name, args) =>
     (await fetch(`http://127.0.0.1:${port}/v1/devices/${DEVICE}/cmd`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ name, args }) })).json();
   const status = await call("status", {});
-  if (!status.ok || status.result.relay.voice !== "workers-ai") throw new Error(JSON.stringify(status));
+  if (!status.ok || status.result.relay.voice !== "voice_off") throw new Error(JSON.stringify(status));
   console.log(`ok  phase-1 MCP token still valid after restart; voice=${status.result.relay.voice}`);
-  const say = await call("say", { text: "remote only" });
-  let job;
-  for (let i = 0; i < 50; i++) {
-    job = await (await fetch(`http://127.0.0.1:${port}/v1/jobs/${say.result.job}`, { headers: { authorization: `Bearer ${token}` } })).json();
-    if (job.status === "done" || job.status === "failed") break;
-    await sleep(200);
-  }
-  console.log(`    say job: ${JSON.stringify(job)}`);
-  if (job.status !== "failed" || !/remote/i.test(job.error)) throw new Error("expected workers-ai say to fail with the remote-binding error");
-  console.log("ok  workers-ai locally fails cleanly as a failed job (needs a deployed/remote binding)");
-
   console.log("\nE2E PASSED");
 } catch (e) {
   failed = true;

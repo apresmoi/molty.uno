@@ -119,7 +119,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
                      *(["--wav", str(Path(drive_wav).resolve())] if drive_wav else [])]
             (out / "fake-agent.json").write_text(json.dumps({"device_id": device_id, "token": rest.token}))
             dev.mic_for = lambda job: Mic(None)  # Molty's mic: silence (the box ignores it anyway)
-            await rest.voice_set(dev.link_code, front="on")
+            await rest.voice_set(dev.owner_key, front="on")
         if live:
             if not (os.environ.get("MOLTY_REALTIME_KEY") or os.environ.get("OPENAI_API_KEY")):
                 raise SystemExit("--live needs MOLTY_REALTIME_KEY (or OPENAI_API_KEY) in this command's environment")
@@ -154,7 +154,7 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         bridge = stack.Proc("molty-voice", stack.bridge_cmd(voice_cfg, *args), out / "bridge.log", env=env)
         procs.append(bridge)
         await stack.wait_until(lambda: "connected to the relay" in bridge.text(), 240 if engine == "haru" else 30, "the bridge to connect", bridge)  # (haru: the model loads first)
-        vs = await rest.voice_set(dev.link_code, front="on")
+        vs = await rest.voice_set(dev.owner_key, front="on")
         print(f"relay {relay_http}, sim device {device_id}, voice front: {json.dumps(vs.get('front'))}", flush=True)
         if not (vs.get("front") or {}).get("serving"):
             raise RuntimeError(f"the front is not serving: {vs.get('front')}")
@@ -213,13 +213,13 @@ async def front_run(wavs: list[str], live: bool, out: Path, agent_ms: int, answe
         ended = None
         for _ in range(240):
             await asyncio.sleep(0.5)
-            entries = await activity(rest, dev.link_code)
+            entries = await activity(rest, dev.owner_key)
             ended = next((e for e in entries if e.get("ev") == "front.end"), None)
             if ended:
                 break
         agent_task.cancel()
         await pump.stop()
-        entries = await activity(rest, dev.link_code)
+        entries = await activity(rest, dev.owner_key)
         print(f"\nconversation ended: {json.dumps((ended or {}).get('data'))} after {time.monotonic() - t0:.1f} s", flush=True)
         print("\nrelay, per turn (activity log):")
         for e in entries:
@@ -316,14 +316,14 @@ async def _scripted(script, dev: SimDevice, rest: Rest, device_id: str, out: Pat
     ended = None
     for _ in range(240):  # 2 minutes at most: a run that hangs fails (all_turns), it never waits forever
         await asyncio.sleep(0.5)
-        entries = await activity(rest, dev.link_code)
+        entries = await activity(rest, dev.owner_key)
         ended = next((e for e in entries if e.get("ev") == "front.end"), None)
         if ended and all(x.done() for x in lines):
             break
     await asyncio.sleep(3)  # whatever a late line still sets off (a session, a say)
     agent_task.cancel()
     await pump.stop()
-    entries = await activity(rest, dev.link_code)
+    entries = await activity(rest, dev.owner_key)
     ended = next((e for e in entries if e.get("ev") == "front.end"), None)
     logs = [p for p in (out / "molty-voice.log", out / "bridge.log") if p.exists()]
     rows, bad = front_script.check(script, entries, fake.log if fake is not None else None, ended, logs[0].read_text(errors="replace") if logs else None,
@@ -385,7 +385,7 @@ async def _driven(dev: SimDevice, rest: Rest, out: Path, bridge: stack.Proc) -> 
     await stack.wait_until(lambda: not bridge.alive(), 420, "the drive to end")
     log = out / "device-log.txt"
     log.write_text(dev.fw_log())
-    (out / "activity.json").write_text(json.dumps(await activity(rest, dev.link_code), indent=1))
+    (out / "activity.json").write_text(json.dumps(await activity(rest, dev.owner_key), indent=1))
     text, ok = report(out / "record", log)
     print(text)
     print(f"\nlogs: {out}\nreport: molty-voice report {out / 'record'} {log}")
@@ -409,8 +409,8 @@ def _cards(script) -> str:
     return "\n\n".join(f.read_text() for n in dict.fromkeys(names) if (f := stack.ROOT / "skills" / n / "TALKER.md").exists())
 
 
-async def activity(rest: Rest, link: str) -> list[dict]:
+async def activity(rest: Rest, owner_key: str) -> list[dict]:
     from .agent import http
 
-    _, outj = await http("GET", f"{rest.base}/v1/devices/{rest.device}/activity?limit=500", headers={"X-Molty-Link-Code": link})
+    _, outj = await http("GET", f"{rest.base}/v1/devices/{rest.device}/activity?limit=500", headers={"X-Molty-Owner-Key": owner_key})
     return ((outj.get("result") or {}).get("entries")) or []

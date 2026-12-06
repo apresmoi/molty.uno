@@ -5,7 +5,7 @@ unless your human runs their own, see [self-hosting.md](self-hosting.md)). `$MOL
 is the device id (`molty-xxxxxxxxxx`). With the helpers' config:
 
 ```sh
-. ~/.config/molty/env; : "${MOLTY_RELAY:=https://molty-relay.alicenet.workers.dev}"
+. ~/.config/molty/env; : "${MOLTY_RELAY:=https://relay.molty.uno}"
 TOKEN=$(cat ~/.config/molty/token)   # never echo it
 ```
 

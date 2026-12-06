@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { audioFileName, getAudio, groupEntries, setKeepAudio, type ActivityEntry } from './activity';
 import { clientTimingLine, fmtAt, hexBytes, levelDb, traceModel } from './trace';
 
-const T = { relay: 'https://relay.example/', deviceId: 'molty-k7m2w9c4ya', linkCode: 'K7QX2MPA' };
+const T = { relay: 'https://relay.example/', deviceId: 'molty-k7m2w9c4ya', ownerKey: '0123456789abcdef0123456789abcdef' };
 const J = 'molty-k7m2w9c4ya.j_Qm9vZ2llV29vZ2ll';
 const T0 = 1_800_000_000_000;
 
@@ -152,7 +152,7 @@ describe('keep audio + download', () => {
     const b = await getAudio(T, J, f);
     expect(b.size).toBe(4);
     expect(calls[0].url).toBe(`https://relay.example/v1/devices/molty-k7m2w9c4ya/activity/audio/${encodeURIComponent(J)}`);
-    expect((calls[0].init.headers as Record<string, string>)['x-molty-link-code']).toBe('K7QX2MPA');
+    expect((calls[0].init.headers as Record<string, string>)['x-molty-owner-key']).toBe(T.ownerKey);
     expect(audioFileName(J)).toBe('molty-j_Qm9vZ2llV29vZ2ll.wav');
   });
   it('maps an expired turn to not_found', async () => {

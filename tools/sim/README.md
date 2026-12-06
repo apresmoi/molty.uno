@@ -138,7 +138,7 @@ make sim SIM_ARGS='--turn-end-hold 1.5 --only meters-from,i-think-that'        #
 make sim-test                                                # (5)
 ```
 
-1. The local relay is this repo's `services/relay/` under `wrangler dev --local` (`VOICE_PROVIDER=none`: only the box speaks).
+1. The local relay is this repo's `services/relay/` under `wrangler dev --local` (`VOICE_PROVIDER=box-only`: only the box speaks).
 2. `local.env` (gitignored, read by `make sim`) names your box: `MOLTY_SIM_BOX` (ssh host), `MOLTY_SIM_ALIGN_PYTHON`
    (a python with torchaudio on it), `MOLTY_SIM_LLM_URL` / `MOLTY_SIM_LLM_MODEL` (for `--agent llm`). Kyutai
    STT/TTS must be up on the box; the sim only connects to them as a client.

@@ -183,21 +183,24 @@ export type VoiceOwnerRequest = { action: "get" } | { action: "set"; mode?: unkn
 
 /**
  * The device owner's calls (the setup console). Authenticated by the device's CURRENT
- * link code: the console reads it from the device over the LAN (GET /api/link), the
+ * owner key: the console reads it from the device over the LAN (GET /api/link), the
  * same "on Molty's network = owner" model as every local device setting.
  */
+export type AgentOwnerRequest = { action: "list" } | { action: "remove"; id: string };
+
 export interface OwnerApi {
+  agents(ownerKey: string, req: AgentOwnerRequest): Promise<Outcome>;
   /** get / set: `{mode, voice, cloud, box:{paired, name, connected, …}}`; unpair: `{unpaired: n}`. */
-  voiceSettings(linkCode: string, req: VoiceOwnerRequest): Promise<Outcome>;
+  voiceSettings(ownerKey: string, req: VoiceOwnerRequest): Promise<Outcome>;
   /** `{entries, next, more, transcripts, limits}` (core/activity.ts); set: changes "log transcripts" first. */
-  ownerActivity(linkCode: string, req: ActivityOwnerRequest): Promise<Outcome>;
+  ownerActivity(ownerKey: string, req: ActivityOwnerRequest): Promise<Outcome>;
   /**
    * One kept listen's audio (core/audio-keep.ts) as a WAV file: `{wav}` bytes. The owner only
-   * (link code); agents have no route to it. not_found when never kept or expired.
+   * (owner key); agents have no route to it. not_found when never kept or expired.
    */
-  ownerAudio(linkCode: string, job: string): Promise<Outcome<{ wav: Uint8Array }>>;
+  ownerAudio(ownerKey: string, job: string): Promise<Outcome<{ wav: Uint8Array }>>;
   /** How this Molty's human talks and what the relay derived from it (core/calibration.ts); reset: start over. */
-  speechStats(linkCode: string, req: { action: "get" | "reset" }): Promise<Outcome>;
+  speechStats(ownerKey: string, req: { action: "get" | "reset" }): Promise<Outcome>;
 }
 
 export interface RelayBackend {

@@ -132,6 +132,7 @@ export interface FluidOrder {
 export interface LinkInfo {
   device_id: string;
   link_code: string;
+  owner_key?: string;
   relay_url: string;
   connected: boolean;
   auth_failed?: boolean;

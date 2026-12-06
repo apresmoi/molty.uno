@@ -8,7 +8,7 @@
 int64_t sdk_now;
 void (*sdk_wait)(void);
 unsigned sdk_random, sdk_commits, sdk_erases;
-char sdk_id[64], sdk_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
+char sdk_id[64], sdk_owner_key[33], sdk_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
 const char *sdk_saved_state = "{\"state\":\"blob\"}";
 uint8_t sdk_key[32];
 size_t sdk_key_len, sdk_written;
@@ -31,16 +31,23 @@ esp_err_t nvs_get_blob(nvs_handle_t n, const char *key, void *out, size_t *len) 
 esp_err_t nvs_set_blob(nvs_handle_t n, const char *key, const void *data, size_t len) {
     (void)n; assert(!strcmp(key,"device_key") && len==32); memcpy(sdk_key,data,len); sdk_key_len=len; return ESP_OK;
 }
+static char *nvs_string(const char *key)
+{
+    if (!strcmp(key, "device_id")) return sdk_id;
+    if (!strcmp(key, "owner_key")) return sdk_owner_key;
+    assert(!strcmp(key, "link_url"));
+    return sdk_url;
+}
 esp_err_t nvs_get_str(nvs_handle_t n, const char *key, char *out, size_t *len) {
-    (void)n; const char *value=!strcmp(key,"device_id") ? sdk_id : sdk_url;
+    (void)n; const char *value=nvs_string(key);
     if (!value[0]) return ESP_ERR_NVS_NOT_FOUND;
     size_t size=strlen(value)+1; if (*len<size) return ESP_ERR_INVALID_SIZE;
     memcpy(out,value,size); *len=size; return ESP_OK;
 }
 esp_err_t nvs_set_str(nvs_handle_t n, const char *key, const char *value) {
-    (void)n; strcpy(!strcmp(key,"device_id") ? sdk_id : sdk_url,value); return ESP_OK;
+    (void)n; strcpy(nvs_string(key),value); return ESP_OK;
 }
-esp_err_t nvs_erase_all(nvs_handle_t n) { (void)n; sdk_erases++; sdk_id[0]=sdk_url[0]=0; sdk_key_len=0; return ESP_OK; }
+esp_err_t nvs_erase_all(nvs_handle_t n) { (void)n; sdk_erases++; sdk_id[0]=sdk_owner_key[0]=sdk_url[0]=0; sdk_key_len=0; return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t n) { (void)n; sdk_commits++; return ESP_OK; }
 uint32_t esp_random(void) { return sdk_random++; }
 void esp_fill_random(void *p, size_t n) { for (size_t i=0;i<n;i++) ((uint8_t *)p)[i]=esp_random(); }
@@ -174,6 +181,7 @@ bool esp_netif_is_netif_up(esp_netif_t *net) { (void)net; return true; }
 esp_err_t esp_netif_get_ip_info(esp_netif_t *net, esp_netif_ip_info_t *ip) { (void)net; ip->ip.addr=1; return ESP_OK; }
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) { ap->rssi=-40; return ESP_OK; }
 void esp_log_level_set(const char *tag, int level) { (void)tag; (void)level; }
+esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *value) { (void)req; (void)field; (void)value; return ESP_OK; }
 esp_err_t httpd_resp_set_type(httpd_req_t *req,const char *type) { (void)req; (void)type; return ESP_OK; }
 esp_err_t httpd_resp_set_status(httpd_req_t *req,const char *status) { (void)req; (void)status; return ESP_OK; }
 esp_err_t httpd_resp_sendstr(httpd_req_t *req,const char *body) { (void)req; cJSON_Delete(sdk_sent); sdk_sent=cJSON_Parse(body); return ESP_OK; }

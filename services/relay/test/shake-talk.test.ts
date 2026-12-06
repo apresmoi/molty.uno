@@ -11,7 +11,7 @@ import { TURN_HOLD_MS, claimTurn } from "../src/core/turns.js";
 import { renderRequest } from "../src/core/webhook.js";
 import { handleMcp } from "../src/surfaces/mcp.js";
 import { handleRest } from "../src/surfaces/rest.js";
-import { DEVICE, type FakeSocket, LINK, connect, flush, makeRoom } from "./helpers.js";
+import { OWNER, DEVICE, type FakeSocket, LINK, connect, flush, makeRoom } from "./helpers.js";
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300 };
 const CAPS = ["say", "listen", "listen_stop", "listen_window", "ack", "shake_talk"];
@@ -63,6 +63,7 @@ interface Sent {
 async function setup(dev: Dev = {}, opts: { caps?: string[] } = {}) {
   const sent: Sent[] = [];
   const ctx = makeRoom({
+    webhooksEnabled: true,
     timings: FAST,
     scheduler: { setAlarm: async () => {} },
     fetch: async (r) => {
@@ -76,6 +77,7 @@ async function setup(dev: Dev = {}, opts: { caps?: string[] } = {}) {
   const sock = await connect(ctx.room, ctx.host, undefined, LINK, { caps: opts.caps ?? CAPS });
   const d = device(ctx.room, sock, dev);
   let code = LINK;
+  let pairing = 0;
   const pairAgent = async (name: string) => {
     const out = await ctx.room.pair({ device_id: DEVICE, link_code: code, agent_name: name });
     if (!out.ok || out.result.status !== "approved") throw new Error(JSON.stringify(out));
@@ -88,7 +90,7 @@ async function setup(dev: Dev = {}, opts: { caps?: string[] } = {}) {
   sock.sendText = (t: string) => {
     origText(t);
     const f = JSON.parse(t);
-    if (f.t === "pair.request") setTimeout(() => void ctx.room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: `NEWC${2 + sent.length}345`.slice(0, 8) })), 2);
+    if (f.t === "pair.request") setTimeout(() => void ctx.room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: `NEWC${2 + pairing++}345` })), 2);
   };
   const emit = (name: string, data: unknown) => ctx.room.socketMessage(sock, JSON.stringify({ t: "evt", name, data }));
   const backend: RelayBackend = { device: () => ctx.room };
@@ -302,7 +304,7 @@ describe("who answers a turn", () => {
     const w = await turn();
     expect((await w.room.talk(w.a, { say: "Two meetings.", listen: false, in_reply_to: w.turnId })).ok).toBe(true);
     expect((await w.room.talk(w.b, { say: "Me too!", listen: false, in_reply_to: w.turnId })).ok).toBe(false);
-    const owner = async (q: Record<string, unknown> = {}) => ((await w.room.ownerActivity((await w.kv.get<{ code: string }>("link"))!.code, { action: "get", query: q })) as any).result.entries as any[];
+    const owner = async (q: Record<string, unknown> = {}) => ((await w.room.ownerActivity(OWNER, { action: "get", query: q })) as any).result.entries as any[];
     const es = await owner();
     expect(es.find((e) => e.ev === "shake")).toMatchObject({ kind: "device", data: { peak_g: 2.4 } });
     expect(es.find((e) => e.ev === "utterance")).toMatchObject({ kind: "device", job: w.turnId, data: { text: "what's on my calendar today?", trigger: "shake" } });
@@ -312,7 +314,7 @@ describe("who answers a turn", () => {
     // neither agent reads the utterance through the activity log (it reaches them as an event)
     expect(JSON.stringify(await w.room.activityLog(w.a, {}))).not.toContain("calendar");
     // transcripts off: the next utterance's text never reaches storage
-    await w.room.ownerActivity((await w.kv.get<{ code: string }>("link"))!.code, { action: "set", transcripts: false });
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: false });
     w.voice.sttText = "remind me about the dentist";
     await w.emit("shake", { ...SHAKE, listen: "shake-2" });
     await until(async () => (await owner()).filter((e) => e.ev === "utterance").length === 2);

@@ -6,7 +6,7 @@
 import type { Outcome } from "./api.js";
 import { MAX_PKG_BYTES, PKG_ID_RE, PKG_URL_PREFIX, pkgInstallUrlOk } from "./commands.js";
 import { isRecord, type JsonObject } from "./protocol.js";
-import type { Clock } from "./store.js";
+import type { Clock, KV } from "./store.js";
 
 /** The project repository that holds the official catalog and skills. */
 export const PACKAGES_RAW = `${PKG_URL_PREFIX}apresmoi/molty.uno/`;
@@ -46,15 +46,23 @@ function entry(id: string, e: unknown, base: string): CatalogEntry | null {
   };
 }
 
+interface CatalogCache {
+  good?: { entries: CatalogEntry[]; at: number };
+  failedAt?: number;
+}
+
 export class PackageCatalog {
-  private good: { entries: CatalogEntry[]; at: number } | undefined;
+  private good: CatalogCache["good"];
+  private loaded?: Promise<void>;
   private failedAt = -Infinity;
+  private refreshing?: Promise<string | undefined>;
   readonly ref: string;
 
   constructor(
     private readonly fetcher: (req: Request) => Promise<Response>,
     private readonly clock: Clock,
     ref = DEFAULT_PACKAGES_REF,
+    private readonly store?: KV,
   ) {
     this.ref = ref;
   }
@@ -65,14 +73,29 @@ export class PackageCatalog {
 
   /** Every package in the index, fresh within freshMs; the last good list when a refresh fails. */
   async entries(): Promise<Outcome<{ ref: string; packages: CatalogEntry[] }>> {
+    this.loaded ??= this.load();
+    await this.loaded;
     const now = this.clock.now();
     const fresh = this.good && now - this.good.at < CATALOG_LIMITS.freshMs;
     if (!fresh && now - this.failedAt >= CATALOG_LIMITS.failRetryMs) {
-      const why = await this.refresh(now);
+      this.refreshing ??= this.refreshAndSave(now).finally(() => { this.refreshing = undefined; });
+      const why = await this.refreshing;
       if (why && !this.good) return { ok: false, error: "catalog_unavailable", message: `catalog unavailable: ${why} (${this.indexUrl}); try again in a minute` };
     }
     if (!this.good) return { ok: false, error: "catalog_unavailable", message: `catalog unavailable: ${this.indexUrl} could not be read just now; try again in a minute` };
     return { ok: true, result: { ref: this.ref, packages: this.good.entries } };
+  }
+
+  private async load() {
+    const saved = await this.store?.get<CatalogCache>("catalog");
+    this.good = saved?.good;
+    this.failedAt = saved?.failedAt ?? -Infinity;
+  }
+
+  private async refreshAndSave(now: number) {
+    const why = await this.refresh(now);
+    await this.store?.put<CatalogCache>("catalog", { good: this.good, failedAt: why ? this.failedAt : undefined });
+    return why;
   }
 
   /** Fetches the index; returns why it failed, or undefined. */

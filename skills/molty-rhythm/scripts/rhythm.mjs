@@ -20,7 +20,7 @@ import { LIMITS, REGIONS, load, regionsOf, wireLibrary } from './library.mjs';
 const PKG = 'rhythm', LAYOUT = 'clock';
 const RAW = 'https://raw.githubusercontent.com/apresmoi/molty.uno/main/';
 const INDEX = process.env.MOLTY_PKG_INDEX ?? `${RAW}packages/index.json`;
-const DEFAULT_RELAY = 'https://molty-relay.alicenet.workers.dev'; // the molty skill's default relay (MOLTY_RELAY overrides)
+const DEFAULT_RELAY = 'https://relay.molty.uno'; // the molty skill's default relay (MOLTY_RELAY overrides)
 
 const VALUED = ['--bpm', '--mute', '--ttl', '--rhythm', '--buzz', '--tick', '--tick-ms', '--region', '--sync'];
 const argv = process.argv.slice(2), flag = (k) => argv.includes(k), opt = (k, d) => { const i = argv.indexOf(k); return i < 0 ? d : argv[i + 1]; };

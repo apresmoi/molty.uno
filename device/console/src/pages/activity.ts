@@ -1,7 +1,7 @@
 // Activity: one timeline of everything that happened on this Molty, with which agent did it
 // (activity/activity.ts): turns grouped by job — the agent's call, the job's stage timings,
 // voice provider, heard/said and the device's own log lines for it — plus device events,
-// pairings and the voice box. Read from the relay's owner API with the link code from
+// pairings and the voice box. Read from the relay's owner API with the owner key from
 // GET /api/link (like the Voice card); polls every 3 s while the tab is visible.
 import { UnsupportedError } from '../api/device';
 import type { AppCtx } from '../app';
@@ -50,11 +50,16 @@ export function activityPage(root: HTMLElement, { api }: AppCtx) {
     clearTimeout(linkTimer);
     try {
       const l = await api.link();
-      if (l.device_id && l.link_code) {
+      if (l.device_id && l.owner_key) {
         const c = linkContext(l);
         const changed = !target || target.relay !== c.relay || target.deviceId !== c.deviceId;
-        target = { relay: c.relay, deviceId: c.deviceId, linkCode: c.linkCode };
+        target = { relay: c.relay, deviceId: c.deviceId, ownerKey: l.owner_key };
         if (changed) { entries = []; next = ''; loaded = false; unsupported = false; void poll(); }
+      } else {
+        target = null;
+        entries = [];
+        problem = 'Update Molty to use relay owner settings.';
+        render();
       }
     } catch (e) {
       problem = e instanceof UnsupportedError ? 'this firmware doesn’t support the agent link yet — update molty, then come back.' : errText(e);
@@ -75,7 +80,7 @@ export function activityPage(root: HTMLElement, { api }: AppCtx) {
           entries = mergeEntries(entries, p.entries);
           if (p.next) next = p.next;
           transcripts = p.transcripts;
-          keepAudio = p.keep_audio;
+          keepAudio = p.audio?.turns === 0 ? undefined : p.keep_audio;
           if (p.audio) audioInfo = p.audio;
           if (!p.more || !next) break;
         }

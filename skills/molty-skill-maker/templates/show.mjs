@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 // Where Molty downloads the package: the raw GitHub URL of the built file, published. Its file name is the package id.
 const PKG_URL = 'https://raw.githubusercontent.com/OWNER/REPO/main/PATH/build/ID.json';
-const DEFAULT_RELAY = 'https://molty-relay.alicenet.workers.dev'; // the molty skill's default relay (MOLTY_RELAY overrides)
+const DEFAULT_RELAY = 'https://relay.molty.uno'; // the molty skill's default relay (MOLTY_RELAY overrides)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ID = PKG_URL.split('/').pop().replace(/\.json$/, '');

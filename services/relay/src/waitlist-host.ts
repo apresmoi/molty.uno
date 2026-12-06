@@ -2,7 +2,7 @@
 // Cloudflare host for the waitlist: the D1-backed WaitlistStore (binding WAITLIST,
 // schema in migrations/) and the optional Turnstile check (secret TURNSTILE_SECRET).
 // All rules live in src/core/waitlist.ts and src/surfaces/waitlist.ts.
-import type { HumanCheck, WaitlistEntry, WaitlistStore } from "./core/waitlist.js";
+import { WAITLIST_RATE, type HumanCheck, type WaitlistEntry, type WaitlistStore } from "./core/waitlist.js";
 
 export class D1WaitlistStore implements WaitlistStore {
   constructor(private readonly db: D1Database) {}
@@ -16,33 +16,32 @@ export class D1WaitlistStore implements WaitlistStore {
   }
 
   async hit(key: string, windowStart: number) {
-    const [, counted] = await this.db.batch<{ hits: number }>([
-      // older windows are no longer needed: hashed IPs never outlive their hour
-      this.db.prepare("DELETE FROM waitlist_rate WHERE window_start < ?1").bind(windowStart),
-      this.db
-        .prepare(
-          `INSERT INTO waitlist_rate (key, window_start, hits) VALUES (?1, ?2, 1)
-           ON CONFLICT(key) DO UPDATE SET
-             hits = CASE WHEN window_start = excluded.window_start THEN hits + 1 ELSE 1 END,
-             window_start = excluded.window_start
-           RETURNING hits`,
-        )
-        .bind(key, windowStart),
-    ]);
-    return counted.results[0]?.hits ?? 1;
+    const counted = await this.db.prepare(
+      `INSERT INTO waitlist_rate (key, window_start, hits) VALUES (?1, ?2, 1)
+       ON CONFLICT(key) DO UPDATE SET
+         hits = CASE WHEN window_start = excluded.window_start THEN hits + 1 ELSE 1 END,
+         window_start = excluded.window_start
+       WHERE window_start < excluded.window_start OR (window_start = excluded.window_start AND hits < ?3)
+       RETURNING hits`,
+    ).bind(key, windowStart, WAITLIST_RATE.max).first<{ hits: number }>();
+    return counted?.hits ?? WAITLIST_RATE.max + 1;
+  }
+
+  async prune(before: number) {
+    await this.db.prepare("DELETE FROM waitlist_rate WHERE window_start < ?1").bind(before).run();
   }
 }
 
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
-export function turnstileCheck(secret: string): HumanCheck {
+export function turnstileCheck(secret: string, hostname?: string): HumanCheck {
   return async (token, ip) => {
     const body = new URLSearchParams({ secret, response: token });
     if (ip) body.set("remoteip", ip);
     try {
-      const res = await fetch(SITEVERIFY, { method: "POST", body });
-      const out = (await res.json()) as { success?: boolean };
-      return out.success === true;
+      const res = await fetch(SITEVERIFY, { method: "POST", body, signal: AbortSignal.timeout(5000) });
+      const out = (await res.json()) as { success?: boolean; hostname?: string };
+      return out.success === true && (!hostname || out.hostname === hostname);
     } catch {
       return false;
     }

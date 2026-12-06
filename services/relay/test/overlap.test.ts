@@ -1,3 +1,4 @@
+import { OWNER } from "./helpers.js";
 // First words with overlap (core/opener.ts planReply, docs/AGENT-LINK.md "First words"): the agent
 // reads the planned line, may keep its first m words, and its reply takes over at word m.
 
@@ -13,7 +14,7 @@ const WORD = 4000; // samples per word of the fake box's voice (250 ms)
 async function world(o: { line?: string; play?: { lagMs: number }; wordMs?: number; timings?: Record<string, number> } = {}) {
   const line = o.line ?? LINE;
   const w = await setup({ play: o.play, box: { openerLine: () => line, wordMs: o.wordMs ?? 250 }, timings: { openerDeadlineMs: 200, openerHangMs: 15000, fillerDefault: 0, ...o.timings } });
-  expect(((await w.room.voiceSettings(w.link, { action: "set", first_words: "opener" } as any)) as any).ok).toBe(true);
+  expect(((await w.room.voiceSettings(OWNER, { action: "set", first_words: "opener" } as any)) as any).ok).toBe(true);
   return w;
 }
 const says = (w: any) => w.dev.log.filter((l: any) => l.name === "say").map((l: any) => l.args.text);

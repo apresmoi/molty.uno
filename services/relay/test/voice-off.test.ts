@@ -1,10 +1,11 @@
+import { OWNER } from "./helpers.js";
 // Voice off (text only): what agents say goes on the screen, and nothing listens.
 import { describe, expect, it } from "vitest";
 import { CAPS, SHAKE, setup, until } from "./turn-harness.js";
 
 async function off() {
   const w = await setup({ caps: [...CAPS, "working"] });
-  expect(((await w.room.voiceSettings(w.link, { action: "set", mode: "off" })) as any).ok).toBe(true);
+  expect(((await w.room.voiceSettings(OWNER, { action: "set", mode: "off" })) as any).ok).toBe(true);
   return w;
 }
 const named = (w: any, n: string) => w.dev.log.filter((l: any) => l.name === n);
@@ -46,7 +47,7 @@ describe("voice off", () => {
 
   it("voice back on: a talk speaks and listens again", async () => {
     const w = await off();
-    await w.room.voiceSettings(w.link, { action: "set", mode: "auto" });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "auto" });
     await w.room.talk(w.a, { say: "Hi there." });
     expect(named(w, "say")).toHaveLength(1);
     expect(named(w, "listen")).toHaveLength(1);

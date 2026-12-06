@@ -1,6 +1,6 @@
 """The simulated Molty: the firmware's side of docs/AGENT-LINK.md, timed like the firmware.
 
-Mirrors device/firmware/main/link/ — hello (id, key, fw, the 1.46's caps, board, link_code), welcome,
+Mirrors the firmware link. It sends hello (id, key, fw, the 1.46's caps, board, link_code, owner_key), welcome,
 ping every 20 s, pair.request auto-accepted ("the human taps") with link-code rotation, cmd/res,
 and audio:
 
@@ -223,6 +223,7 @@ class SimDevice:
         self.filler_ms = filler_ms
         self.tap_delay_s, self.accept = tap_delay_s, accept
         self.link_code = new_link_code()
+        self.owner_key = secrets.token_hex(16)
         self.welcomed = asyncio.Event()
         self.features: list[str] = []
         self.stall_for: Callable[[str], list[tuple[float, float]]] = lambda job: []  # uplink stalls (mic s)
@@ -261,7 +262,7 @@ class SimDevice:
         async with ws_connect(url, max_size=1 << 20, ping_interval=None) as ws:
             self._ws = ws
             await self._send_json({"t": "hello", "id": self.id, "key": base64.b64encode(self.key).decode(), "fw": self.fw,
-                                   "caps": self.caps, "board": self.board, "link_code": self.link_code})
+                                   "caps": self.caps, "board": self.board, "link_code": self.link_code, "owner_key": self.owner_key})
             pinger = asyncio.create_task(self._pinger())
             try:
                 async for msg in ws:

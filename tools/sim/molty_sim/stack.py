@@ -100,7 +100,9 @@ def cloud_config(dst: Path) -> Path:
     cfg.pop("$schema", None)
     cfg["name"] = "molty-sim-relay"  # never the deployed worker's name: the remote AI session is its own preview
     cfg["main"] = str(RELAY_DIR / cfg["main"])
-    cfg["ai"]["remote"] = True
+    cfg.pop("routes", None)
+    cfg["ai"] = {"binding": "AI", "remote": True}
+    cfg["vars"]["VOICE_PROVIDER"] = "workers-ai"
     for d in cfg.get("d1_databases", []):
         d["migrations_dir"] = str(RELAY_DIR / d["migrations_dir"])
     dst.write_text(json.dumps(cfg, indent=2))
@@ -139,14 +141,14 @@ class RawMirror:
 
 
 async def relay(state: Path, log: Path, port: int | None = None, cloud: Path | None = None, mirror: str | None = None) -> tuple[Proc, str]:
-    """`wrangler dev --local` (workerd + local DO storage), VOICE_PROVIDER=none: only the box speaks.
+    """`wrangler dev --local` (workerd + local DO storage), VOICE_PROVIDER=box-only: only the box speaks.
     `cloud`: a run dir to put cloud_config() in; Workers AI speaks (remote binding, the owner's account).
     `mirror`: the repo's raw files from there (RawMirror), not GitHub."""
     wr = RELAY_DIR / "node_modules" / ".bin" / "wrangler"
     if not wr.exists():
         raise RuntimeError("relay deps missing: run `cd services/relay && pnpm install --frozen-lockfile` first")
     port = port or free_port()
-    voice = ["--var", "VOICE_PROVIDER:none"] if cloud is None else ["-c", str(cloud_config(cloud / "wrangler.cloud.json"))]
+    voice = ["--var", "VOICE_PROVIDER:box-only"] if cloud is None else ["-c", str(cloud_config(cloud / "wrangler.cloud.json"))]
     voice += ["--var", f"RAW_MIRROR:{mirror}"] if mirror else []
     p = Proc("wrangler dev", [str(wr), "dev", "--local", "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(state),
                               *voice, "--log-level", "info"], log, cwd=RELAY_DIR,

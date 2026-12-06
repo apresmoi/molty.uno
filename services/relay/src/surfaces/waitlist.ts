@@ -13,6 +13,7 @@
 // `<origin><return>?waitlist=ok#waitlist-ok` (or `?waitlist=error&reason=…#waitlist-error`).
 // Deleting an address (GDPR) is an admin command, not an endpoint: `make waitlist-delete`.
 
+import { BodyTooLarge, readBody } from "./body.js";
 import { sha256Hex } from "../core/crypto.js";
 import { isRecord } from "../core/protocol.js";
 import {
@@ -36,6 +37,8 @@ export interface WaitlistDeps {
   ip?: string;
   /** set when a human check is configured (a Turnstile secret); absent = skipped */
   humanCheck?: HumanCheck;
+  requireHuman?: boolean;
+  limit?: () => Promise<boolean>;
   now?: () => number;
 }
 
@@ -48,8 +51,7 @@ function corsHeaders(origin: string | null): Record<string, string> {
 type Fields = Record<string, unknown>;
 
 async function readFields(request: Request, form: boolean): Promise<Fields | undefined> {
-  const text = await request.text();
-  if (text.length > BODY_MAX) return undefined;
+  const text = await readBody(request, BODY_MAX);
   if (form) return Object.fromEntries(new URLSearchParams(text));
   try {
     const v: unknown = text ? JSON.parse(text) : {};
@@ -88,7 +90,14 @@ export async function handleWaitlist(request: Request, deps: WaitlistDeps): Prom
   const form = type === "application/x-www-form-urlencoded";
   if (!form && type !== "application/json") return json({ ok: false, error: "unsupported_media_type" }, 415);
 
-  const fields = await readFields(request, form);
+  if (deps.limit && !(await deps.limit())) return json({ ok: false, error: "rate_limited" }, 429, { "retry-after": "60" });
+  let fields: Fields | undefined;
+  try {
+    fields = await readFields(request, form);
+  } catch (e) {
+    if (e instanceof BodyTooLarge) return json({ ok: false, error: "too_large" }, 413);
+    throw e;
+  }
   const back = (outcome: "ok" | { error: string }) => {
     const ret = typeof fields?.return === "string" && RETURN_RE.test(fields.return) && !fields.return.includes("//") ? fields.return : "/build/";
     const base = isAllowedOrigin(origin) ? origin : SITE_ORIGIN;
@@ -99,6 +108,16 @@ export async function handleWaitlist(request: Request, deps: WaitlistDeps): Prom
   const ok = () => (form ? back("ok") : json({ ok: true }));
 
   if (!fields) return fail("bad_request", 400);
+
+  // The honeypot gets the same answer as a real signup without work on D1.
+  if (fields.website !== undefined && fields.website !== null && String(fields.website).trim() !== "") return ok();
+  const email = normalizeEmail(fields.email);
+  if (!email) return fail("bad_email", 400);
+  const token = fields["cf-turnstile-response"] ?? fields.turnstile;
+  if (deps.requireHuman && !deps.humanCheck) return fail("unavailable", 503);
+  if (deps.humanCheck && (typeof token !== "string" || !token || token.length > 2048)) return fail("human_check_failed", 403);
+
+  if (deps.humanCheck && !(await deps.humanCheck(token as string, deps.ip))) return fail("human_check_failed", 403);
 
   const now = (deps.now ?? Date.now)();
   const start = windowStart(now);
@@ -113,17 +132,6 @@ export async function handleWaitlist(request: Request, deps: WaitlistDeps): Prom
     const retry = Math.max(1, Math.ceil((start + WAITLIST_RATE.windowMs - now) / 1000));
     return fail("rate_limited", 429, { "retry-after": String(retry) });
   }
-
-  // honeypot: answer like a signup, store nothing
-  if (fields.website !== undefined && fields.website !== null && String(fields.website).trim() !== "") return ok();
-
-  if (deps.humanCheck) {
-    const token = fields["cf-turnstile-response"] ?? fields.turnstile;
-    if (typeof token !== "string" || !token || !(await deps.humanCheck(token, deps.ip))) return fail("human_check_failed", 403);
-  }
-
-  const email = normalizeEmail(fields.email);
-  if (!email) return fail("bad_email", 400);
 
   try {
     await deps.store.add({ email, createdAt: new Date(now).toISOString(), source: normalizeSource(fields.source) });

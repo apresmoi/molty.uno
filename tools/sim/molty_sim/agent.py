@@ -73,8 +73,8 @@ class Rest:
         body = {"turn_id": turn_id, **({"mood": mood} if mood else {}), **({"action": action} if action else {})}
         return await self.call("POST", f"/v1/devices/{self.device}/react", body)
 
-    async def speech(self, link_code: str) -> dict:
-        _, out = await http("GET", f"{self.base}/v1/devices/{self.device}/speech", headers={"X-Molty-Link-Code": link_code})
+    async def speech(self, owner_key: str) -> dict:
+        _, out = await http("GET", f"{self.base}/v1/devices/{self.device}/speech", headers={"X-Molty-Owner-Key": owner_key})
         return out.get("result") or out
 
     async def pair(self, link_code: str, name: str, role: str | None = None) -> str:
@@ -117,12 +117,12 @@ class Rest:
             r = {"job": r["job"], "status": j.get("status")}
         return r
 
-    async def voice_set(self, link_code: str, **fields) -> dict:
-        _, out = await http("POST", f"{self.base}/v1/devices/{self.device}/voice", fields, headers={"X-Molty-Link-Code": link_code})
+    async def voice_set(self, owner_key: str, **fields) -> dict:
+        _, out = await http("POST", f"{self.base}/v1/devices/{self.device}/voice", fields, headers={"X-Molty-Owner-Key": owner_key})
         return out.get("result") or out
 
-    async def voice_status(self, link_code: str) -> dict:
-        _, out = await http("GET", f"{self.base}/v1/devices/{self.device}/voice", headers={"X-Molty-Link-Code": link_code})
+    async def voice_status(self, owner_key: str) -> dict:
+        _, out = await http("GET", f"{self.base}/v1/devices/{self.device}/voice", headers={"X-Molty-Owner-Key": owner_key})
         return out.get("result") or out
 
 

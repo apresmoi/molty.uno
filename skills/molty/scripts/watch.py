@@ -7,7 +7,7 @@ Config as the shell helpers (_config.sh): ~/.config/molty/{env,token}. Never pri
 """
 import json, os, shutil, sys, time, urllib.request
 
-DEFAULT_RELAY = "https://molty-relay.alicenet.workers.dev"
+DEFAULT_RELAY = "https://relay.molty.uno"
 custom = os.environ.get("MOLTY_CONFIG_DIR")
 C = custom or os.path.expanduser("~/.config/molty")
 OLD = os.path.expanduser("~/.config/molty-claude")

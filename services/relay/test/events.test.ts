@@ -64,7 +64,7 @@ async function world(opts: { kv?: MemoryKV; host?: FakeHost; fetchImpl?: (r: Req
       sent.push({ url: r.url, method: r.method, headers: Object.fromEntries(r.headers), body: await r.text() });
       return new Response("ok");
     });
-  const ctx = makeRoom({
+  const ctx = makeRoom({ webhooksEnabled: true,
     kv: opts.kv,
     host: opts.host,
     timings: FAST,
@@ -134,10 +134,11 @@ describe("inbox", () => {
     const token = await w.pairAgent("a");
     for (let i = 0; i < 35; i++) await w.emit("tap", { x: 0, y: 0 });
     expect([...(await w.kv.list("ev:")).keys()]).toHaveLength(30);
-    expect(await w.kv.get("evrate")).toMatchObject({ n: 30, dropped: 5 });
+    expect(await w.kv.get("evrate")).toMatchObject({ n: 30, dropped: 0 });
     w.clock.t += 60_000;
     await w.emit("tap", { x: 0, y: 0 });
     const out = (await w.room.events(token, { wait_ms: 0 })) as any;
+    expect(await w.kv.get("evrate")).toMatchObject({ n: 1, dropped: 5 });
     expect(out.result.events).toHaveLength(31);
     expect(out.result.next).toBe("e31");
   });
@@ -365,7 +366,7 @@ describe("webhooks", () => {
   it("default body is signed; the documented TS and Python verifiers accept it and reject tampering", async () => {
     const w = await hooked({ url: "https://hooks.example.org/molty" });
     await w.emit("shake", shake);
-    expect(w.alarms).toEqual([w.clock.t]); // first attempt is due immediately
+    expect(w.alarms.at(-1)).toBe(w.clock.t); // first attempt is due immediately
     await w.room.alarm();
     expect(w.sent).toHaveLength(1);
     const req = w.sent[0];

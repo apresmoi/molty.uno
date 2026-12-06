@@ -29,7 +29,7 @@ import {
   resolveEngine,
 } from "../src/core/reflex.js";
 import { realClock } from "../src/core/store.js";
-import { DEVICE } from "./helpers.js";
+import { OWNER, DEVICE } from "./helpers.js";
 import { readUntil, rest, setup, until } from "./turn-harness.js";
 
 const KEY_JEV = "ts-secret-key-0123456789";
@@ -476,12 +476,12 @@ describe("reflex session", () => {
 // ---------------------------------------------------------------- the room: a shake turn with the voice box
 
 describe("reflex in the room", () => {
-  const set = (w: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>) => w.room.voiceSettings(w.link, { action: "set", ...body });
+  const set = (w: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>) => w.room.voiceSettings(OWNER, { action: "set", ...body });
   const cmds = (w: Awaited<ReturnType<typeof setup>>) => w.dev.log.filter((l) => l.name === "mood" || l.name === "act").map((l) => ({ [l.name!]: l.args }));
   const trace = async (w: Awaited<ReturnType<typeof setup>>, job: string) => {
     let entry: any;
     await until(async () => {
-      entry = ((await w.room.ownerActivity(w.link, { action: "get", query: { job, kind: "job" } })) as any).result.entries[0];
+      entry = ((await w.room.ownerActivity(OWNER, { action: "get", query: { job, kind: "job" } })) as any).result.entries[0];
       return !!entry;
     });
     return entry.data.trace;
@@ -490,7 +490,7 @@ describe("reflex in the room", () => {
 
   it("off by default: Molty shows nothing by itself", async () => {
     const w = await setup();
-    expect(((await w.room.voiceSettings(w.link, { action: "get" })) as any).result.reflex).toMatchObject({ mode: "off", engine: null, engines: { local: false, jev: false, openai: false, keywords: true } });
+    expect(((await w.room.voiceSettings(OWNER, { action: "get" })) as any).result.reflex).toMatchObject({ mode: "off", engine: null, engines: { local: false, jev: false, openai: false, keywords: true } });
     const turn = await w.shake({ words: words("oh my god I just got the job."), chunkMs: 30 });
     await readUntil(w.room, w.a, (e) => e.type === "utterance");
     expect(cmds(w)).toEqual([]);
@@ -617,7 +617,7 @@ describe("reflex in the room", () => {
       ["keywords", null, "timeout", "ok"],
     ]);
     expect(t.relay.reflex[0].ms).toBeGreaterThanOrEqual(REFLEX.timeoutMs - 5);
-    const all = JSON.stringify({ logs, act: await w.room.ownerActivity(w.link, { action: "get", query: {} }), view: await w.room.voiceSettings(w.link, { action: "get" }) });
+    const all = JSON.stringify({ logs, act: await w.room.ownerActivity(OWNER, { action: "get", query: {} }), view: await w.room.voiceSettings(OWNER, { action: "get" }) });
     expect(all).not.toContain(KEY_JEV);
   }, 15000);
 
@@ -680,25 +680,25 @@ describe("reflex in the room", () => {
     const w = await setup();
     expect(await set(w, { reflex: "loud" })).toMatchObject({ ok: false, error: "invalid_args" });
     expect(await set(w, { reflex_compare: "yes" })).toMatchObject({ ok: false, error: "invalid_args" });
-    const r = await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { reflex: "openai", reflex_compare: true }, { "x-molty-link-code": w.link });
+    const r = await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { reflex: "openai", reflex_compare: true }, { "x-molty-owner-key": OWNER });
     // no OpenAI key on this relay: keywords answer, saying why
     expect(r.body.result.reflex).toMatchObject({ mode: "openai", compare: true, engine: "keywords", fallback: "no_key", timeout_ms: REFLEX.timeoutMs });
     // no listen yet: the filler's category comes from the keywords (no key for the chosen engine)
     expect(await w.room.fillerCategory("could you turn on the lights")).toEqual({ category: "request", engine: "keywords", ms: 0 });
-    expect((await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { reflex: "off" }, { "x-molty-link-code": w.link })).body.result.reflex).toMatchObject({ mode: "off", compare: true, engine: null });
-    const settings = ((await w.room.ownerActivity(w.link, { action: "get", query: { kind: "settings" } })) as any).result.entries.map((e: any) => e.data);
+    expect((await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { reflex: "off" }, { "x-molty-owner-key": OWNER })).body.result.reflex).toMatchObject({ mode: "off", compare: true, engine: null });
+    const settings = ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "settings" } })) as any).result.entries.map((e: any) => e.data);
     expect(settings).toEqual(expect.arrayContaining([{ mode: "auto", voice: null, reflex: "openai", reflex_compare: true }, { mode: "auto", voice: null, reflex: "off", reflex_compare: true }]));
-    expect((await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { reflex: "jev" }, { "x-molty-link-code": "WRONG234" })).status).toBe(401);
+    expect((await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { reflex: "jev" }, { "x-molty-owner-key": "WRONG234" })).status).toBe(401);
   });
 });
 
 describe("liveliness in the room", () => {
-  const set = (w: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>) => w.room.voiceSettings(w.link, { action: "set", ...body });
+  const set = (w: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>) => w.room.voiceSettings(OWNER, { action: "set", ...body });
   const cmds = (w: Awaited<ReturnType<typeof setup>>) => w.dev.log.filter((l) => l.name === "mood" || l.name === "act").map((l) => ({ [l.name!]: l.args }));
   const trace = async (w: Awaited<ReturnType<typeof setup>>, job: string) => {
     let entry: any;
     await until(async () => {
-      entry = ((await w.room.ownerActivity(w.link, { action: "get", query: { job, kind: "job" } })) as any).result.entries[0];
+      entry = ((await w.room.ownerActivity(OWNER, { action: "get", query: { job, kind: "job" } })) as any).result.entries[0];
       return !!entry;
     });
     return entry.data.trace;
@@ -710,16 +710,16 @@ describe("liveliness in the room", () => {
 
   it("the owner setting: calm | normal | lively, default normal, validated, logged, through REST", async () => {
     const w = await setup();
-    expect(((await w.room.voiceSettings(w.link, { action: "get" })) as any).result.reflex.liveliness).toBe("normal");
+    expect(((await w.room.voiceSettings(OWNER, { action: "get" })) as any).result.reflex.liveliness).toBe("normal");
     expect(await set(w, { liveliness: "hyper" })).toMatchObject({ ok: false, error: "invalid_args" });
     expect(await set(w, { liveliness: 2 })).toMatchObject({ ok: false, error: "invalid_args" });
-    const r = await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { liveliness: "lively" }, { "x-molty-link-code": w.link });
+    const r = await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { liveliness: "lively" }, { "x-molty-owner-key": OWNER });
     expect(r.body.result.reflex.liveliness).toBe("lively");
     expect(((await set(w, { liveliness: "calm" })) as any).result.reflex.liveliness).toBe("calm");
     expect(((await set(w, { liveliness: "normal" })) as any).result.reflex.liveliness).toBe("normal");
-    const settings = ((await w.room.ownerActivity(w.link, { action: "get", query: { kind: "settings" } })) as any).result.entries.map((e: any) => e.data.liveliness).filter(Boolean);
+    const settings = ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "settings" } })) as any).result.entries.map((e: any) => e.data.liveliness).filter(Boolean);
     expect(settings.sort()).toEqual(["calm", "lively", "normal"]);
-    expect((await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { liveliness: "lively" }, { "x-molty-link-code": "WRONG234" })).status).toBe(401);
+    expect((await rest(w.backend, "", "POST", `/v1/devices/${DEVICE}/voice`, { liveliness: "lively" }, { "x-molty-owner-key": "WRONG234" })).status).toBe(401);
   });
 
   for (const [lv, expected] of [

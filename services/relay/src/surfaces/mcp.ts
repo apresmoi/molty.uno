@@ -1,3 +1,4 @@
+import { BodyTooLarge, readBody } from "./body.js";
 // Remote MCP surface: Streamable HTTP transport (spec 2025-03-26 .. 2025-11-25)
 // at POST /mcp, stateless, tools only, JSON responses (no SSE stream: every
 // tool answers within ~8 s, or ~24 s for the blocking talk/wait calls, so the
@@ -593,7 +594,7 @@ function toolResult(out: Outcome<JsonObject>) {
 export const firmwareLine = (n: FirmwareNotice): string =>
   `Molty firmware ${n.latest} is out (Molty runs ${n.current}). Mention it to your human once and ask before updating; molty_updates has the details.`;
 
-async function callTool(backend: RelayBackend, token: string | undefined, params: unknown) {
+async function callTool(backend: RelayBackend, token: string | undefined, params: unknown, invite?: McpAdmission["invite"]) {
   if (!isRecord(params) || typeof params.name !== "string") return { error: [-32602, "Invalid tool parameters"] as const };
   const tool = TOOL_MAP.get(params.name);
   if (!tool) return { error: [-32602, `Unknown tool ${params.name}`] as const };
@@ -607,6 +608,9 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
   } else {
     deviceId = args.device_id as string;
     if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "device_id must look like molty-xxxxxxxxxx" }) };
+  }
+  if (!tool.auth && args.pair_id === undefined && invite && !(await invite(deviceId))) {
+    return { result: toolResult({ ok: false, error: "rate_limited" }) };
   }
   try {
     // Ride-along events were already marked read by the backend: whatever a
@@ -660,7 +664,7 @@ function mergeInbox(list: Inbox[]): Inbox {
   return { events: list.flatMap((i) => i.events), more: list.some((i) => i.more), now: Math.max(...list.map((i) => i.now)) };
 }
 
-async function handleOne(msg: unknown, backend: RelayBackend, token: string | undefined): Promise<object | undefined> {
+async function handleOne(msg: unknown, backend: RelayBackend, token: string | undefined, invite?: McpAdmission["invite"]): Promise<object | undefined> {
   if (!isRecord(msg)) return rpcError(null, -32600, "Invalid Request");
   const m = msg as RpcMessage;
   const isRequest = "id" in m && m.id !== null && m.id !== undefined;
@@ -683,7 +687,7 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
     case "tools/list":
       return rpcResult(m.id, { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case "tools/call": {
-      const out = await callTool(backend, token, m.params);
+      const out = await callTool(backend, token, m.params, invite);
       return "error" in out && out.error ? rpcError(m.id, out.error[0], out.error[1]) : rpcResult(m.id, out.result);
     }
     default:
@@ -694,7 +698,12 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...extra } });
 
-export async function handleMcp(request: Request, backend: RelayBackend): Promise<Response> {
+interface McpAdmission {
+  call?: () => Promise<boolean>;
+  invite?: (id: string) => Promise<boolean>;
+}
+
+export async function handleMcp(request: Request, backend: RelayBackend, admission: McpAdmission = {}): Promise<Response> {
   if (request.method === "GET" || request.method === "DELETE") {
     // No server-initiated SSE stream and no sessions in this stateless server.
     return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST" } });
@@ -702,21 +711,35 @@ export async function handleMcp(request: Request, backend: RelayBackend): Promis
   if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST" } });
   const version = request.headers.get("mcp-protocol-version");
   if (version && !SUPPORTED_VERSIONS.includes(version)) return json(rpcError(null, -32600, `Unsupported MCP-Protocol-Version ${version}`), 400);
-  const text = await request.text();
-  if (text.length > MAX_BODY) return json(rpcError(null, -32600, "Request too large"), 413);
+  const limited = () => json(rpcError(null, -32000, "Rate limited"), 429);
+  if (admission.call && !(await admission.call())) return limited();
   let body: unknown;
   try {
-    body = JSON.parse(text);
-  } catch {
+    body = JSON.parse(await readBody(request, MAX_BODY));
+  } catch (e) {
+    if (e instanceof BodyTooLarge) return json(rpcError(null, -32600, "Request too large"), 413);
     return json(rpcError(null, -32700, "Parse error"), 400);
   }
   const token = bearer(request.headers.get("authorization"));
-  if (Array.isArray(body)) {
-    // Batches were allowed in 2025-03-26 (removed later); accept for older clients.
-    if (body.length === 0) return json(rpcError(null, -32600, "Invalid Request"), 400);
-    const replies = (await Promise.all(body.map((m) => handleOne(m, backend, token)))).filter(Boolean);
+  const batch = Array.isArray(body);
+  const messages = batch ? body as unknown[] : [body];
+  if (messages.length > 8) return json(rpcError(null, -32600, "Batch too large"), 413);
+  if (batch && ((version && version !== "2025-03-26") || messages.length === 0 ||
+    messages.filter((m) => isRecord(m) && m.method === "tools/list").length > 1)) {
+    return json(rpcError(null, -32600, "Invalid batch"), 400);
+  }
+  for (let i = 1; i < messages.length; i++) {
+    if (admission.call && !(await admission.call())) return limited();
+  }
+  if (batch) {
+    const replies: object[] = [];
+    for (let i = 0; i < messages.length; i += 2) {
+      for (const reply of await Promise.all(messages.slice(i, i + 2).map((m) => handleOne(m, backend, token, admission.invite)))) {
+        if (reply) replies.push(reply);
+      }
+    }
     return replies.length ? json(replies) : new Response(null, { status: 202 });
   }
-  const reply = await handleOne(body, backend, token);
+  const reply = await handleOne(body, backend, token, admission.invite);
   return reply ? json(reply) : new Response(null, { status: 202 });
 }

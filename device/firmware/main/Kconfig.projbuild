@@ -30,7 +30,7 @@ config MOLTY_BOARD_DIR
 
 config MOLTY_DEFAULT_RELAY
     string "Default agent-link relay URL"
-    default "wss://molty-relay.alicenet.workers.dev"
+    default "wss://relay.molty.uno"
     help
         Relay origin the device dials when no relay URL has been saved in NVS
         (the console's "Connect an agent" settings, POST /api/link, can change it).

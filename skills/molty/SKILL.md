@@ -19,7 +19,7 @@ Resolve `<skill-dir>` to this file's directory.
 
 The human's setup message gives you a **Device** id (`molty-xxxxxxxxxx`) and an
 8-character **Code** (`[A-Z2-9]`, the link code, which rotates). Molty uses the official
-relay unless the message also names a **Relay** (a private one, see
+default relay `https://relay.molty.uno` unless the message also names a **Relay** (a private one, see
 [self-hosting](references/self-hosting.md)).
 
 1. **Pair once.** With a shell (macOS/Linux, `zsh` or `bash`, `curl`, `python3`):

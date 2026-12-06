@@ -104,6 +104,7 @@ int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p
 esp_err_t link_identity_init(void) { return ESP_OK; }
 const char *link_identity_id(void) { return "molty-abcdefghij"; }
 const char *link_identity_code(void) { return test_code; }
+const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
 bool link_identity_tick(void) { return false; }
 cJSON *link_identity_hello(void) { return cJSON_Parse("{\"t\":\"hello\"}"); }
 esp_err_t link_identity_forget(void) {

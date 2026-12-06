@@ -16,11 +16,15 @@ int main(void)
     uint8_t key[32]; memcpy(key,sdk_key,32);
     assert(link_id_valid(first) && !strcmp(first,sdk_id));
     assert(sdk_commits==1 && sdk_key_len==32);
+    char owner[33]; strcpy(owner, link_identity_owner_key());
+    assert(strlen(owner) == 32 && !strcmp(owner, sdk_owner_key));
     assert(link_identity_init()==ESP_OK && !strcmp(first,link_identity_id()));
+    assert(!strcmp(owner, link_identity_owner_key()));
     assert(sdk_commits==1 && !memcmp(key,sdk_key,32));
     cJSON *hello=link_identity_hello(); assert(hello);
     assert(!strcmp(cJSON_GetObjectItem(hello,"id")->valuestring,first));
     assert(cJSON_GetObjectItem(hello,"key") && cJSON_GetObjectItem(hello,"link_code"));
+    assert(!strcmp(cJSON_GetObjectItem(hello, "owner_key")->valuestring, owner));
     assert(!strcmp(cJSON_GetObjectItem(hello,"board")->valuestring,"test-board"));
     char *caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(hello,"caps"));
     assert(!strcmp(caps,"[\"fluid\",\"say\",\"say_cues\",\"say_marks\",\"say_text\",\"listen\",\"listen_stop\",\"listen_window\",\"ack\",\"shake_talk\",\"trace\",\"hints\",\"resume\",\"say_cancel\",\"rhythm\",\"wave\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"ask\",\"ask_title\",\"update\",\"pkg\",\"scene\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps);
@@ -49,6 +53,7 @@ int main(void)
     assert(link_identity_forget()==ESP_OK && sdk_erases==1 && !sdk_url[0]);
     assert(link_id_valid(link_identity_id()) && strcmp(first,link_identity_id()));
     assert(memcmp(key,sdk_key,32));
+    assert(strcmp(owner, link_identity_owner_key()));
     /* Migrate old installations that stored only the MAC identity's key. */
     memcpy(key,sdk_key,32); sdk_id[0]=0;
     assert(link_identity_init()==ESP_OK && link_id_valid(link_identity_id()));

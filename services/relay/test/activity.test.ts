@@ -10,7 +10,7 @@ import type { DeviceRoom } from "../src/core/room.js";
 import { type Clock, MemoryKV } from "../src/core/store.js";
 import { handleMcp } from "../src/surfaces/mcp.js";
 import { handleRest } from "../src/surfaces/rest.js";
-import { DEVICE, type FakeSocket, KEY, LINK, connect, flush, makeRoom } from "./helpers.js";
+import { OWNER, DEVICE, type FakeSocket, KEY, LINK, connect, flush, makeRoom } from "./helpers.js";
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300 };
 
@@ -47,7 +47,7 @@ function device(room: DeviceRoom, sock: FakeSocket, opts: { cmdError?: (name: st
 }
 
 async function world() {
-  const ctx = makeRoom({ timings: FAST });
+  const ctx = makeRoom({ timings: FAST, webhooksEnabled: true });
   ctx.voice.sttText = "remind me about the dentist";
   const sock = await connect(ctx.room, ctx.host);
   const dev = device(ctx.room, sock);
@@ -56,7 +56,7 @@ async function world() {
     if (!out.ok || out.result.status !== "approved") throw new Error(JSON.stringify(out));
     return out.result.agent_token;
   };
-  const owner = (query: Record<string, unknown> = {}) => ctx.room.ownerActivity(dev.code(), { action: "get", query });
+  const owner = (query: Record<string, unknown> = {}) => ctx.room.ownerActivity(OWNER, { action: "get", query });
   const entries = async (query: Record<string, unknown> = {}) => {
     const r = await owner(query);
     if (!r.ok) throw new Error(JSON.stringify(r));
@@ -102,16 +102,16 @@ describe("activity: an entry for each kind", () => {
     const r = await ctx.room.talk(tok, { listen: true });
     expect(r).toMatchObject({ ok: false, error: "mic_busy", details: { job: expect.stringMatching(/\.j_/) } });
     const job = (r as any).details.job;
-    const page = await ctx.room.ownerActivity("NEWC2345", { action: "get", query: { job } });
+    const page = await ctx.room.ownerActivity(OWNER, { action: "get", query: { job } });
     const es = (page as any).result.entries;
     expect(es.map((e: any) => [e.kind, e.ok, e.error])).toEqual([
       ["call", false, "mic_busy"],
       ["job", false, "mic_busy"],
     ]);
-    expect((await ctx.room.ownerActivity("NEWC2345", { action: "get", query: { errors: "1" } }) as any).result.entries.every((e: any) => e.ok === false)).toBe(true);
+    expect((await ctx.room.ownerActivity(OWNER, { action: "get", query: { errors: "1" } }) as any).result.entries.every((e: any) => e.ok === false)).toBe(true);
   });
 
-  it("device events: gestures, a replaced connection's disconnect with its close code, a refused key, a dropped link", async () => {
+  it("device events: gestures, a replaced connection's disconnect with its close code, and a dropped link", async () => {
     const w = await world();
     await w.room.socketMessage(w.sock, JSON.stringify({ t: "evt", name: "shake", data: { peak_g: 2.4, reversals: 5, ms: 900 } }));
     await w.room.socketMessage(w.sock, JSON.stringify({ t: "evt", name: "button", data: { id: "accept" } }));
@@ -127,29 +127,29 @@ describe("activity: an entry for each kind", () => {
       ["connect", { fw: "test-fw", board: null }],
       ["shake", { peak_g: 2.4, reversals: 5, ms: 900 }],
       ["button", { id: "accept" }],
-      ["refused", { code: 4401, reason: "device key mismatch" }],
       ["disconnect", { code: 4409 }],
       ["connect", { fw: "test-fw", board: null }],
       ["disconnect", { code: 1006 }],
     ]);
   });
 
-  it("refused hellos are capped hard (unauthenticated: anyone with the id could flood the log)", async () => {
+  it("refused hellos leave existing room storage untouched", async () => {
     const w = await world();
+    const before = new Map(w.kv.data);
     for (let i = 0; i < 10; i++) {
       const bad = w.host.open();
       w.room.socketOpen(bad);
       await w.room.socketMessage(bad, JSON.stringify({ t: "hello", id: DEVICE, key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }));
     }
-    expect((await w.entries({ kind: "device" })).filter((e) => e.ev === "refused")).toHaveLength(ACTIVITY_LIMITS.refusedPerMinute);
+    expect(w.kv.data).toEqual(before);
   });
 
   it("pairing changes: approved, revoked; voice box unpair and settings changes by the owner", async () => {
     const w = await world();
     const a = await w.pair("Claude");
     await w.room.revoke(a);
-    await w.room.voiceSettings(w.dev.code(), { action: "set", mode: "cloud" });
-    await w.room.ownerActivity(w.dev.code(), { action: "set", transcripts: false });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "cloud" });
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: false });
     const es = await w.entries();
     expect(es.filter((e) => e.kind === "pair").map((e) => [e.ev, e.agent])).toEqual([
       ["approved", "Claude"],
@@ -220,7 +220,7 @@ describe("activity: log transcripts setting (redacted at write time)", () => {
   it("off: heard / said / say text never stored, entries marked redacted; on again: stored", async () => {
     const w = await world();
     const a = await w.pair("Claude");
-    const off = await w.room.ownerActivity(w.dev.code(), { action: "set", transcripts: false });
+    const off = await w.room.ownerActivity(OWNER, { action: "set", transcripts: false });
     expect(off).toMatchObject({ ok: true, result: { transcripts: false } });
     await w.room.talk(a, { say: "Your PIN is forty two.", listen: true });
     await w.room.command(a, "show", { text: "classified memo" });
@@ -233,7 +233,7 @@ describe("activity: log transcripts setting (redacted at write time)", () => {
     expect(es.find((e) => e.op === "show")).toMatchObject({ redacted: true, args: { text: "" } });
     // metadata stays: timings, voice, reason
     expect(job.data).toMatchObject({ reason: "silence", voice: { tts: "fake", stt: "fake" }, timings: expect.any(Object) });
-    await w.room.ownerActivity(w.dev.code(), { action: "set", transcripts: true });
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: true });
     await w.room.talk(a, { say: "Back on.", listen: true });
     expect(w.raw()).toContain("Back on.");
     expect(w.raw()).toContain("dentist");
@@ -242,7 +242,7 @@ describe("activity: log transcripts setting (redacted at write time)", () => {
   it("only the owner (current link code) reads or changes it", async () => {
     const w = await world();
     expect(await w.room.ownerActivity("ZZZZ2345", { action: "set", transcripts: false })).toMatchObject({ ok: false, error: "unauthorized" });
-    expect(await w.room.ownerActivity(w.dev.code(), { action: "set", transcripts: "no" })).toMatchObject({ ok: false, error: "invalid_args" });
+    expect(await w.room.ownerActivity(OWNER, { action: "set", transcripts: "no" })).toMatchObject({ ok: false, error: "invalid_args" });
     expect((await w.owner()).ok && (await w.owner() as any).result.transcripts).toBe(true);
   });
 });
@@ -455,17 +455,17 @@ describe("activity: surfaces", () => {
     const base = `https://r/v1/devices/${DEVICE}/activity`;
     const opt = await handleRest(new Request(base, { method: "OPTIONS" }), w.backend);
     expect(opt.status).toBe(204);
-    expect(opt.headers.get("access-control-allow-headers")).toContain("x-molty-link-code");
+    expect(opt.headers.get("access-control-allow-headers")).toContain("x-molty-owner-key");
     const no = await handleRest(new Request(base), w.backend);
     expect(no.status).toBe(401);
-    const ok = await handleRest(new Request(`${base}?kind=call&limit=5`, { headers: { "x-molty-link-code": w.dev.code() } }), w.backend);
+    const ok = await handleRest(new Request(`${base}?kind=call&limit=5`, { headers: { "x-molty-owner-key": OWNER } }), w.backend);
     expect(ok.status).toBe(200);
     const body = (await ok.json()) as any;
     expect(body.result).toMatchObject({ transcripts: true, limits: { max_age_h: 24 }, more: false });
     expect(body.result.entries.map((e: any) => e.op)).toEqual(["status"]);
-    const bad = await handleRest(new Request(`${base}?kind=nope`, { headers: { "x-molty-link-code": w.dev.code() } }), w.backend);
+    const bad = await handleRest(new Request(`${base}?kind=nope`, { headers: { "x-molty-owner-key": OWNER } }), w.backend);
     expect(bad.status).toBe(400);
-    const set = await handleRest(new Request(base, { method: "POST", headers: { "x-molty-link-code": w.dev.code(), "content-type": "application/json" }, body: '{"transcripts":false}' }), w.backend);
+    const set = await handleRest(new Request(base, { method: "POST", headers: { "x-molty-owner-key": OWNER, "content-type": "application/json" }, body: '{"transcripts":false}' }), w.backend);
     expect(((await set.json()) as any).result.transcripts).toBe(false);
     const mine = await handleRest(new Request("https://r/v1/activity?kind=call", { headers: { authorization: `Bearer ${a}` } }), w.backend);
     expect(mine.status).toBe(200);

@@ -53,7 +53,7 @@ add the relay as a remote MCP server (`https://<relay>/mcp`).
 flowchart TD
   accTitle: Molty, the relay and your agent
   console[Console] ---|USB-C or Wi-Fi| molty[Molty, on its screen]
-  molty -->|audio, events| relay[Relay, in the cloud]
+  molty -->|events and optional audio| relay[Relay, in the cloud]
   relay -->|commands| molty
   agent[Your agent, anywhere] -->|MCP or REST| relay
   relay -->|results| agent
@@ -65,8 +65,8 @@ Claude, Codex, Grok, OpenClaw or any other. The console is setup and settings, s
 `http://10.13.37.1` (USB) or `http://molty.local` (Wi-Fi).
 
 The relay keeps one room per device: it checks the device key, runs pairing, hands your
-agent a token, forwards commands, and turns speech into text and back. It is a Cloudflare
-Worker you can [run on your own account](skills/molty/references/self-hosting.md).
+agent a token and forwards commands. The public relay is text only. For speech, use a Cloudflare
+Worker you [run on your own account](skills/molty/references/self-hosting.md).
 Commands, text and audio pass through it (TLS on both sides), so pick a relay you trust, or
 run your own. Protocol and security model: [docs/AGENT-LINK.md](docs/AGENT-LINK.md).
 

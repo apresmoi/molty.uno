@@ -36,10 +36,10 @@ npx wrangler tail molty-relay
    - **Remove the `d1_databases` block** (it names the project's own waitlist database, which your
      account cannot reach; without it `/waitlist` simply answers 503 — agents never use it). Or
      create your own with `npx wrangler d1 create molty-waitlist` and paste its `database_id`.
-   - **Voice** under `vars` (see [voice.md](voice.md)): keep `VOICE_PROVIDER: "workers-ai"` (the
-     `ai` binding, billed to your account), or `"openai"` plus
-     `npx wrangler secret put OPENAI_API_KEY` (and `OPENAI_BASE_URL` for any OpenAI-compatible
-     server), or `"none"`.
+   - **Routes:** remove the project's `routes` entry or set a domain you control.
+   - **Voice** under `vars`: `"none"` is text only. For Workers AI add the `AI` binding and
+     select `"workers-ai"`. For an OpenAI-compatible provider select `"openai"` and set
+     `OPENAI_API_KEY`. To use your own voice box without cloud fallback, select `"box-only"`.
    - `RELEASES_REPO` stays `apresmoi/molty.uno` so firmware update checks keep working; optional
      `npx wrangler secret put GITHUB_TOKEN` raises GitHub's rate limit.
 4. `pnpm run deploy` bakes the product version into `/v1/health` (plain `wrangler deploy` reports
@@ -77,6 +77,6 @@ Tokens belong to the relay that minted them: nothing carries over from the offic
 | Gain | Lose / take on |
 |---|---|
 | Speech, transcripts, events and the activity log pass through and stay in your own account | You pay for and run it: Workers + Durable Object usage, and Workers AI speech if you use it |
-| Your choice of voice provider (Workers AI, any OpenAI-compatible API, none) and your own limits | No speech until you configure a provider (or pair a voice box) |
+| Your choice of voice provider (Workers AI, any OpenAI-compatible API, none) and your own limits | Speech requires a configured provider or a paired box with voice enabled |
 | Independence from the project's hosted service | Updates are yours: redeploy to get relay fixes. Agents compare `api_version` with the one their skill targets ([updates.md](updates.md#api_version)) |
 | Firmware update checks still work (`/v1/releases/latest`, GitHub releases of `RELEASES_REPO`) | The project's waitlist form is not part of it |

@@ -76,8 +76,8 @@ describe("waitlist signup", () => {
     expect(await limited.json()).toEqual({ ok: false, error: "rate_limited" });
     expect(Number(limited.headers.get("retry-after"))).toBe(3600);
     expect(store.entries.has("late@example.org")).toBe(false);
-    // bad requests count too (a bot cannot probe for free)
-    expect((await handleWaitlist(post({ email: "x" }), deps)).status).toBe(429);
+    // Basic validation happens before the hourly D1 budget.
+    expect((await handleWaitlist(post({ email: "x" }), deps)).status).toBe(400);
     // another IP has its own budget
     expect((await handleWaitlist(post({ email: "b@example.org" }), { ...deps, ip: "198.51.100.1" })).status).toBe(200);
     advance(WAITLIST_RATE.windowMs);

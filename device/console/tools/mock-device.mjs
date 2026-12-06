@@ -47,7 +47,7 @@ const fluid = {
 let current = 'fluid';
 let pkg = 'duck';   // the selected creature package: a device that never chose plays the first built-in
 const PKGS = [['duck', 'Duck', 'builtin'], ['cat', 'Cat', 'builtin'], ['octopus', 'Octopus', 'builtin']].map(([id, name, source]) => ({ id, name, version: '1.0.0', source }));
-const LINK0 = { device_id: 'molty-k7m2w9c4ya', link_code: 'K7QX2MPA', relay_url: 'wss://molty-relay.example.workers.dev', connected: true, auth_failed: false, close_code: 0,
+const LINK0 = { device_id: 'molty-k7m2w9c4ya', link_code: 'K7QX2MPA', owner_key: '0123456789abcdef0123456789abcdef', relay_url: 'wss://molty-relay.example.workers.dev', connected: true, auth_failed: false, close_code: 0,
   pair: null, last_pair: { seq: 3, agent_name: 'an-older-agent', ok: true } };
 const link = structuredClone(LINK0);
 let legacy = false;

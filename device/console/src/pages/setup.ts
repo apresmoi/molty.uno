@@ -256,10 +256,12 @@ export function setupPage(root: HTMLElement, { api }: AppCtx, first = 'wifi') {
   /** Asks the relay once; one that can't answer (offline, too old) skips these steps. */
   async function loadVoice() {
     try {
-      const c = linkContext(link ?? await api.link());
-      target = { relay: c.relay, deviceId: c.deviceId, linkCode: c.linkCode };
+      const current = link ?? await api.link();
+      if (!current.owner_key) { if (alive && step === 'voice') go('done'); return; }
+      const c = linkContext(current);
+      target = { relay: c.relay, deviceId: c.deviceId, ownerKey: current.owner_key };
       voice = await getVoice(target);
-      if (alive && step === 'voice') render();
+      if (alive && step === 'voice') { if (voice.cloud === 'none') go('done'); else render(); }
     } catch { if (alive && step === 'voice') go('done'); }
   }
 
