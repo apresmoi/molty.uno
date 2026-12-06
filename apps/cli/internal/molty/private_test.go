@@ -42,15 +42,15 @@ func TestPrivatePairShowAskAndGuarantees(t *testing.T) {
 	scB64 := seal.B64URLEncode(scBytes)
 
 	var (
-		mu              sync.Mutex
-		respState       *seal.ResponderState
-		boardLink       seal.Link
-		tamperReceipt   bool
-		fakeStale       bool
-		showCount       int
-		askCount        int
-		pendingEvents   []map[string]any
-		lastAskRID      string
+		mu            sync.Mutex
+		respState     *seal.ResponderState
+		boardLink     seal.Link
+		tamperReceipt bool
+		fakeStale     bool
+		showCount     int
+		askCount      int
+		pendingEvents []map[string]any
+		lastAskRID    string
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -306,17 +306,17 @@ func TestPrivatePinIndependentOfTokenAndPrivateSayAndAskJob(t *testing.T) {
 	savedTok := devID + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 
 	var (
-		mu             sync.Mutex
-		rawBodies      []string
-		lastShownArgs  map[string]any
-		seenAskPath    bool
-		seenCmdAsk     bool
-		inboxCursor    int
-		inboxEvents    []map[string]any
-		jobResult      map[string]any
-		jobStatus      string
-		boardLink      seal.Link
-		httpCount      int
+		mu            sync.Mutex
+		rawBodies     []string
+		lastShownArgs map[string]any
+		seenAskPath   bool
+		seenCmdAsk    bool
+		inboxCursor   int
+		inboxEvents   []map[string]any
+		jobResult     map[string]any
+		jobStatus     string
+		boardLink     seal.Link
+		httpCount     int
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1371,9 +1371,9 @@ func f() { _, _ = Get("https://example.org") }
 		t.Fatal(err)
 	}
 	approved := map[string]bool{
-		"internal/molty/relay.go":     true,
-		"internal/device/client.go":   true,
-		"internal/device/harness.go":  true,
+		"internal/molty/relay.go":    true,
+		"internal/device/client.go":  true,
+		"internal/device/harness.go": true,
 	}
 	err = filepath.WalkDir(cliRoot, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {

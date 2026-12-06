@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	testRelayDev   = "molty-k7m2q9xa4c"
-	testRelayTok   = testRelayDev + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	testRelayTok2  = testRelayDev + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
-	testRelayDevB  = "molty-m8n3p2yb5d"
-	testRelayTokB  = testRelayDevB + ".CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
-	testRelayDevC  = "molty-q9r4s3zc6f"
-	testRelayTokC  = testRelayDevC + ".DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+	testRelayDev  = "molty-k7m2q9xa4c"
+	testRelayTok  = testRelayDev + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	testRelayTok2 = testRelayDev + ".BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	testRelayDevB = "molty-m8n3p2yb5d"
+	testRelayTokB = testRelayDevB + ".CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+	testRelayDevC = "molty-q9r4s3zc6f"
+	testRelayTokC = testRelayDevC + ".DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
 )
 
 func relayClient(t *testing.T, handler http.HandlerFunc) *Client {

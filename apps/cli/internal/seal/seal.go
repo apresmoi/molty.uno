@@ -614,12 +614,12 @@ func CanonicalJSON(v any) ([]byte, error) {
 // Strict RFC 8259 JSON parser: rejects UTF-8 BOM, invalid UTF-8, lone surrogate escapes,
 // duplicate keys, depth > MaxJSONDepth, values > MaxJSONValues, unsafe numbers and trailing data.
 // Error-precedence rule (shared by Node, Go and C):
-// 1. Leading UTF-8 BOM and full-input UTF-8 validity are checked first (code, e.g. bad_seal).
-// 2. Tokens are scanned in input order; on entering each value, the value cap (maxValues -> too_large)
-//    is checked before nesting depth and token/number/string syntax (code).
-// 3. Duplicate object keys are reported when that object closes ('}'), after its members' values
-//    have been parsed (code).
-// 4. Trailing data and root-type checks run after the root value closes (code).
+//  1. Leading UTF-8 BOM and full-input UTF-8 validity are checked first (code, e.g. bad_seal).
+//  2. Tokens are scanned in input order; on entering each value, the value cap (maxValues -> too_large)
+//     is checked before nesting depth and token/number/string syntax (code).
+//  3. Duplicate object keys are reported when that object closes ('}'), after its members' values
+//     have been parsed (code).
+//  4. Trailing data and root-type checks run after the root value closes (code).
 type strictJSONParser struct {
 	raw       []byte
 	pos       int

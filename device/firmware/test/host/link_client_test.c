@@ -134,7 +134,7 @@ int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p
 }
 esp_err_t link_identity_init(void) { return ESP_OK; }
 bool link_identity_has_existing_nvs(void) { return false; }
-static char selected_relay[128];
+static char selected_relay[384];
 void link_identity_select_relay(const char *relay_url) { snprintf(selected_relay, sizeof(selected_relay), "%s", relay_url ? relay_url : ""); }
 esp_err_t link_identity_bind_id(const char *relay_url) { (void)relay_url; return ESP_ERR_INVALID_STATE; }
 const char *link_identity_id(void) { return "molty-abcdefghij"; }

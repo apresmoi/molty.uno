@@ -26,10 +26,10 @@ type Config struct {
 	PrivateLink *seal.Link
 	SkipPin     bool
 	Transport   Transport
-	HTTPClient *http.Client
-	Mapper     MoodMapper
-	TTS        TTS
-	STT        STT
+	HTTPClient  *http.Client
+	Mapper      MoodMapper
+	TTS         TTS
+	STT         STT
 	// Warn receives non-fatal notices (relay events reconnects); nil = silent.
 	Warn io.Writer
 }
