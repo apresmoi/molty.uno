@@ -1,0 +1,60 @@
+name: Publish molty-uno
+
+# Every push to main that changes the agent CLI publishes the next patch of the npm
+# package molty-uno through npm trusted publishing: no token, npm checks this
+# workflow's identity. Only the owner picks minor and major: the "version" in
+# skills/molty/scripts/package.json sets the line (0.1.0 means 0.1.x). CI publishes
+# the next free patch on that line, read from the registry, and commits nothing back.
+# To start 0.2.x, set the version to 0.2.0 in a PR; the next publish is 0.2.0.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - skills/molty/scripts/molty.mjs
+      - skills/molty/scripts/lib/client.mjs
+      - skills/molty/scripts/lib/seal.mjs
+      - skills/molty/scripts/lib/command-schema.json
+      - skills/molty/scripts/package.json
+      - skills/molty/scripts/README.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # trusted publishing and provenance
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: skills/molty/scripts
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships npm 10.
+      - run: npm install -g npm@11.6.2
+      - name: Smoke test the CLI
+        run: (node molty.mjs 2>&1 || true) | grep -q "^Usage: molty.mjs"
+      - name: Pick the next patch on the owner's line
+        run: |
+          base=$(node -p "require('./package.json').version")
+          line=${base%.*}
+          published=$(npm view molty-uno versions --json 2>/dev/null) || published='[]'
+          next=$(node -e '
+            const [base, line, raw] = process.argv.slice(1);
+            const all = [].concat(JSON.parse(raw));
+            const patches = all.filter((v) => v.startsWith(line + ".") && /^\d+$/.test(v.slice(line.length + 1)))
+              .map((v) => Number(v.slice(line.length + 1)));
+            console.log(patches.length ? `${line}.${Math.max(...patches) + 1}` : base);
+          ' "$base" "$line" "$published")
+          echo "publishing molty-uno $next (line $line.x)"
+          npm version "$next" --no-git-tag-version --allow-same-version
+      - run: npm publish --access public --provenance

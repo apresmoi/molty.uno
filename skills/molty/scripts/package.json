@@ -1,0 +1,16 @@
+{
+  "name": "molty-uno",
+  "version": "0.1.0",
+  "description": "Let your AI agent speak through Molty: pair with a tap, show words, ask tap-button questions, talk and listen. End-to-end encrypted by default.",
+  "keywords": ["molty", "ai agents", "agent skill", "mcp", "claude code", "codex", "esp32", "companion"],
+  "homepage": "https://molty.uno",
+  "bugs": { "url": "https://github.com/apresmoi/molty.uno/issues" },
+  "repository": { "type": "git", "url": "git+https://github.com/apresmoi/molty.uno.git", "directory": "skills/molty/scripts" },
+  "license": "MIT",
+  "author": "Juan Cruz Fortunatti",
+  "type": "module",
+  "bin": { "molty-uno": "molty.mjs" },
+  "exports": { ".": "./lib/client.mjs", "./seal": "./lib/seal.mjs" },
+  "files": ["README.md", "molty.mjs", "lib/client.mjs", "lib/seal.mjs", "lib/command-schema.json"],
+  "engines": { "node": ">=20" }
+}
