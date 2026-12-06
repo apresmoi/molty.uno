@@ -2,7 +2,8 @@
   "version": 1,
   "limits": {
     "maxPairM1Bytes": 1024,
-    "maxJsonValues": 4096
+    "maxJsonValues": 4096,
+    "maxScMsgBytes": 512
   },
   "readCommands": ["status", "creature.list", "pkg.list", "imu"],
   "unsealedCommands": ["status", "mood", "act", "progress", "scene.clear", "sc.get"],

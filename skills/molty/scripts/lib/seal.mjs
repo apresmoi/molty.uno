@@ -47,6 +47,7 @@ export const MAX_JSON_DEPTH = 64;
 export const MAX_PAIR_M1_BYTES = COMMAND_SCHEMA.limits.maxPairM1Bytes;
 export const MAX_PAIR_M1_B64 = Math.floor(MAX_PAIR_M1_BYTES / 3) * 4 + (MAX_PAIR_M1_BYTES % 3 ? (MAX_PAIR_M1_BYTES % 3) + 1 : 0);
 export const MAX_JSON_VALUES = COMMAND_SCHEMA.limits.maxJsonValues;
+export const MAX_SC_MSG_BYTES = COMMAND_SCHEMA.limits.maxScMsgBytes;
 export const SC_QUERY_TIMEOUT_MS = 10_000;
 export const SC_FRESH_MS = 4 * 60 * 1000;
 export const REPLAY_SET_MAX = 128;
@@ -220,6 +221,13 @@ const tryNormalizeJsonObject = (value) => { try { return normalizeJsonObject(val
 
 // Strict RFC 8259 JSON parser: rejects leading UTF-8 BOM, lone surrogate escapes,
 // duplicate object keys, depth > MAX_JSON_DEPTH, values > MAX_JSON_VALUES, unsafe numbers and trailing data.
+// Error-precedence rule (shared by Node, Go and C):
+// 1. Leading UTF-8 BOM and full-input UTF-8 validity are checked first (code, e.g. bad_seal).
+// 2. Tokens are scanned in input order; on entering each value, the value cap (maxValues -> too_large)
+//    is checked before nesting depth and token/number/string syntax (code).
+// 3. Duplicate object keys are reported when that object closes ('}'), after its members' values
+//    have been parsed (code).
+// 4. Trailing data and root-type checks run after the root value closes (code).
 export function parseStrictJson(bytes, code = "bad_seal", nullProto = false, maxValues = MAX_JSON_VALUES) {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     throw new SealError(code, "UTF-8 BOM not allowed in JSON");
@@ -359,21 +367,25 @@ export function parseStrictJson(bytes, code = "bad_seal", nullProto = false, max
       const obj = nullProto ? Object.create(null) : {};
       if (pos < len && str.charCodeAt(pos) === 0x7d) { pos++; return obj; }
       const keysSeen = new Set();
+      let hasDup = false;
       for (;;) {
         skipWs();
         if (pos >= len || str.charCodeAt(pos) !== 0x22) throw new SealError(code, "expected JSON string key");
         const k = parseString();
-        if (keysSeen.has(k)) throw new SealError(code, "duplicate JSON key");
-        keysSeen.add(k);
+        if (keysSeen.has(k)) hasDup = true;
+        else keysSeen.add(k);
         skipWs();
         if (pos >= len || str.charCodeAt(pos) !== 0x3a) throw new SealError(code, "expected ':' in JSON object");
         pos++;
         const v = parseValue(depth + 1);
-        Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true });
+        if (!hasDup) Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true });
         skipWs();
         if (pos >= len) throw new SealError(code, "unterminated JSON object");
         const sep = str.charCodeAt(pos++);
-        if (sep === 0x7d) return obj;
+        if (sep === 0x7d) {
+          if (hasDup) throw new SealError(code, "duplicate JSON key");
+          return obj;
+        }
         if (sep !== 0x2c) throw new SealError(code, "expected ',' or '}' in JSON object");
       }
     }
@@ -869,8 +881,21 @@ export function responderReceipt(state, approved) {
 
 // ---- sc.get ----
 
-const decodeJsonObj = (v) => Buffer.isBuffer(v) || v instanceof Uint8Array ? parseJsonObject(v, "bad_seal", true) : normalizeJsonObject(v);
-const decodeExactPair = (input, k1, k2) => { const o = decodeJsonObj(input); requireExactStringKeys(o, "bad_seal", k1, k2); return { [k1]: o[k1], [k2]: o[k2] }; };
+const decodeJsonObj = (v, maxBytes = 0) => {
+  if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
+    if (maxBytes > 0 && v.length > maxBytes) throw new SealError("too_large", "sc message exceeds size limit");
+    return parseJsonObject(v, "bad_seal", true);
+  }
+  if (!isPlainObject(v)) throw new SealError("bad_seal", "expected a plain object");
+  const raw = Buffer.from(canonicalJson(v), "utf8");
+  if (maxBytes > 0 && raw.length > maxBytes) throw new SealError("too_large", "sc message exceeds size limit");
+  return parseJsonObject(raw, "bad_seal", true);
+};
+const decodeExactPair = (input, k1, k2, maxBytes = 0) => {
+  const o = decodeJsonObj(input, maxBytes);
+  requireExactStringKeys(o, "bad_seal", k1, k2);
+  return { [k1]: o[k1], [k2]: o[k2] };
+};
 const LINK_OPT_STR = new Set(["relay", "name", "paired_at"]);
 const LINK_KEYS = new Set(["v", "device_id", "kid", "root", ...LINK_OPT_STR]);
 export function decodeLink(input) {
@@ -884,8 +909,8 @@ export function decodeLink(input) {
   return { v: 1, device_id: obj.device_id, kid: obj.kid, root: obj.root, name: obj.name ?? "", relay: obj.relay ?? "", paired_at: obj.paired_at ?? "" };
 }
 export const encodeLink = (link) => canonicalJson(decodeLink(link));
-export const decodeScQuery = (input) => decodeExactPair(input, "kid", "q");
-export const decodeScReply = (input) => decodeExactPair(input, "sc", "t");
+export const decodeScQuery = (input) => decodeExactPair(input, "kid", "q", MAX_SC_MSG_BYTES);
+export const decodeScReply = (input) => decodeExactPair(input, "sc", "t", MAX_SC_MSG_BYTES);
 
 function parseLink(link, code = "bad_seal") {
   if (!isPlainObject(link)) throw new SealError(code, "invalid link");

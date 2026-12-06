@@ -89,6 +89,7 @@ var (
 	MaxPairM1Bytes = cmdSchema.maxPairM1Bytes
 	MaxPairM1B64   = b64URLEncodedLen(cmdSchema.maxPairM1Bytes)
 	MaxJSONValues  = cmdSchema.maxJSONValues
+	MaxSCMsgBytes  = cmdSchema.maxSCMsgBytes
 
 	observerMu          sync.RWMutex
 	trafficSealObserver func(dir, kind byte, name string)
@@ -612,6 +613,13 @@ func CanonicalJSON(v any) ([]byte, error) {
 
 // Strict RFC 8259 JSON parser: rejects UTF-8 BOM, invalid UTF-8, lone surrogate escapes,
 // duplicate keys, depth > MaxJSONDepth, values > MaxJSONValues, unsafe numbers and trailing data.
+// Error-precedence rule (shared by Node, Go and C):
+// 1. Leading UTF-8 BOM and full-input UTF-8 validity are checked first (code, e.g. bad_seal).
+// 2. Tokens are scanned in input order; on entering each value, the value cap (maxValues -> too_large)
+//    is checked before nesting depth and token/number/string syntax (code).
+// 3. Duplicate object keys are reported when that object closes ('}'), after its members' values
+//    have been parsed (code).
+// 4. Trailing data and root-type checks run after the root value closes (code).
 type strictJSONParser struct {
 	raw       []byte
 	pos       int
@@ -743,6 +751,7 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 			p.pos++
 			return obj, nil
 		}
+		hasDup := false
 		for {
 			p.skipWs()
 			if p.pos >= len(p.raw) || p.raw[p.pos] != '"' {
@@ -753,7 +762,7 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 				return nil, err
 			}
 			if _, dup := obj[k]; dup {
-				return nil, newErr(p.code, "duplicate JSON key")
+				hasDup = true
 			}
 			p.skipWs()
 			if p.pos >= len(p.raw) || p.raw[p.pos] != ':' {
@@ -764,9 +773,18 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			obj[k] = v
-			if done, err := p.nextDelim('}'); err != nil || done {
-				return obj, err
+			if !hasDup {
+				obj[k] = v
+			}
+			done, err := p.nextDelim('}')
+			if err != nil {
+				return nil, err
+			}
+			if done {
+				if hasDup {
+					return nil, newErr(p.code, "duplicate JSON key")
+				}
+				return obj, nil
 			}
 		}
 	case c == '[':
@@ -1150,6 +1168,9 @@ func (r SCReplyMsg) MarshalJSON() ([]byte, error) {
 }
 
 func decodeExactPair(raw []byte, k1, k2 string) (string, string, error) {
+	if len(raw) > MaxSCMsgBytes {
+		return "", "", newErr(CodeTooLarge, "sc message exceeds size limit")
+	}
 	obj, err := parseJSONObject(raw, CodeBadSeal)
 	if err != nil {
 		return "", "", err
@@ -1578,6 +1599,7 @@ type cmdRule struct {
 type compiledSchema struct {
 	maxPairM1Bytes int
 	maxJSONValues  int
+	maxSCMsgBytes  int
 	readCommands   map[string]bool
 	enums          map[string]map[string]bool
 	patterns       map[string]*regexp.Regexp
@@ -1598,6 +1620,7 @@ func loadCommandSchema() *compiledSchema {
 		Limits struct {
 			MaxPairM1Bytes int `json:"maxPairM1Bytes"`
 			MaxJSONValues  int `json:"maxJsonValues"`
+			MaxSCMsgBytes  int `json:"maxScMsgBytes"`
 		} `json:"limits"`
 		ReadCommands []string                        `json:"readCommands"`
 		Enums        map[string][]string             `json:"enums"`
@@ -1608,12 +1631,13 @@ func loadCommandSchema() *compiledSchema {
 	if err := json.Unmarshal(sealschema.CommandSchemaJSON, &raw); err != nil {
 		panic("invalid embedded command schema: " + err.Error())
 	}
-	if raw.Limits.MaxPairM1Bytes < 48 || raw.Limits.MaxJSONValues < 1 {
+	if raw.Limits.MaxPairM1Bytes < 48 || raw.Limits.MaxJSONValues < 1 || raw.Limits.MaxSCMsgBytes < 64 {
 		panic("invalid embedded command schema limits")
 	}
 	s := &compiledSchema{
 		maxPairM1Bytes: raw.Limits.MaxPairM1Bytes,
 		maxJSONValues:  raw.Limits.MaxJSONValues,
+		maxSCMsgBytes:  raw.Limits.MaxSCMsgBytes,
 		readCommands:   stringSet(raw.ReadCommands),
 		enums:          make(map[string]map[string]bool, len(raw.Enums)+1),
 		patterns:       make(map[string]*regexp.Regexp, len(raw.Patterns)),

@@ -3,6 +3,7 @@ package seal
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -454,7 +455,9 @@ func TestDifferentialHarness(t *testing.T) {
 			var qStruct SCQueryMsg
 			uErr := json.Unmarshal(raw, &qStruct)
 			if dErr != nil {
-				if uErr == nil {
+				// encoding/json trims outer ASCII whitespace before calling UnmarshalJSON.
+				outerWsTrimmed := errors.Is(dErr, ErrTooLarge) && len(bytes.Trim(raw, " \t\n\r")) <= MaxSCMsgBytes
+				if uErr == nil && !outerWsTrimmed {
 					res.Accept = true
 					res.Out = "STRUCT_UNMARSHAL_LEAK"
 					break
@@ -492,7 +495,8 @@ func TestDifferentialHarness(t *testing.T) {
 			var rStruct SCReplyMsg
 			uErr := json.Unmarshal(raw, &rStruct)
 			if dErr != nil {
-				if uErr == nil {
+				outerWsTrimmed := errors.Is(dErr, ErrTooLarge) && len(bytes.Trim(raw, " \t\n\r")) <= MaxSCMsgBytes
+				if uErr == nil && !outerWsTrimmed {
 					res.Accept = true
 					res.Out = "STRUCT_UNMARSHAL_LEAK"
 					break
@@ -518,7 +522,8 @@ func TestDifferentialHarness(t *testing.T) {
 			var unmarshaled SCReplyMsg
 			uErr := json.Unmarshal(raw, &unmarshaled)
 			if err != nil {
-				if uErr == nil {
+				outerWsTrimmed := errors.Is(err, ErrTooLarge) && len(bytes.Trim(raw, " \t\n\r")) <= MaxSCMsgBytes
+				if uErr == nil && !outerWsTrimmed {
 					if leaked, vErr := SCVerify(defaultLink, scQuery, unmarshaled, now); vErr == nil {
 						res.Accept = true
 						res.Out = "STRUCT_UNMARSHAL_LEAK:" + leaked

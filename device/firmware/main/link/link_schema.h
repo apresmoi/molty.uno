@@ -99,6 +99,7 @@ typedef struct {
 extern const size_t LINK_SCHEMA_MAX_PAIR_M1_BYTES;
 extern const size_t LINK_SCHEMA_MAX_PAIR_M1_B64;
 extern const uint32_t LINK_SCHEMA_MAX_JSON_VALUES;
+extern const size_t LINK_SCHEMA_MAX_SC_MSG_BYTES;
 extern const char *const LINK_SCHEMA_READ_CMDS[];
 extern const size_t LINK_SCHEMA_READ_CMDS_N;
 extern const char *const LINK_SCHEMA_UNSEALED_CMDS[];

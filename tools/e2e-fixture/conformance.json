@@ -327,6 +327,114 @@
       "expect": { "accept": false, "error": "too_large" }
     },
     {
+      "id": "cjson_dec_dup_key_before_over_cap",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"a\":0,\"a\":[__ZEROS_4095__]}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_dup_key_exact_cap_bad_seal",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"a\":0,\"a\":[__ZEROS_4093__]}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_dup_key_one_over_cap_too_large",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"a\":0,\"a\":[__ZEROS_4094__]}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_req_dup_rid_before_over_cap",
+      "role": "canonical_decode",
+      "input": { "target": "request", "raw_template": "{\"rid\":\"__RID__\",\"rid\":\"__RID__\",\"args\":{\"p\":[__ZEROS_4100__]}}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_req_dup_bpm_before_over_cap",
+      "role": "canonical_decode",
+      "input": { "target": "request", "raw_template": "{\"rid\":\"__RID__\",\"args\":{\"bpm\":120,\"bpm\":120,\"p\":[__ZEROS_4100__]}}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_dup_key_after_over_cap",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4095__],\"a\":0,\"a\":1}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_inner_dup_before_outer_over_cap",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"o\":{\"a\":0,\"a\":1},\"p\":[__ZEROS_4095__]}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_depth_before_over_cap",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"d\":__LBRACK_64__0__RBRACK_64__,\"p\":[__ZEROS_4095__]}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_over_cap_before_depth",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4095__],\"d\":__LBRACK_64__0__RBRACK_64__}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_cap_beats_depth_4097",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4031__],\"d\":__LBRACK_64__0__RBRACK_64__}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_depth_at_4096",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4030__],\"d\":__LBRACK_64__0__RBRACK_64__}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_bad_num_before_over_cap",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"n\":9007199254740992,\"p\":[__ZEROS_4095__]}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_over_cap_before_bad_num",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4095__],\"n\":9007199254740992}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_cap_beats_bad_num_4097",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4094__,9007199254740992]}" },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "cjson_dec_bad_num_at_4096",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4093__,9007199254740992]}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_dup_before_bad_num",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"a\":0,\"a\":1,\"n\":9007199254740992}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_dup_before_depth",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"a\":0,\"a\":__LBRACK_64__0__RBRACK_64__}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cjson_dec_invalid_utf8_after_over_cap",
+      "role": "canonical_decode",
+      "input": { "raw_template": "{\"p\":[__ZEROS_4095__],\"s\":\"__BAD_UTF8__\"}" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
       "id": "cmd_disallowed_atlas_load",
       "role": "private_command",
       "input": { "name": "atlas.load", "args": {} },
@@ -1249,6 +1357,42 @@
       "id": "size_request_values_4097_too_large",
       "role": "size_limits",
       "input": { "target": "request_values", "total_values": 4097 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "size_sc_query_exact_512_ok",
+      "role": "size_limits",
+      "input": { "target": "sc_query", "msg_bytes": 512 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "size_sc_query_513_too_large",
+      "role": "size_limits",
+      "input": { "target": "sc_query", "msg_bytes": 513 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "size_sc_query_70000_too_large",
+      "role": "size_limits",
+      "input": { "target": "sc_query", "msg_bytes": 70000 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "size_sc_reply_exact_512_ok",
+      "role": "size_limits",
+      "input": { "target": "sc_reply", "msg_bytes": 512 },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "size_sc_reply_513_too_large",
+      "role": "size_limits",
+      "input": { "target": "sc_reply", "msg_bytes": 513 },
+      "expect": { "accept": false, "error": "too_large" }
+    },
+    {
+      "id": "size_sc_reply_70000_too_large",
+      "role": "size_limits",
+      "input": { "target": "sc_reply", "msg_bytes": 70000 },
       "expect": { "accept": false, "error": "too_large" }
     },
     {

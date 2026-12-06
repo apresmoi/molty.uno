@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1474,6 +1476,48 @@ func buildNestedObjectGo(depth int) any {
 	return cur
 }
 
+var (
+	reTplZeros  = regexp.MustCompile(`__ZEROS_(\d+)__`)
+	reTplLBrack = regexp.MustCompile(`__LBRACK_(\d+)__`)
+	reTplRBrack = regexp.MustCompile(`__RBRACK_(\d+)__`)
+)
+
+func expandJSONTemplateGo(tpl, rid string) []byte {
+	s := strings.ReplaceAll(tpl, "__RID__", rid)
+	s = reTplZeros.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.Atoi(reTplZeros.FindStringSubmatch(m)[1])
+		if n <= 0 {
+			return ""
+		}
+		var b strings.Builder
+		b.Grow(n*2 - 1)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('0')
+		}
+		return b.String()
+	})
+	s = reTplLBrack.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.Atoi(reTplLBrack.FindStringSubmatch(m)[1])
+		return strings.Repeat("[", n)
+	})
+	s = reTplRBrack.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.Atoi(reTplRBrack.FindStringSubmatch(m)[1])
+		return strings.Repeat("]", n)
+	})
+	const marker = "__BAD_UTF8__"
+	if idx := strings.Index(s, marker); idx >= 0 {
+		out := make([]byte, 0, len(s)-len(marker)+1)
+		out = append(out, s[:idx]...)
+		out = append(out, 0xff)
+		out = append(out, s[idx+len(marker):]...)
+		return out
+	}
+	return []byte(s)
+}
+
 func TestSharedConformanceTable(t *testing.T) {
 	confPath := filepath.Join(repoRoot(t), "tools", "e2e-fixture", "conformance.json")
 	raw, err := os.ReadFile(confPath)
@@ -1618,6 +1662,8 @@ func TestSharedConformanceTable(t *testing.T) {
 			var rawBytes []byte
 			if hexStr, ok := tc.Input["raw_hex"].(string); ok {
 				rawBytes = mustHex(t, hexStr)
+			} else if tpl, ok := tc.Input["raw_template"].(string); ok {
+				rawBytes = expandJSONTemplateGo(tpl, rid)
 			} else if d, ok := jsonIntField(tc.Input, "array_depth"); ok {
 				rawBytes = []byte(`{"ok":true,"result":{"x":` + strings.Repeat("[", d) + "0" + strings.Repeat("]", d) + `}}`)
 			} else if n, ok := jsonIntField(tc.Input, "array_len"); ok {
@@ -1635,23 +1681,35 @@ func TestSharedConformanceTable(t *testing.T) {
 				s, _ := tc.Input["raw_utf8"].(string)
 				rawBytes = []byte(s)
 			}
-			blob := sealRawReplyBytes(t, link, sc, "status", rid, rawBytes)
-			opened, err := Open(link, "status", blob, rid)
-			if wantAccept {
-				if err != nil {
-					t.Fatalf("%s: expected accept, got %v", ctx, err)
-				}
-				if ck, ok := tc.Expect["check_key"].(string); ok {
-					wantVal := tc.Expect["check_value"]
-					gotVal := opened.Data[ck]
-					gotJSON, _ := CanonicalJSON(gotVal)
-					wantJSON, _ := CanonicalJSON(wantVal)
-					if string(gotJSON) != string(wantJSON) {
-						t.Fatalf("%s: key %q got %s want %s", ctx, ck, gotJSON, wantJSON)
+			if target, _ := tc.Input["target"].(string); target == "request" {
+				blob := sealRawRequestBytes(t, link, sc, "rhythm.play", rawBytes)
+				_, err := OpenRequest(link, "rhythm.play", blob)
+				if wantAccept {
+					if err != nil {
+						t.Fatalf("%s: expected accept, got %v", ctx, err)
 					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
 				}
 			} else {
-				expectSealErrCode(t, ctx, err, wantErr)
+				blob := sealRawReplyBytes(t, link, sc, "status", rid, rawBytes)
+				opened, err := Open(link, "status", blob, rid)
+				if wantAccept {
+					if err != nil {
+						t.Fatalf("%s: expected accept, got %v", ctx, err)
+					}
+					if ck, ok := tc.Expect["check_key"].(string); ok {
+						wantVal := tc.Expect["check_value"]
+						gotVal := opened.Data[ck]
+						gotJSON, _ := CanonicalJSON(gotVal)
+						wantJSON, _ := CanonicalJSON(wantVal)
+						if string(gotJSON) != string(wantJSON) {
+							t.Fatalf("%s: key %q got %s want %s", ctx, ck, gotJSON, wantJSON)
+						}
+					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
+				}
 			}
 
 		case "private_command":
@@ -2015,6 +2073,69 @@ func TestSharedConformanceTable(t *testing.T) {
 					blob := sealRawRequestBytes(t, link, sc, "rhythm.play", raw)
 					_, err = OpenRequest(link, "rhythm.play", blob)
 					expectSealErrCode(t, ctx+" openRequest", err, wantErr)
+				}
+			case "sc_query":
+				msgBytes, _ := jsonIntField(tc.Input, "msg_bytes")
+				q, err := SCQuery(link)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prefix := fmt.Sprintf(`{"kid":%q,`, q.Kid)
+				suffix := fmt.Sprintf(`"q":%q}`, q.Q)
+				raw := []byte(prefix + strings.Repeat(" ", msgBytes-len(prefix)-len(suffix)) + suffix)
+				if len(raw) != msgBytes {
+					t.Fatalf("%s: raw len %d != %d", ctx, len(raw), msgBytes)
+				}
+				dec, err := DecodeSCQuery(raw)
+				var unm SCQueryMsg
+				uErr := json.Unmarshal(raw, &unm)
+				if wantAccept {
+					if err != nil || dec.Kid != q.Kid || dec.Q != q.Q {
+						t.Fatalf("%s: DecodeSCQuery got (%+v, %v)", ctx, dec, err)
+					}
+					if uErr != nil || unm.Kid != q.Kid || unm.Q != q.Q {
+						t.Fatalf("%s: UnmarshalJSON got (%+v, %v)", ctx, unm, uErr)
+					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
+					expectSealErrCode(t, ctx+" unmarshal", uErr, wantErr)
+				}
+			case "sc_reply":
+				msgBytes, _ := jsonIntField(tc.Input, "msg_bytes")
+				scBytes, _ := randBytes(16)
+				q, err := SCQuery(link)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q.At = t0
+				rep, err := SCAnswer(link, q.Q, scBytes)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prefix := fmt.Sprintf(`{"sc":%q,`, rep.SC)
+				suffix := fmt.Sprintf(`"t":%q}`, rep.T)
+				raw := []byte(prefix + strings.Repeat(" ", msgBytes-len(prefix)-len(suffix)) + suffix)
+				if len(raw) != msgBytes {
+					t.Fatalf("%s: raw len %d != %d", ctx, len(raw), msgBytes)
+				}
+				dec, err := DecodeSCReply(raw)
+				var unm SCReplyMsg
+				uErr := json.Unmarshal(raw, &unm)
+				gotSC, vErr := SCVerify(link, q, raw, t0)
+				if wantAccept {
+					if err != nil || dec != rep {
+						t.Fatalf("%s: DecodeSCReply got (%+v, %v)", ctx, dec, err)
+					}
+					if uErr != nil || unm != rep {
+						t.Fatalf("%s: UnmarshalJSON got (%+v, %v)", ctx, unm, uErr)
+					}
+					if vErr != nil || gotSC != rep.SC {
+						t.Fatalf("%s: SCVerify got (%q, %v)", ctx, gotSC, vErr)
+					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
+					expectSealErrCode(t, ctx+" unmarshal", uErr, wantErr)
+					expectSealErrCode(t, ctx+" scVerify", vErr, wantErr)
 				}
 			default:
 				mode, _ := tc.Input["payload_mode"].(string)

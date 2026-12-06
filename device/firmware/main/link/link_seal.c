@@ -280,6 +280,9 @@ link_seal_err_t link_seal_decode_sc_query(const uint8_t *raw, size_t raw_len,
     if (!raw || !json_ws || !out_doc || !out_kid || !out_kid_len || !out_q || !out_q_len) {
         return LINK_SEAL_ERR_BAD_SEAL;
     }
+    if (raw_len > LINK_SCHEMA_MAX_SC_MSG_BYTES) {
+        return LINK_SEAL_ERR_TOO_LARGE;
+    }
     lj_err_t jerr = lj_parse_ex(raw, raw_len, json_ws, json_ws_cap,
                                 LINK_SCHEMA_MAX_JSON_VALUES, true, out_doc);
     if (jerr != LJ_OK) return seal_err_from_lj(jerr);

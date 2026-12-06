@@ -782,15 +782,41 @@ for (const kind of ["valid_complex", "unsafe_pos", "unsafe_neg", "nan", "inf", "
   push({ id: `cenc:${kind}`, op: "canonical_encode", kind });
 }
 
+function expandJsonTemplate(tpl, rid) {
+  const expanded = tpl
+    .replaceAll("__RID__", rid)
+    .replace(/__ZEROS_(\d+)__/g, (_, n) => new Array(Number(n)).fill("0").join(","))
+    .replace(/__LBRACK_(\d+)__/g, (_, n) => "[".repeat(Number(n)))
+    .replace(/__RBRACK_(\d+)__/g, (_, n) => "]".repeat(Number(n)));
+  const marker = "__BAD_UTF8__";
+  const idx = expanded.indexOf(marker);
+  if (idx < 0) return Buffer.from(expanded, "utf8");
+  return Buffer.concat([
+    Buffer.from(expanded.slice(0, idx), "utf8"),
+    Buffer.from([0xff]),
+    Buffer.from(expanded.slice(idx + marker.length), "utf8"),
+  ]);
+}
+
 // Canonical JSON round-trip & parseJsonObject.
 for (const tc of CONF.cases) {
   if (tc.role === "canonical_decode") {
     let raw;
     if (tc.input.raw_hex !== undefined) raw = Buffer.from(tc.input.raw_hex, "hex");
+    else if (tc.input.raw_template !== undefined) raw = expandJsonTemplate(tc.input.raw_template, RID_B64);
     else if (tc.input.array_depth !== undefined) raw = Buffer.from(`{"ok":true,"result":{"x":${"[".repeat(tc.input.array_depth)}0${"]".repeat(tc.input.array_depth)}}}`, "utf8");
     else if (tc.input.array_len !== undefined) raw = Buffer.from(`{"x":[${new Array(tc.input.array_len).fill("0").join(",")}]}`, "utf8");
     else raw = Buffer.from(tc.input.raw_utf8, "utf8");
-    push({ id: `cjson:conf:${tc.id}`, op: "canonical_roundtrip", raw_hex: raw.toString("hex") });
+    const rawHex = raw.toString("hex");
+    push({ id: `cjson:conf:${tc.id}`, op: "canonical_roundtrip", raw_hex: rawHex });
+    if (tc.input.raw_template !== undefined) {
+      push({ id: `jsonobj:conf:${tc.id}`, op: "parse_json_object", raw_hex: rawHex });
+    }
+    if (tc.input.target === "request") {
+      const blob = sealRawTraffic(seal.DIR_A2D, seal.KIND_REQUEST, "rhythm.play", Buffer.alloc(16), raw);
+      if (!blob) throw new Error(`failed to seal ${tc.id}`);
+      push({ id: `sealed_req:conf:${tc.id}`, op: "sealed_request", name: "rhythm.play", blob });
+    }
   }
 }
 // Shared JSON value budget boundary rows (at limit, one over, and over-with-trailing-garbage).
@@ -909,6 +935,25 @@ for (const [tag, l] of [
 // sc.get query decode (separate from verify!), restored-query verify, reply decode, reply verify, scAnswer, scQuery invalid, freshness.
 for (const [tag, buf] of mutateJsonObject({ kid: SC_QUERY.kid, q: SC_QUERY.q }, 120, "scq_dec")) {
   push({ id: tag, op: "sc_query_decode", raw_hex: buf.toString("hex") });
+}
+// Shared sc message size limit boundary rows (exact 512, 513, 33,793 board-ws band, 70,000 > uint16).
+{
+  const qPre = `{"kid":${JSON.stringify(SC_QUERY.kid)},`, qSuf = `"q":${JSON.stringify(SC_QUERY.q)}}`;
+  const qBase = qPre + qSuf;
+  const rPre = `{"sc":${JSON.stringify(VALID_SC_REPLY.sc)},`, rSuf = `"t":${JSON.stringify(VALID_SC_REPLY.t)}}`;
+  const rBase = rPre + rSuf;
+  for (const sz of [seal.MAX_SC_MSG_BYTES, seal.MAX_SC_MSG_BYTES + 1, seal.MAX_SEALED_PLAINTEXT + 1, 70000]) {
+    const qIn = Buffer.from(qPre + " ".repeat(sz - qBase.length) + qSuf, "utf8").toString("hex");
+    const qTrail = Buffer.from(qBase + " ".repeat(sz - qBase.length), "utf8").toString("hex");
+    push({ id: `scq_dec:size_in_${sz}`, op: "sc_query_decode", raw_hex: qIn });
+    push({ id: `scq_dec:size_trail_${sz}`, op: "sc_query_decode", raw_hex: qTrail });
+    const rIn = Buffer.from(rPre + " ".repeat(sz - rBase.length) + rSuf, "utf8").toString("hex");
+    const rTrail = Buffer.from(rBase + " ".repeat(sz - rBase.length), "utf8").toString("hex");
+    push({ id: `scr_dec:size_in_${sz}`, op: "sc_reply_decode", raw_hex: rIn });
+    push({ id: `scr_dec:size_trail_${sz}`, op: "sc_reply_decode", raw_hex: rTrail });
+    push({ id: `sc_reply:size_in_${sz}`, op: "sc_reply", raw_hex: rIn });
+    push({ id: `sc_reply:size_trail_${sz}`, op: "sc_reply", raw_hex: rTrail });
+  }
 }
 for (const [tag, buf] of mutateJsonObject({ kid: SC_QUERY.kid, q: SC_QUERY.q }, 30, "scq_restored")) {
   push({ id: tag, op: "sc_query_restored_verify", raw_hex: buf.toString("hex") });

@@ -15,7 +15,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { LIMITS, REGIONS, load, regionsOf, wireLibrary } from './library.mjs';
+import { LIMITS, REGIONS, countJsonValues, load, regionsOf, wireLibrary } from './library.mjs';
 
 const PKG = 'rhythm', LAYOUT = 'clock';
 const RAW = 'https://raw.githubusercontent.com/apresmoi/molty.uno/main/';
@@ -73,7 +73,7 @@ async function install({ version, ...args }) {
   console.error(`installed ${r.installed ?? PKG} ${r.version ?? version}`);
 }
 
-const LIB = load();
+let LIB = [];
 const find = (id) => LIB.find((r) => r.id === id) ?? (() => { throw new Error(`no rhythm ${id}: one of ${LIB.map((r) => r.id).join(', ')}`); })();
 /** A region's first rhythm (the wheel's order). */
 const firstOf = (region) => LIB.find((r) => r.region === region) ?? (() => { throw new Error(`no region ${region}: one of ${regionsOf(LIB).map((g) => g.id).join(', ')}`); })();
@@ -153,6 +153,7 @@ async function set() {
 }
 
 try {
+  LIB = load(process.env.MOLTY_RHYTHM_DIR || undefined);
   switch (what) {
     case 'play': if (!sub && opt('--region') === undefined) throw new Error('play which rhythm? rhythm.mjs list (or --region, rhythm.mjs regions)'); await play(); break;
     case 'set': await set(); break;
@@ -163,7 +164,11 @@ try {
       break;
     case 'regions': for (const g of regionsOf(LIB)) console.log(`${g.id.padEnd(14)} ${g.name.padEnd(34)} ${LIB.filter((r) => r.region === g.id).length} rhythms`); break;
     case 'calibrate': await calibrate(); break;
-    case 'check': console.log(`${LIB.length} rhythms in ${regionsOf(LIB).length} regions, ${LIB.filter((r) => r.status === 'verified').length} verified, ${JSON.stringify(wireLibrary(LIB)).length} bytes sent`); break;
+    case 'check': {
+      const wired = wireLibrary(LIB);
+      console.log(`${LIB.length} rhythms in ${regionsOf(LIB).length} regions, ${LIB.filter((r) => r.status === 'verified').length} verified, ${JSON.stringify(wired).length} bytes sent, ${countJsonValues(wired)}/${LIMITS.jsonValues} JSON values`);
+      break;
+    }
     case 'install': await ensure(); break;
     case 'uninstall': await send('pkg.remove', { id: PKG }); console.log(`removed ${PKG}`); break;
     case 'status': console.log(JSON.stringify(await send('pkg.list', {}))); break;

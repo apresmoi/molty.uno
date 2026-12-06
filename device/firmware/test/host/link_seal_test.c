@@ -971,6 +971,65 @@ static void test_blockers_and_limits(void)
         s_scratch.json_ws_cap = sizeof(s_json_ws);
     }
 
+    /* Shared sc.get query size limit (LINK_SCHEMA_MAX_SC_MSG_BYTES = 512) and strict JSON
+     * error-precedence checks (duplicate key deferred to object close, cap before depth/number). */
+    {
+        static uint8_t sc_buf[70000];
+        const char *qpre = "{\"kid\":\"0123456789abcdef\",";
+        const char *qsuf = "\"q\":\"AAAAAAAAAAAAAAAAAAAAAA\"}";
+        const size_t sc_sizes[] = {
+            LINK_SCHEMA_MAX_SC_MSG_BYTES,
+            LINK_SCHEMA_MAX_SC_MSG_BYTES + 1u,
+            LINK_SEAL_MAX_PLAINTEXT + 1u,
+            70000u,
+        };
+        for (size_t si = 0; si < sizeof(sc_sizes) / sizeof(sc_sizes[0]); si++) {
+            size_t sz = sc_sizes[si];
+            size_t plen = strlen(qpre), slen = strlen(qsuf);
+            memcpy(sc_buf, qpre, plen);
+            memset(sc_buf + plen, ' ', sz - plen - slen);
+            memcpy(sc_buf + sz - slen, qsuf, slen);
+            lj_doc_t sdoc;
+            const uint8_t *kp = NULL, *qp = NULL;
+            size_t kl = 0, ql = 0;
+            link_seal_err_t rc = link_seal_decode_sc_query(
+                sc_buf, sz, s_json_ws, link_seal_json_ws_bytes(),
+                &sdoc, &kp, &kl, &qp, &ql);
+            if (sz <= LINK_SCHEMA_MAX_SC_MSG_BYTES) {
+                CHECK(rc == LINK_SEAL_OK);
+                CHECK(kl == 16 && ql == 22);
+                lj_doc_release(&sdoc);
+            } else {
+                CHECK(rc == LINK_SEAL_ERR_TOO_LARGE);
+                CHECK(sdoc.root == LINK_JSON_NONE);
+            }
+        }
+
+        /* Duplicate key before 4093 zeros (4096 total -> bad_seal), 4094/4095 zeros (-> too_large),
+         * and inner duplicate closing before outer 4095-zero array (-> bad_seal). */
+        static uint8_t prec_buf[16384];
+        const struct { const char *pre; uint32_t zeros; const char *suf; lj_err_t want; } pcases[] = {
+            { "{\"a\":0,\"a\":[", 4093u, "]}", LJ_ERR_INVALID },
+            { "{\"a\":0,\"a\":[", 4094u, "]}", LJ_ERR_TOO_LARGE },
+            { "{\"a\":0,\"a\":[", 4095u, "]}", LJ_ERR_TOO_LARGE },
+            { "{\"o\":{\"a\":0,\"a\":1},\"p\":[", 4095u, "]}", LJ_ERR_INVALID },
+        };
+        for (size_t pi = 0; pi < sizeof(pcases) / sizeof(pcases[0]); pi++) {
+            size_t pos = 0;
+            size_t lpre = strlen(pcases[pi].pre), lsuf = strlen(pcases[pi].suf);
+            memcpy(prec_buf + pos, pcases[pi].pre, lpre); pos += lpre;
+            for (uint32_t k = 0; k < pcases[pi].zeros; k++) {
+                if (k > 0) prec_buf[pos++] = ',';
+                prec_buf[pos++] = '0';
+            }
+            memcpy(prec_buf + pos, pcases[pi].suf, lsuf); pos += lsuf;
+            lj_doc_t pdoc;
+            CHECK(lj_parse_ex(prec_buf, pos, s_json_ws, sizeof(s_json_ws),
+                              LINK_SCHEMA_MAX_JSON_VALUES, true, &pdoc) == pcases[pi].want);
+            lj_doc_release(&pdoc);
+        }
+    }
+
     /* Allowlist & unsealed allowlist sanity (including Blocker 4 embedded NULs). */
     CHECK(link_seal_is_private_allowed("show", 4));
     CHECK(link_seal_is_private_allowed("pkg.install", 11));

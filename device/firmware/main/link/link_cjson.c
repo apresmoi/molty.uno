@@ -783,6 +783,14 @@ size_t lj_workspace_bytes(size_t max_raw_len, uint32_t max_values)
     return frames_bytes + frames_pad + str_bytes + vals_pad + vals_bytes + elems_bytes + tail_pad;
 }
 
+/* Strict RFC 8259 JSON parser error-precedence rule (shared by Node, Go and C):
+ * 1. Leading UTF-8 BOM and full-input UTF-8 validity are checked first (LJ_ERR_INVALID / bad_seal).
+ * 2. Tokens are scanned in input order; on entering each value, the value cap
+ *    (max_values -> LJ_ERR_TOO_LARGE / too_large) is checked before nesting depth and
+ *    token/number/string syntax (LJ_ERR_INVALID / bad_seal).
+ * 3. Duplicate object keys are reported when that object closes ('}'), after its members' values
+ *    have been parsed (LJ_ERR_INVALID / bad_seal).
+ * 4. Trailing data and root-type checks run after the root value closes (LJ_ERR_INVALID / bad_seal). */
 lj_err_t lj_parse_ex(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap,
                      uint32_t max_values, bool require_object, lj_doc_t *doc)
 {

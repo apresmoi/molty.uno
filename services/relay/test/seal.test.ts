@@ -754,6 +754,22 @@ function applyRepeatField(args: Record<string, any>, field: string, ch: string, 
   cur[parts[parts.length - 1]] = val;
 }
 
+function expandJsonTemplate(tpl: string, rid: string): Buffer {
+  const expanded = tpl
+    .replaceAll("__RID__", rid)
+    .replace(/__ZEROS_(\d+)__/g, (_, n) => new Array(Number(n)).fill("0").join(","))
+    .replace(/__LBRACK_(\d+)__/g, (_, n) => "[".repeat(Number(n)))
+    .replace(/__RBRACK_(\d+)__/g, (_, n) => "]".repeat(Number(n)));
+  const marker = "__BAD_UTF8__";
+  const idx = expanded.indexOf(marker);
+  if (idx < 0) return Buffer.from(expanded, "utf8");
+  return Buffer.concat([
+    Buffer.from(expanded.slice(0, idx), "utf8"),
+    Buffer.from([0xff]),
+    Buffer.from(expanded.slice(idx + marker.length), "utf8"),
+  ]);
+}
+
 describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json)", () => {
   it("replays every single conformance case identically with Go", () => {
     const table = JSON.parse(fs.readFileSync(CONFORMANCE_PATH, "utf8"));
@@ -824,6 +840,8 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
           let raw: Buffer;
           if (tc.input.raw_hex !== undefined) {
             raw = Buffer.from(tc.input.raw_hex, "hex");
+          } else if (tc.input.raw_template !== undefined) {
+            raw = expandJsonTemplate(tc.input.raw_template, rid);
           } else if (tc.input.array_depth !== undefined) {
             const d = tc.input.array_depth;
             raw = Buffer.from(`{"ok":true,"result":{"x":${"[".repeat(d)}0${"]".repeat(d)}}}`, "utf8");
@@ -832,14 +850,23 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
           } else {
             raw = Buffer.from(tc.input.raw_utf8, "utf8");
           }
-          const blob = sealRawReplyBytes(link, sc, "status", rid, raw);
-          if (tc.expect.accept) {
-            const opened = seal.open(link, "status", blob, rid);
-            if (tc.expect.check_key !== undefined) {
-              expect(opened.data[tc.expect.check_key], ctx).toBe(tc.expect.check_value);
+          if (tc.input.target === "request") {
+            const blob = sealRawRequestBytes(link, sc, "rhythm.play", raw);
+            if (tc.expect.accept) {
+              seal.openRequest(link, "rhythm.play", blob);
+            } else {
+              expectCode(() => seal.openRequest(link, "rhythm.play", blob), tc.expect.error);
             }
           } else {
-            expectCode(() => seal.open(link, "status", blob, rid), tc.expect.error);
+            const blob = sealRawReplyBytes(link, sc, "status", rid, raw);
+            if (tc.expect.accept) {
+              const opened = seal.open(link, "status", blob, rid);
+              if (tc.expect.check_key !== undefined) {
+                expect(opened.data[tc.expect.check_key], ctx).toBe(tc.expect.check_value);
+              }
+            } else {
+              expectCode(() => seal.open(link, "status", blob, rid), tc.expect.error);
+            }
           }
           break;
         }
@@ -987,6 +1014,34 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
               const raw = Buffer.from(JSON.stringify({ args, rid }), "utf8");
               const blob = sealRawRequestBytes(link, sc, "rhythm.play", raw);
               expectCode(() => seal.openRequest(link, "rhythm.play", blob), tc.expect.error);
+            }
+          } else if (tc.input.target === "sc_query") {
+            const q = seal.scQuery(link, { now: t0 });
+            const prefix = `{"kid":${JSON.stringify(q.kid)},`;
+            const suffix = `"q":${JSON.stringify(q.q)}}`;
+            const pad = tc.input.msg_bytes - prefix.length - suffix.length;
+            const raw = Buffer.from(prefix + " ".repeat(pad) + suffix, "utf8");
+            expect(raw.length, ctx).toBe(tc.input.msg_bytes);
+            if (tc.expect.accept) {
+              expect(seal.decodeScQuery(raw), ctx).toEqual({ kid: q.kid, q: q.q });
+            } else {
+              expectCode(() => seal.decodeScQuery(raw), tc.expect.error);
+            }
+          } else if (tc.input.target === "sc_reply") {
+            const scBytes = crypto.randomBytes(16);
+            const q = seal.scQuery(link, { now: t0 });
+            const rep = seal.scAnswer(link, q.q, scBytes);
+            const prefix = `{"sc":${JSON.stringify(rep.sc)},`;
+            const suffix = `"t":${JSON.stringify(rep.t)}}`;
+            const pad = tc.input.msg_bytes - prefix.length - suffix.length;
+            const raw = Buffer.from(prefix + " ".repeat(pad) + suffix, "utf8");
+            expect(raw.length, ctx).toBe(tc.input.msg_bytes);
+            if (tc.expect.accept) {
+              expect(seal.decodeScReply(raw), ctx).toEqual(rep);
+              expect(seal.scVerify(link, q, raw, { now: t0 }), ctx).toBe(rep.sc);
+            } else {
+              expectCode(() => seal.decodeScReply(raw), tc.expect.error);
+              expectCode(() => seal.scVerify(link, q, raw, { now: t0 }), tc.expect.error);
             }
           } else {
             const doc =

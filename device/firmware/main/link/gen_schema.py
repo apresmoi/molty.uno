@@ -113,10 +113,13 @@ def generate(schema_path: Path) -> str:
     limits = schema["limits"]
     max_pair_m1_bytes = limits["maxPairM1Bytes"]
     max_json_values = limits["maxJsonValues"]
+    max_sc_msg_bytes = limits["maxScMsgBytes"]
     if not isinstance(max_pair_m1_bytes, int) or isinstance(max_pair_m1_bytes, bool) or max_pair_m1_bytes < 48:
         raise ValueError(f"invalid limits.maxPairM1Bytes: {max_pair_m1_bytes!r}")
     if not isinstance(max_json_values, int) or isinstance(max_json_values, bool) or max_json_values < 1 or max_json_values > 65534:
         raise ValueError(f"invalid limits.maxJsonValues: {max_json_values!r}")
+    if not isinstance(max_sc_msg_bytes, int) or isinstance(max_sc_msg_bytes, bool) or max_sc_msg_bytes < 64 or max_sc_msg_bytes > 65535:
+        raise ValueError(f"invalid limits.maxScMsgBytes: {max_sc_msg_bytes!r}")
     rem = max_pair_m1_bytes % 3
     max_pair_m1_b64 = (max_pair_m1_bytes // 3) * 4 + (rem + 1 if rem else 0)
 
@@ -275,6 +278,7 @@ def generate(schema_path: Path) -> str:
         f"const size_t LINK_SCHEMA_MAX_PAIR_M1_BYTES = {max_pair_m1_bytes}u;",
         f"const size_t LINK_SCHEMA_MAX_PAIR_M1_B64 = {max_pair_m1_b64}u;",
         f"const uint32_t LINK_SCHEMA_MAX_JSON_VALUES = {max_json_values}u;",
+        f"const size_t LINK_SCHEMA_MAX_SC_MSG_BYTES = {max_sc_msg_bytes}u;",
         "",
         f"const char *const LINK_SCHEMA_READ_CMDS[{len(read_cmds)}] = {{",
         "    " + ", ".join(c_str(s) for s in read_cmds),
