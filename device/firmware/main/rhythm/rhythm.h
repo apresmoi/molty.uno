@@ -37,6 +37,7 @@
 const char *rhythm_play(const cJSON *args, cJSON **out);
 const char *rhythm_set(const cJSON *args, cJSON **out);
 const char *rhythm_stop(void);
+void rhythm_clear_library(void);
 
 /** The pattern playing and where the speaker is in it now (v->rest: stopped at rest, not paused for the speaker).
  *  False: no rhythm loaded. */

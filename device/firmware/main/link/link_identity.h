@@ -3,6 +3,7 @@
 #include "esp_err.h"
 #include "cJSON.h"
 esp_err_t link_identity_init(void);
+bool link_identity_has_existing_nvs(void);
 esp_err_t link_identity_forget(void);
 void link_identity_select_relay(const char *relay_url);
 esp_err_t link_identity_bind_id(const char *relay_url);

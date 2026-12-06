@@ -109,6 +109,7 @@ int esp_websocket_client_send_text(esp_websocket_client_handle_t ws,const char *
 }
 int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p,int n,unsigned ticks) { (void)ws;(void)p;assert(ticks>=10000);return n; }
 esp_err_t link_identity_init(void) { return ESP_OK; }
+bool link_identity_has_existing_nvs(void) { return false; }
 static char selected_relay[128];
 void link_identity_select_relay(const char *relay_url) { snprintf(selected_relay, sizeof(selected_relay), "%s", relay_url ? relay_url : ""); }
 esp_err_t link_identity_bind_id(const char *relay_url) { (void)relay_url; return ESP_ERR_INVALID_STATE; }
@@ -137,7 +138,25 @@ void link_audio_resume_hello(cJSON *hello) { (void)hello; }
 void link_audio_resume_welcome(const cJSON *welcome) { (void)welcome; }
 static bool relay_adopts;
 void link_audio_relay_adopts(bool on) { relay_adopts=on; }
+void link_audio_hold(bool down, const char *input) { (void)down; (void)input; }
 void link_pair_cancel(void) {}
+esp_err_t link_ui_show_pair_private(const char *agent_name, bool switching) { (void)agent_name; (void)switching; return ESP_OK; }
+void link_pair_ui_close(int pick) { (void)pick; }
+esp_err_t mole_fluid_set_text(const char *t, int len) { (void)t; (void)len; return ESP_OK; }
+esp_err_t mole_fluid_scene(mole_scene_op_t op, struct scene *sc) { (void)op; (void)sc; return ESP_OK; }
+void atlas_clear(void) {}
+void rhythm_clear_library(void) {}
+void wave_clear_library(void) {}
+bool self_update_image_valid(void) { return true; }
+esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm) { (void)text; (void)len; (void)wpm; return ESP_OK; }
+esp_err_t link_cmd_private_status(cJSON **out) { *out = cJSON_CreateObject(); return ESP_OK; }
+esp_err_t link_ask_open(const char *job, const char *title, const char *detail, const char *const *labels, const int32_t *colors, int n, unsigned timeout_ms, link_ask_done_t done) {
+    (void)job;(void)title;(void)detail;(void)labels;(void)colors;(void)n;(void)timeout_ms;(void)done; return ESP_OK;
+}
+esp_err_t link_ask_open_private(const uint8_t kid[8], const uint8_t rid[16], const char *job, const char *title, const char *const *labels, const int32_t *colors, int n, unsigned timeout_ms) {
+    (void)kid;(void)rid;(void)job;(void)title;(void)labels;(void)colors;(void)n;(void)timeout_ms; return ESP_OK;
+}
+void link_ask_cancel_for_kid(const uint8_t kid[8]) { (void)kid; }
 void link_audio_tick(void) {}
 static char hint_job[64], hint_kind[16]; static unsigned hints;
 void link_audio_hint(const char *job, const char *kind) { snprintf(hint_job,sizeof(hint_job),"%s",job); snprintf(hint_kind,sizeof(hint_kind),"%s",kind); hints++; }
@@ -181,10 +200,10 @@ static void tick(void) {
             httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
             assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring, link_identity_id()));
             assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"relay_url")->valuestring, "ws://relay.example:8787"));
-            char announced[9];
+            char announced[9], announced_inv[17];
             const unsigned before=hellos;
-            assert(!send_hello(announced, "ws://wrong.example") && hellos==before);
-            assert(send_hello(announced, "ws://relay.example:8787") && hellos==before+1);
+            assert(!send_hello(announced, announced_inv, "ws://wrong.example") && hellos==before);
+            assert(send_hello(announced, announced_inv, "ws://relay.example:8787") && hellos==before+1);
             longjmp(stopped,1);
         }
     } else if(scenario==5) {

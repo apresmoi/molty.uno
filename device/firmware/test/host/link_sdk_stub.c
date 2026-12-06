@@ -184,6 +184,44 @@ bool esp_netif_is_netif_up(esp_netif_t *net) { (void)net; return true; }
 esp_err_t esp_netif_get_ip_info(esp_netif_t *net, esp_netif_ip_info_t *ip) { (void)net; ip->ip.addr=1; return ESP_OK; }
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) { ap->rssi=-40; return ESP_OK; }
 void esp_log_level_set(const char *tag, int level) { (void)tag; (void)level; }
+void esp_restart(void) { abort(); }
+
+/* Default legacy-mode link_e2e stubs for existing legacy host tests. */
+#include "link_e2e.h"
+bool link_e2e_is_private(void) { return false; }
+link_e2e_mode_t link_e2e_mode(void) { return LINK_E2E_MODE_LEGACY; }
+bool link_e2e_storage_ok(void) { return true; }
+bool link_e2e_uncertain(void) { return false; }
+uint32_t link_e2e_display_gen(void) { return 0; }
+size_t link_e2e_slot_count(void) { return 0; }
+const char *link_e2e_invite_id(void) { return ""; }
+esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops) { (void)had_existing_link; (void)ops; return ESP_OK; }
+void link_e2e_deinit(void) {}
+void link_e2e_tick(void) {}
+esp_err_t link_e2e_invite_rotate(void) { return ESP_OK; }
+void link_e2e_invite_reveal_grant(void) {}
+esp_err_t link_e2e_invite_get(char out_invite[LINK_NOISE_INVITE_STR_LEN + 1], char out_id[17], int *out_expires_in_s) {
+    (void)out_invite; (void)out_id; (void)out_expires_in_s; return ESP_ERR_INVALID_STATE;
+}
+void link_e2e_invite_burn(const char *invite_id_hex) { (void)invite_id_hex; }
+bool link_e2e_pair_active(void) { return false; }
+bool link_e2e_pair_prompt_shown(void) { return false; }
+void link_e2e_pair_request(const cJSON *frame) { (void)frame; }
+void link_e2e_pair_confirm(const cJSON *frame) { (void)frame; }
+void link_e2e_pair_decide(bool accept, const char *reason) { (void)accept; (void)reason; }
+void link_e2e_pair_cancel(void) {}
+bool link_e2e_handle_cmd(const cJSON *frame) { (void)frame; return false; }
+void link_e2e_emit_ask_answer(const uint8_t kid[8], const uint8_t rid[16], const char *relay_job, int index, const char *label, const char *reason) {
+    (void)kid; (void)rid; (void)relay_job; (void)index; (void)label; (void)reason;
+}
+void link_e2e_emit_sealed_event(const uint8_t kid[8], const uint8_t rid[16], const char *event_name, const cJSON *data) {
+    (void)kid; (void)rid; (void)event_name; (void)data;
+}
+esp_err_t link_e2e_revoke_kid(const char *kid_hex) { (void)kid_hex; return ESP_ERR_NOT_FOUND; }
+esp_err_t link_e2e_forget_local(void) { return ESP_OK; }
+esp_err_t link_e2e_set_legacy(void) { return ESP_OK; }
+void link_e2e_status_json(cJSON *j) { (void)j; }
+size_t link_e2e_workspace_bytes(void) { return 0; }
 esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *value) { (void)req; (void)field; (void)value; return ESP_OK; }
 esp_err_t httpd_resp_set_type(httpd_req_t *req,const char *type) { (void)req; (void)type; return ESP_OK; }
 esp_err_t httpd_resp_set_status(httpd_req_t *req,const char *status) { (void)req; (void)status; return ESP_OK; }

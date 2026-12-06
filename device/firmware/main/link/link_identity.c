@@ -1,5 +1,6 @@
 #include "link_identity.h"
 #include "link_protocol.h"
+#include "link_e2e.h"
 #include "molty_board.h"
 #include "haptic.h"
 #include <stdio.h>
@@ -68,6 +69,21 @@ esp_err_t link_identity_bind_id(const char *relay_url)
         s_use_bound = true;
     }
     return e;
+}
+
+bool link_identity_has_existing_nvs(void)
+{
+    nvs_handle_t n;
+    if (nvs_open("agent_link", NVS_READONLY, &n) != ESP_OK) return false;
+    uint8_t key[32];
+    size_t klen = sizeof(key);
+    char id[LINK_ID_LEN + 1];
+    size_t ilen = sizeof(id);
+    bool has = (nvs_get_blob(n, "device_key", key, &klen) == ESP_OK && klen == sizeof(key)) ||
+               (nvs_get_str(n, "device_id", id, &ilen) == ESP_OK && id[0] != 0);
+    memset(key, 0, sizeof(key));
+    nvs_close(n);
+    return has;
 }
 
 esp_err_t link_identity_init(void)
@@ -150,23 +166,27 @@ cJSON *link_identity_hello(void)
     cJSON_AddStringToObject(j, "fw", esp_app_get_description()->version);
     /* say / listen only where the board has a speaker / mic (the relay refuses those
      * jobs up front otherwise); board names the hardware for agents and support */
-    const char *caps[40]; int n = 0;
+    const bool priv = link_e2e_is_private();
+    const char *caps[44]; int n = 0;
     caps[n++] = "fluid";
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say";
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_cues";   /* say {cues:true}: word-timed text */
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_marks";  /* say {marks}: inline [mood]/[action] cues fire on their word */
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_text";   /* cmd say_text: a running say's text, further */
-    if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen";
-    if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen_stop";   /* the relay may end a listen early (turn_end) */
-    if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen_window";   /* ms optional (the setting), 0..30000, 0 = unlimited */
-    if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "ack";   /* acknowledges the end of a turn itself (chirp + thinking) */
-    if (molty_board_has(MOLTY_CAP_MIC) && molty_board_has(MOLTY_CAP_IMU)) caps[n++] = "shake_talk";   /* a shake starts a listen (setting) */
-    if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "trace";   /* listen frames carry the turn trace (ct, lv, cl, rt, wq; end: tr) */
-    if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "hints";   /* takes {"t":"hint"} while listening: listener reactions */
-    if (molty_board_has(MOLTY_CAP_SPEAKER) || molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "resume";   /* keeps a say / listen through a short drop (hello.resume) */
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_cancel";   /* the relay may drop a say it gave up on */
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "rhythm";   /* rhythm.play / .set / .stop: the beat player (rhythm.h) */
-    if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "wave";     /* wave.play / .set / .stop: the tone player (wave.h) */
+    caps[n++] = "e2e";
+    if (!priv) {
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say";
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_cues";   /* say {cues:true}: word-timed text */
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_marks";  /* say {marks}: inline [mood]/[action] cues fire on their word */
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_text";   /* cmd say_text: a running say's text, further */
+        if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen";
+        if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen_stop";   /* the relay may end a listen early (turn_end) */
+        if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "listen_window";   /* ms optional (the setting), 0..30000, 0 = unlimited */
+        if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "ack";   /* acknowledges the end of a turn itself (chirp + thinking) */
+        if (molty_board_has(MOLTY_CAP_MIC) && molty_board_has(MOLTY_CAP_IMU)) caps[n++] = "shake_talk";   /* a shake starts a listen (setting) */
+        if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "trace";   /* listen frames carry the turn trace (ct, lv, cl, rt, wq; end: tr) */
+        if (molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "hints";   /* takes {"t":"hint"} while listening: listener reactions */
+        if (molty_board_has(MOLTY_CAP_SPEAKER) || molty_board_has(MOLTY_CAP_MIC)) caps[n++] = "resume";   /* keeps a say / listen through a short drop (hello.resume) */
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "say_cancel";   /* the relay may drop a say it gave up on */
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "rhythm";   /* rhythm.play / .set / .stop: the beat player (rhythm.h) */
+        if (molty_board_has(MOLTY_CAP_SPEAKER)) caps[n++] = "wave";     /* wave.play / .set / .stop: the tone player (wave.h) */
+    }
     if (haptic_available()) caps[n++] = "haptic";   /* cmd buzz: the vibration motor (haptic.h) */
     caps[n++] = "gestures";   /* cmd gestures: tap, double tap and the buttons do what the human chose */
     caps[n++] = "dnd";   /* reports do not disturb (evt dnd); the relay holds back unprompted speech */
@@ -179,12 +199,15 @@ cJSON *link_identity_hello(void)
     if (molty_board_has(MOLTY_CAP_TOUCH)) caps[n++] = "update";   /* self-update, confirmed by a tap */
     if (molty_board_has(MOLTY_CAP_TOUCH)) caps[n++] = "pkg";   /* pkg.install (confirmed by a tap), pkg.remove, pkg.list */
     caps[n++] = "scene";   /* scene.play / scene.queue / scene.clear: an installed package's layouts */
-    caps[n++] = "atlas";   /* atlas.load / atlas.show: the sky atlas's cards (atlas.h) */
+    if (!priv) caps[n++] = "atlas";   /* atlas.load / atlas.show: the sky atlas's cards (atlas.h) */
     caps[n++] = "creatures";   /* creature.select / creature.list: the built-in and installed creature packages */
-    caps[n++] = "log_upload";   /* sends its log lines up ({"t":"log"}) when the relay's welcome asks */
+    if (!priv) caps[n++] = "log_upload";   /* sends its log lines up ({"t":"log"}) when the relay's welcome asks */
     cJSON_AddItemToObject(j, "caps", cJSON_CreateStringArray(caps, n));
     cJSON_AddStringToObject(j, "board", molty_board_id());
-    cJSON_AddStringToObject(j, "link_code", s_code);
+    cJSON_AddStringToObject(j, "mode", priv ? "private" : "legacy");
+    const char *inv_id = link_e2e_invite_id();
+    if (inv_id && inv_id[0]) cJSON_AddStringToObject(j, "invite_id", inv_id);
+    if (!priv) cJSON_AddStringToObject(j, "link_code", s_code);
     cJSON_AddStringToObject(j, "owner_key", s_owner_key);
     return j;
 }

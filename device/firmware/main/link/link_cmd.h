@@ -36,3 +36,7 @@ void link_cmd_mood_idle_unless(unsigned gen0);
 void link_cmd_mood_unless(unsigned gen0, const char *mood, double hold_s);
 /* Shared with the local reader HTTP endpoint; preserves its routing semantics. */
 esp_err_t link_ui_set_text(const char *text, int len);
+/* Private mode fixed-list status (fw, uptime, mood, creature, fps, rssi, mode:"private"). */
+esp_err_t link_cmd_private_status(cJSON **out);
+/* Private mode show helper (validated by link_e2e before calling). */
+esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm);

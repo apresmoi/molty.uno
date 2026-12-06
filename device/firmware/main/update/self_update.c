@@ -16,6 +16,7 @@
 #include "link_ask.h"
 #include "link_client.h"
 #include "link_cmd.h"
+#include "link_e2e.h"
 #include "http.h"
 #include "molty_board.h"
 #include "mole_creature.h"
@@ -53,8 +54,10 @@ static upd_session_t s_s;
 static _Atomic(SemaphoreHandle_t) s_lock_h;
 static atomic_bool s_ota;
 static upd_boot_t s_rule = UPD_BOOT_NOTHING;
-static bool s_welcomed;
+static atomic_bool s_image_valid = true;
 static esp_timer_handle_t s_guard_timer;
+
+bool self_update_image_valid(void) { return atomic_load(&s_image_valid); }
 
 static void lock(void)
 {
@@ -459,22 +462,32 @@ esp_err_t self_update_http_register(httpd_handle_t server)
  * decision per boot (it consumes s_rule), so of the welcome and the window's timer
  * exactly one marks valid OR rolls back; the other finds DONE and does nothing.
  */
+static bool local_checks_ok(void)
+{
+    if (!molty_board_has(MOLTY_CAP_DISPLAY)) return false;
+    if (molty_board_declares(MOLTY_CAP_TOUCH) && !molty_board_has(MOLTY_CAP_TOUCH)) return false;
+    if (!link_e2e_storage_ok()) return false;
+    return true;
+}
+
 static void guard_eval(void)
 {
     lock();
-    upd_guard_t g = upd_guard_step(&s_rule, s_welcomed, esp_timer_get_time());
-    bool welcomed = s_welcomed;
+    bool ok = local_checks_ok();
+    upd_guard_t g = upd_guard_step_local(&s_rule, ok, esp_timer_get_time());
     if (g != UPD_GUARD_WAIT && s_guard_timer) esp_timer_stop(s_guard_timer);
     if (g == UPD_GUARD_MARK_VALID) {
         esp_ota_mark_app_valid_cancel_rollback();
+        atomic_store(&s_image_valid, true);
     } else if (g == UPD_GUARD_ROLLBACK) {
-        mole_diag_event(true, "update.rollback: no relay welcome within %us", (unsigned)(UPD_WELCOME_WINDOW_US / 1000000));
+        mole_diag_event(true, "update.rollback: local validation failed");
         esp_ota_mark_app_invalid_rollback_and_reboot();
         /* only returns when there is no other app to go back to: keep this one */
         esp_ota_mark_app_valid_cancel_rollback();
+        atomic_store(&s_image_valid, true);
     }
     unlock();
-    if (g == UPD_GUARD_MARK_VALID) mole_diag_event(false, "update.valid (%s)", welcomed ? "relay welcome" : "ran its settle time");
+    if (g == UPD_GUARD_MARK_VALID) mole_diag_event(false, "update.valid (local checks + settle)");
 }
 
 /* The window's end: its mark (an otadata sector erase, ~33 ms of both cores frozen) waits for the screen to be still
@@ -489,8 +502,7 @@ static void guard_timer(void *arg)
 
 void self_update_welcomed(void)
 {
-    lock(); s_welcomed = true; unlock();
-    guard_eval();
+    /* E2E firmware validates locally; relay welcome never marks valid or triggers rollback. */
 }
 
 void self_update_boot(void)
@@ -500,15 +512,17 @@ void self_update_boot(void)
     bool pending = esp_ota_get_state_partition(running, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
     bool armed = arm_take(running);
     upd_boot_t rule = upd_boot_rule(pending, armed);
-    lock(); s_rule = rule; unlock();
+    lock();
+    s_rule = rule;
+    atomic_store(&s_image_valid, rule == UPD_BOOT_NOTHING);
+    unlock();
     if (rule != UPD_BOOT_NOTHING) {
-        const int64_t window = rule == UPD_BOOT_AWAIT_WELCOME ? UPD_WELCOME_WINDOW_US : UPD_SETTLE_US;
-        if (rule == UPD_BOOT_AWAIT_WELCOME) ESP_LOGI(TAG, "new image: kept once the relay welcomes it (else rolled back in %us)", (unsigned)(window / 1000000));
-        else ESP_LOGI(TAG, "new image: kept once it has run %us (a reset before that rolls it back)", (unsigned)(window / 1000000));
+        const int64_t window = UPD_SETTLE_US;
+        ESP_LOGI(TAG, "new image: kept once local checks pass and it has run %us", (unsigned)(window / 1000000));
         const esp_timer_create_args_t a = { .callback = guard_timer, .name = "upd_guard" };
         int64_t left = window - esp_timer_get_time();
         if (esp_timer_create(&a, &s_guard_timer) == ESP_OK)
             esp_timer_start_once(s_guard_timer, left > 0 ? (uint64_t)left : 1);
     }
-    guard_eval();   /* armed + already welcomed: valid now; else the timer (or the welcome) decides */
+    guard_eval();   /* if local check failed immediately, roll back now; else timer decides at settle */
 }

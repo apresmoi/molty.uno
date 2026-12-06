@@ -325,6 +325,19 @@ const char *wave_stop(void) {
     return NULL;
 }
 
+void wave_clear_library(void) {
+    rhythm_lock();
+    if (s_w) {
+        wav_silence(&s_w->p);
+        s_w->on = false;
+        memset(s_w->lib, 0, sizeof(s_w->lib));
+        s_w->nlib = 0;
+        s_w->kind = 0;
+        s_w->nev = 0;
+    }
+    rhythm_unlock();
+}
+
 /* ── the screen ─────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 bool wave_now(wave_screen_t *o) {

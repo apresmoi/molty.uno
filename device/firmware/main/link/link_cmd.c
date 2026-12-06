@@ -168,6 +168,23 @@ static esp_err_t cmd_status(const cJSON *args, cJSON **out)
     return ESP_OK;
 }
 
+esp_err_t link_cmd_private_status(cJSON **out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    cJSON *j = cJSON_CreateObject();
+    if (!j) return ESP_ERR_NO_MEM;
+    cJSON_AddStringToObject(j, "fw", esp_app_get_description()->version);
+    cJSON_AddNumberToObject(j, "uptime", esp_timer_get_time() / 1000000);
+    cJSON_AddStringToObject(j, "mood", s_mood);
+    cJSON_AddStringToObject(j, "creature", mole_creature_current());
+    cJSON_AddNumberToObject(j, "fps", 0);
+    wifi_ap_record_t ap;
+    cJSON_AddNumberToObject(j, "rssi", esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0);
+    cJSON_AddStringToObject(j, "mode", "private");
+    *out = j;
+    return ESP_OK;
+}
+
 /* Only a command the device accepted takes the screen from a pending question: the
  * screen ones below apply first and cancel the question once that succeeded (the fluid
  * then goes to what they asked for, mole_fluid_ask_end). A refused one leaves it up. */
@@ -248,6 +265,24 @@ static esp_err_t cmd_act(const cJSON *args, cJSON **out)
     return ESP_OK;
 }
 
+esp_err_t link_cmd_show_text(const char *text, size_t len, int wpm)
+{
+    if (!text || len > 16384 || (wpm > 0 && (wpm < 100 || wpm > 800))) return ESP_ERR_INVALID_ARG;
+    esp_err_t e = mole_creature_select("fluid");
+    if (e != ESP_OK) return e;
+    e = link_ui_set_text(text, (int)len);
+    if (e != ESP_OK) return e;
+    cJSON *j = cJSON_CreateObject();
+    if (!j) return ESP_ERR_NO_MEM;
+    cJSON_AddStringToObject(j, "state", "text");
+    if (wpm > 0) cJSON_AddNumberToObject(j, "wpm", wpm);
+    char *body = cJSON_PrintUnformatted(j); cJSON_Delete(j);
+    if (!body) return ESP_ERR_NO_MEM;
+    e = mole_creature_state_set(body); free(body);
+    if (e == ESP_OK) link_ask_cancel();
+    return e;
+}
+
 static esp_err_t cmd_show(const cJSON *args, cJSON **out)
 {
     (void)out;
@@ -255,19 +290,7 @@ static esp_err_t cmd_show(const cJSON *args, cJSON **out)
     cJSON *wpm = cJSON_GetObjectItemCaseSensitive(args, "wpm");
     if (!cJSON_IsString(text) || strlen(text->valuestring) > 16384 ||
         (wpm && (!cJSON_IsNumber(wpm) || wpm->valuedouble < 100 || wpm->valuedouble > 800))) return ESP_ERR_INVALID_ARG;
-    esp_err_t e = mole_creature_select("fluid");
-    if (e != ESP_OK) return e;
-    e = link_ui_set_text(text->valuestring, (int)strlen(text->valuestring));
-    if (e != ESP_OK) return e;
-    cJSON *j = cJSON_CreateObject();
-    if (!j) return ESP_ERR_NO_MEM;
-    cJSON_AddStringToObject(j, "state", "text");
-    if (wpm) cJSON_AddNumberToObject(j, "wpm", wpm->valuedouble);
-    char *body = cJSON_PrintUnformatted(j); cJSON_Delete(j);
-    if (!body) return ESP_ERR_NO_MEM;
-    e = mole_creature_state_set(body); free(body);
-    if (e == ESP_OK) link_ask_cancel();
-    return e;
+    return link_cmd_show_text(text->valuestring, strlen(text->valuestring), wpm ? (int)wpm->valuedouble : 0);
 }
 
 static esp_err_t cmd_volume(const cJSON *args, cJSON **out)

@@ -317,39 +317,28 @@ static void test_download(void) {
 static void test_boot(void) {
     assert(upd_boot_rule(false, false) == UPD_BOOT_NOTHING && upd_boot_rule(false, true) == UPD_BOOT_NOTHING);
     assert(upd_boot_rule(true, false) == UPD_BOOT_AWAIT_SETTLE);       /* /api/ota, no relay link at install */
-    assert(upd_boot_rule(true, true) == UPD_BOOT_AWAIT_WELCOME);   /* a self-update while linked */
-    /* await: valid on welcome, rollback only after the window, wait in between */
-    upd_boot_t r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, false, 0) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_WELCOME);
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US - 1) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_WELCOME);
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US) == UPD_GUARD_ROLLBACK);
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, true, 5) == UPD_GUARD_MARK_VALID);
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US * 2) == UPD_GUARD_MARK_VALID);   /* welcome wins */
-    /* one decision per boot: the window's timer rolled back, then the welcome lands -> nothing */
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US) == UPD_GUARD_ROLLBACK);
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US + 1) == UPD_GUARD_DONE);
-    /* the welcome kept it, then the timer fires -> nothing (no rollback of a kept image) */
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US - 1) == UPD_GUARD_MARK_VALID);
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US) == UPD_GUARD_DONE);
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US * 2) == UPD_GUARD_DONE);
-    /* not armed: valid once it has run UPD_SETTLE_US (once), welcome or not, never a rollback of its own: a
-     * crash before that is a reset while pending, which the bootloader rolls back */
-    r = UPD_BOOT_AWAIT_SETTLE;
-    assert(upd_guard_step(&r, false, 0) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_boot_rule(true, true) == UPD_BOOT_AWAIT_SETTLE);        /* first boot after legacy update: local validation, never welcome-gated */
+    /* pending image with welcome withheld forever: valid once settle passes, never rolls back */
+    upd_boot_t r = upd_boot_rule(true, true);
+    assert(upd_guard_step_local(&r, true, 0) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_step_local(&r, true, UPD_SETTLE_US - 1) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_step_local(&r, true, UPD_SETTLE_US) == UPD_GUARD_MARK_VALID && r == UPD_BOOT_NOTHING);
+    assert(upd_guard_step_local(&r, true, UPD_WELCOME_WINDOW_US * 2) == UPD_GUARD_DONE);
+    /* a failed local check (display / touch / NVS / link_e2e) rolls back immediately */
+    r = upd_boot_rule(true, true);
+    assert(upd_guard_step_local(&r, false, 1000) == UPD_GUARD_ROLLBACK && r == UPD_BOOT_NOTHING);
+    assert(upd_guard_step_local(&r, true, UPD_SETTLE_US) == UPD_GUARD_DONE);
+    /* relay welcome before settle does not bypass settle */
+    r = upd_boot_rule(true, false);
     assert(upd_guard_step(&r, true, UPD_SETTLE_US - 1) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
     assert(upd_guard_step(&r, false, UPD_SETTLE_US) == UPD_GUARD_MARK_VALID);
     assert(upd_guard_step(&r, true, UPD_SETTLE_US * 10) == UPD_GUARD_DONE);
+    /* not pending: nothing to do */
     r = UPD_BOOT_NOTHING;
+    assert(upd_guard_step_local(&r, false, 0) == UPD_GUARD_DONE);
     assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US * 10) == UPD_GUARD_DONE);
-    assert(upd_guard_step(&r, true, 0) == UPD_GUARD_DONE);
-    /* armed only when the installing image was itself linked */
-    assert(upd_should_arm(true) && !upd_should_arm(false));
-    /* the window fits inside the relay's 5 min after the accept */
-    assert(UPD_WELCOME_WINDOW_US < 300LL * 1000000);
+    /* E2E firmware never arms a relay-welcome gate */
+    assert(!upd_should_arm(true) && !upd_should_arm(false));
 }
 
 int main(void) {

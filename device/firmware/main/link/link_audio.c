@@ -1,6 +1,7 @@
 #include "link_audio.h"
 #include "link_protocol.h"
 #include "link_client.h"
+#include "link_e2e.h"
 #include "link_cmd.h"
 #include "link_pair.h"
 #include "link_ask.h"
@@ -553,6 +554,7 @@ void link_audio_external_react(uint32_t hold_ms)
 
 void link_audio_hint(const char *job, const char *kind)
 {
+    if (link_e2e_is_private()) return;
     if (!job || !kind || !s_busy || !s_listen || strcmp(job, s_job)) return;
     const int k = !strcmp(kind, "pause") ? REACT_HINT_PAUSE : !strcmp(kind, "question") ? REACT_HINT_QUESTION : 0;
     if (k) atomic_store(&s_hint, k);
@@ -952,6 +954,7 @@ static bool say_text_ok(const cJSON *text) { return cJSON_IsString(text) && text
 
 static esp_err_t start(const cJSON *args, bool listen, cJSON **out)
 {
+    if (link_e2e_is_private()) return link_cmd_refuse("private_mode");
     /* no mic / no speaker on this board: "unsupported", before any mood or text change */
     if (!molty_board_has(listen ? MOLTY_CAP_MIC : MOLTY_CAP_SPEAKER)) return ESP_ERR_NOT_SUPPORTED;
     const cJSON *local = listen ? cJSON_GetObjectItemCaseSensitive(args, "adopt") : NULL;
@@ -1105,6 +1108,7 @@ static void shake_talk(void)
 
 bool link_audio_gesture_talk(const char *input)
 {
+    if (link_e2e_is_private()) return false;
     if (!s_jobs || !molty_board_has(MOLTY_CAP_MIC)) return false;
     s_shake_peak = 0; s_shake_rev = 0; s_shake_ms = 0; s_shake_input = input;
     atomic_store(&s_shake_gesture, true);
@@ -1114,6 +1118,7 @@ bool link_audio_gesture_talk(const char *input)
 
 void link_audio_hold(bool down, const char *input)
 {
+    if (link_e2e_is_private()) { atomic_store(&s_hold_down, false); atomic_store(&s_shake_hold, false); return; }
     atomic_store(&s_hold_down, down);
     if (down) { atomic_store(&s_shake_hold, true); if (!link_audio_gesture_talk(input)) atomic_store(&s_shake_hold, false); }
 }
@@ -1156,7 +1161,7 @@ void link_audio_link_down(void)
 
 void link_audio_resume_hello(cJSON *hello)
 {
-    if (!hello) return;
+    if (!hello || link_e2e_is_private()) return;
     const bool held = atomic_load(&s_held) && s_busy;
     if (!held && !s_done_offline[0]) return;
     cJSON *r = cJSON_AddObjectToObject(hello, "resume");
@@ -1169,6 +1174,11 @@ void link_audio_resume_hello(cJSON *hello)
 
 void link_audio_resume_welcome(const cJSON *welcome)
 {
+    if (link_e2e_is_private()) {
+        atomic_store(&s_relay_resumes, false);
+        s_done_offline[0] = 0;
+        return;
+    }
     atomic_store(&s_relay_resumes, link_welcome_has(welcome, LINK_FEATURE_RESUME));
     s_done_offline[0] = 0;
     if (!atomic_load(&s_held)) return;
@@ -1242,13 +1252,14 @@ esp_err_t link_audio_say_text(const cJSON *args, cJSON **out)
 
 bool link_audio_shake(double peak_g, int reversals, unsigned ms)
 {
+    if (link_e2e_is_private()) return false;
     if (!s_jobs || !molty_board_has(MOLTY_CAP_MIC) || !mole_fluid_shake_talk()) return false;
     s_shake_peak = peak_g; s_shake_rev = reversals; s_shake_ms = ms;
     atomic_store(&s_shake_req, true);
     return true;
 }
 
-void link_audio_relay_adopts(bool on) { atomic_store(&s_relay_adopts, on); }
+void link_audio_relay_adopts(bool on) { atomic_store(&s_relay_adopts, on && !link_e2e_is_private()); }
 
 esp_err_t link_audio_say(const cJSON *args, cJSON **out) { return start(args, false, out); }
 esp_err_t link_audio_listen(const cJSON *args, cJSON **out) { return start(args, true, out); }
@@ -1283,6 +1294,7 @@ esp_err_t link_audio_listen_stop(const cJSON *args, cJSON **out)
 
 esp_err_t link_audio_receive(const void *data, size_t len)
 {
+    if (link_e2e_is_private()) return ESP_ERR_INVALID_STATE;
     link_frame_t h; const uint8_t *pcm; size_t n;
     if (!s_busy && !s_listen && link_frame_parse(data, len, &h, &pcm, &n) && !strcmp(h.stream, s_job) && (!s_late || h.end)) {
         s_late = true;   /* a say's frames after it ended (given up dry): when they came, its end's too (diag, once each) */

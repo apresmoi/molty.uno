@@ -273,18 +273,19 @@ const char *upd_download(const upd_target_t *t, const upd_io_t *io, uint8_t *buf
 
 upd_boot_t upd_boot_rule(bool pending_verify, bool armed)
 {
+    (void)armed; /* E2E firmware validates locally even if upgraded from a legacy image that armed welcome */
     if (!pending_verify) return UPD_BOOT_NOTHING;
-    return armed ? UPD_BOOT_AWAIT_WELCOME : UPD_BOOT_AWAIT_SETTLE;
+    return UPD_BOOT_AWAIT_SETTLE;
 }
 
-upd_guard_t upd_guard_step(upd_boot_t *r, bool welcomed, int64_t since_boot_us)
+upd_guard_t upd_guard_step_local(upd_boot_t *r, bool local_ok, int64_t since_boot_us)
 {
     upd_guard_t g;
     switch (*r) {
-    case UPD_BOOT_AWAIT_SETTLE: g = since_boot_us >= UPD_SETTLE_US ? UPD_GUARD_MARK_VALID : UPD_GUARD_WAIT; break;
+    case UPD_BOOT_AWAIT_SETTLE:
     case UPD_BOOT_AWAIT_WELCOME:
-        if (welcomed) g = UPD_GUARD_MARK_VALID;
-        else g = since_boot_us >= UPD_WELCOME_WINDOW_US ? UPD_GUARD_ROLLBACK : UPD_GUARD_WAIT;
+        if (!local_ok) g = UPD_GUARD_ROLLBACK;
+        else g = since_boot_us >= UPD_SETTLE_US ? UPD_GUARD_MARK_VALID : UPD_GUARD_WAIT;
         break;
     default: return UPD_GUARD_DONE;
     }
@@ -292,4 +293,10 @@ upd_guard_t upd_guard_step(upd_boot_t *r, bool welcomed, int64_t since_boot_us)
     return g;
 }
 
-bool upd_should_arm(bool link_welcomed) { return link_welcomed; }
+upd_guard_t upd_guard_step(upd_boot_t *r, bool welcomed, int64_t since_boot_us)
+{
+    (void)welcomed;
+    return upd_guard_step_local(r, true, since_boot_us);
+}
+
+bool upd_should_arm(bool link_welcomed) { (void)link_welcomed; return false; }

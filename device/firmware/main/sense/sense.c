@@ -40,6 +40,7 @@
 #include "mole_fluid.h"
 #include "fluid_director.h"
 #include "link_client.h"
+#include "link_e2e.h"
 #include "link_pair.h"
 #include "link_ask.h"
 #include "link_protocol.h"
@@ -118,6 +119,7 @@ static void gesture_do(gesture_input_t in, cJSON *event)
     const gesture_action_t a = gesture_binds_get(mole_fluid_gestures(), in);
     if (a == GESTURE_DO_EVENT) { emit(event); return; }
     cJSON_Delete(event);
+    if (link_e2e_is_private() && (a == GESTURE_DO_HOLD || a == GESTURE_DO_TALK)) return;
     const bool button = in == GESTURE_IN_BUTTON_ACCEPT || in == GESTURE_IN_BUTTON_REJECT;
     if (a == GESTURE_DO_HOLD && button) link_audio_hold(true, GESTURE_INPUT_NAMES[in]);
     else if (a == GESTURE_DO_TALK || a == GESTURE_DO_HOLD) link_audio_gesture_talk(GESTURE_INPUT_NAMES[in]);
@@ -127,6 +129,7 @@ static void gesture_do(gesture_input_t in, cJSON *event)
 /* A button press. A pending question keeps its meaning (acknowledge / dismiss, as an event). */
 static void button_do(bool accept)
 {
+    if (link_ask_queue_button(accept)) return;
     cJSON *ev = link_evt_button_frame(accept);
     if (link_ask_pending()) emit(ev);
     else gesture_do(accept ? GESTURE_IN_BUTTON_ACCEPT : GESTURE_IN_BUTTON_REJECT, ev);
@@ -152,6 +155,10 @@ static void switch_do(gesture_sw_t click, gesture_tapper_t *presser, uint32_t no
 static void spot_do(unsigned spot, uint32_t now, gesture_limit_t *limit)
 {
     if (!gesture_limit_allow(limit, now)) return;
+    if (link_e2e_is_private()) {
+        mole_diag_event(false, "sense.tap");
+        return;
+    }
     const uint32_t xy = atomic_load(&s_tap_xy);
     char id[PKG_STR_MAX + 1], open[PKG_KEY_MAX + 1];
     mole_fluid_spot_id(spot, id, sizeof id, open, sizeof open);
@@ -215,8 +222,11 @@ static void sense_task(void *arg)
                                 (int)(sh.peak_g * 1000.f), sh.reversals, (unsigned)sh.ms);
                 /* shake to talk (the console's setting, on out of the box): the link task starts
                  * listening and sends the event; otherwise the plain shake goes from here */
-                if (gesture_limit_allow(&shake_l, now) && !link_audio_shake(sh.peak_g, sh.reversals, sh.ms))
-                    emit(link_evt_shake_frame(sh.peak_g, sh.reversals, sh.ms, NULL, NULL, false));
+                if (gesture_limit_allow(&shake_l, now)) {
+                    if (!link_ask_queue_shake(sh.peak_g, sh.reversals, sh.ms) &&
+                        !link_audio_shake(sh.peak_g, sh.reversals, sh.ms))
+                        emit(link_evt_shake_frame(sh.peak_g, sh.reversals, sh.ms, NULL, NULL, false));
+                }
             }
         }
 
@@ -265,7 +275,7 @@ static void sense_task(void *arg)
         const unsigned spot = atomic_exchange(&s_spot, 0);
         if (spot && !pairing) spot_do(spot, now, &tap_l);
         mole_scene_evt_t sv;                            /* the screen changed on the device itself: the relay hears what is up */
-        if (mole_fluid_scene_event(&sv)) emit(link_evt_scene_frame(sv.pkg, sv.layout, sv.why, sv.spot));
+        if (mole_fluid_scene_event(&sv) && !link_e2e_is_private()) emit(link_evt_scene_frame(sv.pkg, sv.layout, sv.why, sv.spot));
         if (mole_fluid_take_closed()) acted();         /* a hold on the glass closed a scene: the touch buzz */
         {   /* a wheel's clicks: its own tick (haptic_plan.h HAPTIC_WHEEL_*, or the dial's), one at most every 60 ms (the
              * clicks in between felt as one at its end) */
@@ -275,11 +285,11 @@ static void sense_task(void *arg)
                 haptic_wheel(ms, strength);
         }
         mole_ring_evt_t re;                             /* a wheel settled */
-        if (mole_fluid_ring_event(&re)) emit(link_evt_ring_frame(re.spot, re.value, re.index, re.label, re.id));
+        if (mole_fluid_ring_event(&re) && !link_e2e_is_private()) emit(link_evt_ring_frame(re.spot, re.value, re.index, re.label, re.id));
         rhythm_ev_t rv;                                 /* the beat player's own: a mute, a pause, a stop */
-        while (rhythm_take_event(&rv)) emit(rhythm_event_frame(&rv));
+        while (rhythm_take_event(&rv)) if (!link_e2e_is_private()) emit(rhythm_event_frame(&rv));
         wave_ev_t wv;                                   /* the tone player's own: a mute, a play, a stop */
-        while (wave_take_event(&wv)) emit(wave_event_frame(&wv));
+        while (wave_take_event(&wv)) if (!link_e2e_is_private()) emit(wave_event_frame(&wv));
         xTaskDelayUntil(&wake, period);
     }
 }

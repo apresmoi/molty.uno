@@ -30,6 +30,9 @@ esp_err_t self_update_http_register(httpd_handle_t server);
 void self_update_boot(void);
 /* link_client, on every `welcome`. */
 void self_update_welcomed(void);
+/* True once the running image is confirmed valid (or was not pending verify).
+ * Private pairing and sc.get stay off until this returns true. */
+bool self_update_image_valid(void);
 /* POST /api/ota: one OTA at a time across both paths. claim → true when it may write
  * the spare slot (release when done or failed); it also drops a stale arm. */
 bool self_update_ota_claim(void);

@@ -18,7 +18,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 ${LINK_TEST_CFLAGS:-} \
 
 # Shadow only SDK/driver boundaries; compile the real firmware control paths.
 mkdir -p "$OUT/stubs/freertos" "$OUT/stubs/driver" "$OUT/stubs/mbedtls"
-for header in esp_err.h esp_app_desc.h esp_random.h esp_timer.h nvs.h \
+for header in esp_err.h esp_app_desc.h esp_random.h esp_timer.h esp_system.h nvs.h \
   esp_http_server.h esp_websocket_client.h esp_crt_bundle.h esp_heap_caps.h \
   esp_netif.h esp_wifi.h esp_log.h molty_board.h mole_creature.h mole_diag.h sdkconfig.h \
   freertos/idf_additions.h \

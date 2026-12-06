@@ -144,6 +144,7 @@ idf_component_register(
         "link/link_schema.c"     # private command allowlist and schema validator (host-tested)
         "${LINK_SCHEMA_GEN_C}"   # command-schema.json tables (generated above)
         "link/link_seal.c"       # E2E sessions, sc.get, sealed blobs, replay window, seq (host-tested)
+        "link/link_e2e.c"        # E2E board state, blob writer, private pairing, sealed dispatch (host-tested)
         # update: firmware self-update (link `update`, /api/update, the mark-valid guard)
         "update/update_core.c"   # the rules (plain C, host-tested)
         "update/self_update.c"

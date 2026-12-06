@@ -17,6 +17,7 @@
 #include "link_ask.h"
 #include "link_protocol.h"
 #include "link_client.h"
+#include "link_e2e.h"
 #include "mole_creature.h"
 #include "mole_fluid.h"
 #include "molty_board.h"
@@ -34,6 +35,9 @@ _Static_assert(LINK_ASK_MAX == FLUID_ASK_MAX && LINK_ASK_LABEL_MAX == FLUID_ASK_
 
 static struct {
     bool open;
+    bool priv;
+    uint8_t kid[8];
+    uint8_t rid[16];
     unsigned gen, seq;          /* seq: its number on screen (mole_fluid_ask_show) */
     char job[LINK_STREAM_MAX];
     fluid_ask_q_t q;            /* what is asked: its labels, as the answer echoes them */
@@ -41,8 +45,13 @@ static struct {
     int64_t deadline;
     link_ask_done_t done;   /* NULL: the agent's ask (an `answer` event) */
 } s_ask;
-static atomic_uint s_open_gen, s_open_seq;
+static atomic_uint s_open_gen, s_open_seq, s_open_priv_gen;
 static _Atomic uint64_t s_mailbox;
+static _Atomic uint32_t s_priv_btn_mb;   /* gen << 2 | (accept ? 3 : 1); 0 = empty */
+static atomic_uint s_priv_shake_gen;
+static double s_priv_shake_peak;
+static int s_priv_shake_rev;
+static unsigned s_priv_shake_ms;
 
 bool link_ask_pending(void) { return atomic_load(&s_open_gen) != 0; }
 
@@ -65,6 +74,11 @@ bool link_ask_tap(float dx, float dy)
 static void emit_answer(int index, const char *reason)
 {
     if (s_ask.done) { s_ask.done(index, reason); return; }   /* the firmware's own question */
+    if (s_ask.priv) {
+        link_e2e_emit_ask_answer(s_ask.kid, s_ask.rid, s_ask.job, index,
+                                 index >= 0 ? s_ask.q.label[index] : NULL, reason);
+        return;
+    }
     if (!link_client_connected()) return;   /* events go out only while the link is up */
     cJSON *j = link_evt_answer_frame(s_ask.job, index, index >= 0 ? s_ask.q.label[index] : NULL, reason);
     if (j) link_send_json(j);
@@ -74,23 +88,63 @@ static void emit_answer(int index, const char *reason)
 static void close_ask(void)
 {
     s_ask.open = false;
+    s_ask.priv = false;
     atomic_store(&s_open_gen, 0);
+    atomic_store(&s_open_priv_gen, 0);
     atomic_store(&s_open_seq, 0);
     atomic_store(&s_mailbox, 0);
+    atomic_store(&s_priv_btn_mb, 0);
+    atomic_store(&s_priv_shake_gen, 0);
 }
 
 /* end the pending question unanswered; screen: let the fluid melt it back */
 static void finish(const char *reason, bool screen)
 {
     if (!s_ask.open) return;
+    const bool was_priv = s_ask.priv;
     if (screen) mole_fluid_ask_end();
     close_ask();
-    mole_diag_event(false, "ask.%s job=%s", reason, s_ask.job);
+    if (link_e2e_is_private() || was_priv) mole_diag_event(false, "ask.%s", reason);
+    else mole_diag_event(false, "ask.%s job=%s", reason, s_ask.job);
+    s_ask.priv = was_priv;
     emit_answer(-1, reason);
+    s_ask.priv = false;
     mole_diag_job_end(s_ask.job);
 }
 
 void link_ask_cancel(void) { finish("cancelled", true); }
+
+void link_ask_cancel_for_kid(const uint8_t kid[8])
+{
+    if (!s_ask.open || !s_ask.priv || !kid) return;
+    if (memcmp(s_ask.kid, kid, 8) != 0) return;
+    mole_fluid_ask_end();
+    close_ask();
+    mole_diag_event(false, "ask.revoked");
+    mole_diag_job_end(s_ask.job);
+}
+
+bool link_ask_queue_button(bool accept)
+{
+    unsigned g = atomic_load(&s_open_priv_gen);
+    if (!g) return false;
+    uint32_t v = (g << 2) | (accept ? 3u : 1u);
+    uint32_t none = 0;
+    atomic_compare_exchange_strong(&s_priv_btn_mb, &none, v);
+    return true;
+}
+
+bool link_ask_queue_shake(double peak_g, int reversals, unsigned ms)
+{
+    unsigned g = atomic_load(&s_open_priv_gen);
+    if (!g) return false;
+    unsigned none = 0;
+    s_priv_shake_peak = peak_g;
+    s_priv_shake_rev = reversals;
+    s_priv_shake_ms = ms;
+    atomic_compare_exchange_strong(&s_priv_shake_gen, &none, g);
+    return true;
+}
 
 static esp_err_t open_question(const char *job, const fluid_ask_q_t *q, unsigned timeout_ms, link_ask_done_t done)
 {
@@ -109,8 +163,12 @@ static esp_err_t open_question(const char *job, const fluid_ask_q_t *q, unsigned
     s_ask.gen = s_ask.gen % 255 + 1;
     s_ask.seq = seq;
     s_ask.open = true;
+    s_ask.priv = false;
     atomic_store(&s_mailbox, 0);
+    atomic_store(&s_priv_btn_mb, 0);
+    atomic_store(&s_priv_shake_gen, 0);
     atomic_store(&s_open_seq, seq);
+    atomic_store(&s_open_priv_gen, 0);
     atomic_store(&s_open_gen, s_ask.gen);
     haptic_cue("double");   /* the human must look (dropped while the mic is open) */
     mole_diag_job_begin(job);   /* ended with the question (finish / an answer in link_ask_tick) */
@@ -161,6 +219,31 @@ esp_err_t link_ask_open(const char *job, const char *title, const char *detail, 
     return open_question(job, &q, timeout_ms, done);
 }
 
+esp_err_t link_ask_open_private(const uint8_t kid[8], const uint8_t rid[16],
+                                const char *job, const char *title,
+                                const char *const *labels, const int32_t *colors,
+                                int n, unsigned timeout_ms)
+{
+    if (!molty_board_has(MOLTY_CAP_TOUCH)) return ESP_ERR_NOT_SUPPORTED;
+    if (!kid || !rid || !job || !job[0] || strlen(job) >= LINK_STREAM_MAX || n < 1 || n > LINK_ASK_MAX)
+        return ESP_ERR_INVALID_ARG;
+    if (title && strlen(title) > FLUID_ASK_TITLE_MAX) return ESP_ERR_INVALID_ARG;
+    for (int i = 0; i < n; i++)
+        if (!labels[i] || !labels[i][0] || strlen(labels[i]) > (size_t)link_ask_label_max(n))
+            return ESP_ERR_INVALID_ARG;
+    fluid_ask_q_t q;
+    memset(&q, 0, sizeof(q));
+    snprintf(q.title, sizeof(q.title), "%s", title ? title : "");
+    set_options(&q, labels, colors, n);
+    esp_err_t e = open_question(job, &q, timeout_ms, NULL);
+    if (e != ESP_OK) return e;
+    s_ask.priv = true;
+    memcpy(s_ask.kid, kid, 8);
+    memcpy(s_ask.rid, rid, 16);
+    atomic_store(&s_open_priv_gen, s_ask.gen);
+    return ESP_OK;
+}
+
 int link_ask_pick(const fluid_ask_hit_t *hit, float dx, float dy)
 {
     const int w = molty_display_width(), h = molty_display_height();
@@ -171,17 +254,43 @@ int link_ask_pick(const fluid_ask_hit_t *hit, float dx, float dy)
 void link_ask_tick(void)
 {
     uint64_t t = atomic_exchange(&s_mailbox, 0);
+    uint32_t pbtn = atomic_exchange(&s_priv_btn_mb, 0);
+    unsigned pshk = atomic_exchange(&s_priv_shake_gen, 0);
     if (!s_ask.open) return;
-    /* a tap of this question captured at or before the deadline (wrap-safe: ≤ 120 s apart) */
+    if (s_ask.priv) {
+        if (pbtn && (pbtn >> 2) == s_ask.gen) {
+            cJSON *d = cJSON_CreateObject();
+            if (d) {
+                cJSON_AddStringToObject(d, "button", (pbtn & 2u) ? "accept" : "reject");
+                link_e2e_emit_sealed_event(s_ask.kid, s_ask.rid, "button", d);
+                cJSON_Delete(d);
+            }
+        }
+        if (pshk && pshk == s_ask.gen) {
+            cJSON *d = cJSON_CreateObject();
+            if (d) {
+                cJSON_AddNumberToObject(d, "peak_g", s_priv_shake_peak);
+                cJSON_AddNumberToObject(d, "reversals", s_priv_shake_rev);
+                cJSON_AddNumberToObject(d, "ms", s_priv_shake_ms);
+                link_e2e_emit_sealed_event(s_ask.kid, s_ask.rid, "shake", d);
+                cJSON_Delete(d);
+            }
+        }
+    }
+    /* a tap of this question captured at or before the deadline (wrap-safe: <= 120 s apart) */
     /* ... on an answer (one on the question or the centre answers nothing: it waits for one) */
     const int index = t && t >> 56 == s_ask.gen && (int32_t)((uint32_t)t - (uint32_t)s_ask.deadline) <= 0
                     ? link_ask_pick(&s_ask.hit, (float)(t >> 44 & 4095u) - 2048.f, (float)(t >> 32 & 4095u) - 2048.f) : -1;
     if (index >= 0) {
+        const bool was_priv = s_ask.priv;
         mole_fluid_ask_pick(index);   /* the screen first: the send may block on a slow socket */
         haptic_touch();               /* the tap was taken */
         close_ask();
-        mole_diag_event(false, "ask.answer job=%s index=%d", s_ask.job, index);
+        if (link_e2e_is_private() || was_priv) mole_diag_event(false, "ask.answer");
+        else mole_diag_event(false, "ask.answer job=%s index=%d", s_ask.job, index);
+        s_ask.priv = was_priv;
         emit_answer(index, NULL);
+        s_ask.priv = false;
         mole_diag_job_end(s_ask.job);
         return;
     }
