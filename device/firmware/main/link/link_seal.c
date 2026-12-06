@@ -769,7 +769,10 @@ link_seal_err_t link_replay_check_and_reserve(link_replay_window_t *w,
     if (replay_set_has(&w->cur, rid) || (w->has_prev && replay_set_has(&w->prev, rid))) {
         return LINK_SEAL_ERR_REPLAY;
     }
-    if (target->count >= LINK_SEAL_REPLAY_SET_MAX) return LINK_SEAL_ERR_BUSY;
-    memcpy(target->rids[target->count++], rid, LINK_SEAL_RID_BYTES);
+    const uint16_t n = target->count;
+    if (n >= LINK_SEAL_REPLAY_SET_MAX) return LINK_SEAL_ERR_BUSY;
+    uint8_t *slot = &target->rids[n][0];
+    for (size_t i = 0; i < LINK_SEAL_RID_BYTES; i++) slot[i] = rid[i];
+    target->count = (uint16_t)(n + 1u);
     return LINK_SEAL_OK;
 }
