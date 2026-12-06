@@ -423,6 +423,24 @@
       "expect": { "accept": true }
     },
     {
+      "id": "cmd_status_unknown_toString_fail",
+      "role": "private_command",
+      "input": { "name": "status", "args": { "toString": "example" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_unknown_constructor_fail",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "ok", "constructor": "x" } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_null_marks_element_fail",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "ok", "marks": [null] }, "go_variant": "nil_cue_mark_ptr" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
       "id": "cmd_show_cue_marks_ok",
       "role": "private_command",
       "input": { "name": "show", "args": { "text": "ok", "marks": [[0, "nod"]] }, "go_variant": "cue_marks" },
@@ -706,6 +724,28 @@
         "layout_variant": "typed_slice"
       },
       "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_scene_play_resolved_atlas_struct_slice",
+      "role": "private_command",
+      "input": {
+        "name": "scene.play",
+        "args": { "pkg": "custom", "layout": "sky" },
+        "layout": { "items": [{ "k": "atlas", "r": 1 }] },
+        "layout_variant": "struct_slice"
+      },
+      "expect": { "accept": false, "error": "private_mode" }
+    },
+    {
+      "id": "cmd_scene_play_non_atlas_struct_slice_ok",
+      "role": "private_command",
+      "input": {
+        "name": "scene.play",
+        "args": { "pkg": "rhythm", "layout": "clock", "ttl_s": 60 },
+        "layout": { "items": [{ "k": "beat", "r": 0.672 }] },
+        "layout_variant": "struct_slice"
+      },
+      "expect": { "accept": true }
     },
     {
       "id": "cmd_scene_play_non_atlas_ok",
@@ -1186,6 +1226,12 @@
       "role": "sc_verify",
       "input": { "delta_ms": 0, "json_roundtrip": true },
       "expect": { "accept": false, "error": "bad_seal", "wire_keys": ["kid", "q"], "original_accepts": true }
+    },
+    {
+      "id": "sc_verify_json_with_at",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "json_with_at": true },
+      "expect": { "accept": false, "error": "bad_seal", "original_accepts": true }
     },
     {
       "id": "sc_verify_wrong_kid",

@@ -46,9 +46,9 @@ export const MAX_NOTES_PLAINTEXT = 6080; // 95 * 64
 export const MAX_NOTES_RECORD = MAX_NOTES_PLAINTEXT + NOTES_OVERHEAD; // 6113
 
 const COMMAND_SCHEMA = JSON.parse(fs.readFileSync(new URL("./command-schema.json", import.meta.url), "utf8"));
-const SCHEMA_ENUMS = Object.fromEntries(Object.entries(COMMAND_SCHEMA.enums).map(([k, v]) => [k, new Set(v)]));
+const SCHEMA_ENUMS = Object.assign(Object.create(null), Object.fromEntries(Object.entries(COMMAND_SCHEMA.enums).map(([k, v]) => [k, new Set(v)])));
 SCHEMA_ENUMS.cue = new Set([...COMMAND_SCHEMA.enums.mood, ...COMMAND_SCHEMA.enums.action]);
-const SCHEMA_PATTERNS = Object.fromEntries(Object.entries(COMMAND_SCHEMA.patterns).map(([k, p]) => [k, new RegExp(p)]));
+const SCHEMA_PATTERNS = Object.assign(Object.create(null), Object.fromEntries(Object.entries(COMMAND_SCHEMA.patterns).map(([k, p]) => [k, new RegExp(p)])));
 
 export const MAX_ASK_OPTIONS = COMMAND_SCHEMA.commands.ask.fields.options.maxByCount.length;
 export const MAX_SAFE_JSON_INT = Number.MAX_SAFE_INTEGER; // 9007199254740991
@@ -58,8 +58,10 @@ export const SC_FRESH_MS = 4 * 60 * 1000;
 export const REPLAY_SET_MAX = 128;
 export const MAX_SAY_MARKS = COMMAND_SCHEMA.commands.show.fields.marks.maxLen;
 
-export const READ_COMMANDS = Object.freeze(new Set(COMMAND_SCHEMA.readCommands));
-export const PRIVATE_SEALED_COMMANDS = Object.freeze(new Set(Object.keys(COMMAND_SCHEMA.commands)));
+const READ_SET = new Set(COMMAND_SCHEMA.readCommands);
+const PRIVATE_SEALED_SET = new Set(Object.keys(COMMAND_SCHEMA.commands));
+export const READ_COMMANDS = Object.freeze(new Set(READ_SET));
+export const PRIVATE_SEALED_COMMANDS = Object.freeze(new Set(PRIVATE_SEALED_SET));
 export const PRIVATE_UNSEALED_COMMANDS = Object.freeze(new Set(COMMAND_SCHEMA.unsealedCommands));
 export const MOODS = Object.freeze([...COMMAND_SCHEMA.enums.mood]);
 export const ACTIONS = Object.freeze([...COMMAND_SCHEMA.enums.action]);
@@ -68,6 +70,7 @@ const INSTALL_END_STATES = new Set(["installed", "declined", "failed"]);
 const SUBSCRIPTION_END_STATES = new Set(["done", "replaced", "cleared"]);
 const ANSWER_REASONS = new Set(["timeout", "cancelled"]);
 const CUE_NAMES = SCHEMA_ENUMS.cue;
+const SC_QUERY_TIMES = new WeakMap();
 
 const ZERO_NONCE_12 = Buffer.alloc(12);
 const ZERO_BIND_16 = Buffer.alloc(16);
@@ -156,18 +159,15 @@ function validateAgentName(name) {
   }
 }
 
-const isPlainObject = (v) => {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-};
+const hasOwn = Object.hasOwn;
+const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v) && ((p) => p === Object.prototype || p === null)(Object.getPrototypeOf(v));
+const isPlainArray = (v) => Array.isArray(v) && Object.getPrototypeOf(v) === Array.prototype;
 
 // ---- Canonical JSON (UTF-8 key order, valid Unicode scalar strings, safe IEEE-754 numbers, depth & cycle limits) ----
 
-function assertValidUnicode(s, code = "bad_seal") {
+const assertValidUnicode = (s, code = "bad_seal") => {
   if (LONE_SURROGATE_RE.test(s)) throw new SealError(code, "lone surrogate in JSON string");
-}
-
+};
 const compareUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
 function encodeCanonical(value, depth, seen) {
@@ -175,53 +175,50 @@ function encodeCanonical(value, depth, seen) {
   const t = typeof value;
   if (t === "boolean") return value ? "true" : "false";
   if (t === "number") {
-    if (!Number.isFinite(value) || Math.abs(value) > MAX_SAFE_JSON_INT) {
-      throw new SealError("bad_seal", "JSON number out of safe range");
-    }
+    if (!Number.isFinite(value) || Math.abs(value) > MAX_SAFE_JSON_INT) throw new SealError("bad_seal", "JSON number out of safe range");
     return Object.is(value, -0) ? "0" : JSON.stringify(value);
   }
-  if (t === "string") {
-    assertValidUnicode(value);
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    if (depth + 1 > MAX_JSON_DEPTH) throw new SealError("bad_seal", "JSON nesting too deep");
-    if (seen.has(value)) throw new SealError("bad_seal", "cyclic JSON array");
-    seen.add(value);
-    try {
+  if (t === "string") { assertValidUnicode(value); return JSON.stringify(value); }
+  const isArr = isPlainArray(value);
+  if (!isArr && !isPlainObject(value)) throw new SealError("bad_seal", "unsupported JSON value");
+  if (depth + 1 > MAX_JSON_DEPTH) throw new SealError("bad_seal", "JSON nesting too deep");
+  if (seen.has(value)) throw new SealError("bad_seal", isArr ? "cyclic JSON array" : "cyclic JSON object");
+  seen.add(value);
+  try {
+    if (isArr) {
       const parts = new Array(value.length);
       for (let i = 0; i < value.length; i++) {
-        if (!(i in value)) throw new SealError("bad_seal", "sparse array not supported");
-        parts[i] = encodeCanonical(value[i], depth + 1, seen);
+        const desc = Object.getOwnPropertyDescriptor(value, i);
+        if (!desc || !hasOwn(desc, "value")) throw new SealError("bad_seal", "sparse or accessor array element not supported");
+        parts[i] = encodeCanonical(desc.value, depth + 1, seen);
       }
       return "[" + parts.join(",") + "]";
-    } finally {
-      seen.delete(value);
     }
-  }
-  if (isPlainObject(value)) {
-    if (depth + 1 > MAX_JSON_DEPTH) throw new SealError("bad_seal", "JSON nesting too deep");
-    if (seen.has(value)) throw new SealError("bad_seal", "cyclic JSON object");
-    seen.add(value);
-    try {
-      const keys = Object.keys(value).filter((k) => value[k] !== undefined);
-      for (const k of keys) assertValidUnicode(k);
-      keys.sort(compareUtf8);
-      return "{" + keys.map((k) => JSON.stringify(k) + ":" + encodeCanonical(value[k], depth + 1, seen)).join(",") + "}";
-    } finally {
-      seen.delete(value);
+    const entries = [];
+    for (const k of Object.keys(value)) {
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      if (!desc || !hasOwn(desc, "value")) throw new SealError("bad_seal", "accessor property not supported");
+      if (desc.value === undefined) continue;
+      assertValidUnicode(k);
+      entries.push([k, desc.value]);
     }
+    entries.sort((a, b) => compareUtf8(a[0], b[0]));
+    return "{" + entries.map(([k, v]) => JSON.stringify(k) + ":" + encodeCanonical(v, depth + 1, seen)).join(",") + "}";
+  } finally {
+    seen.delete(value);
   }
-  throw new SealError("bad_seal", "unsupported JSON value");
 }
 
-export function canonicalJson(value) {
-  return encodeCanonical(value, 0, new Set());
-}
+export const canonicalJson = (value) => encodeCanonical(value, 0, new Set());
+const normalizeJsonObject = (value) => {
+  if (!isPlainObject(value)) throw new SealError("bad_seal", "expected a plain object");
+  return parseJsonObject(Buffer.from(canonicalJson(value), "utf8"), "bad_seal", true);
+};
+const tryNormalizeJsonObject = (value) => { try { return normalizeJsonObject(value); } catch { return null; } };
 
 // Strict RFC 8259 JSON parser: rejects leading UTF-8 BOM, lone surrogate escapes,
 // duplicate object keys, depth > MAX_JSON_DEPTH, unsafe numbers and trailing data.
-function parseStrictJson(bytes, code = "bad_seal") {
+function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     throw new SealError(code, "UTF-8 BOM not allowed in JSON");
   }
@@ -364,7 +361,7 @@ function parseStrictJson(bytes, code = "bad_seal") {
       if (depth + 1 > MAX_JSON_DEPTH) throw new SealError(code, "JSON nesting too deep");
       pos++;
       skipWs();
-      const obj = {};
+      const obj = nullProto ? Object.create(null) : {};
       if (pos < len && str.charCodeAt(pos) === 0x7d) { pos++; return obj; }
       const keysSeen = new Set();
       for (;;) {
@@ -414,8 +411,8 @@ function parseStrictJson(bytes, code = "bad_seal") {
   return value;
 }
 
-function parseJsonObject(bytes, code = "bad_seal") {
-  const parsed = parseStrictJson(bytes, code);
+function parseJsonObject(bytes, code = "bad_seal", nullProto = false) {
+  const parsed = parseStrictJson(bytes, code, nullProto);
   if (!isPlainObject(parsed)) throw new SealError(code, "JSON must be an object");
   return parsed;
 }
@@ -893,8 +890,9 @@ function scQueryInternal(link, qOpt, nowOpt) {
   const { kidHex } = parseLink(link, "bad_seal");
   const at = nowOpt ?? Date.now();
   if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) throw new SealError("bad_seal", "invalid query timestamp");
-  const query = { kid: kidHex, q: b64urlEncode(pickRand(qOpt, 16, "bad_seal")) };
-  Object.defineProperty(query, "at", { value: at, writable: true, configurable: true });
+  const q = b64urlEncode(pickRand(qOpt, 16, "bad_seal"));
+  const query = { kid: kidHex, q };
+  SC_QUERY_TIMES.set(query, { at, kid: kidHex, q });
   return query;
 }
 
@@ -912,17 +910,19 @@ export function scAnswer(link, qInput, scInput) {
 
 export function scVerify(link, query, reply, opts = {}) {
   const { deviceIdBytes, kidBytes, kidHex, rootBytes } = parseLink(link, "bad_seal");
-  if (!isPlainObject(query) || typeof query.at !== "number" || !Number.isFinite(query.at) || query.at <= 0) {
-    throw new SealError("bad_seal", "sc.get query missing valid timestamp");
+  const meta = query && typeof query === "object" ? SC_QUERY_TIMES.get(query) : undefined;
+  if (!meta) throw new SealError("bad_seal", "sc.get query missing valid timestamp");
+  const plainQuery = normalizeJsonObject(query);
+  const plainReply = normalizeJsonObject(reply);
+  if (plainQuery.kid !== meta.kid || plainQuery.q !== meta.q || plainQuery.kid !== kidHex) {
+    throw new SealError("bad_seal", "sc.get query mismatch");
   }
-  if (query.kid !== undefined && query.kid !== kidHex) throw new SealError("bad_seal", "sc.get query kid mismatch");
-  const qBytes = asBytes(query.q, 16, "bad_seal");
-  if (!isPlainObject(reply)) throw new SealError("bad_seal", "invalid sc.get reply");
-  const scBytes = asBytes(reply.sc, 16, "bad_seal");
-  const tBytes = asBytes(reply.t, 16, "bad_seal");
+  const qBytes = asBytes(plainQuery.q, 16, "bad_seal");
+  const scBytes = asBytes(plainReply.sc, 16, "bad_seal");
+  const tBytes = asBytes(plainReply.t, 16, "bad_seal");
 
   const now = opts.now ?? Date.now();
-  if (typeof now !== "number" || !Number.isFinite(now) || now < query.at || now - query.at > SC_QUERY_TIMEOUT_MS) {
+  if (typeof now !== "number" || !Number.isFinite(now) || now < meta.at || now - meta.at > SC_QUERY_TIMEOUT_MS) {
     throw new SealError("bad_seal", "sc.get reply expired");
   }
 
@@ -1045,15 +1045,9 @@ export function openRequest(link, name, blob) {
 }
 
 function resolveReplyKind(kind) {
-  if (typeof kind === "string") {
-    const b = REPLY_KIND_MAP.get(kind);
-    if (b !== undefined) return b;
-    throw new SealError("bad_seal", "invalid reply kind");
-  }
-  if (typeof kind === "number" && Number.isInteger(kind) && kind >= KIND_ACK && kind <= KIND_FINAL) {
-    return kind;
-  }
-  throw new SealError("bad_seal", "invalid reply kind");
+  const b = typeof kind === "string" ? REPLY_KIND_MAP.get(kind) : (typeof kind === "number" && Number.isInteger(kind) && kind >= KIND_ACK && kind <= KIND_FINAL ? kind : undefined);
+  if (b === undefined) throw new SealError("bad_seal", "invalid reply kind");
+  return b;
 }
 
 function sealReplyInternal(link, sc, kind, name, rid, data, nOpt) {
@@ -1099,10 +1093,11 @@ export function notesOpen(link, recordInput) {
 
 // ---- Private client command validation, replay, retry, completion and subscriptions ----
 
-export const isMutation = (name) => !READ_COMMANDS.has(name);
-export const isPrivateAllowed = (name) => PRIVATE_SEALED_COMMANDS.has(name);
-export const layoutHasAtlasItem = (layout) =>
-  isPlainObject(layout) && Array.isArray(layout.items) && layout.items.some((it) => isPlainObject(it) && it.k === "atlas");
+export const isMutation = (name) => !READ_SET.has(name);
+export const isPrivateAllowed = (name) => PRIVATE_SEALED_SET.has(name);
+const layoutHasAtlasItemPlain = (layout) =>
+  Array.isArray(layout.items) && layout.items.some((it) => isPlainObject(it) && it.k === "atlas");
+export const layoutHasAtlasItem = (layout) => { const p = tryNormalizeJsonObject(layout); return !!p && layoutHasAtlasItemPlain(p); };
 
 function checkColor(v) {
   if (typeof v !== "string") return false;
@@ -1127,8 +1122,8 @@ function extractAskLabels(opts, maxByCount) {
     let raw = item;
     if (isPlainObject(item)) {
       if (Object.keys(item).some((k) => k !== "label" && k !== "color")) return null;
-      if ("color" in item && !checkColor(item.color)) return null;
-      raw = item.label;
+      if (hasOwn(item, "color") && !checkColor(item.color)) return null;
+      raw = hasOwn(item, "label") ? item.label : undefined;
     }
     if (typeof raw !== "string") return null;
     const label = raw.trim();
@@ -1145,8 +1140,8 @@ function checkRuleOk(val, rule, allArgs) {
   switch (rule.type) {
     case "int":
     case "num": {
-      if (typeof val !== "number" || !Number.isFinite(val) || (rule.type === "int" && !Number.isInteger(val))) return false;
-      const hi = rule.maxIndexOf ? (Array.isArray(allArgs[rule.maxIndexOf]) ? allArgs[rule.maxIndexOf].length - 1 : -1) : rule.max;
+      if (typeof val !== "number" || (rule.type === "int" && !Number.isInteger(val))) return false;
+      const hi = rule.maxIndexOf ? (hasOwn(allArgs, rule.maxIndexOf) && Array.isArray(allArgs[rule.maxIndexOf]) ? allArgs[rule.maxIndexOf].length - 1 : -1) : rule.max;
       return (rule.min === undefined || val >= rule.min) && (hi === undefined || val <= hi);
     }
     case "bool":
@@ -1170,7 +1165,7 @@ function checkRuleOk(val, rule, allArgs) {
         Object.entries(val).every(([k, v]) => (!rule.keyEnum || SCHEMA_ENUMS[rule.keyEnum].has(k)) && typeof v === "string" && (!rule.valEnum || SCHEMA_ENUMS[rule.valEnum].has(v)));
     case "arr": {
       if (!Array.isArray(val) || (rule.minLen !== undefined && val.length < rule.minLen) || (rule.maxLen !== undefined && val.length > rule.maxLen)) return false;
-      if (rule.sameLenAs && (!Array.isArray(allArgs[rule.sameLenAs]) || val.length !== allArgs[rule.sameLenAs].length)) return false;
+      if (rule.sameLenAs && (!hasOwn(allArgs, rule.sameLenAs) || !Array.isArray(allArgs[rule.sameLenAs]) || val.length !== allArgs[rule.sameLenAs].length)) return false;
       return !rule.items || val.every((it) => checkRuleOk(it, rule.items, allArgs));
     }
     case "tuple":
@@ -1184,25 +1179,24 @@ function checkRuleOk(val, rule, allArgs) {
 function resolveCommandSpec(name) {
   let spec = COMMAND_SCHEMA.commands[name];
   if (spec.alias) spec = COMMAND_SCHEMA.commands[spec.alias];
-  const fields = { ...(spec.extends ? COMMAND_SCHEMA.shared[spec.extends] : null), ...(spec.fields || null) };
+  const fields = Object.assign(Object.create(null), spec.extends ? COMMAND_SCHEMA.shared[spec.extends] : null, spec.fields || null);
   for (const k of spec.required || []) fields[k] = { ...fields[k], required: true };
   return { spec, fields };
 }
 
 function preparePrivateCommand(name, args = {}, opts = {}) {
   if (!isPrivateAllowed(name)) throw new SealError("private_mode", `command ${name} is not allowed in private mode`);
-  if (!isPlainObject(args)) throw new SealError("bad_seal", "args must be an object");
-  const snapshot = parseJsonObject(Buffer.from(canonicalJson(args), "utf8"), "bad_seal");
+  const snapshot = normalizeJsonObject(args);
   const { spec, fields } = resolveCommandSpec(name);
   const keys = Object.keys(snapshot);
-  if (keys.some((k) => !(k in fields)) || (spec.minKeys && keys.length < spec.minKeys)) throw new SealError("bad_seal", `invalid ${name} arguments`);
-  for (const grp of spec.oneOf || []) if (grp.filter((k) => k in snapshot).length !== 1) throw new SealError("bad_seal", `invalid ${name} arguments`);
-  for (const grp of spec.maxOneOf || []) if (grp.filter((k) => k in snapshot).length > 1) throw new SealError("bad_seal", `invalid ${name} arguments`);
+  if (keys.some((k) => !hasOwn(fields, k)) || (spec.minKeys && keys.length < spec.minKeys)) throw new SealError("bad_seal", `invalid ${name} arguments`);
+  for (const grp of spec.oneOf || []) if (grp.filter((k) => hasOwn(snapshot, k)).length !== 1) throw new SealError("bad_seal", `invalid ${name} arguments`);
+  for (const grp of spec.maxOneOf || []) if (grp.filter((k) => hasOwn(snapshot, k)).length > 1) throw new SealError("bad_seal", `invalid ${name} arguments`);
   const fieldNames = Object.keys(fields).sort();
   let askLabels = null;
   for (const k of fieldNames) {
     const rule = fields[k];
-    if (!(k in snapshot)) { if (rule.required) throw new SealError("bad_seal", `${name}.${k} is required`); continue; }
+    if (!hasOwn(snapshot, k)) { if (rule.required) throw new SealError("bad_seal", `${name}.${k} is required`); continue; }
     if (rule.type === "ask_options") {
       askLabels = extractAskLabels(snapshot[k], rule.maxByCount);
       if (!askLabels) throw new SealError("bad_seal", `invalid ${name}.${k}`);
@@ -1212,12 +1206,13 @@ function preparePrivateCommand(name, args = {}, opts = {}) {
   }
   if (spec.atlasCheck) {
     const resolved = opts.layout ?? (typeof opts.resolveLayout === "function" ? opts.resolveLayout(snapshot.pkg, snapshot.layout) : undefined);
-    if ((snapshot.pkg === "atlas" && snapshot.layout === "atlas") || layoutHasAtlasItem(resolved)) {
+    if ((snapshot.pkg === "atlas" && snapshot.layout === "atlas") ||
+        (resolved !== undefined && resolved !== null && layoutHasAtlasItemPlain(normalizeJsonObject(resolved)))) {
       throw new SealError("private_mode", "atlas layouts are not allowed in private mode");
     }
   }
   for (const k of fieldNames) {
-    if (!(k in snapshot)) continue;
+    if (!hasOwn(snapshot, k)) continue;
     const rule = fields[k];
     if ((rule.tooLarge && rule.maxBytes !== undefined && Buffer.byteLength(snapshot[k], "utf8") > rule.maxBytes) ||
         (rule.maxJsonBytes !== undefined && Buffer.byteLength(canonicalJson(snapshot[k]), "utf8") > rule.maxJsonBytes)) {
@@ -1227,53 +1222,45 @@ function preparePrivateCommand(name, args = {}, opts = {}) {
   return { snapshot, askLabels };
 }
 
-export function validatePrivateCommand(name, args = {}, opts = {}) {
-  preparePrivateCommand(name, args, opts);
-}
+export const validatePrivateCommand = (name, args = {}, opts = {}) => { preparePrivateCommand(name, args, opts); };
 
-const isValidResultError = (d) => isPlainObject(d) && d.ok === false && typeof d.error === "string" && d.error.length > 0;
-const isValidResult = (d) => isPlainObject(d) && typeof d.ok === "boolean" && (d.ok || isValidResultError(d));
+const isValidResultError = (d) => hasOwn(d, "ok") && d.ok === false && hasOwn(d, "error") && typeof d.error === "string" && d.error.length > 0;
+const isValidResult = (d) => hasOwn(d, "ok") && typeof d.ok === "boolean" && (d.ok || isValidResultError(d));
 
 function isValidAnswer(d, optionLabels = null, optionCount = MAX_ASK_OPTIONS) {
-  if (!isPlainObject(d)) return false;
   const maxOpts = optionLabels ? optionLabels.length : optionCount;
-  if (typeof d.index === "number") {
+  if (hasOwn(d, "index") && typeof d.index === "number") {
     if (!Number.isInteger(d.index) || d.index < 0 || d.index >= maxOpts) return false;
-    if (d.reason !== undefined && d.reason !== null) return false;
-    if (d.label !== undefined) {
-      if (typeof d.label !== "string") return false;
-      if (optionLabels && d.label !== optionLabels[d.index]) return false;
+    if (hasOwn(d, "reason") && d.reason !== null) return false;
+    if (hasOwn(d, "label")) {
+      if (typeof d.label !== "string" || (optionLabels && d.label !== optionLabels[d.index])) return false;
     }
     return true;
   }
-  if (d.index !== null && d.index !== undefined) return false;
-  if (d.label !== undefined && d.label !== null) return false;
-  return typeof d.reason === "string" && ANSWER_REASONS.has(d.reason);
+  if (hasOwn(d, "index") && d.index !== null) return false;
+  if (hasOwn(d, "label") && d.label !== null) return false;
+  return hasOwn(d, "reason") && typeof d.reason === "string" && ANSWER_REASONS.has(d.reason);
 }
 
-export function isTerminalReply(op, kind, replyName, data, opts = {}) {
+function isTerminalReplyPlain(op, kind, replyName, data, opts = {}) {
   if (op === "ask") {
     const labels = Array.isArray(opts.options) ? opts.options : null;
     const count = typeof opts.optionCount === "number" ? opts.optionCount : MAX_ASK_OPTIONS;
     return (kind === "final" && replyName === "answer" && isValidAnswer(data, labels, count)) || (kind === "result" && replyName === "ask" && isValidResultError(data));
   }
   if (op === "pkg.install") {
-    return (
-      (kind === "final" && replyName === "end" && isPlainObject(data) && INSTALL_END_STATES.has(data.state)) ||
-      (kind === "result" && replyName === "pkg.install" && isValidResultError(data))
-    );
+    return (kind === "final" && replyName === "end" && hasOwn(data, "state") && INSTALL_END_STATES.has(data.state)) ||
+      (kind === "result" && replyName === "pkg.install" && isValidResultError(data));
   }
   return kind === "result" && replyName === op && isValidResult(data);
 }
 
-function isNonTerminalReply(op, kind, replyName) {
-  return (op === "ask" || op === "pkg.install") && kind === "ack" && replyName === op;
-}
+export const isTerminalReply = (op, kind, replyName, data, opts = {}) => { const p = tryNormalizeJsonObject(data); return !!p && isTerminalReplyPlain(op, kind, replyName, p, opts); };
 
-export function isSubscriptionEnd(kind, replyName, data) {
-  if (kind !== "final" || replyName !== "end") return false;
-  return data === undefined || (isPlainObject(data) && SUBSCRIPTION_END_STATES.has(data.state));
-}
+const isNonTerminalReply = (op, kind, replyName) => (op === "ask" || op === "pkg.install") && kind === "ack" && replyName === op;
+
+export const isSubscriptionEnd = (kind, replyName, data) =>
+  kind === "final" && replyName === "end" && (data === undefined || ((p) => !!p && SUBSCRIPTION_END_STATES.has(p.state))(tryNormalizeJsonObject(data)));
 
 export function createReplayWindow(initialSc) {
   let current = { sc: b64urlEncode(asBytes(initialSc, 16, "bad_seal")), rids: new Set() };
@@ -1357,7 +1344,7 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
   let sent = false;
   let done = false;
 
-  return {
+  return Object.freeze({
     get name() { return name; },
     get mutation() { return mutation; },
     get rid() { return sealed.rid; },
@@ -1388,14 +1375,14 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
     acceptReply(replyName, replyBlob) {
       const opened = open(link, replyName, replyBlob, sealed.rid);
       if (done) return { accepted: false, duplicate: true, terminal: false, ...opened };
-      const terminal = isTerminalReply(name, opened.kind, replyName, opened.data, askOptionLabels ? { options: askOptionLabels } : {});
+      const terminal = isTerminalReplyPlain(name, opened.kind, replyName, opened.data, askOptionLabels ? { options: askOptionLabels } : {});
       if (!terminal && !isNonTerminalReply(name, opened.kind, replyName)) {
         throw new SealError("bad_seal", `invalid ${opened.kind} reply for ${name}`);
       }
       if (terminal) done = true;
       return { accepted: true, duplicate: false, terminal, ...opened };
     },
-  };
+  });
 }
 
 // ---- Inline cues (port of services/relay/src/core/speech.ts parseCues) ----

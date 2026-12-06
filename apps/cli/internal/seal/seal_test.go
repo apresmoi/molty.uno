@@ -1412,6 +1412,10 @@ func jsonIntField(m map[string]any, key string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
+	if n, ok := v.(json.Number); ok {
+		i, err := n.Int64()
+		return int(i), err == nil
+	}
 	n, ok := asInt64InRange(v, -MaxSafeJSONInt, MaxSafeJSONInt)
 	return int(n), ok
 }
@@ -1621,6 +1625,8 @@ func TestSharedConformanceTable(t *testing.T) {
 			switch gv, _ := tc.Input["go_variant"].(string); gv {
 			case "nil_cue_marks":
 				args["marks"] = ([]CueMark)(nil)
+			case "nil_cue_mark_ptr":
+				args["marks"] = []*CueMark{nil}
 			case "empty_cue_marks":
 				args["marks"] = []CueMark{}
 			case "cue_marks":
@@ -1631,12 +1637,32 @@ func TestSharedConformanceTable(t *testing.T) {
 			var opts []PrivateCommandOpts
 			if layoutRaw, ok := tc.Input["layout"].(map[string]any); ok {
 				layout := cloneJSONMap(t, layoutRaw)
-				if variant, _ := tc.Input["layout_variant"].(string); variant == "typed_slice" {
+				switch variant, _ := tc.Input["layout_variant"].(string); variant {
+				case "typed_slice":
 					if itemsAny, ok := layout["items"].([]any); ok {
 						typed := make([]map[string]any, 0, len(itemsAny))
 						for _, it := range itemsAny {
 							if m, ok := it.(map[string]any); ok {
 								typed = append(typed, m)
+							}
+						}
+						layout["items"] = typed
+					}
+				case "struct_slice":
+					type layoutItem struct {
+						K string  `json:"k"`
+						R float64 `json:"r,omitempty"`
+					}
+					if itemsAny, ok := layout["items"].([]any); ok {
+						typed := make([]layoutItem, 0, len(itemsAny))
+						for _, it := range itemsAny {
+							if m, ok := it.(map[string]any); ok {
+								k, _ := m["k"].(string)
+								var r float64
+								if rn, ok := m["r"].(json.Number); ok {
+									r, _ = rn.Float64()
+								}
+								typed = append(typed, layoutItem{K: k, R: r})
 							}
 						}
 						layout["items"] = typed
@@ -1950,6 +1976,12 @@ func TestSharedConformanceTable(t *testing.T) {
 				_ = json.Unmarshal(wire, &restored)
 				checkQ = restored
 			}
+			if jwa, _ := tc.Input["json_with_at"].(bool); jwa {
+				wire, _ := json.Marshal(map[string]any{"kid": q.Kid, "q": q.Q, "at": t0.UnixMilli(), "At": t0})
+				var restored SCQueryMsg
+				_ = json.Unmarshal(wire, &restored)
+				checkQ = restored
+			}
 			if wk, _ := tc.Input["wrong_kid"].(bool); wk {
 				checkQ.Kid = "deadbeef01234567"
 			}
@@ -2061,4 +2093,82 @@ func TestSharedConformanceTable(t *testing.T) {
 		t.Fatalf("replayed %d of %d conformance cases", replayed, len(table.Cases))
 	}
 	t.Logf("replayed %d shared conformance cases", replayed)
+}
+
+func TestBoundaryNormalizationAndPendingNameBinding(t *testing.T) {
+	link, sc1 := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
+	sc2Bytes, _ := randBytes(16)
+	sc2 := B64URLEncode(sc2Bytes)
+	t0 := time.Unix(1700000000, 0)
+
+	// Finding 3: struct-backed atlas layouts (value and pointer slices) are refused; unsupported layouts fail closed.
+	type layoutItem struct {
+		K string `json:"k"`
+	}
+	structAtlas := map[string]any{"items": []layoutItem{{K: "atlas"}}}
+	ptrAtlas := map[string]any{"items": []*layoutItem{nil, {K: "atlas"}}}
+	for _, layout := range []map[string]any{structAtlas, ptrAtlas} {
+		if !LayoutHasAtlasItem(layout) {
+			t.Fatalf("LayoutHasAtlasItem must detect struct-backed atlas item: %#v", layout)
+		}
+		if err := ValidatePrivateCommand("scene.play", map[string]any{"pkg": "custom", "layout": "sky"}, PrivateCommandOpts{Layout: layout}); !errors.Is(err, ErrPrivateMode) {
+			t.Fatalf("ValidatePrivateCommand expected ErrPrivateMode, got %v", err)
+		}
+		if _, _, err := Seal(link, sc1, "scene.play", map[string]any{"pkg": "custom", "layout": "sky"}, PrivateCommandOpts{Layout: layout}); !errors.Is(err, ErrPrivateMode) {
+			t.Fatalf("Seal expected ErrPrivateMode, got %v", err)
+		}
+		if _, err := NewPendingRequest(link, sc1, t0, "scene.play", map[string]any{"pkg": "custom", "layout": "sky"}, PrivateCommandOpts{Layout: layout}); !errors.Is(err, ErrPrivateMode) {
+			t.Fatalf("NewPendingRequest expected ErrPrivateMode, got %v", err)
+		}
+	}
+	badLayout := map[string]any{"items": make(chan int)}
+	if err := ValidatePrivateCommand("scene.play", map[string]any{"pkg": "custom", "layout": "sky"}, PrivateCommandOpts{Layout: badLayout}); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("unsupported layout representation must fail with ErrBadSeal, got %v", err)
+	}
+
+	// Finding 4: nil *CueMark never panics in CanonicalJSON or validation; non-nil *CueMark succeeds.
+	if raw, err := CanonicalJSON((*CueMark)(nil)); err != nil || string(raw) != "null" {
+		t.Fatalf("CanonicalJSON((*CueMark)(nil)) = %q, %v; want null", raw, err)
+	}
+	if _, _, err := Seal(link, sc1, "show", map[string]any{"text": "ok", "marks": []*CueMark{nil}}); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("nil *CueMark in show.marks must return ErrBadSeal, got %v", err)
+	}
+	if _, _, err := Seal(link, sc1, "show", map[string]any{"text": "ok", "marks": []*CueMark{{Word: 0, Name: "nod"}}}); err != nil {
+		t.Fatalf("valid *CueMark in show.marks must succeed, got %v", err)
+	}
+
+	// Finding 5: PendingRequest binds its command name and mutation flag at creation.
+	rd, err := NewPendingRequest(link, sc1, t0, "status", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origRID, origBlob := rd.RID, rd.Blob
+	rd.Name = "volume"
+	if err := rd.ResealRead(sc2, t0.Add(5*time.Minute)); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("ResealRead after renaming pending request must fail with ErrBadSeal, got %v", err)
+	}
+	if rd.SC != sc1 || rd.RID != origRID || rd.Blob != origBlob {
+		t.Fatal("refused ResealRead must leave live request state unchanged")
+	}
+	volReply, _ := SealReply(link, sc1, "result", "volume", origRID, map[string]any{"ok": true})
+	if _, err := rd.AcceptReply("volume", volReply); !errors.Is(err, ErrBadSeal) {
+		t.Fatalf("AcceptReply under tampered command name must fail with ErrBadSeal, got %v", err)
+	}
+
+	// Tampering with public Mutation/Sent fields cannot allow resealing a sent mutation.
+	mut, err := NewPendingRequest(link, sc1, t0, "show", map[string]any{"text": "once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mut.BlobForSend(t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	mut.Mutation = false
+	mut.Sent = false
+	if err := mut.ResealRead(sc2, t0.Add(2*time.Minute)); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("ResealRead on sent mutation with tampered flags must fail with ErrOutcomeUnknown, got %v", err)
+	}
+	if _, err := mut.BlobForSend(t0.Add(SCFreshWindow)); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("BlobForSend on expired sent mutation with tampered flags must fail with ErrOutcomeUnknown, got %v", err)
+	}
 }

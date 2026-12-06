@@ -964,7 +964,12 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
             }
             checkQ = wire;
           }
-          if (tc.input.wrong_kid) checkQ = { kid: "deadbeef01234567", q: q.q, at: q.at };
+          if (tc.input.json_with_at) {
+            checkQ = JSON.parse(JSON.stringify({ kid: q.kid, q: q.q, at: t0 }));
+          }
+          if (tc.input.wrong_kid) {
+            checkQ = seal.scQuery({ ...link, kid: "deadbeef01234567" }, { now: t0 });
+          }
           if (tc.input.wrong_q) checkQ = seal.scQuery(link, { now: t0 });
           if (tc.input.wrong_device) checkLink = { ...link, device_id: "molty-fedcba9876543210fedcba9876543210" };
           if (tc.input.tamper_tag) {
@@ -1041,5 +1046,42 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
       replayed++;
     }
     expect(replayed).toBe(table.cases.length);
+  });
+
+  it("boundary normalization: rejects inherited fields, getters, JSON-supplied query times and live set mutation", () => {
+    const { link, sc } = makePairedLink();
+    const t0 = 1700000000000;
+
+    // Non-plain prototypes and getter accessors are refused at all command entry points.
+    const inherited = Object.assign(Object.create({ extra: 1 }), { text: "ok" });
+    const withGetter = Object.defineProperty({}, "text", { enumerable: true, get: () => "ok" });
+    for (const badArgs of [inherited, withGetter]) {
+      expectCode(() => seal.validatePrivateCommand("show", badArgs), "bad_seal");
+      expectCode(() => seal.seal(link, sc, "show", badArgs), "bad_seal");
+      expectCode(() => seal.createPendingRequest(link, sc, t0, "show", badArgs), "bad_seal");
+    }
+
+    // Mutating exported Sets cannot weaken private validation or mutation tracking.
+    seal.PRIVATE_SEALED_COMMANDS.add("atlas.load");
+    seal.READ_COMMANDS.add("show");
+    try {
+      expect(seal.isPrivateAllowed("atlas.load")).toBe(false);
+      expect(seal.isMutation("show")).toBe(true);
+      expectCode(() => seal.seal(link, sc, "atlas.load", {}), "private_mode");
+      const req = seal.createPendingRequest(link, sc, t0, "show", { text: "once" });
+      req.blobForSend(t0 + 1000);
+      expectCode(() => req.resealRead(sc, t0 + 2000), "outcome_unknown");
+    } finally {
+      seal.PRIVATE_SEALED_COMMANDS.delete("atlas.load");
+      seal.READ_COMMANDS.delete("show");
+    }
+
+    // Mutating an own `at` property on a genuine scQuery object does not extend its lifetime.
+    const scBytes = crypto.randomBytes(16);
+    const q = seal.scQuery(link, { now: t0 });
+    const rep = seal.scAnswer(link, q.q, scBytes);
+    (q as any).at = t0 + 999_999;
+    expectCode(() => seal.scVerify(link, q, rep, { now: t0 + 10_001 }), "bad_seal");
+    expect(seal.scVerify(link, q, rep, { now: t0 + 10_000 })).toBe(seal.b64urlEncode(scBytes));
   });
 });

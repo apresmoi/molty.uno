@@ -296,66 +296,58 @@ func appendCanonicalFloat(dst []byte, f float64) ([]byte, error) {
 	return strconv.AppendInt(append(dst, 'e', '-'), int64(-exp), 10), nil
 }
 
-func isValidJSONNumberSyntax(s string) bool {
-	n := len(s)
-	if n == 0 {
-		return false
+func scanJSONNumber(raw []byte, i int) (int, bool) {
+	n := len(raw)
+	if i < n && raw[i] == '-' {
+		i++
 	}
-	i := 0
-	if s[i] == '-' {
-		i++
-		if i >= n {
-			return false
-		}
+	if i >= n {
+		return i, false
 	}
-	if s[i] == '0' {
+	if raw[i] == '0' {
 		i++
-	} else if s[i] >= '1' && s[i] <= '9' {
-		i++
-		for i < n && s[i] >= '0' && s[i] <= '9' {
-			i++
+	} else if raw[i] >= '1' && raw[i] <= '9' {
+		for i++; i < n && raw[i] >= '0' && raw[i] <= '9'; i++ {
 		}
 	} else {
-		return false
+		return i, false
 	}
-	if i < n && s[i] == '.' {
+	if i < n && raw[i] == '.' {
 		i++
-		if i >= n || s[i] < '0' || s[i] > '9' {
-			return false
+		if i >= n || raw[i] < '0' || raw[i] > '9' {
+			return i, false
 		}
-		for i < n && s[i] >= '0' && s[i] <= '9' {
-			i++
+		for ; i < n && raw[i] >= '0' && raw[i] <= '9'; i++ {
 		}
 	}
-	if i < n && (s[i] == 'e' || s[i] == 'E') {
+	if i < n && (raw[i] == 'e' || raw[i] == 'E') {
 		i++
-		if i < n && (s[i] == '+' || s[i] == '-') {
+		if i < n && (raw[i] == '+' || raw[i] == '-') {
 			i++
 		}
-		if i >= n || s[i] < '0' || s[i] > '9' {
-			return false
+		if i >= n || raw[i] < '0' || raw[i] > '9' {
+			return i, false
 		}
-		for i < n && s[i] >= '0' && s[i] <= '9' {
-			i++
+		for ; i < n && raw[i] >= '0' && raw[i] <= '9'; i++ {
 		}
 	}
-	return i == n
+	return i, true
 }
 
-func parseJSONNumber(numStr string) (float64, error) {
-	if !isValidJSONNumberSyntax(numStr) {
-		return 0, newErr(CodeBadSeal, "invalid JSON number")
+func parseJSONNumber(numStr, code string) (float64, error) {
+	if end, ok := scanJSONNumber([]byte(numStr), 0); !ok || end != len(numStr) {
+		return 0, newErr(code, "invalid JSON number")
 	}
 	if !strings.ContainsAny(numStr, ".eE") {
 		n, err := strconv.ParseInt(numStr, 10, 64)
 		if err != nil || n < -MaxSafeJSONInt || n > MaxSafeJSONInt {
-			return 0, newErr(CodeBadSeal, "JSON integer out of safe range")
+			return 0, newErr(code, "JSON integer out of safe range")
 		}
 		return float64(n), nil
 	}
 	f, err := strconv.ParseFloat(numStr, 64)
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) > float64(MaxSafeJSONInt) {
-		return 0, newErr(CodeBadSeal, "JSON number out of safe range")
+		return 0, newErr(code, "JSON number out of safe range")
 	}
 	if f == 0 {
 		return 0, nil
@@ -369,43 +361,37 @@ type visitKey struct {
 	length int
 }
 
+func appendCanonicalJSONBytes(dst, raw []byte, depth int, seen map[visitKey]struct{}) ([]byte, error) {
+	decoded, err := decodeStrictJSONValueDepth(raw, depth, CodeBadSeal)
+	if err != nil {
+		return nil, err
+	}
+	return appendCanonicalValue(dst, decoded, depth, seen)
+}
+
 func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct{}) ([]byte, error) {
 	if v == nil {
 		return append(dst, "null"...), nil
 	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return append(dst, "null"...), nil
+	}
 	switch x := v.(type) {
 	case json.Number:
-		f, err := parseJSONNumber(string(x))
+		f, err := parseJSONNumber(string(x), CodeBadSeal)
 		if err != nil {
 			return nil, err
 		}
 		return appendCanonicalFloat(dst, f)
-	case CueMark:
-		if depth+1 > MaxJSONDepth {
-			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
-		}
-		dst, err := appendCanonicalValue(append(dst, '['), x.Word, depth+1, seen)
-		if err != nil {
-			return nil, err
-		}
-		dst, err = appendCanonicalString(append(dst, ','), x.Name)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst, ']'), nil
 	case json.Marshaler:
 		raw, err := x.MarshalJSON()
 		if err != nil {
 			return nil, newErr(CodeBadSeal, err.Error())
 		}
-		decoded, err := decodeStrictJSONValueDepth(raw, depth, CodeBadSeal)
-		if err != nil {
-			return nil, err
-		}
-		return appendCanonicalValue(dst, decoded, depth, seen)
+		return appendCanonicalJSONBytes(dst, raw, depth, seen)
 	}
 
-	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.Bool:
 		return strconv.AppendBool(dst, rv.Bool()), nil
@@ -426,9 +412,6 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 	case reflect.Float32, reflect.Float64:
 		return appendCanonicalFloat(dst, rv.Float())
 	case reflect.Pointer:
-		if rv.IsNil() {
-			return append(dst, "null"...), nil
-		}
 		key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
 		if _, dup := seen[key]; dup {
 			return nil, newErr(CodeBadSeal, "cyclic JSON pointer")
@@ -498,6 +481,12 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 			}
 		}
 		return append(dst, '}'), nil
+	case reflect.Struct:
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, newErr(CodeBadSeal, err.Error())
+		}
+		return appendCanonicalJSONBytes(dst, raw, depth, seen)
 	default:
 		return nil, newErr(CodeBadSeal, "unsupported JSON value")
 	}
@@ -617,49 +606,13 @@ func (p *strictJSONParser) parseString() (string, error) {
 }
 
 func (p *strictJSONParser) parseNumber() (float64, error) {
+	end, ok := scanJSONNumber(p.raw, p.pos)
+	if !ok {
+		return 0, newErr(p.code, "invalid JSON number")
+	}
 	start := p.pos
-	if p.pos < len(p.raw) && p.raw[p.pos] == '-' {
-		p.pos++
-	}
-	if p.pos >= len(p.raw) {
-		return 0, newErr(p.code, "invalid JSON number")
-	}
-	if p.raw[p.pos] == '0' {
-		p.pos++
-	} else if p.raw[p.pos] >= '1' && p.raw[p.pos] <= '9' {
-		p.pos++
-		for p.pos < len(p.raw) && p.raw[p.pos] >= '0' && p.raw[p.pos] <= '9' {
-			p.pos++
-		}
-	} else {
-		return 0, newErr(p.code, "invalid JSON number")
-	}
-	if p.pos < len(p.raw) && p.raw[p.pos] == '.' {
-		p.pos++
-		if p.pos >= len(p.raw) || p.raw[p.pos] < '0' || p.raw[p.pos] > '9' {
-			return 0, newErr(p.code, "invalid JSON fraction")
-		}
-		for p.pos < len(p.raw) && p.raw[p.pos] >= '0' && p.raw[p.pos] <= '9' {
-			p.pos++
-		}
-	}
-	if p.pos < len(p.raw) && (p.raw[p.pos] == 'e' || p.raw[p.pos] == 'E') {
-		p.pos++
-		if p.pos < len(p.raw) && (p.raw[p.pos] == '+' || p.raw[p.pos] == '-') {
-			p.pos++
-		}
-		if p.pos >= len(p.raw) || p.raw[p.pos] < '0' || p.raw[p.pos] > '9' {
-			return 0, newErr(p.code, "invalid JSON exponent")
-		}
-		for p.pos < len(p.raw) && p.raw[p.pos] >= '0' && p.raw[p.pos] <= '9' {
-			p.pos++
-		}
-	}
-	f, err := parseJSONNumber(string(p.raw[start:p.pos]))
-	if err != nil {
-		return 0, newErr(p.code, err.Error())
-	}
-	return f, nil
+	p.pos = end
+	return parseJSONNumber(string(p.raw[start:end]), p.code)
 }
 
 func (p *strictJSONParser) parseValue(depth int) (any, error) {
@@ -1572,50 +1525,38 @@ type PrivateCommandOpts struct {
 	ResolveLayout func(pkg, layout string) (map[string]any, bool)
 }
 
-func derefValue(v reflect.Value) reflect.Value {
-	for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && !v.IsNil() {
-		v = v.Elem()
+func normalizeJSONObject(m map[string]any, nilAsEmpty bool) (map[string]any, error) {
+	if m == nil {
+		if nilAsEmpty {
+			return map[string]any{}, nil
+		}
+		return nil, newErr(CodeBadSeal, "JSON must be an object")
 	}
-	return v
+	raw, err := CanonicalJSON(m)
+	if err != nil {
+		return nil, err
+	}
+	return parseJSONObject(raw, CodeBadSeal)
 }
 
-func LayoutHasAtlasItem(layout map[string]any) bool {
-	if layout == nil {
-		return false
-	}
-	rv := derefValue(reflect.ValueOf(layout["items"]))
-	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
-		return false
-	}
-	for i := 0; i < rv.Len(); i++ {
-		el := derefValue(rv.Index(i))
-		if el.IsValid() && el.Kind() == reflect.Map && !el.IsNil() && el.Type().Key().Kind() == reflect.String {
-			if kv := el.MapIndex(reflect.ValueOf("k").Convert(el.Type().Key())); kv.IsValid() && kv.Interface() == "atlas" {
-				return true
-			}
+func layoutHasAtlasItemPlain(layout map[string]any) bool {
+	items, _ := layout["items"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok && m["k"] == "atlas" {
+			return true
 		}
 	}
 	return false
 }
 
+func LayoutHasAtlasItem(layout map[string]any) bool {
+	plain, err := normalizeJSONObject(layout, false)
+	return err == nil && layoutHasAtlasItemPlain(plain)
+}
+
 func asInt64InRange(v any, minVal, maxVal int64) (int64, bool) {
-	var f float64
-	switch n := v.(type) {
-	case int:
-		f = float64(n)
-	case int64:
-		return n, n >= minVal && n <= maxVal
-	case float64:
-		f = n
-	case json.Number:
-		var err error
-		if f, err = parseJSONNumber(string(n)); err != nil {
-			return 0, false
-		}
-	default:
-		return 0, false
-	}
-	if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || math.Abs(f) > float64(MaxSafeJSONInt) {
+	f, ok := v.(float64)
+	if !ok || math.Trunc(f) != f || math.Abs(f) > float64(MaxSafeJSONInt) {
 		return 0, false
 	}
 	i := int64(f)
@@ -1697,7 +1638,7 @@ func checkRuleOK(val any, rule fieldRule, allArgs map[string]any) bool {
 	switch rule.Type {
 	case "int", "num":
 		f, ok := val.(float64)
-		if !ok || math.IsNaN(f) || math.IsInf(f, 0) || (rule.Type == "int" && math.Trunc(f) != f) {
+		if !ok || (rule.Type == "int" && math.Trunc(f) != f) {
 			return false
 		}
 		maxVal := rule.Max
@@ -1733,11 +1674,11 @@ func checkRuleOK(val any, rule fieldRule, allArgs map[string]any) bool {
 		s, ok := val.(string)
 		return ok && rule.MaxBytes != nil && checkPkgURL(s, rule.Prefix, *rule.MaxBytes)
 	case "obj":
-		m, ok := val.(map[string]any)
-		return ok && m != nil
+		_, ok := val.(map[string]any)
+		return ok
 	case "map":
 		m, ok := val.(map[string]any)
-		if !ok || m == nil || (rule.MinKeys != nil && len(m) < *rule.MinKeys) {
+		if !ok || (rule.MinKeys != nil && len(m) < *rule.MinKeys) {
 			return false
 		}
 		for k, v := range m {
@@ -1749,7 +1690,7 @@ func checkRuleOK(val any, rule fieldRule, allArgs map[string]any) bool {
 		return true
 	case "arr":
 		arr, ok := val.([]any)
-		if !ok || arr == nil || (rule.MinLen != nil && len(arr) < *rule.MinLen) || (rule.MaxLen != nil && len(arr) > *rule.MaxLen) {
+		if !ok || (rule.MinLen != nil && len(arr) < *rule.MinLen) || (rule.MaxLen != nil && len(arr) > *rule.MaxLen) {
 			return false
 		}
 		if rule.SameLenAs != "" {
@@ -1803,7 +1744,7 @@ func preparePrivateCommand(name string, args map[string]any, opts ...PrivateComm
 	if !ok {
 		return nil, nil, newErr(CodePrivateMode, "command not allowed in private mode")
 	}
-	snapshot, err := snapshotArgsMap(args)
+	snapshot, err := normalizeJSONObject(args, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1850,14 +1791,23 @@ func preparePrivateCommand(name string, args map[string]any, opts ...PrivateComm
 		}
 		pkgName, _ := snapshot["pkg"].(string)
 		layoutName, _ := snapshot["layout"].(string)
+		if pkgName == "atlas" && layoutName == "atlas" {
+			return nil, nil, newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
+		}
 		resolved := opt.Layout
 		if resolved == nil && opt.ResolveLayout != nil {
 			if l, ok := opt.ResolveLayout(pkgName, layoutName); ok {
 				resolved = l
 			}
 		}
-		if (pkgName == "atlas" && layoutName == "atlas") || LayoutHasAtlasItem(resolved) {
-			return nil, nil, newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
+		if resolved != nil {
+			plainLayout, err := normalizeJSONObject(resolved, false)
+			if err != nil {
+				return nil, nil, err
+			}
+			if layoutHasAtlasItemPlain(plainLayout) {
+				return nil, nil, newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
+			}
 		}
 	}
 	for _, k := range spec.fieldNames {
@@ -1941,7 +1891,8 @@ func isTerminalReplyWithOptions(op, kind, replyName string, data map[string]any,
 }
 
 func IsTerminalReply(op, kind, replyName string, data map[string]any) bool {
-	return isTerminalReplyWithOptions(op, kind, replyName, data, nil)
+	plain, err := normalizeJSONObject(data, false)
+	return err == nil && isTerminalReplyWithOptions(op, kind, replyName, plain, nil)
 }
 
 func isNonTerminalReply(op, kind, replyName string) bool {
@@ -1955,7 +1906,11 @@ func IsSubscriptionEnd(kind, replyName string, data ...map[string]any) bool {
 	if len(data) == 0 {
 		return true
 	}
-	st, _ := data[0]["state"].(string)
+	plain, err := normalizeJSONObject(data[0], false)
+	if err != nil {
+		return false
+	}
+	st, _ := plain["state"].(string)
 	return st == "done" || st == "replaced" || st == "cleared"
 }
 
@@ -2137,8 +2092,12 @@ type PendingRequest struct {
 	Sent       bool
 	Done       bool
 
-	argsSnapshot map[string]any
-	askOptions   []string
+	link                 Link
+	name, sc, rid, blob  string
+	mutation, sent, done bool
+	scVerified           time.Time
+	argsSnapshot         map[string]any
+	askOptions           []string
 }
 
 type ReplyOutcome struct {
@@ -2146,23 +2105,12 @@ type ReplyOutcome struct {
 	Opened                        Opened
 }
 
-func snapshotArgsMap(args map[string]any) (map[string]any, error) {
-	if args == nil {
-		return map[string]any{}, nil
-	}
-	raw, err := CanonicalJSON(args)
-	if err != nil {
-		return nil, err
-	}
-	return parseJSONObject(raw, CodeBadSeal)
-}
-
 func NewPendingRequest(link Link, sc string, scVerifiedAt time.Time, name string, args map[string]any, opts ...PrivateCommandOpts) (*PendingRequest, error) {
 	snapshot, askOpts, err := preparePrivateCommand(name, args, opts...)
 	if err != nil {
 		return nil, err
 	}
-	publicCopy, err := snapshotArgsMap(snapshot)
+	publicCopy, err := normalizeJSONObject(snapshot, true)
 	if err != nil {
 		return nil, err
 	}
@@ -2170,42 +2118,48 @@ func NewPendingRequest(link Link, sc string, scVerifiedAt time.Time, name string
 	if err != nil {
 		return nil, err
 	}
+	mut := IsMutation(name)
 	return &PendingRequest{
-		Link: link, Name: name, Args: publicCopy, Mutation: IsMutation(name),
+		Link: link, Name: name, Args: publicCopy, Mutation: mut,
 		SC: sc, SCVerified: scVerifiedAt, RID: rid, Blob: blob,
-		argsSnapshot: snapshot, askOptions: askOpts,
+		link: link, name: name, mutation: mut, sc: sc, scVerified: scVerifiedAt,
+		rid: rid, blob: blob, argsSnapshot: snapshot, askOptions: askOpts,
 	}, nil
 }
 
 func (p *PendingRequest) BlobForSend(now time.Time) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.Done {
+	if p.name == "" || p.done {
 		return "", newErr(CodeBadSeal, "request already completed")
 	}
-	if !SCIsFresh(p.SCVerified, now) {
-		if p.Sent && p.Mutation {
+	if !SCIsFresh(p.scVerified, now) {
+		if p.sent && p.mutation {
 			return "", newErr(CodeOutcomeUnknown, "mutation sc expired; refusing to reseal")
 		}
 		return "", newErr(CodeStaleSession, "sc is not fresh")
 	}
-	p.Sent = true
-	return p.Blob, nil
+	p.sent, p.Sent = true, true
+	return p.blob, nil
 }
 
 func (p *PendingRequest) ResealRead(newSC string, newSCVerifiedAt time.Time) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.Done {
+	if p.name == "" || p.Name != p.name {
+		return newErr(CodeBadSeal, "cannot reseal under a different command name")
+	}
+	if p.done {
 		return newErr(CodeBadSeal, "cannot reseal a completed request")
 	}
-	if p.Mutation && p.Sent {
+	if p.mutation && p.sent {
 		return newErr(CodeOutcomeUnknown, "never reseal a mutation after it may have left")
 	}
-	blob, rid, err := sealWithRandom(p.Link, newSC, p.Name, p.argsSnapshot, nil, nil)
+	blob, rid, err := sealWithRandom(p.link, newSC, p.name, p.argsSnapshot, nil, nil)
 	if err != nil {
 		return err
 	}
+	p.sc, p.scVerified, p.blob, p.rid, p.sent = newSC, newSCVerifiedAt, blob, rid, false
 	p.SC, p.SCVerified, p.Blob, p.RID, p.Sent = newSC, newSCVerifiedAt, blob, rid, false
 	return nil
 }
@@ -2213,19 +2167,22 @@ func (p *PendingRequest) ResealRead(newSC string, newSCVerifiedAt time.Time) err
 func (p *PendingRequest) AcceptReply(replyName, replyBlob string) (ReplyOutcome, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	opened, err := Open(p.Link, replyName, replyBlob, p.RID)
+	if p.name == "" {
+		return ReplyOutcome{}, newErr(CodeBadSeal, "uninitialized pending request")
+	}
+	opened, err := Open(p.link, replyName, replyBlob, p.rid)
 	if err != nil {
 		return ReplyOutcome{}, err
 	}
-	if p.Done {
+	if p.done {
 		return ReplyOutcome{Duplicate: true, Opened: opened}, nil
 	}
-	terminal := isTerminalReplyWithOptions(p.Name, opened.Kind, replyName, opened.Data, p.askOptions)
-	if !terminal && !isNonTerminalReply(p.Name, opened.Kind, replyName) {
-		return ReplyOutcome{}, newErr(CodeBadSeal, "invalid "+opened.Kind+" reply for "+p.Name)
+	terminal := isTerminalReplyWithOptions(p.name, opened.Kind, replyName, opened.Data, p.askOptions)
+	if !terminal && !isNonTerminalReply(p.name, opened.Kind, replyName) {
+		return ReplyOutcome{}, newErr(CodeBadSeal, "invalid "+opened.Kind+" reply for "+p.name)
 	}
 	if terminal {
-		p.Done = true
+		p.done, p.Done = true, true
 	}
 	return ReplyOutcome{Accepted: true, Terminal: terminal, Opened: opened}, nil
 }
