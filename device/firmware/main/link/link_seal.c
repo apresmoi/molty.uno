@@ -5,6 +5,7 @@
 
 #include "link_noise.h"
 #include "link_rand.h"
+#include "link_schema.h"
 
 #ifdef LINK_SEAL_HOST_TEST
 #define HOST_VIS
@@ -14,6 +15,21 @@
 
 static const uint8_t ZERO_NONCE_12[12] = { 0 };
 static const uint8_t ZERO_BIND_16[16] = { 0 };
+
+static link_seal_err_t seal_err_from_lj(lj_err_t err)
+{
+    switch (err) {
+    case LJ_OK:            return LINK_SEAL_OK;
+    case LJ_ERR_TOO_LARGE: return LINK_SEAL_ERR_TOO_LARGE;
+    case LJ_ERR_NO_SPACE:  return LINK_SEAL_ERR_NO_SPACE;
+    default:               return LINK_SEAL_ERR_BAD_SEAL;
+    }
+}
+
+size_t link_seal_json_ws_bytes(void)
+{
+    return lj_workspace_bytes(LINK_SEAL_MAX_PLAINTEXT, LINK_SCHEMA_MAX_JSON_VALUES);
+}
 
 const char *link_seal_err_str(link_seal_err_t err)
 {
@@ -257,10 +273,16 @@ link_seal_err_t link_seal_decode_sc_query(const uint8_t *raw, size_t raw_len,
                                           const uint8_t **out_kid, size_t *out_kid_len,
                                           const uint8_t **out_q, size_t *out_q_len)
 {
+    if (out_doc) {
+        memset(out_doc, 0, sizeof(*out_doc));
+        out_doc->root = LINK_JSON_NONE;
+    }
     if (!raw || !json_ws || !out_doc || !out_kid || !out_kid_len || !out_q || !out_q_len) {
         return LINK_SEAL_ERR_BAD_SEAL;
     }
-    if (!lj_parse_object(raw, raw_len, json_ws, json_ws_cap, out_doc)) return LINK_SEAL_ERR_BAD_SEAL;
+    lj_err_t jerr = lj_parse_ex(raw, raw_len, json_ws, json_ws_cap,
+                                LINK_SCHEMA_MAX_JSON_VALUES, true, out_doc);
+    if (jerr != LJ_OK) return seal_err_from_lj(jerr);
     const lj_val_t *root = lj_val(out_doc, out_doc->root);
     if (!root || root->u.list.count != 2) goto fail;
     uint32_t k_idx = lj_obj_get(out_doc, out_doc->root, "kid", 3);
@@ -372,6 +394,11 @@ static link_seal_err_t open_request_impl(const char *device_id, size_t device_id
                                          link_seal_scratch_t *scratch,
                                          link_seal_opened_req_t *out)
 {
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        out->doc.root = LINK_JSON_NONE;
+        out->args_idx = LINK_JSON_NONE;
+    }
     if (!device_id || !kid || !name || !blob_b64 || !scratch || !scratch->json_ws || !out) {
         return LINK_SEAL_ERR_BAD_SEAL;
     }
@@ -435,13 +462,12 @@ static link_seal_err_t open_request_impl(const char *device_id, size_t device_id
         return LINK_SEAL_ERR_BAD_SEAL;
     }
 
-    memset(out, 0, sizeof(*out));
-    out->doc.root = LINK_JSON_NONE;
-    if (!lj_parse_object(scratch->pt_buf, json_len, scratch->json_ws, scratch->json_ws_cap, &out->doc)) {
-        link_zeroize(scratch->pt_buf, ct_len);
-        return LINK_SEAL_ERR_BAD_SEAL;
-    }
+    lj_err_t jerr = lj_parse_ex(scratch->pt_buf, json_len, scratch->json_ws, scratch->json_ws_cap,
+                                LINK_SCHEMA_MAX_JSON_VALUES, true, &out->doc);
     link_zeroize(scratch->pt_buf, ct_len);
+    if (jerr != LJ_OK) {
+        return seal_err_from_lj(jerr);
+    }
 
     const lj_val_t *rv = lj_val(&out->doc, out->doc.root);
     if (!rv || rv->u.list.count != 2) goto fail_doc;
@@ -539,8 +565,10 @@ static link_seal_err_t seal_reply_impl(const char *device_id, size_t device_id_l
     }
 
     lj_doc_t doc;
-    if (!lj_parse_object(data_json, data_json_len, scratch->json_ws, scratch->json_ws_cap, &doc)) {
-        return LINK_SEAL_ERR_BAD_SEAL;
+    lj_err_t jerr = lj_parse_ex(data_json, data_json_len, scratch->json_ws, scratch->json_ws_cap,
+                                LINK_SCHEMA_MAX_JSON_VALUES, true, &doc);
+    if (jerr != LJ_OK) {
+        return seal_err_from_lj(jerr);
     }
     size_t canon_len = 0;
     if (!lj_canonical_len(&doc, doc.root, &canon_len) || canon_len == 0) {

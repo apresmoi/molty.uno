@@ -625,6 +625,29 @@ func sealRawReplyJSON(t *testing.T, link Link, scB64, name, ridB64, rawJSON stri
 	return sealRawReplyBytes(t, link, scB64, name, ridB64, []byte(rawJSON))
 }
 
+func sealRawRequestBytes(t *testing.T, link Link, scB64, name string, raw []byte) string {
+	t.Helper()
+	devBytes, kidBytes, rootBytes, err := parseLink(link, CodeBadSeal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scBytes, _ := decodeFixedB64(scB64, 16, CodeBadSeal)
+	nBytes, _ := randBytes(16)
+	header := BuildBlobHeader(KindRequest, kidBytes, scBytes, nBytes)
+	ad := BuildBlobAD(DirA2D, devBytes, []byte(name), zeroBind16, header)
+	padded, err := padPlaintext(raw, MaxSealedPlaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kMsg := deriveTrafficMsgKey(rootBytes, scBytes, DirA2D, nBytes)
+	defer Zeroize(kMsg)
+	ct, err := aesGCMEncrypt(kMsg, zeroNonce12, ad, padded, CodeBadSeal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return B64URLEncode(append(header, ct...))
+}
+
 func TestCanonicalJSONContract(t *testing.T) {
 	link, sc := makePairedLink(t, "molty-0123456789abcdef0123456789abcdef")
 
@@ -1543,6 +1566,13 @@ func TestSharedConformanceTable(t *testing.T) {
 					expectSealErrCode(t, ctx, err, wantErr)
 					replayed++
 					continue
+				case "flat_array":
+					cnt, _ := jsonIntField(tc.Input, "count")
+					arr := make([]any, cnt)
+					for i := range arr {
+						arr[i] = 0
+					}
+					val = arr
 				default:
 					t.Fatalf("%s: unknown special %q", ctx, sp)
 				}
@@ -1590,6 +1620,17 @@ func TestSharedConformanceTable(t *testing.T) {
 				rawBytes = mustHex(t, hexStr)
 			} else if d, ok := jsonIntField(tc.Input, "array_depth"); ok {
 				rawBytes = []byte(`{"ok":true,"result":{"x":` + strings.Repeat("[", d) + "0" + strings.Repeat("]", d) + `}}`)
+			} else if n, ok := jsonIntField(tc.Input, "array_len"); ok {
+				var b strings.Builder
+				b.WriteString(`{"x":[`)
+				for i := 0; i < n; i++ {
+					if i > 0 {
+						b.WriteByte(',')
+					}
+					b.WriteByte('0')
+				}
+				b.WriteString(`]}`)
+				rawBytes = []byte(b.String())
 			} else {
 				s, _ := tc.Input["raw_utf8"].(string)
 				rawBytes = []byte(s)
@@ -1895,7 +1936,8 @@ func TestSharedConformanceTable(t *testing.T) {
 		case "size_limits":
 			target, _ := tc.Input["target"].(string)
 			maxEnc, hasMaxEnc := jsonIntField(tc.Expect, "max_encoded_len")
-			if target == "traffic" {
+			switch target {
+			case "traffic":
 				ptTarget, _ := jsonIntField(tc.Input, "padded_target")
 				overhead := len(`{"args":{"x":""},"rid":"`) + 22 + len(`"}`)
 				val := strings.Repeat("a", ptTarget-overhead)
@@ -1910,7 +1952,71 @@ func TestSharedConformanceTable(t *testing.T) {
 				} else {
 					expectSealErrCode(t, ctx, err, wantErr)
 				}
-			} else {
+			case "pair_m1":
+				m1RawBytes, _ := jsonIntField(tc.Input, "m1_raw_bytes")
+				ptLen := m1RawBytes - 48
+				base := `{"name":"test-agent"}`
+				payload := []byte(base + strings.Repeat(" ", ptLen-len(base)))
+				sBytes, _ := randBytes(32)
+				inv, err := FormatInvite(sBytes)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hs, _, err := initPairingNoise(inv, link.DeviceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m1Bytes, err := noiseWriteM1(hs, payload, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				scRaw, _ := decodeFixedB64(sc, 16, CodeBadSeal)
+				_, gotName, _, err := ResponderAccept(inv, link.DeviceID, B64URLEncode(m1Bytes), scRaw)
+				if wantAccept {
+					if err != nil || gotName != "test-agent" {
+						t.Fatalf("%s: expected accept, got name=%q err=%v", ctx, gotName, err)
+					}
+				} else {
+					expectSealErrCode(t, ctx, err, wantErr)
+				}
+			case "request_values":
+				tot, _ := jsonIntField(tc.Input, "total_values")
+				k := tot - 10
+				p := make([]any, k)
+				for i := range p {
+					p[i] = 0
+				}
+				args := map[string]any{
+					"bpm":     120,
+					"pick":    0,
+					"rhythms": []any{map[string]any{}},
+					"regions": []any{map[string]any{"p": p}},
+				}
+				if wantAccept {
+					blob, _, err := Seal(link, sc, "rhythm.play", args)
+					if err != nil {
+						t.Fatalf("%s: Seal expected accept, got %v", ctx, err)
+					}
+					opened, err := OpenRequest(link, "rhythm.play", blob)
+					if err != nil {
+						t.Fatalf("%s: OpenRequest failed: %v", ctx, err)
+					}
+					if err := ValidatePrivateCommand("rhythm.play", opened.Args); err != nil {
+						t.Fatalf("%s: ValidatePrivateCommand failed: %v", ctx, err)
+					}
+				} else {
+					_, _, err := Seal(link, sc, "rhythm.play", args)
+					expectSealErrCode(t, ctx+" seal", err, wantErr)
+					ridBytes, _ := randBytes(16)
+					raw, err := json.Marshal(map[string]any{"args": args, "rid": B64URLEncode(ridBytes)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					blob := sealRawRequestBytes(t, link, sc, "rhythm.play", raw)
+					_, err = OpenRequest(link, "rhythm.play", blob)
+					expectSealErrCode(t, ctx+" openRequest", err, wantErr)
+				}
+			default:
 				mode, _ := tc.Input["payload_mode"].(string)
 				var doc map[string]any
 				if mode == "repeat_u2028" {

@@ -218,9 +218,9 @@ func noiseWriteM1(hs *noiseState, payload, ephemeralPrivOpt []byte) ([]byte, err
 }
 
 func noiseReadM1(hs *noiseState, m1 []byte) ([]byte, error) {
-	if len(m1) < 32+GCMTagBytes {
+	if len(m1) < 32+GCMTagBytes || len(m1) > MaxPairM1Bytes {
 		hs.erase()
-		return nil, newErr(CodeBadInvite, "m1 too short")
+		return nil, newErr(CodeBadInvite, "invalid m1 length")
 	}
 	hs.mixKeyAndHash(hs.psk)
 	hs.rePub = append([]byte(nil), m1[:32]...)

@@ -14,9 +14,9 @@
 #include "link_schema.h"
 #include "link_seal.h"
 
-/* Reusable workspaces (zero hot-path heap churn). */
-static uint8_t s_json_ws1[512 * 1024];
-static uint8_t s_json_ws2[64 * 1024];
+/* Reusable workspaces (zero hot-path heap churn; 128 KiB covers max 33,792B/4,096-node requests and 64 KiB diff-edge). */
+static uint8_t s_json_ws1[128 * 1024];
+static uint8_t s_json_ws2[128 * 1024];
 static link_seal_scratch_t s_scratch;
 static uint8_t s_bin1[128 * 1024];
 static uint8_t s_bin2[64 * 1024];
@@ -362,13 +362,19 @@ static void handle_case(const cJSON *tc)
     } else if (strcmp(op, "canonical_roundtrip") == 0 || strcmp(op, "parse_json_object") == 0) {
         size_t n = 0, ol = 0;
         bool req_obj = (strcmp(op, "parse_json_object") == 0);
-        if (hex_decode_strict(jstr_opt(tc, "raw_hex"), s_bin1, sizeof(s_bin1), &n) &&
-            lj_canonicalize(s_bin1, n, req_obj, s_json_ws1, sizeof(s_json_ws1),
-                            s_bin2, sizeof(s_bin2), &ol) &&
-            link_hex_encode(s_bin2, ol, s_out_buf, sizeof(s_out_buf))) {
-            accept = true;
-        } else {
+        if (!hex_decode_strict(jstr_opt(tc, "raw_hex"), s_bin1, sizeof(s_bin1), &n)) {
             err = "bad_seal";
+        } else {
+            lj_err_t je = lj_canonicalize_ex(s_bin1, n, req_obj, LINK_SCHEMA_MAX_JSON_VALUES,
+                                             s_json_ws1, sizeof(s_json_ws1),
+                                             s_bin2, sizeof(s_bin2), &ol);
+            if (je == LJ_OK && link_hex_encode(s_bin2, ol, s_out_buf, sizeof(s_out_buf))) {
+                accept = true;
+            } else if (je == LJ_ERR_TOO_LARGE) {
+                err = "too_large";
+            } else {
+                err = "bad_seal";
+            }
         }
     } else if (strcmp(op, "format_invite") == 0) {
         size_t n = 0;
@@ -517,19 +523,23 @@ static void handle_case(const cJSON *tc)
         lj_doc_t doc;
         const uint8_t *kp = NULL, *qp = NULL;
         size_t kl = 0, ql = 0;
-        if (hex_decode_strict(jstr_opt(tc, "raw_hex"), s_bin1, sizeof(s_bin1), &n) &&
-            link_seal_decode_sc_query(s_bin1, n, s_json_ws1, sizeof(s_json_ws1),
-                                      &doc, &kp, &kl, &qp, &ql) == LINK_SEAL_OK) {
-            size_t ol = 0;
-            if (lj_write_canonical(&doc, doc.root, (uint8_t *)s_out_buf, sizeof(s_out_buf) - 1u, &ol)) {
-                s_out_buf[ol] = '\0';
-                accept = true;
-            } else {
-                err = "too_large";
-            }
-            lj_doc_release(&doc);
-        } else {
+        if (!hex_decode_strict(jstr_opt(tc, "raw_hex"), s_bin1, sizeof(s_bin1), &n)) {
             err = "bad_seal";
+        } else {
+            link_seal_err_t e = link_seal_decode_sc_query(s_bin1, n, s_json_ws1, sizeof(s_json_ws1),
+                                                          &doc, &kp, &kl, &qp, &ql);
+            if (e == LINK_SEAL_OK) {
+                size_t ol = 0;
+                if (lj_write_canonical(&doc, doc.root, (uint8_t *)s_out_buf, sizeof(s_out_buf) - 1u, &ol)) {
+                    s_out_buf[ol] = '\0';
+                    accept = true;
+                } else {
+                    err = "too_large";
+                }
+                lj_doc_release(&doc);
+            } else {
+                err = link_seal_err_str(e);
+            }
         }
     } else if (strcmp(op, "sc_answer") == 0) {
         const char *dev = NULL, *q = NULL;
@@ -571,7 +581,8 @@ static void handle_case(const cJSON *tc)
         lj_doc_t doc;
         bool has = false;
         if (hex_decode_strict(jstr_opt(tc, "raw_hex"), s_bin1, sizeof(s_bin1), &n) &&
-            lj_parse(s_bin1, n, s_json_ws1, sizeof(s_json_ws1), &doc)) {
+            lj_parse_ex(s_bin1, n, s_json_ws1, sizeof(s_json_ws1),
+                        LINK_SCHEMA_MAX_JSON_VALUES, false, &doc) == LJ_OK) {
             has = link_seal_layout_has_atlas(&doc, doc.root);
             lj_doc_release(&doc);
         }
@@ -583,33 +594,41 @@ static void handle_case(const cJSON *tc)
         const char *lhex = jstr_opt(tc, "layout_hex");
         lj_doc_t adoc, ldoc;
         if (!jbytes_opt(tc, "name", "name_hex", s_str1, sizeof(s_str1), &name, &name_len) ||
-            !hex_decode_strict(jstr_opt(tc, "args_hex"), s_bin1, sizeof(s_bin1), &an) ||
-            !lj_parse(s_bin1, an, s_json_ws1, sizeof(s_json_ws1), &adoc)) {
+            !hex_decode_strict(jstr_opt(tc, "args_hex"), s_bin1, sizeof(s_bin1), &an)) {
             err = "bad_seal";
         } else {
-            bool l_ok = true;
-            const lj_doc_t *ldoc_p = NULL;
-            uint32_t l_idx = LINK_JSON_NONE;
-            if (lhex[0] != '\0') {
-                size_t ln = 0;
-                if (!hex_decode_strict(lhex, s_bin2, sizeof(s_bin2), &ln) ||
-                    !lj_parse_object(s_bin2, ln, s_json_ws2, sizeof(s_json_ws2), &ldoc)) {
-                    l_ok = false;
-                } else {
-                    ldoc_p = &ldoc;
-                    l_idx = ldoc.root;
-                }
-            }
-            if (!l_ok) {
-                err = "bad_seal";
+            lj_err_t aerr = lj_parse_ex(s_bin1, an, s_json_ws1, sizeof(s_json_ws1),
+                                        LINK_SCHEMA_MAX_JSON_VALUES, false, &adoc);
+            if (aerr != LJ_OK) {
+                err = (aerr == LJ_ERR_TOO_LARGE) ? "too_large" : "bad_seal";
             } else {
-                link_seal_err_t e = link_seal_validate_cmd(name, name_len, &adoc, adoc.root,
-                                                           ldoc_p, l_idx);
-                if (e == LINK_SEAL_OK) accept = true;
-                else err = link_seal_err_str(e);
+                lj_err_t lerr = LJ_OK;
+                const lj_doc_t *ldoc_p = NULL;
+                uint32_t l_idx = LINK_JSON_NONE;
+                if (lhex[0] != '\0') {
+                    size_t ln = 0;
+                    if (!hex_decode_strict(lhex, s_bin2, sizeof(s_bin2), &ln)) {
+                        lerr = LJ_ERR_INVALID;
+                    } else {
+                        lerr = lj_parse_ex(s_bin2, ln, s_json_ws2, sizeof(s_json_ws2),
+                                           LINK_SCHEMA_MAX_JSON_VALUES, true, &ldoc);
+                        if (lerr == LJ_OK) {
+                            ldoc_p = &ldoc;
+                            l_idx = ldoc.root;
+                        }
+                    }
+                }
+                if (lerr != LJ_OK) {
+                    err = (lerr == LJ_ERR_TOO_LARGE) ? "too_large" : "bad_seal";
+                } else {
+                    link_seal_err_t e = link_seal_validate_cmd(name, name_len, &adoc, adoc.root,
+                                                               ldoc_p, l_idx);
+                    if (e == LINK_SEAL_OK) accept = true;
+                    else err = link_seal_err_str(e);
+                }
+                if (ldoc_p) lj_doc_release(&ldoc);
+                lj_doc_release(&adoc);
             }
-            if (ldoc_p) lj_doc_release(&ldoc);
-            lj_doc_release(&adoc);
         }
     } else if (strcmp(op, "cue_mark_json") == 0) {
         size_t n = 0;

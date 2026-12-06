@@ -1,5 +1,9 @@
 {
   "version": 1,
+  "limits": {
+    "maxPairM1Bytes": 1024,
+    "maxJsonValues": 4096
+  },
   "readCommands": ["status", "creature.list", "pkg.list", "imu"],
   "unsealedCommands": ["status", "mood", "act", "progress", "scene.clear", "sc.get"],
   "enums": {

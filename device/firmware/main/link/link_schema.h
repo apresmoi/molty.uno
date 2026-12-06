@@ -96,6 +96,9 @@ typedef struct {
 } link_schema_cmd_t;
 
 /* Generated tables (emitted at build time by gen_schema.py -> link_schema_gen.c). */
+extern const size_t LINK_SCHEMA_MAX_PAIR_M1_BYTES;
+extern const size_t LINK_SCHEMA_MAX_PAIR_M1_B64;
+extern const uint32_t LINK_SCHEMA_MAX_JSON_VALUES;
 extern const char *const LINK_SCHEMA_READ_CMDS[];
 extern const size_t LINK_SCHEMA_READ_CMDS_N;
 extern const char *const LINK_SCHEMA_UNSEALED_CMDS[];

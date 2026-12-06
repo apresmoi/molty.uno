@@ -471,10 +471,10 @@ bool lj_format_string(const uint8_t *s, size_t s_len, uint8_t *out, size_t out_c
 /* ---- Iterative strict RFC 8259 JSON parser ---- */
 
 typedef struct {
-    uint32_t container_idx;
-    uint32_t head;
-    uint32_t tail;
-    uint32_t count;
+    uint16_t container_idx;
+    uint16_t head;
+    uint16_t tail;
+    uint16_t count;
     uint8_t is_obj;
 } parse_frame_t;
 
@@ -491,7 +491,7 @@ static int cmp_key_bytes(const lj_doc_t *doc, uint32_t a_idx, uint32_t b_idx)
 }
 
 /* O(n log n) worst-case, O(1) stack heapsort of object member indices by UTF-8 key order. */
-static void sort_obj_members(const lj_doc_t *doc, uint32_t *arr, uint32_t n)
+static void sort_obj_members(const lj_doc_t *doc, uint16_t *arr, uint32_t n)
 {
     if (n <= 1) return;
     /* Sift-down macro inline via small loop. */
@@ -502,7 +502,7 @@ static void sort_obj_members(const lj_doc_t *doc, uint32_t *arr, uint32_t n)
             if (child >= n) break;
             if (child + 1 < n && cmp_key_bytes(doc, arr[child], arr[child + 1]) < 0) child++;
             if (cmp_key_bytes(doc, arr[root], arr[child]) < 0) {
-                uint32_t t = arr[root]; arr[root] = arr[child]; arr[child] = t;
+                uint16_t t = arr[root]; arr[root] = arr[child]; arr[child] = t;
                 root = child;
             } else {
                 break;
@@ -510,14 +510,14 @@ static void sort_obj_members(const lj_doc_t *doc, uint32_t *arr, uint32_t n)
         }
     }
     for (uint32_t end = n - 1; end > 0; end--) {
-        uint32_t t = arr[end]; arr[end] = arr[0]; arr[0] = t;
+        uint16_t t = arr[end]; arr[end] = arr[0]; arr[0] = t;
         uint32_t root = 0;
         for (;;) {
             uint32_t child = root * 2 + 1;
             if (child >= end) break;
             if (child + 1 < end && cmp_key_bytes(doc, arr[child], arr[child + 1]) < 0) child++;
             if (cmp_key_bytes(doc, arr[root], arr[child]) < 0) {
-                uint32_t tmp = arr[root]; arr[root] = arr[child]; arr[child] = tmp;
+                uint16_t tmp = arr[root]; arr[root] = arr[child]; arr[child] = tmp;
                 root = child;
             } else {
                 break;
@@ -711,32 +711,34 @@ static uint32_t alloc_val(lj_doc_t *doc, size_t val_region_end)
 {
     if (doc->val_count >= doc->val_cap) return LINK_JSON_NONE;
     size_t used_bytes = (size_t)(doc->val_count + 1u) * sizeof(lj_val_t);
-    size_t elem_bytes = (size_t)doc->elem_used * sizeof(uint32_t);
+    size_t elem_bytes = (size_t)doc->elem_used * sizeof(uint16_t);
     if (used_bytes > val_region_end || elem_bytes > val_region_end - used_bytes) {
         return LINK_JSON_NONE;
     }
     uint32_t idx = doc->val_count++;
     memset(&doc->vals[idx], 0, sizeof(lj_val_t));
-    doc->vals[idx].next = LINK_JSON_NONE;
+    doc->vals[idx].next = LJ_NEXT_NONE;
     return idx;
 }
 
-static bool finalize_container(lj_doc_t *doc, parse_frame_t *fr, size_t val_region_end)
+static lj_err_t finalize_container(lj_doc_t *doc, parse_frame_t *fr, size_t val_region_end)
 {
     lj_val_t *cv = &doc->vals[fr->container_idx];
     if (fr->count == 0) {
         cv->u.list.first = 0;
         cv->u.list.count = 0;
-        return true;
+        return LJ_OK;
     }
-    if (fr->count > doc->elem_cap - doc->elem_used) return false;
+    if (fr->count > doc->elem_cap - doc->elem_used) return LJ_ERR_NO_SPACE;
     size_t used_bytes = (size_t)doc->val_count * sizeof(lj_val_t);
     size_t new_elem_used = (size_t)doc->elem_used + (size_t)fr->count;
-    size_t elem_bytes = new_elem_used * sizeof(uint32_t);
-    if (used_bytes > val_region_end || elem_bytes > val_region_end - used_bytes) return false;
+    size_t elem_bytes = new_elem_used * sizeof(uint16_t);
+    if (used_bytes > val_region_end || elem_bytes > val_region_end - used_bytes) {
+        return LJ_ERR_NO_SPACE;
+    }
     uint32_t base = doc->elem_cap - (uint32_t)new_elem_used;
     doc->elem_used = (uint32_t)new_elem_used;
-    uint32_t cur = fr->head;
+    uint16_t cur = fr->head;
     for (uint32_t i = 0; i < fr->count; i++) {
         doc->elems[base + i] = cur;
         cur = doc->vals[cur].next;
@@ -745,13 +747,13 @@ static bool finalize_container(lj_doc_t *doc, parse_frame_t *fr, size_t val_regi
         sort_obj_members(doc, &doc->elems[base], fr->count);
         for (uint32_t i = 1; i < fr->count; i++) {
             if (cmp_key_bytes(doc, doc->elems[base + i - 1], doc->elems[base + i]) == 0) {
-                return false; /* duplicate key */
+                return LJ_ERR_INVALID; /* duplicate key */
             }
         }
     }
     cv->u.list.first = base;
     cv->u.list.count = fr->count;
-    return true;
+    return LJ_OK;
 }
 
 void lj_doc_release(lj_doc_t *doc)
@@ -763,54 +765,73 @@ void lj_doc_release(lj_doc_t *doc)
     }
     if (doc->elems && doc->elem_used > 0 && doc->elem_used <= doc->elem_cap) {
         lj_zeroize(doc->elems + (doc->elem_cap - doc->elem_used),
-                   (size_t)doc->elem_used * sizeof(uint32_t));
+                   (size_t)doc->elem_used * sizeof(uint16_t));
     }
     memset(doc, 0, sizeof(*doc));
     doc->root = LINK_JSON_NONE;
 }
 
-bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc)
+size_t lj_workspace_bytes(size_t max_raw_len, uint32_t max_values)
 {
-    _Static_assert(alignof(lj_val_t) >= alignof(uint32_t), "lj_val_t align");
-    _Static_assert((alignof(lj_val_t) % alignof(uint32_t)) == 0, "lj_val_t align mult");
+    size_t frames_bytes = sizeof(parse_frame_t) * LINK_JSON_MAX_DEPTH;
+    size_t frames_pad = alignof(parse_frame_t) - 1u;
+    size_t str_bytes = max_raw_len + 1u;
+    size_t vals_pad = alignof(lj_val_t) - 1u;
+    size_t vals_bytes = (size_t)max_values * sizeof(lj_val_t);
+    size_t elems_bytes = (max_values > 0 ? (size_t)(max_values - 1u) : 0u) * sizeof(uint16_t);
+    size_t tail_pad = sizeof(uint16_t) - 1u;
+    return frames_bytes + frames_pad + str_bytes + vals_pad + vals_bytes + elems_bytes + tail_pad;
+}
 
-    if (!raw || !workspace || !doc || raw_len == 0 || raw_len > UINT32_MAX - 1u) return false;
-    if (raw_len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) return false;
-    if (!lj_utf8_valid(raw, raw_len)) return false;
+lj_err_t lj_parse_ex(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap,
+                     uint32_t max_values, bool require_object, lj_doc_t *doc)
+{
+    _Static_assert(sizeof(lj_val_t) == 16u, "lj_val_t packed");
+    _Static_assert(alignof(lj_val_t) >= alignof(uint16_t), "lj_val_t align");
+    _Static_assert((alignof(lj_val_t) % alignof(uint16_t)) == 0, "lj_val_t align mult");
+
+    if (doc) {
+        memset(doc, 0, sizeof(*doc));
+        doc->root = LINK_JSON_NONE;
+    }
+    if (!raw || !workspace || !doc || raw_len == 0 || raw_len > UINT16_MAX) {
+        return LJ_ERR_INVALID;
+    }
+    if (raw_len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) return LJ_ERR_INVALID;
+    if (!lj_utf8_valid(raw, raw_len)) return LJ_ERR_INVALID;
 
     /* Workspace layout (every typed region aligned by absolute address):
      *   parse_frame_t frames[LINK_JSON_MAX_DEPTH]
      *   uint8_t str_buf[raw_len + 1] (decoded strings + NUL-terminated float scratch)
-     *   aligned lj_val_t[] growing up, uint32_t elems[] growing down */
+     *   aligned lj_val_t[] growing up, uint16_t elems[] growing down */
     uint8_t *cur = (uint8_t *)workspace;
     size_t rem = ws_cap;
     size_t frames_bytes = sizeof(parse_frame_t) * LINK_JSON_MAX_DEPTH;
     parse_frame_t *frames = (parse_frame_t *)ws_take(&cur, &rem, frames_bytes, alignof(parse_frame_t));
-    if (!frames) return false;
+    if (!frames) return LJ_ERR_NO_SPACE;
     uint8_t *str_buf = ws_take(&cur, &rem, raw_len + 1u, 1u);
-    if (!str_buf) return false;
-    if (!ws_align(&cur, &rem, alignof(lj_val_t))) return false;
-    size_t val_region_bytes = rem - (rem % sizeof(uint32_t));
-    if (val_region_bytes < sizeof(lj_val_t)) return false;
+    if (!str_buf) return LJ_ERR_NO_SPACE;
+    if (!ws_align(&cur, &rem, alignof(lj_val_t))) return LJ_ERR_NO_SPACE;
+    size_t val_region_bytes = rem - (rem % sizeof(uint16_t));
+    if (val_region_bytes < sizeof(lj_val_t)) return LJ_ERR_NO_SPACE;
 
     size_t val_cap_sz = val_region_bytes / sizeof(lj_val_t);
-    size_t elem_cap_sz = val_region_bytes / sizeof(uint32_t);
-    if (val_cap_sz > UINT32_MAX) val_cap_sz = UINT32_MAX;
+    size_t elem_cap_sz = val_region_bytes / sizeof(uint16_t);
+    if (val_cap_sz > UINT16_MAX) val_cap_sz = UINT16_MAX;
     if (elem_cap_sz > UINT32_MAX) elem_cap_sz = UINT32_MAX;
 
-    memset(doc, 0, sizeof(*doc));
     doc->str_buf = str_buf;
     doc->str_cap = raw_len;
     doc->vals = (lj_val_t *)cur;
     doc->val_cap = (uint32_t)val_cap_sz;
-    doc->elems = (uint32_t *)cur;
+    doc->elems = (uint16_t *)cur;
     doc->elem_cap = (uint32_t)elem_cap_sz;
-    doc->root = LINK_JSON_NONE;
 
     size_t pos = 0;
     int depth = 0;
     uint32_t pend_koff = 0, pend_klen = 0;
     bool have_pend_key = false;
+    lj_err_t err = LJ_ERR_INVALID;
 
     /* State machine:
      *   ST_VAL: expecting a JSON value (at root or after '[' / ',' / ':')
@@ -821,21 +842,28 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
         if (st == ST_VAL) {
             skip_ws(raw, raw_len, &pos);
             if (pos >= raw_len) goto fail;
+            if (max_values > 0 && doc->val_count >= max_values) {
+                err = LJ_ERR_TOO_LARGE;
+                goto fail;
+            }
             uint8_t c = raw[pos];
             uint32_t idx = alloc_val(doc, val_region_bytes);
-            if (idx == LINK_JSON_NONE) goto fail;
+            if (idx == LINK_JSON_NONE) {
+                err = LJ_ERR_NO_SPACE;
+                goto fail;
+            }
             if (have_pend_key) {
-                doc->vals[idx].key_off = pend_koff;
-                doc->vals[idx].key_len = pend_klen;
+                doc->vals[idx].key_off = (uint16_t)pend_koff;
+                doc->vals[idx].key_len = (uint16_t)pend_klen;
                 have_pend_key = false;
             }
             if (depth == 0) {
                 doc->root = idx;
             } else {
                 parse_frame_t *pf = &frames[depth - 1];
-                if (pf->count == 0) pf->head = idx;
-                else doc->vals[pf->tail].next = idx;
-                pf->tail = idx;
+                if (pf->count == 0) pf->head = (uint16_t)idx;
+                else doc->vals[pf->tail].next = (uint16_t)idx;
+                pf->tail = (uint16_t)idx;
                 pf->count++;
             }
 
@@ -852,14 +880,18 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
                     st = ST_AFTER_VAL;
                     continue;
                 }
-                frames[depth].container_idx = idx;
-                frames[depth].head = LINK_JSON_NONE;
-                frames[depth].tail = LINK_JSON_NONE;
+                frames[depth].container_idx = (uint16_t)idx;
+                frames[depth].head = LJ_NEXT_NONE;
+                frames[depth].tail = LJ_NEXT_NONE;
                 frames[depth].count = 0;
                 frames[depth].is_obj = is_obj ? 1u : 0u;
                 depth++;
                 if (is_obj) {
                     if (!parse_string(raw, raw_len, &pos, doc, &pend_koff, &pend_klen)) goto fail;
+                    if (pend_koff > UINT16_MAX || pend_klen > UINT16_MAX) {
+                        err = LJ_ERR_NO_SPACE;
+                        goto fail;
+                    }
                     skip_ws(raw, raw_len, &pos);
                     if (pos >= raw_len || raw[pos] != ':') goto fail;
                     pos++;
@@ -895,20 +927,32 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
             skip_ws(raw, raw_len, &pos);
             if (depth == 0) {
                 if (pos != raw_len) goto fail;
+                if (require_object &&
+                    (doc->root == LINK_JSON_NONE || doc->vals[doc->root].type != LJ_OBJECT)) {
+                    goto fail;
+                }
                 lj_zeroize(frames, frames_bytes);
-                return true;
+                return LJ_OK;
             }
             if (pos >= raw_len) goto fail;
             parse_frame_t *pf = &frames[depth - 1];
             uint8_t sep = raw[pos++];
             if (sep == (pf->is_obj ? '}' : ']')) {
-                if (!finalize_container(doc, pf, val_region_bytes)) goto fail;
+                lj_err_t ferr = finalize_container(doc, pf, val_region_bytes);
+                if (ferr != LJ_OK) {
+                    err = ferr;
+                    goto fail;
+                }
                 depth--;
                 st = ST_AFTER_VAL;
             } else if (sep == ',') {
                 if (pf->is_obj) {
                     skip_ws(raw, raw_len, &pos);
                     if (!parse_string(raw, raw_len, &pos, doc, &pend_koff, &pend_klen)) goto fail;
+                    if (pend_koff > UINT16_MAX || pend_klen > UINT16_MAX) {
+                        err = LJ_ERR_NO_SPACE;
+                        goto fail;
+                    }
                     skip_ws(raw, raw_len, &pos);
                     if (pos >= raw_len || raw[pos] != ':') goto fail;
                     pos++;
@@ -924,17 +968,17 @@ bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap
 fail:
     lj_zeroize(frames, frames_bytes);
     lj_doc_release(doc);
-    return false;
+    return err;
+}
+
+bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc)
+{
+    return lj_parse_ex(raw, raw_len, workspace, ws_cap, 0, false, doc) == LJ_OK;
 }
 
 bool lj_parse_object(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc)
 {
-    if (!lj_parse(raw, raw_len, workspace, ws_cap, doc)) return false;
-    if (doc->root == LINK_JSON_NONE || doc->vals[doc->root].type != LJ_OBJECT) {
-        lj_doc_release(doc);
-        return false;
-    }
-    return true;
+    return lj_parse_ex(raw, raw_len, workspace, ws_cap, 0, true, doc) == LJ_OK;
 }
 
 /* ---- Iterative canonical JSON serializer (O(1) stack) ---- */
@@ -1067,17 +1111,24 @@ bool lj_canonical_len(const lj_doc_t *doc, uint32_t idx, size_t *out_len)
     return write_canonical_impl(doc, idx, NULL, 0, out_len);
 }
 
+lj_err_t lj_canonicalize_ex(const uint8_t *raw, size_t raw_len, bool require_object,
+                            uint32_t max_values, void *workspace, size_t ws_cap,
+                            uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    lj_doc_t doc;
+    lj_err_t err = lj_parse_ex(raw, raw_len, workspace, ws_cap, max_values, require_object, &doc);
+    if (err != LJ_OK) return err;
+    bool ok = lj_write_canonical(&doc, doc.root, out, out_cap, out_len);
+    lj_doc_release(&doc);
+    return ok ? LJ_OK : LJ_ERR_NO_SPACE;
+}
+
 bool lj_canonicalize(const uint8_t *raw, size_t raw_len, bool require_object,
                      void *workspace, size_t ws_cap,
                      uint8_t *out, size_t out_cap, size_t *out_len)
 {
-    lj_doc_t doc;
-    bool ok = require_object ? lj_parse_object(raw, raw_len, workspace, ws_cap, &doc)
-                             : lj_parse(raw, raw_len, workspace, ws_cap, &doc);
-    if (!ok) return false;
-    ok = lj_write_canonical(&doc, doc.root, out, out_cap, out_len);
-    lj_doc_release(&doc);
-    return ok;
+    return lj_canonicalize_ex(raw, raw_len, require_object, 0, workspace, ws_cap,
+                              out, out_cap, out_len) == LJ_OK;
 }
 
 /* ---- Lookup helpers ---- */

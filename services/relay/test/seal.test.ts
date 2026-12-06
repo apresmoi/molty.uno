@@ -121,6 +121,29 @@ function sealRawReplyJson(link: any, scB64: string, name: string, ridB64: string
   return sealRawReplyBytes(link, scB64, name, ridB64, Buffer.from(rawJson, "utf8"));
 }
 
+function sealRawRequestBytes(link: any, scB64: string, name: string, raw: Buffer) {
+  const scBytes = seal.b64urlDecode(scB64);
+  const kidBytes = Buffer.from(link.kid, "hex");
+  const rootBytes = seal.b64urlDecode(link.root);
+  const nBytes = crypto.randomBytes(16);
+  const header = seal.buildBlobHeader(seal.KIND_REQUEST, kidBytes, scBytes, nBytes);
+  const ad = seal.buildBlobAd(
+    seal.DIR_A2D,
+    Buffer.from(link.device_id, "ascii"),
+    Buffer.from(name, "ascii"),
+    Buffer.alloc(16),
+    header,
+  );
+  const padded = Buffer.alloc(Math.ceil(raw.length / seal.PAD_BLOCK) * seal.PAD_BLOCK);
+  raw.copy(padded);
+  const { kA2d } = seal.deriveSessionKeys(rootBytes, scBytes);
+  const kMsg = seal.deriveMessageKey(kA2d, nBytes);
+  const cipher = crypto.createCipheriv("aes-256-gcm", kMsg, Buffer.alloc(12));
+  cipher.setAAD(ad);
+  const ct = Buffer.concat([cipher.update(padded), cipher.final(), cipher.getAuthTag()]);
+  return seal.b64urlEncode(Buffer.concat([header, ct]));
+}
+
 describe("seal.mjs: module constraints and public API surface", () => {
   it("imports only Node built-in modules and keeps raw AEAD/deterministic hooks off the public surface", () => {
     const src = fs.readFileSync(SEAL_PATH, "utf8");
@@ -134,7 +157,7 @@ describe("seal.mjs: module constraints and public API surface", () => {
   });
 
   it("Blocker 3: public seal, sealReply and notesSeal ignore caller randomness and draw fresh n every call", () => {
-    const { link, sc } = makePairedLink();
+    const { link, sc, invite } = makePairedLink();
     const fixedN = Buffer.alloc(16, 0xaa);
     const fixedRid = Buffer.alloc(16, 0xbb);
 
@@ -329,7 +352,7 @@ describe("seal.mjs: cross-language vectors, canonical JSON and Python stdlib che
 
   it("Blocker 2: canonical JSON contract matches Go on U+2028, UTF-8 sort, -0, safe integers and rejects lone surrogates/unsafe ints", () => {
     // 1,500 U+2028 line separators take 4,508 bytes (literal UTF-8, not \u2028) and round-trip in notes.
-    const { link, sc } = makePairedLink();
+    const { link, sc, invite } = makePairedLink();
     const lsDoc = { x: "\u2028".repeat(1500) };
     expect(Buffer.byteLength(seal.canonicalJson(lsDoc), "utf8")).toBe(4508);
     expect(seal.notesOpen(link, seal.notesSeal(link, lsDoc))).toEqual(lsDoc);
@@ -373,7 +396,7 @@ describe("seal.mjs: pairing receipt separation, responder decision validation an
       calls++;
     });
     try {
-      const { link, sc } = makePairedLink();
+      const { link, sc, invite } = makePairedLink();
       expect(calls).toBe(0);
       seal.seal(link, sc, "show", { text: "hi" });
       expect(calls).toBe(1);
@@ -470,7 +493,7 @@ describe("seal.mjs: sc.get authentication and fail-closed expiry", () => {
 
 describe("seal.mjs: sealed blob binding, limits, private command boundary and notes", () => {
   it("rejects blobs moved across device, slot, kid (same root), command name, direction, kind or rid", () => {
-    const { link, sc } = makePairedLink();
+    const { link, sc, invite } = makePairedLink();
     const { link: otherSlot } = makePairedLink();
     const otherDev = { ...link, device_id: "molty-fedcba9876543210fedcba9876543210" };
     const sameRootOtherKid = { ...link, kid: "deadbeef01234567" };
@@ -493,7 +516,7 @@ describe("seal.mjs: sealed blob binding, limits, private command boundary and no
   });
 
   it("enforces format-only 33,792-byte ceiling and private client boundary rules (4,096-byte show.text and atlas layouts)", () => {
-    const { link, sc } = makePairedLink();
+    const { link, sc, invite } = makePairedLink();
     const t0 = 1700000000000;
 
     // Low-level format sealer accepts synthetic 32,768-byte args and enforces 33,792-byte padded ceiling.
@@ -737,7 +760,7 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
     expect(Array.isArray(table.cases)).toBe(true);
     expect(table.cases.length).toBeGreaterThan(0);
 
-    const { link, sc } = makePairedLink();
+    const { link, sc, invite } = makePairedLink();
     const sc2 = seal.b64urlEncode(crypto.randomBytes(16));
     const sc3 = seal.b64urlEncode(crypto.randomBytes(16));
     const t0 = 1700000000000;
@@ -777,6 +800,7 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
                 continue;
               }
               case "sparse_array_2": { val = new Array(2); break; }
+              case "flat_array": { val = new Array(tc.input.count).fill(0); break; }
               default: throw new Error(`unknown special ${tc.input.special} in ${ctx}`);
             }
           } else {
@@ -803,6 +827,8 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
           } else if (tc.input.array_depth !== undefined) {
             const d = tc.input.array_depth;
             raw = Buffer.from(`{"ok":true,"result":{"x":${"[".repeat(d)}0${"]".repeat(d)}}}`, "utf8");
+          } else if (tc.input.array_len !== undefined) {
+            raw = Buffer.from(`{"x":[${new Array(tc.input.array_len).fill("0").join(",")}]}`, "utf8");
           } else {
             raw = Buffer.from(tc.input.raw_utf8, "utf8");
           }
@@ -934,6 +960,34 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
             } else {
               expectCode(() => fxApi.seal(link, sc, "show", { x: val }), tc.expect.error);
             }
+          } else if (tc.input.target === "pair_m1") {
+            const ptLen = tc.input.m1_raw_bytes - 48;
+            const base = '{"name":"test-agent"}';
+            const payload = Buffer.from(base + " ".repeat(ptLen - base.length), "utf8");
+            const psk = seal.parseInvite(invite);
+            const hs = fxApi.noiseInit(psk, seal.buildPrologue(link.device_id, seal.deriveInviteId(psk)));
+            const m1 = seal.b64urlEncode(fxApi.noiseWriteM1(hs, payload, undefined));
+            const scRaw = seal.b64urlDecode(sc);
+            if (tc.expect.accept) {
+              const accepted = seal.responderAccept(invite, link.device_id, m1, scRaw);
+              expect(accepted.name, ctx).toBe("test-agent");
+            } else {
+              expectCode(() => seal.responderAccept(invite, link.device_id, m1, scRaw), tc.expect.error);
+            }
+          } else if (tc.input.target === "request_values") {
+            const k = tc.input.total_values - 10;
+            const args = { bpm: 120, pick: 0, rhythms: [{}], regions: [{ p: new Array(k).fill(0) }] };
+            if (tc.expect.accept) {
+              const sealed = seal.seal(link, sc, "rhythm.play", args);
+              const opened = seal.openRequest(link, "rhythm.play", sealed.blob);
+              expect(() => seal.validatePrivateCommand("rhythm.play", opened.args), ctx).not.toThrow();
+            } else {
+              expectCode(() => seal.seal(link, sc, "rhythm.play", args), tc.expect.error);
+              const rid = seal.b64urlEncode(crypto.randomBytes(16));
+              const raw = Buffer.from(JSON.stringify({ args, rid }), "utf8");
+              const blob = sealRawRequestBytes(link, sc, "rhythm.play", raw);
+              expectCode(() => seal.openRequest(link, "rhythm.play", blob), tc.expect.error);
+            }
           } else {
             const doc =
               tc.input.payload_mode === "repeat_u2028"
@@ -1060,7 +1114,7 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
   });
 
   it("boundary normalization: rejects inherited fields, getters, JSON-supplied query times and live set mutation", () => {
-    const { link, sc } = makePairedLink();
+    const { link, sc, invite } = makePairedLink();
     const t0 = 1700000000000;
 
     // Non-plain prototypes and getter accessors are refused at all command entry points.

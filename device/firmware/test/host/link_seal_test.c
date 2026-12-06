@@ -42,7 +42,7 @@ static int g_checks = 0;
     } \
 } while (0)
 
-static uint8_t s_json_ws[512 * 1024];
+static uint8_t s_json_ws[112 * 1024];
 static link_seal_scratch_t s_scratch;
 
 static void init_scratch(void)
@@ -517,8 +517,76 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
     }
 
     /* ---- Security blocker regressions using fixture material ---- */
-    /* Blocker 1: oversized m1 (33,850 raw bytes -> pt1_len = 33,802 > 33,792) must NOT wipe ad_buf! */
+    /* Blocker 1 + shared m1 size limit: oversized m1 (1,025B and 33,850B) must fail BEFORE any work
+     * with LINK_SEAL_ERR_BAD_INVITE and leave ad_buf/pt_buf untouched; exact 1,024B valid m1 accepts. */
     {
+        /* Helper: craft authenticated Noise NNpsk0 m1 with arbitrary plaintext length. */
+        uint8_t hs_h[32], hs_ck[32], hs_k[32], temp_key[32], temp_h[32];
+        static uint8_t padded_pt[1024], m1_buf[1024 + 64];
+        static char m1_b64_buf[2048];
+        for (int delta = 0; delta <= 1; delta++) {
+            size_t pt_len = (LINK_SCHEMA_MAX_PAIR_M1_BYTES - 48u) + (size_t)delta;
+            const char *base = "{\"name\":\"test-agent\"}";
+            size_t blen = strlen(base);
+            memcpy(padded_pt, base, blen);
+            memset(padded_pt + blen, ' ', pt_len - blen);
+
+            memcpy(hs_h, LINK_NOISE_PROTOCOL_NAME, 32);
+            memcpy(hs_ck, hs_h, 32);
+            const uint8_t *p_pro[2] = { hs_h, prologue };
+            size_t l_pro[2] = { 32, prologue_len };
+            CHECK(link_sha256_parts(p_pro, l_pro, 2, hs_h));
+
+            /* mixKeyAndHash(psk) */
+            const uint8_t *p_psk = psk;
+            size_t l_psk = 32;
+            CHECK(link_hmac_sha256_parts(hs_ck, 32, &p_psk, &l_psk, 1, temp_key));
+            uint8_t b1 = 1, b2 = 2, b3 = 3;
+            const uint8_t *o1p = &b1; size_t o1l = 1;
+            CHECK(link_hmac_sha256_parts(temp_key, 32, &o1p, &o1l, 1, hs_ck));
+            const uint8_t *o2p[2] = { hs_ck, &b2 }; size_t o2l[2] = { 32, 1 };
+            CHECK(link_hmac_sha256_parts(temp_key, 32, o2p, o2l, 2, temp_h));
+            const uint8_t *o3p[2] = { temp_h, &b3 }; size_t o3l[2] = { 32, 1 };
+            CHECK(link_hmac_sha256_parts(temp_key, 32, o3p, o3l, 2, hs_k));
+            const uint8_t *mh[2] = { hs_h, temp_h }; size_t mhl[2] = { 32, 32 };
+            CHECK(link_sha256_parts(mh, mhl, 2, hs_h));
+
+            /* mixHash(e_init_pub); mixKey(e_init_pub) */
+            const uint8_t *me[2] = { hs_h, e_init_pub }; size_t mel[2] = { 32, 32 };
+            CHECK(link_sha256_parts(me, mel, 2, hs_h));
+            const uint8_t *ep = e_init_pub; size_t el = 32;
+            CHECK(link_hmac_sha256_parts(hs_ck, 32, &ep, &el, 1, temp_key));
+            CHECK(link_hmac_sha256_parts(temp_key, 32, &o1p, &o1l, 1, hs_ck));
+            CHECK(link_hmac_sha256_parts(temp_key, 32, o2p, o2l, 2, hs_k));
+
+            memcpy(m1_buf, e_init_pub, 32);
+            CHECK(link_noise_aead_encrypt(hs_k, 0, hs_h, 32, padded_pt, pt_len, m1_buf + 32) == LINK_SEAL_OK);
+            size_t m1_raw_len = 48u + pt_len;
+            size_t m1_b64_n = 0;
+            CHECK(link_b64url_encode(m1_buf, m1_raw_len, m1_b64_buf, sizeof(m1_b64_buf), &m1_b64_n));
+
+            memset(s_scratch.ad_buf, 0xA5, sizeof(s_scratch.ad_buf));
+            link_noise_resp_t resp;
+            char m2_out[256];
+            size_t m2_out_len = 999;
+            link_seal_err_t got = link_noise_resp_accept_det(&resp, invite, inv_len, device_id, dev_len,
+                                                             m1_b64_buf, m1_b64_n, sc, e_resp_priv,
+                                                             &s_scratch, m2_out, sizeof(m2_out), &m2_out_len);
+            if (delta == 0) {
+                CHECK(got == LINK_SEAL_OK);
+                CHECK_STR(resp.name, "test-agent");
+                CHECK(m2_out_len == LINK_NOISE_M2_B64_LEN);
+            } else {
+                CHECK(got == LINK_SEAL_ERR_BAD_INVITE);
+                CHECK(m2_out_len == 0);
+                /* Enforced before any work: prologue was not even written to ad_buf. */
+                for (size_t i = 0; i < sizeof(s_scratch.ad_buf); i++) {
+                    CHECK(s_scratch.ad_buf[i] == 0xA5);
+                }
+            }
+            link_noise_resp_abort(&resp);
+        }
+
         static uint8_t big_m1_raw[LINK_SEAL_MAX_BLOB];
         static char big_m1_b64[LINK_SEAL_MAX_BLOB_B64 + 8];
         memset(big_m1_raw, 0x42, sizeof(big_m1_raw));
@@ -530,12 +598,9 @@ static void test_noise_fixture_and_vectors(const char *fixture_dir)
         size_t m2_out_len = 999;
         CHECK(link_noise_resp_accept_det(&resp, invite, inv_len, device_id, dev_len,
                                          big_m1_b64, big_m1_b64_len, sc, e_resp_priv,
-                                         &s_scratch, m2_out, sizeof(m2_out), &m2_out_len) == LINK_SEAL_ERR_NO_SPACE);
+                                         &s_scratch, m2_out, sizeof(m2_out), &m2_out_len) == LINK_SEAL_ERR_BAD_INVITE);
         CHECK(m2_out_len == 0);
-        /* The prologue lives at the start of ad_buf, right after pt_buf; its first 12 bytes MUST survive! */
-        CHECK_MEM(s_scratch.ad_buf, "molty-pair/1", 12);
-        /* Canary bytes beyond prologue must also be untouched. */
-        for (size_t i = prologue_len; i < sizeof(s_scratch.ad_buf); i++) {
+        for (size_t i = 0; i < sizeof(s_scratch.ad_buf); i++) {
             CHECK(s_scratch.ad_buf[i] == 0xA5);
         }
 
@@ -814,22 +879,96 @@ static void test_blockers_and_limits(void)
                           LINK_SEAL_KIND_RESULT, "show", 4, rid, big_json, LINK_SEAL_MAX_PLAINTEXT + 1,
                           n_fixed, &s_scratch, big_blob, sizeof(big_blob), &blen) == LINK_SEAL_ERR_TOO_LARGE);
 
-    /* Measure high-water JSON workspace for the largest valid dense command (33,792B array of ints). */
+    /* Early-failure output clearing: releasing after an early failure must never touch garbage. */
     {
-        size_t pos = 0;
-        memcpy(big_json, "{\"p\":[", 6); pos = 6;
-        while (pos + 2 < LINK_SEAL_MAX_PLAINTEXT - 2) {
-            if (pos > 6) big_json[pos++] = ',';
-            big_json[pos++] = '0';
+        lj_doc_t bad_doc;
+        memset(&bad_doc, 0xAA, sizeof(bad_doc));
+        CHECK(lj_parse_ex(NULL, 0, s_json_ws, sizeof(s_json_ws), LINK_SCHEMA_MAX_JSON_VALUES, true, &bad_doc) == LJ_ERR_INVALID);
+        lj_doc_release(&bad_doc);
+        CHECK(bad_doc.root == LINK_JSON_NONE);
+
+        link_seal_opened_req_t bad_req;
+        memset(&bad_req, 0xAA, sizeof(bad_req));
+        CHECK(link_seal_open_request(long_dev, strlen(long_dev), kid0, root0, "show", 4,
+                                     "bad!", 4, &s_scratch, &bad_req) == LINK_SEAL_ERR_BAD_SEAL);
+        link_seal_opened_req_release(&bad_req);
+        CHECK(bad_req.doc.root == LINK_JSON_NONE);
+    }
+
+    /* Worst-case board parse workspace: schema-valid rhythm.play hitting BOTH 33,792B plaintext
+     * and exact 4,096 JSON values fits at every start alignment 0..15 in link_seal_json_ws_bytes()
+     * (well under 128 KiB), and 4,097 values fails with LINK_SEAL_ERR_TOO_LARGE before allocating past it. */
+    {
+        size_t worst_ws = link_seal_json_ws_bytes();
+        CHECK(worst_ws < 128u * 1024u);
+        CHECK(worst_ws <= sizeof(s_json_ws));
+
+        /* Build {"args":{"bpm":120,"pick":0,"regions":[{"p":[0,0,...],"s":"aaa..."}],"rhythms":[{}]},"rid":"<22>"}
+         * Fixed nodes: root(1), rid(1), args(1), bpm(1), pick(1), regions(1), regions[0](1), p(1), s(1), rhythms(1), rhythms[0](1) = 11.
+         * Add K = 4096 - 11 = 4085 zeros in p -> total 4096 nodes, and pad s to exact 33,792 bytes! */
+        uint8_t ka2d_w[32], kd2a_w[32], kmsg_w[32], hdr_w[LINK_SEAL_HEADER_BYTES];
+        CHECK(link_seal_derive_session_keys(root0, sc1, ka2d_w, kd2a_w) == LINK_SEAL_OK);
+        CHECK(link_seal_derive_msg_key(ka2d_w, n_fixed, kmsg_w) == LINK_SEAL_OK);
+        link_seal_build_header(LINK_SEAL_KIND_REQUEST, kid0, sc1, n_fixed, hdr_w);
+        uint8_t zero_bind[16] = {0}, zero_iv[12] = {0};
+        size_t ad_w_len = 0;
+        CHECK(link_seal_build_ad(LINK_SEAL_DIR_A2D, (const uint8_t *)long_dev, strlen(long_dev),
+                                 (const uint8_t *)"rhythm.play", 11, zero_bind, hdr_w,
+                                 s_scratch.ad_buf, sizeof(s_scratch.ad_buf), &ad_w_len));
+
+        for (int extra = 0; extra <= 1; extra++) {
+            uint32_t k_zeros = (LINK_SCHEMA_MAX_JSON_VALUES - 11u) + (uint32_t)extra;
+            const char *pre = "{\"args\":{\"bpm\":120,\"pick\":0,\"regions\":[{\"p\":[";
+            const char *mid = "],\"s\":\"";
+            const char *suf = "\"}],\"rhythms\":[{}]},\"rid\":\"AAAAAAAAAAAAAAAAAAAAAA\"}";
+            size_t p_len = (size_t)k_zeros * 2u - 1u;
+            size_t fixed_len = strlen(pre) + p_len + strlen(mid) + strlen(suf);
+            CHECK(fixed_len <= LINK_SEAL_MAX_PLAINTEXT);
+            size_t s_pad = LINK_SEAL_MAX_PLAINTEXT - fixed_len;
+
+            size_t pos = 0;
+            memcpy(big_json + pos, pre, strlen(pre)); pos += strlen(pre);
+            for (uint32_t i = 0; i < k_zeros; i++) {
+                if (i > 0) big_json[pos++] = ',';
+                big_json[pos++] = '0';
+            }
+            memcpy(big_json + pos, mid, strlen(mid)); pos += strlen(mid);
+            memset(big_json + pos, 'a', s_pad); pos += s_pad;
+            memcpy(big_json + pos, suf, strlen(suf)); pos += strlen(suf);
+            CHECK(pos == LINK_SEAL_MAX_PLAINTEXT);
+
+            static uint8_t ct_buf[LINK_SEAL_MAX_BLOB];
+            memcpy(ct_buf, hdr_w, LINK_SEAL_HEADER_BYTES);
+            CHECK(link_aes_gcm_encrypt(kmsg_w, zero_iv, s_scratch.ad_buf, ad_w_len,
+                                       big_json, LINK_SEAL_MAX_PLAINTEXT,
+                                       ct_buf + LINK_SEAL_HEADER_BYTES,
+                                       ct_buf + LINK_SEAL_HEADER_BYTES + LINK_SEAL_MAX_PLAINTEXT) == LINK_SEAL_OK);
+            size_t wblob_len = 0;
+            CHECK(link_b64url_encode(ct_buf, LINK_SEAL_MAX_BLOB, big_blob, sizeof(big_blob), &wblob_len));
+
+            static uint8_t exact_ws[112 * 1024 + 16];
+            for (size_t off = 0; off < 16; off++) {
+                s_scratch.json_ws = exact_ws + off;
+                s_scratch.json_ws_cap = worst_ws;
+                link_seal_opened_req_t opened;
+                link_seal_err_t rc = link_seal_open_request_kdir(
+                    long_dev, strlen(long_dev), kid0, ka2d_w, sc1,
+                    "rhythm.play", 11, big_blob, wblob_len, &s_scratch, &opened);
+                if (extra == 0) {
+                    CHECK(rc == LINK_SEAL_OK);
+                    CHECK(opened.doc.val_count == LINK_SCHEMA_MAX_JSON_VALUES);
+                    CHECK(link_seal_validate_cmd("rhythm.play", 11, &opened.doc, opened.args_idx,
+                                                 NULL, LINK_JSON_NONE) == LINK_SEAL_OK);
+                    link_seal_opened_req_release(&opened);
+                } else {
+                    CHECK(rc == LINK_SEAL_ERR_TOO_LARGE);
+                    CHECK(opened.doc.val_count == 0);
+                    link_seal_opened_req_release(&opened);
+                }
+            }
         }
-        memcpy(big_json + pos, "]}", 2); pos += 2;
-        lj_doc_t dense;
-        CHECK(lj_parse_object(big_json, pos, s_json_ws, sizeof(s_json_ws), &dense));
-        size_t min_ws = (sizeof(uint32_t) * 5u * LINK_JSON_MAX_DEPTH) + (pos + 1u) + 16u +
-                        (size_t)dense.val_count * sizeof(lj_val_t) +
-                        (size_t)dense.elem_used * sizeof(uint32_t);
-        CHECK(min_ws < sizeof(s_json_ws));
-        lj_doc_release(&dense);
+        s_scratch.json_ws = s_json_ws;
+        s_scratch.json_ws_cap = sizeof(s_json_ws);
     }
 
     /* Allowlist & unsealed allowlist sanity (including Blocker 4 embedded NULs). */

@@ -44,6 +44,9 @@ const SCHEMA_PATTERNS = Object.assign(Object.create(null), Object.fromEntries(Ob
 export const MAX_ASK_OPTIONS = COMMAND_SCHEMA.commands.ask.fields.options.maxByCount.length;
 export const MAX_SAFE_JSON_INT = Number.MAX_SAFE_INTEGER; // 9007199254740991
 export const MAX_JSON_DEPTH = 64;
+export const MAX_PAIR_M1_BYTES = COMMAND_SCHEMA.limits.maxPairM1Bytes;
+export const MAX_PAIR_M1_B64 = Math.floor(MAX_PAIR_M1_BYTES / 3) * 4 + (MAX_PAIR_M1_BYTES % 3 ? (MAX_PAIR_M1_BYTES % 3) + 1 : 0);
+export const MAX_JSON_VALUES = COMMAND_SCHEMA.limits.maxJsonValues;
 export const SC_QUERY_TIMEOUT_MS = 10_000;
 export const SC_FRESH_MS = 4 * 60 * 1000;
 export const REPLAY_SET_MAX = 128;
@@ -168,7 +171,8 @@ const assertValidUnicode = (s, code = "bad_seal") => {
 };
 const compareUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
-function encodeCanonical(value, depth, seen) {
+function encodeCanonical(value, depth, seen, state) {
+  if (++state.values > MAX_JSON_VALUES) throw new SealError("too_large", "JSON value limit exceeded");
   if (value === null) return "null";
   const t = typeof value;
   if (t === "boolean") return value ? "true" : "false";
@@ -188,7 +192,7 @@ function encodeCanonical(value, depth, seen) {
       for (let i = 0; i < value.length; i++) {
         const desc = Object.getOwnPropertyDescriptor(value, i);
         if (!desc || !hasOwn(desc, "value")) throw new SealError("bad_seal", "sparse or accessor array element not supported");
-        parts[i] = encodeCanonical(desc.value, depth + 1, seen);
+        parts[i] = encodeCanonical(desc.value, depth + 1, seen, state);
       }
       return "[" + parts.join(",") + "]";
     }
@@ -201,13 +205,13 @@ function encodeCanonical(value, depth, seen) {
       entries.push([k, desc.value]);
     }
     entries.sort((a, b) => compareUtf8(a[0], b[0]));
-    return "{" + entries.map(([k, v]) => JSON.stringify(k) + ":" + encodeCanonical(v, depth + 1, seen)).join(",") + "}";
+    return "{" + entries.map(([k, v]) => JSON.stringify(k) + ":" + encodeCanonical(v, depth + 1, seen, state)).join(",") + "}";
   } finally {
     seen.delete(value);
   }
 }
 
-export const canonicalJson = (value) => encodeCanonical(value, 0, new Set());
+export const canonicalJson = (value) => encodeCanonical(value, 0, new Set(), { values: 0 });
 const normalizeJsonObject = (value) => {
   if (!isPlainObject(value)) throw new SealError("bad_seal", "expected a plain object");
   return parseJsonObject(Buffer.from(canonicalJson(value), "utf8"), "bad_seal", true);
@@ -215,8 +219,8 @@ const normalizeJsonObject = (value) => {
 const tryNormalizeJsonObject = (value) => { try { return normalizeJsonObject(value); } catch { return null; } };
 
 // Strict RFC 8259 JSON parser: rejects leading UTF-8 BOM, lone surrogate escapes,
-// duplicate object keys, depth > MAX_JSON_DEPTH, unsafe numbers and trailing data.
-export function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
+// duplicate object keys, depth > MAX_JSON_DEPTH, values > MAX_JSON_VALUES, unsafe numbers and trailing data.
+export function parseStrictJson(bytes, code = "bad_seal", nullProto = false, maxValues = MAX_JSON_VALUES) {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     throw new SealError(code, "UTF-8 BOM not allowed in JSON");
   }
@@ -228,6 +232,7 @@ export function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
   }
   const len = str.length;
   let pos = 0;
+  let values = 0;
 
   const skipWs = () => {
     while (pos < len) {
@@ -345,6 +350,7 @@ export function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
   const parseValue = (depth) => {
     skipWs();
     if (pos >= len) throw new SealError(code, "unexpected end of JSON");
+    if (maxValues > 0 && ++values > maxValues) throw new SealError("too_large", "JSON value limit exceeded");
     const c = str.charCodeAt(pos);
     if (c === 0x7b) {
       if (depth + 1 > MAX_JSON_DEPTH) throw new SealError(code, "JSON nesting too deep");
@@ -593,7 +599,9 @@ function noiseWriteM1(hs, payloadBytes, ephemeralPrivOpt) {
 function noiseReadM1(hs, m1Bytes) {
   try {
     const m1 = Buffer.from(m1Bytes);
-    if (m1.length < 32 + GCM_TAG_BYTES) throw new SealError("bad_invite", "m1 too short");
+    if (m1.length < 32 + GCM_TAG_BYTES || m1.length > MAX_PAIR_M1_BYTES) {
+      throw new SealError("bad_invite", "invalid m1 length");
+    }
     mixKeyAndHash(hs, hs.psk);
     hs.rePub = Buffer.from(m1.subarray(0, 32));
     mixHash(hs, hs.rePub);
@@ -786,6 +794,17 @@ export function pairFinish(state, receiptInput, opts = {}) {
 }
 
 function responderAcceptInternal(invite, deviceId, m1Input, scInput, ephemeralPrivOpt) {
+  if (typeof m1Input === "string") {
+    if (m1Input.length === 0 || m1Input.length > MAX_PAIR_M1_B64) {
+      throw new SealError("bad_invite", "invalid m1 length");
+    }
+  } else if (Buffer.isBuffer(m1Input) || m1Input instanceof Uint8Array) {
+    if (m1Input.length < 32 + GCM_TAG_BYTES || m1Input.length > MAX_PAIR_M1_BYTES) {
+      throw new SealError("bad_invite", "invalid m1 length");
+    }
+  } else {
+    throw new SealError("bad_invite", "invalid m1 input");
+  }
   const psk = parseInvite(invite);
   let hs = null, k1, k2;
   try {

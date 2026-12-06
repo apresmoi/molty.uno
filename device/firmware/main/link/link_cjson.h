@@ -13,6 +13,14 @@
 #define LINK_JSON_MAX_DEPTH 64
 #define LINK_JSON_MAX_SAFE_INT INT64_C(9007199254740991)
 #define LINK_JSON_NONE UINT32_MAX
+#define LJ_NEXT_NONE UINT16_MAX
+
+typedef enum {
+    LJ_OK = 0,
+    LJ_ERR_INVALID = 1,
+    LJ_ERR_TOO_LARGE = 2,
+    LJ_ERR_NO_SPACE = 3,
+} lj_err_t;
 
 typedef enum {
     LJ_NULL = 0,
@@ -27,10 +35,9 @@ typedef enum {
 typedef struct {
     uint8_t type;
     uint8_t bval;
-    uint16_t _pad;
-    uint32_t key_off; /* object member key offset in str_buf */
-    uint32_t key_len; /* object member key byte length */
-    uint32_t next;    /* temporary link during parse */
+    uint16_t next;    /* temporary link during parse (LJ_NEXT_NONE = none) */
+    uint16_t key_off; /* object member key offset in str_buf */
+    uint16_t key_len; /* object member key byte length */
     union {
         int64_t ival;
         double fval;
@@ -46,19 +53,26 @@ typedef struct {
     lj_val_t *vals;
     uint32_t val_cap;
     uint32_t val_count;
-    uint32_t *elems;
+    uint16_t *elems;
     uint32_t elem_cap;
     uint32_t elem_used;
     uint32_t root;
 } lj_doc_t;
 
-/* Parse RFC 8259 JSON strictly into doc, using workspace[0..ws_cap-1].
- * Rejects leading UTF-8 BOM, invalid UTF-8, lone surrogates, duplicate keys,
- * depth > 64, unsafe integers/floats, and trailing data.
- * Object members are sorted in canonical UTF-8 byte order during parsing. */
-bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc);
+/* Exact worst-case workspace byte size for any JSON up to max_raw_len bytes and max_values nodes,
+ * independent of workspace start alignment. */
+size_t lj_workspace_bytes(size_t max_raw_len, uint32_t max_values);
 
-/* Same as lj_parse, also requiring the root value to be a JSON object. */
+/* Parse RFC 8259 JSON strictly into doc, using workspace[0..ws_cap-1].
+ * Always clears *doc on entry. Rejects leading UTF-8 BOM, invalid UTF-8, lone surrogates,
+ * duplicate keys, depth > 64, unsafe integers/floats, trailing data, and (when max_values > 0)
+ * more than max_values JSON value nodes (LJ_ERR_TOO_LARGE, enforced before allocating past it).
+ * Object members are sorted in canonical UTF-8 byte order during parsing. */
+lj_err_t lj_parse_ex(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap,
+                     uint32_t max_values, bool require_object, lj_doc_t *doc);
+
+/* Convenience wrappers (unlimited up to workspace / UINT16_MAX values). */
+bool lj_parse(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc);
 bool lj_parse_object(const uint8_t *raw, size_t raw_len, void *workspace, size_t ws_cap, lj_doc_t *doc);
 
 /* Wipe decoded strings, values, and indices from doc's workspace and reset doc. */
@@ -71,7 +85,10 @@ bool lj_write_canonical(const lj_doc_t *doc, uint32_t idx, uint8_t *out, size_t 
 /* Return canonical JSON byte length of value node idx without writing to a buffer. */
 bool lj_canonical_len(const lj_doc_t *doc, uint32_t idx, size_t *out_len);
 
-/* Convenience: strict parse + canonical write (set require_object=true for objects only). */
+/* Convenience: strict parse + canonical write (with optional max_values budget). */
+lj_err_t lj_canonicalize_ex(const uint8_t *raw, size_t raw_len, bool require_object,
+                            uint32_t max_values, void *workspace, size_t ws_cap,
+                            uint8_t *out, size_t out_cap, size_t *out_len);
 bool lj_canonicalize(const uint8_t *raw, size_t raw_len, bool require_object,
                      void *workspace, size_t ws_cap,
                      uint8_t *out, size_t out_cap, size_t *out_len);

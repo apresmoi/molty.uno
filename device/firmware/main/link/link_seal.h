@@ -65,6 +65,9 @@ typedef struct {
     size_t  json_ws_cap;
 } link_seal_scratch_t;
 
+/* Exact worst-case JSON workspace bytes needed for any sealed request/reply within shared limits. */
+size_t link_seal_json_ws_bytes(void);
+
 /* ---- Board slot descriptor (in-RAM view of a paired slot) ---- */
 
 typedef struct {

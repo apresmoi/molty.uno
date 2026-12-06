@@ -85,7 +85,10 @@ var (
 	kindToName = map[byte]string{KindRequest: "request", KindAck: "ack", KindResult: "result", KindEvent: "event", KindFinal: "final"}
 	nameToKind = map[string]byte{"request": KindRequest, "ack": KindAck, "result": KindResult, "event": KindEvent, "final": KindFinal}
 
-	cmdSchema = loadCommandSchema()
+	cmdSchema      = loadCommandSchema()
+	MaxPairM1Bytes = cmdSchema.maxPairM1Bytes
+	MaxPairM1B64   = b64URLEncodedLen(cmdSchema.maxPairM1Bytes)
+	MaxJSONValues  = cmdSchema.maxJSONValues
 
 	observerMu          sync.RWMutex
 	trafficSealObserver func(dir, kind byte, name string)
@@ -123,6 +126,13 @@ type Link struct {
 	Root     string `json:"root"`
 	Name     string `json:"name"`
 	PairedAt string `json:"paired_at"`
+}
+
+func b64URLEncodedLen(n int) int {
+	if rem := n % 3; rem != 0 {
+		return (n/3)*4 + rem + 1
+	}
+	return (n / 3) * 4
 }
 
 func B64URLEncode(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -410,12 +420,24 @@ type visitKey struct {
 	length int
 }
 
-func appendCanonicalJSONBytes(dst, raw []byte, depth int, seen map[visitKey]struct{}) ([]byte, error) {
-	decoded, err := decodeStrictJSONValueDepth(raw, depth, CodeBadSeal)
+func consumeJSONValue(values *int) error {
+	*values++
+	if *values > MaxJSONValues {
+		return newErr(CodeTooLarge, "JSON value limit exceeded")
+	}
+	return nil
+}
+
+func appendCanonicalJSONBytes(dst, raw []byte, depth int, seen map[visitKey]struct{}, values *int) ([]byte, error) {
+	rem := MaxJSONValues - *values
+	if rem <= 0 {
+		return nil, newErr(CodeTooLarge, "JSON value limit exceeded")
+	}
+	decoded, err := decodeStrictJSONValueDepth(raw, depth, rem, CodeBadSeal)
 	if err != nil {
 		return nil, err
 	}
-	return appendCanonicalValue(dst, decoded, depth, seen)
+	return appendCanonicalValue(dst, decoded, depth, seen, values)
 }
 
 func enterCycle(seen map[visitKey]struct{}, key visitKey) (func(), error) {
@@ -426,16 +448,25 @@ func enterCycle(seen map[visitKey]struct{}, key visitKey) (func(), error) {
 	return func() { delete(seen, key) }, nil
 }
 
-func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct{}) ([]byte, error) {
+func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct{}, values *int) ([]byte, error) {
 	if v == nil {
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		return append(dst, "null"...), nil
 	}
 	rv := reflect.ValueOf(v)
 	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		return append(dst, "null"...), nil
 	}
 	switch x := v.(type) {
 	case json.Number:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		f, err := parseJSONNumber(string(x), CodeBadSeal)
 		if err != nil {
 			return nil, err
@@ -446,32 +477,47 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 		if err != nil {
 			return nil, err
 		}
-		return appendCanonicalJSONBytes(dst, raw, depth, seen)
+		return appendCanonicalJSONBytes(dst, raw, depth, seen, values)
 	case json.Marshaler:
 		raw, err := x.MarshalJSON()
 		if err != nil {
 			return nil, newErr(CodeBadSeal, err.Error())
 		}
-		return appendCanonicalJSONBytes(dst, raw, depth, seen)
+		return appendCanonicalJSONBytes(dst, raw, depth, seen, values)
 	}
 	switch rv.Kind() {
 	case reflect.Bool:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		return strconv.AppendBool(dst, rv.Bool()), nil
 	case reflect.String:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		return appendCanonicalString(dst, rv.String())
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		n := rv.Int()
 		if n < -MaxSafeJSONInt || n > MaxSafeJSONInt {
 			return nil, newErr(CodeBadSeal, "JSON integer out of safe range")
 		}
 		return strconv.AppendInt(dst, n, 10), nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		n := rv.Uint()
 		if n > uint64(MaxSafeJSONInt) {
 			return nil, newErr(CodeBadSeal, "JSON integer out of safe range")
 		}
 		return strconv.AppendUint(dst, n, 10), nil
 	case reflect.Float32, reflect.Float64:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		return appendCanonicalFloat(dst, rv.Float())
 	case reflect.Pointer:
 		leave, err := enterCycle(seen, visitKey{typ: rv.Type(), ptr: rv.Pointer()})
@@ -479,8 +525,11 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 			return nil, err
 		}
 		defer leave()
-		return appendCanonicalValue(dst, rv.Elem().Interface(), depth, seen)
+		return appendCanonicalValue(dst, rv.Elem().Interface(), depth, seen, values)
 	case reflect.Slice, reflect.Array:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return append(dst, "null"...), nil
 		}
@@ -500,12 +549,15 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 				dst = append(dst, ',')
 			}
 			var err error
-			if dst, err = appendCanonicalValue(dst, rv.Index(i).Interface(), depth+1, seen); err != nil {
+			if dst, err = appendCanonicalValue(dst, rv.Index(i).Interface(), depth+1, seen, values); err != nil {
 				return nil, err
 			}
 		}
 		return append(dst, ']'), nil
 	case reflect.Map:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		if rv.IsNil() {
 			return append(dst, "null"...), nil
 		}
@@ -534,7 +586,7 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 				return nil, err
 			}
 			val := rv.MapIndex(reflect.ValueOf(k).Convert(rv.Type().Key())).Interface()
-			if dst, err = appendCanonicalValue(append(dst, ':'), val, depth+1, seen); err != nil {
+			if dst, err = appendCanonicalValue(append(dst, ':'), val, depth+1, seen, values); err != nil {
 				return nil, err
 			}
 		}
@@ -544,22 +596,28 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 		if err != nil {
 			return nil, newErr(CodeBadSeal, err.Error())
 		}
-		return appendCanonicalJSONBytes(dst, raw, depth, seen)
+		return appendCanonicalJSONBytes(dst, raw, depth, seen, values)
 	default:
+		if err := consumeJSONValue(values); err != nil {
+			return nil, err
+		}
 		return nil, newErr(CodeBadSeal, "unsupported JSON value")
 	}
 }
 
 func CanonicalJSON(v any) ([]byte, error) {
-	return appendCanonicalValue(make([]byte, 0, 64), v, 0, make(map[visitKey]struct{}))
+	values := 0
+	return appendCanonicalValue(make([]byte, 0, 64), v, 0, make(map[visitKey]struct{}), &values)
 }
 
 // Strict RFC 8259 JSON parser: rejects UTF-8 BOM, invalid UTF-8, lone surrogate escapes,
-// duplicate keys, depth > MaxJSONDepth, unsafe numbers and trailing data.
+// duplicate keys, depth > MaxJSONDepth, values > MaxJSONValues, unsafe numbers and trailing data.
 type strictJSONParser struct {
-	raw  []byte
-	pos  int
-	code string
+	raw       []byte
+	pos       int
+	values    int
+	maxValues int
+	code      string
 }
 
 func (p *strictJSONParser) skipWs() {
@@ -667,6 +725,12 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 	if p.pos >= len(p.raw) {
 		return nil, newErr(p.code, "unexpected end of JSON")
 	}
+	if p.maxValues > 0 {
+		p.values++
+		if p.values > p.maxValues {
+			return nil, newErr(CodeTooLarge, "JSON value limit exceeded")
+		}
+	}
 	switch c := p.raw[p.pos]; {
 	case c == '{':
 		if depth+1 > MaxJSONDepth {
@@ -744,11 +808,11 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 	}
 }
 
-func decodeStrictJSONValueDepth(raw []byte, startDepth int, code string) (any, error) {
+func decodeStrictJSONValueDepth(raw []byte, startDepth, maxValues int, code string) (any, error) {
 	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) || !utf8.Valid(raw) {
 		return nil, newErr(code, "invalid UTF-8 or BOM in JSON")
 	}
-	p := strictJSONParser{raw: raw, code: code}
+	p := strictJSONParser{raw: raw, maxValues: maxValues, code: code}
 	v, err := p.parseValue(startDepth)
 	if err != nil {
 		return nil, err
@@ -761,7 +825,7 @@ func decodeStrictJSONValueDepth(raw []byte, startDepth int, code string) (any, e
 }
 
 func decodeStrictJSONValue(raw []byte, code string) (any, error) {
-	return decodeStrictJSONValueDepth(raw, 0, code)
+	return decodeStrictJSONValueDepth(raw, 0, MaxJSONValues, code)
 }
 func DecodeStrictJSON(raw []byte) (any, error) { return decodeStrictJSONValue(raw, CodeBadSeal) }
 func DecodeStrictJSONObject(raw []byte) (map[string]any, error) {
@@ -975,6 +1039,9 @@ type ResponderState struct {
 }
 
 func responderAcceptWithKey(invite, deviceID, m1B64 string, sc, ephemeralPriv []byte) (*ResponderState, string, string, error) {
+	if len(m1B64) == 0 || len(m1B64) > MaxPairM1B64 {
+		return nil, "", "", newErr(CodeBadInvite, "invalid m1 length")
+	}
 	if len(sc) != 16 {
 		return nil, "", "", newErr(CodeBadInvite, "sc must be 16 bytes")
 	}
@@ -1509,11 +1576,13 @@ type cmdRule struct {
 }
 
 type compiledSchema struct {
-	readCommands map[string]bool
-	enums        map[string]map[string]bool
-	patterns     map[string]*regexp.Regexp
-	commands     map[string]*cmdRule
-	maxAskOpts   int
+	maxPairM1Bytes int
+	maxJSONValues  int
+	readCommands   map[string]bool
+	enums          map[string]map[string]bool
+	patterns       map[string]*regexp.Regexp
+	commands       map[string]*cmdRule
+	maxAskOpts     int
 }
 
 func stringSet(list []string) map[string]bool {
@@ -1526,6 +1595,10 @@ func stringSet(list []string) map[string]bool {
 
 func loadCommandSchema() *compiledSchema {
 	var raw struct {
+		Limits struct {
+			MaxPairM1Bytes int `json:"maxPairM1Bytes"`
+			MaxJSONValues  int `json:"maxJsonValues"`
+		} `json:"limits"`
 		ReadCommands []string                        `json:"readCommands"`
 		Enums        map[string][]string             `json:"enums"`
 		Patterns     map[string]string               `json:"patterns"`
@@ -1535,11 +1608,16 @@ func loadCommandSchema() *compiledSchema {
 	if err := json.Unmarshal(sealschema.CommandSchemaJSON, &raw); err != nil {
 		panic("invalid embedded command schema: " + err.Error())
 	}
+	if raw.Limits.MaxPairM1Bytes < 48 || raw.Limits.MaxJSONValues < 1 {
+		panic("invalid embedded command schema limits")
+	}
 	s := &compiledSchema{
-		readCommands: stringSet(raw.ReadCommands),
-		enums:        make(map[string]map[string]bool, len(raw.Enums)+1),
-		patterns:     make(map[string]*regexp.Regexp, len(raw.Patterns)),
-		commands:     make(map[string]*cmdRule, len(raw.Commands)),
+		maxPairM1Bytes: raw.Limits.MaxPairM1Bytes,
+		maxJSONValues:  raw.Limits.MaxJSONValues,
+		readCommands:   stringSet(raw.ReadCommands),
+		enums:          make(map[string]map[string]bool, len(raw.Enums)+1),
+		patterns:       make(map[string]*regexp.Regexp, len(raw.Patterns)),
+		commands:       make(map[string]*cmdRule, len(raw.Commands)),
 	}
 	for k, list := range raw.Enums {
 		s.enums[k] = stringSet(list)

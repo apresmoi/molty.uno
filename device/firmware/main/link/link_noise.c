@@ -5,6 +5,7 @@
 
 #include "link_cjson.h"
 #include "link_rand.h"
+#include "link_schema.h"
 #include "mbedtls/constant_time.h"
 #include "mbedtls/ecdh.h"
 #include "mbedtls/ecp.h"
@@ -570,7 +571,9 @@ static link_seal_err_t noise_resp_read_m1(noise_hs_t *hs,
                                           uint8_t *m1_pt_out, size_t m1_pt_cap, size_t *m1_pt_len)
 {
     if (m1_pt_len) *m1_pt_len = 0;
-    if (!hs || !psk || !m1 || m1_len < 48u) return LINK_SEAL_ERR_BAD_INVITE;
+    if (!hs || !psk || !m1 || m1_len < 48u || m1_len > LINK_SCHEMA_MAX_PAIR_M1_BYTES) {
+        return LINK_SEAL_ERR_BAD_INVITE;
+    }
     size_t ct1_len = m1_len - 32u;
     size_t pt1_len = ct1_len - 16u;
     if (pt1_len > m1_pt_cap || (pt1_len > 0 && !m1_pt_out)) return LINK_SEAL_ERR_NO_SPACE;
@@ -796,7 +799,9 @@ static bool parse_m1_agent_name(const uint8_t *pt, size_t pt_len,
                                 size_t *name_len_out)
 {
     lj_doc_t doc;
-    if (!lj_parse_object(pt, pt_len, json_ws, json_ws_cap, &doc)) return false;
+    if (lj_parse_ex(pt, pt_len, json_ws, json_ws_cap, LINK_SCHEMA_MAX_JSON_VALUES, true, &doc) != LJ_OK) {
+        return false;
+    }
     bool ok = false;
     const lj_val_t *root = lj_val(&doc, doc.root);
     if (root && root->u.list.count == 1) {
@@ -831,6 +836,11 @@ static link_seal_err_t resp_accept_impl(link_noise_resp_t *resp,
     }
     link_noise_resp_abort(resp);
 
+    /* Enforce shared pairing m1 size limit before any invite/base64/Noise work. */
+    if (!m1_b64 || m1_b64_len == 0 || m1_b64_len > LINK_SCHEMA_MAX_PAIR_M1_B64) {
+        return LINK_SEAL_ERR_BAD_INVITE;
+    }
+
     uint8_t psk[32], inv_id[8];
     uint8_t m2_raw[LINK_NOISE_M2_RAW_LEN];
     uint8_t h[32], k1[32], k2[32];
@@ -853,7 +863,10 @@ static link_seal_err_t resp_accept_impl(link_noise_resp_t *resp,
     if (err != LINK_SEAL_OK) goto cleanup;
 
     size_t m1_len = 0;
-    if (!link_b64url_decode(m1_b64, m1_b64_len, scratch->raw_buf, sizeof(scratch->raw_buf), &m1_len)) {
+    size_t m1_cap = LINK_SCHEMA_MAX_PAIR_M1_BYTES < sizeof(scratch->raw_buf)
+                        ? LINK_SCHEMA_MAX_PAIR_M1_BYTES
+                        : sizeof(scratch->raw_buf);
+    if (!link_b64url_decode(m1_b64, m1_b64_len, scratch->raw_buf, m1_cap, &m1_len)) {
         err = LINK_SEAL_ERR_BAD_INVITE;
         goto cleanup;
     }

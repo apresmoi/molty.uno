@@ -788,9 +788,21 @@ for (const tc of CONF.cases) {
     let raw;
     if (tc.input.raw_hex !== undefined) raw = Buffer.from(tc.input.raw_hex, "hex");
     else if (tc.input.array_depth !== undefined) raw = Buffer.from(`{"ok":true,"result":{"x":${"[".repeat(tc.input.array_depth)}0${"]".repeat(tc.input.array_depth)}}}`, "utf8");
+    else if (tc.input.array_len !== undefined) raw = Buffer.from(`{"x":[${new Array(tc.input.array_len).fill("0").join(",")}]}`, "utf8");
     else raw = Buffer.from(tc.input.raw_utf8, "utf8");
     push({ id: `cjson:conf:${tc.id}`, op: "canonical_roundtrip", raw_hex: raw.toString("hex") });
   }
+}
+// Shared JSON value budget boundary rows (at limit, one over, and over-with-trailing-garbage).
+{
+  const atLimit = Buffer.from(`{"x":[${new Array(seal.MAX_JSON_VALUES - 2).fill("0").join(",")}]}`, "utf8");
+  const overLimit = Buffer.from(`{"x":[${new Array(seal.MAX_JSON_VALUES - 1).fill("0").join(",")}]}`, "utf8");
+  const overTrunc = Buffer.from(`{"x":[${new Array(seal.MAX_JSON_VALUES - 1).fill("0").join(",")}`, "utf8");
+  push({ id: "cjson:values_exact_limit", op: "canonical_roundtrip", raw_hex: atLimit.toString("hex") });
+  push({ id: "cjson:values_one_over", op: "canonical_roundtrip", raw_hex: overLimit.toString("hex") });
+  push({ id: "cjson:values_one_over_trunc", op: "canonical_roundtrip", raw_hex: overTrunc.toString("hex") });
+  push({ id: "jsonobj:values_exact_limit", op: "parse_json_object", raw_hex: atLimit.toString("hex") });
+  push({ id: "jsonobj:values_one_over", op: "parse_json_object", raw_hex: overLimit.toString("hex") });
 }
 for (let i = 0; i < ODD_NUMBERS.length; i++) {
   push({ id: `cjson:num:${i}`, op: "canonical_roundtrip", raw_hex: Buffer.from(`{"n":${ODD_NUMBERS[i]}}`, "utf8").toString("hex") });
@@ -1039,6 +1051,14 @@ for (const [tag, buf] of mutateJsonObject({ items: [{ k: "atlas", r: 1 }] }, 60,
   });
 }
 for (const c of cmdCases) push({ ...c, id: `cmdv:${c.id}`, op: "private_command_validate" });
+// Shared JSON value budget boundary rows on schema-valid rhythm.play commands (4094/4095/4096/4097 args values).
+for (const argsNodes of [seal.MAX_JSON_VALUES - 2, seal.MAX_JSON_VALUES - 1, seal.MAX_JSON_VALUES, seal.MAX_JSON_VALUES + 1]) {
+  const k = argsNodes - 8;
+  const rawArgs = Buffer.from(JSON.stringify({ bpm: 120, pick: 0, rhythms: [{}], regions: [{ p: new Array(k).fill(0) }] }), "utf8");
+  const c = { id: `rhythm_values_${argsNodes}`, name: "rhythm.play", args_hex: rawArgs.toString("hex") };
+  cmdCases.push(c);
+  push({ ...c, id: `cmdv:${c.id}`, op: "private_command_validate" });
+}
 push({ id: "cmdv:nul_show", op: "private_command_validate", name: "show\x00extra", args_hex: Buffer.from('{"text":"hi"}', "utf8").toString("hex") });
 push({ id: "cmdv:nul_status", op: "private_command_validate", name: "status\x00extra", args_hex: Buffer.from("{}", "utf8").toString("hex") });
 
@@ -1046,6 +1066,29 @@ push({ id: "cmdv:nul_status", op: "private_command_validate", name: "status\x00e
 for (const [tag, buf] of mutateJsonObject({ rid: RID_B64, args: { text: "hello", wpm: 250 } }, 220, "sealed_req")) {
   const blob = sealRawTraffic(seal.DIR_A2D, seal.KIND_REQUEST, "show", Buffer.alloc(16), buf);
   if (blob) push({ id: tag, op: "sealed_request", name: "show", blob });
+}
+// Shared JSON value budget boundary rows on sealed requests (including simultaneous 33,792B + 4,096 nodes).
+{
+  const makeReqRaw = (totalValues, padToMaxBytes) => {
+    const fixedNodes = padToMaxBytes ? 11 : 10;
+    const reg = { p: new Array(totalValues - fixedNodes).fill(0) };
+    if (padToMaxBytes) reg.s = "";
+    const obj = { args: { bpm: 120, pick: 0, regions: [reg], rhythms: [{}] }, rid: RID_B64 };
+    if (padToMaxBytes) {
+      const baseLen = Buffer.byteLength(JSON.stringify(obj), "utf8");
+      reg.s = "a".repeat(seal.MAX_SEALED_PLAINTEXT - baseLen);
+    }
+    return Buffer.from(JSON.stringify(obj), "utf8");
+  };
+  for (const [tag, raw] of [
+    ["values_4096_max_bytes", makeReqRaw(seal.MAX_JSON_VALUES, true)],
+    ["values_4096_ok", makeReqRaw(seal.MAX_JSON_VALUES, false)],
+    ["values_4097_too_large", makeReqRaw(seal.MAX_JSON_VALUES + 1, false)],
+  ]) {
+    const blob = sealRawTraffic(seal.DIR_A2D, seal.KIND_REQUEST, "rhythm.play", Buffer.alloc(16), raw);
+    if (!blob) throw new Error(`failed to seal ${tag}`);
+    push({ id: `sealed_req:${tag}`, op: "sealed_request", name: "rhythm.play", blob });
+  }
 }
 const sampleReqBlob = seal.seal(LINK, SC_B64, "show", { text: "hi" }).blob;
 const sampleRepBlob = seal.sealReply(LINK, SC_B64, "result", "show", RID_B64, { ok: true }).blob;
@@ -1103,6 +1146,21 @@ for (const [tag, buf] of mutateJsonObject({ name: "test-agent" }, 120, "pair_m1"
   push({ id: tag, op: "pair_m1", m1: sealRawM1(buf) });
 }
 const validM1 = seal.pairStart(FX.invite, FX.device_id, "agent").m1;
+// Shared pairing m1 size limit boundary rows (exact limit, one over, and review blocker sizes).
+{
+  const baseM1 = '{"name":"test-agent"}';
+  for (const [tag, ptLen] of [
+    ["exact_1024", seal.MAX_PAIR_M1_BYTES - 48],
+    ["over_1025", seal.MAX_PAIR_M1_BYTES - 47],
+    ["review_33792", seal.MAX_SEALED_PLAINTEXT],
+    ["review_33793", seal.MAX_SEALED_PLAINTEXT + 1],
+    ["review_33803", seal.MAX_SEALED_PLAINTEXT + 11],
+  ]) {
+    const payload = Buffer.from(baseM1 + " ".repeat(ptLen - baseM1.length), "utf8");
+    push({ id: `pair_m1:${tag}`, op: "pair_m1", m1: sealRawM1(payload) });
+  }
+  push({ id: "pair_m1:bad_b64_over", op: "pair_m1", m1: "!".repeat(seal.MAX_PAIR_M1_B64 + 1) });
+}
 push({ id: "pair_m1:bad_inv", op: "pair_m1", flag: true, text: "mi1.short", name: FX.device_id, raw_hex: FX.sc, m1: validM1 });
 push({ id: "pair_m1:bad_sc", op: "pair_m1", flag: true, text: FX.invite, name: FX.device_id, raw_hex: "00".repeat(15), m1: validM1 });
 push({ id: "pair_m1:bad_dev", op: "pair_m1", flag: true, text: FX.invite, name: "", raw_hex: FX.sc, m1: validM1 });
@@ -1276,6 +1334,8 @@ try {
     { id: "srep:null_data", kind: "result", name: "show", rid: RID_B64, raw_hex: Buffer.from("null", "utf8").toString("hex") },
     { id: "srep:arr_data", kind: "result", name: "show", rid: RID_B64, raw_hex: Buffer.from("[]", "utf8").toString("hex") },
     { id: "srep:too_large", kind: "result", name: "show", rid: RID_B64, raw_hex: Buffer.from(JSON.stringify({ x: "a".repeat(seal.MAX_SEALED_PLAINTEXT) }), "utf8").toString("hex") },
+    { id: "srep:values_4096_ok", kind: "result", name: "show", rid: RID_B64, raw_hex: Buffer.from(JSON.stringify({ x: new Array(seal.MAX_JSON_VALUES - 2).fill(0) }), "utf8").toString("hex") },
+    { id: "srep:values_4097_too_large", kind: "result", name: "show", rid: RID_B64, raw_hex: Buffer.from(JSON.stringify({ x: new Array(seal.MAX_JSON_VALUES - 1).fill(0) }), "utf8").toString("hex") },
     { id: "srep:bad_link", kind: "result", name: "show", rid: RID_B64, raw_hex: Buffer.from('{"ok":true}', "utf8").toString("hex"), has_link: true, link_v: 1, link_dev: "", link_kid: LINK.kid, link_root: LINK.root },
   ].map((c) => ({ ...c, op: "seal_reply" }));
   const nodeSealReps = sealReplyInputs.map((tc) => {
