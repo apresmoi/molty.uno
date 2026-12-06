@@ -13,15 +13,6 @@ const (
 	MaxSayMarks = 16
 )
 
-var cueNames = map[string]bool{
-	"idle": true, "listening": true, "thinking": true, "speaking": true,
-	"happy": true, "sleepy": true, "surprised": true, "working": true,
-	"wiggle": true, "nod": true, "shake_head": true, "bounce": true,
-	"peek": true, "glance_left": true, "glance_right": true, "blink": true,
-	"wobble": true, "stretch": true, "look_up": true, "yawn": true,
-	"inspect": true, "paddle": true,
-}
-
 // CueMark is one [word, name] mark extracted from inline cues, marshaling as a JSON 2-tuple.
 type CueMark struct {
 	Word int
@@ -159,7 +150,7 @@ func ParseCues(text string) ParsedCues {
 			i++
 			continue
 		}
-		if name := normalizeCueName(string(runes[i+1 : closeIdx])); cueNames[name] {
+		if name := normalizeCueName(string(runes[i+1 : closeIdx])); cmdSchema.enums["cue"][name] {
 			found = append(found, foundMark{pos: len(out), name: name})
 		}
 		cut = true

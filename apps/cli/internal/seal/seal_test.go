@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,13 +23,13 @@ import (
 
 // Compile-time checks: public seal/pair/sc methods accept no caller-supplied nonce or randomness.
 var (
-	_ func(Link, string, string, map[string]any) (string, string, error)            = Seal
-	_ func(Link, string, string, string, string, map[string]any) (string, error)    = SealReply
-	_ func(Link, map[string]any) (string, error)                                    = NotesSeal
-	_ func(string, string, string) (*PairState, string, string, error)              = PairStart
-	_ func(*PairState, string) (*PairState, string, string, error)                  = PairOffer
-	_ func(string, string, string, []byte) (*ResponderState, string, string, error) = ResponderAccept
-	_ func(Link) (SCQueryMsg, error)                                                = SCQuery
+	_ func(Link, string, string, map[string]any, ...PrivateCommandOpts) (string, string, error) = Seal
+	_ func(Link, string, string, string, string, map[string]any) (string, error)                = SealReply
+	_ func(Link, map[string]any) (string, error)                                                = NotesSeal
+	_ func(string, string, string) (*PairState, string, string, error)                          = PairStart
+	_ func(*PairState, string) (*PairState, string, string, error)                              = PairOffer
+	_ func(string, string, string, []byte) (*ResponderState, string, string, error)             = ResponderAccept
+	_ func(Link) (SCQueryMsg, error)                                                            = SCQuery
 )
 
 func repoRoot(t *testing.T) string {
@@ -945,9 +946,9 @@ func TestBlobBindingLimitsAndPrivateBoundary(t *testing.T) {
 		t.Fatal("modified header kind must fail")
 	}
 
-	// Format-only Seal accepts synthetic 32,768-byte args and enforces 33,792-byte ceiling.
+	// Low-level format sealer accepts synthetic 32,768-byte args and enforces 33,792-byte ceiling.
 	synthVal := strings.Repeat("a", 32768-len(`{"x":""}`))
-	synthBlob, _, err := Seal(link, sc, "show", map[string]any{"x": synthVal})
+	synthBlob, _, err := sealWithRandom(link, sc, "show", map[string]any{"x": synthVal}, nil, nil)
 	if err != nil {
 		t.Fatalf("32,768-byte args must fit: %v", err)
 	}
@@ -957,10 +958,10 @@ func TestBlobBindingLimitsAndPrivateBoundary(t *testing.T) {
 
 	overhead := len(`{"args":{"x":""},"rid":"`) + 22 + len(`"}`)
 	exactVal := strings.Repeat("b", MaxSealedPlaintext-overhead)
-	if _, _, err := Seal(link, sc, "show", map[string]any{"x": exactVal}); err != nil {
+	if _, _, err := sealWithRandom(link, sc, "show", map[string]any{"x": exactVal}, nil, nil); err != nil {
 		t.Fatalf("exact 33,792-byte plaintext must fit: %v", err)
 	}
-	if _, _, err := Seal(link, sc, "show", map[string]any{"x": exactVal + "b"}); !errors.Is(err, ErrTooLarge) {
+	if _, _, err := sealWithRandom(link, sc, "show", map[string]any{"x": exactVal + "b"}, nil, nil); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("33,793-byte plaintext must fail with ErrTooLarge, got %v", err)
 	}
 
@@ -1522,6 +1523,11 @@ func TestSharedConformanceTable(t *testing.T) {
 				case "dag_shared":
 					shared := []any{1, 2}
 					val = map[string]any{"a": shared, "b": shared}
+				case "shared_prefix_subslice":
+					s := make([]any, 2)
+					s[0] = 1
+					s[1] = s[:1]
+					val = map[string]any{"x": s}
 				case "invalid_json_number_hex":
 					val = map[string]any{"x": json.Number("0x1.ep0")}
 				case "sparse_array_2":
@@ -1549,6 +1555,24 @@ func TestSharedConformanceTable(t *testing.T) {
 				}
 				if wantLen, ok := jsonIntField(tc.Expect, "byte_len"); ok && len(out) != wantLen {
 					t.Fatalf("%s: byte_len got %d want %d", ctx, len(out), wantLen)
+				}
+				if rtNotes, _ := tc.Input["roundtrip_notes"].(bool); rtNotes {
+					doc, ok := val.(map[string]any)
+					if !ok {
+						t.Fatalf("%s: roundtrip_notes requires map", ctx)
+					}
+					rec, err := NotesSeal(link, doc)
+					if err != nil {
+						t.Fatalf("%s: NotesSeal failed: %v", ctx, err)
+					}
+					opened, err := NotesOpen(link, rec)
+					if err != nil {
+						t.Fatalf("%s: NotesOpen failed: %v", ctx, err)
+					}
+					gotJSON, _ := CanonicalJSON(opened)
+					if string(gotJSON) != string(out) {
+						t.Fatalf("%s: notes roundtrip got %s want %s", ctx, gotJSON, out)
+					}
 				}
 			} else {
 				expectSealErrCode(t, ctx, err, wantErr)
@@ -1594,6 +1618,16 @@ func TestSharedConformanceTable(t *testing.T) {
 				rl, _ := jsonIntField(tc.Input, "repeat_len")
 				applyRepeatFieldGo(args, rf, rc, rl)
 			}
+			switch gv, _ := tc.Input["go_variant"].(string); gv {
+			case "nil_cue_marks":
+				args["marks"] = ([]CueMark)(nil)
+			case "empty_cue_marks":
+				args["marks"] = []CueMark{}
+			case "cue_marks":
+				args["marks"] = []CueMark{{Word: 0, Name: "nod"}}
+			case "uint8_volume":
+				args["volume"] = uint8(12)
+			}
 			var opts []PrivateCommandOpts
 			if layoutRaw, ok := tc.Input["layout"].(map[string]any); ok {
 				layout := cloneJSONMap(t, layoutRaw)
@@ -1615,8 +1649,34 @@ func TestSharedConformanceTable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: expected accept, got %v", ctx, err)
 				}
+				sealedBlob, _, err := Seal(link, sc, name, args, opts...)
+				if err != nil {
+					t.Fatalf("%s: Seal expected accept, got %v", ctx, err)
+				}
+				openedSealed, err := OpenRequest(link, name, sealedBlob)
+				if err != nil {
+					t.Fatalf("%s: OpenRequest(seal) failed: %v", ctx, err)
+				}
+				if err := ValidatePrivateCommand(name, openedSealed.Args, opts...); err != nil {
+					t.Fatalf("%s: opened seal args failed validation: %v", ctx, err)
+				}
+				req, err := NewPendingRequest(link, sc, t0, name, args, opts...)
+				if err != nil {
+					t.Fatalf("%s: NewPendingRequest expected accept, got %v", ctx, err)
+				}
+				opened, err := OpenRequest(link, name, req.Blob)
+				if err != nil {
+					t.Fatalf("%s: OpenRequest(pending) failed: %v", ctx, err)
+				}
+				if err := ValidatePrivateCommand(name, opened.Args, opts...); err != nil {
+					t.Fatalf("%s: opened pending args failed validation: %v", ctx, err)
+				}
 			} else {
 				expectSealErrCode(t, ctx, err, wantErr)
+				_, _, err = Seal(link, sc, name, args, opts...)
+				expectSealErrCode(t, ctx+" seal", err, wantErr)
+				_, err = NewPendingRequest(link, sc, t0, name, args, opts...)
+				expectSealErrCode(t, ctx+" pending", err, wantErr)
 			}
 
 		case "seal_reply_kind":
@@ -1806,7 +1866,7 @@ func TestSharedConformanceTable(t *testing.T) {
 				ptTarget, _ := jsonIntField(tc.Input, "padded_target")
 				overhead := len(`{"args":{"x":""},"rid":"`) + 22 + len(`"}`)
 				val := strings.Repeat("a", ptTarget-overhead)
-				blob, _, err := Seal(link, sc, "show", map[string]any{"x": val})
+				blob, _, err := sealWithRandom(link, sc, "show", map[string]any{"x": val}, nil, nil)
 				if wantAccept {
 					if err != nil {
 						t.Fatalf("%s: expected accept, got %v", ctx, err)
@@ -1866,8 +1926,26 @@ func TestSharedConformanceTable(t *testing.T) {
 			if ma, _ := tc.Input["missing_at"].(bool); ma {
 				checkQ.At = time.Time{}
 			}
-			if rt, _ := tc.Input["bare_query_or_wire_roundtrip"].(bool); rt {
+			if rt, _ := tc.Input["bare_query_or_wire_roundtrip"].(bool); rt || tc.Input["json_roundtrip"] == true {
 				wire, _ := json.Marshal(q)
+				if wantKeysRaw, ok := tc.Expect["wire_keys"].([]any); ok {
+					var obj map[string]any
+					if err := json.Unmarshal(wire, &obj); err != nil {
+						t.Fatalf("%s: unmarshal wire: %v", ctx, err)
+					}
+					gotKeys := make([]string, 0, len(obj))
+					for k := range obj {
+						gotKeys = append(gotKeys, k)
+					}
+					slices.Sort(gotKeys)
+					wantKeys := make([]string, len(wantKeysRaw))
+					for i, k := range wantKeysRaw {
+						wantKeys[i], _ = k.(string)
+					}
+					if !slices.Equal(gotKeys, wantKeys) {
+						t.Fatalf("%s: wire keys got %v want %v", ctx, gotKeys, wantKeys)
+					}
+				}
 				var restored SCQueryMsg
 				_ = json.Unmarshal(wire, &restored)
 				checkQ = restored
@@ -1896,6 +1974,11 @@ func TestSharedConformanceTable(t *testing.T) {
 				}
 			} else {
 				expectSealErrCode(t, ctx, err, wantErr)
+				if oa, _ := tc.Expect["original_accepts"].(bool); oa {
+					if origSC, origErr := SCVerify(link, q, rep, t0.Add(time.Duration(deltaMS)*time.Millisecond)); origErr != nil || origSC != B64URLEncode(scBytes) {
+						t.Fatalf("%s: original query expected accept, got sc=%q err=%v", ctx, origSC, origErr)
+					}
+				}
 			}
 
 		case "cues":

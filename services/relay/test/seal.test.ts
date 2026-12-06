@@ -122,10 +122,10 @@ function sealRawReplyJson(link: any, scB64: string, name: string, ridB64: string
 }
 
 describe("seal.mjs: module constraints and public API surface", () => {
-  it("imports only Node built-in node:crypto and keeps raw AEAD/deterministic hooks off the public surface", () => {
+  it("imports only Node built-in modules and keeps raw AEAD/deterministic hooks off the public surface", () => {
     const src = fs.readFileSync(SEAL_PATH, "utf8");
     const imports = [...src.matchAll(/^\s*import\s+.*?from\s+["']([^"']+)["']/gm)].map((m) => m[1]);
-    expect(imports).toEqual(["node:crypto"]);
+    expect(imports).toEqual(["node:crypto", "node:fs"]);
 
     // No raw AEAD or observer export on the public module surface.
     expect((seal as any).noiseAeadEncrypt).toBeUndefined();
@@ -451,7 +451,7 @@ describe("seal.mjs: sc.get authentication and fail-closed expiry", () => {
     expectCode(() => seal.scVerify(link, { kid: q.kid, q: q.q }, rep, { now: t0 }), "bad_seal");
     expectCode(() => seal.scVerify(link, { ...q, at: 0 }, rep, { now: t0 }), "bad_seal");
     expectCode(() => seal.scVerify(link, { ...q, at: Number.NaN }, rep, { now: t0 }), "bad_seal");
-    expectCode(() => seal.scVerify(link, { ...q, kid: "deadbeef01234567" }, rep, { now: t0 }), "bad_seal");
+    expectCode(() => seal.scVerify(link, { kid: "deadbeef01234567", q: q.q, at: q.at }, rep, { now: t0 }), "bad_seal");
 
     const q2 = seal.scQuery(link, { now: t0 });
     expectCode(() => seal.scVerify(link, q2, rep, { now: t0 }), "bad_seal");
@@ -496,16 +496,16 @@ describe("seal.mjs: sealed blob binding, limits, private command boundary and no
     const { link, sc } = makePairedLink();
     const t0 = 1700000000000;
 
-    // Format-only seal accepts synthetic 32,768-byte args and enforces 33,792-byte padded ceiling.
+    // Low-level format sealer accepts synthetic 32,768-byte args and enforces 33,792-byte padded ceiling.
     const synthVal = "a".repeat(32768 - '{"x":""}'.length);
-    const { blob } = seal.seal(link, sc, "show", { x: synthVal });
+    const { blob } = fxApi.seal(link, sc, "show", { x: synthVal });
     expect(blob.length).toBeLessThan(65536);
 
     const overhead = '{"args":{"x":""},"rid":""}'.length + 22;
     const exactVal = "b".repeat(seal.MAX_SEALED_PLAINTEXT - overhead);
-    const exact = seal.seal(link, sc, "show", { x: exactVal });
+    const exact = fxApi.seal(link, sc, "show", { x: exactVal });
     expect(seal.openRequest(link, "show", exact.blob).args.x).toBe(exactVal);
-    expectCode(() => seal.seal(link, sc, "show", { x: exactVal + "b" }), "too_large");
+    expectCode(() => fxApi.seal(link, sc, "show", { x: exactVal + "b" }), "too_large");
 
     // Private client boundary: show.text 4,096-byte limit.
     const okShow = seal.createPendingRequest(link, sc, t0, "show", { text: "s".repeat(4096) });
@@ -767,6 +767,7 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
               case "cycle_object": { const m: any = {}; m.self = m; val = m; break; }
               case "cycle_array": { const a: any[] = []; a.push(a); val = a; break; }
               case "dag_shared": { const shared = [1, 2]; val = { a: shared, b: shared }; break; }
+              case "shared_prefix_subslice": { val = { x: [1, [1]] }; break; }
               case "invalid_json_number_hex": {
                 // Go tests json.Number("0x1.ep0") on encode; Node rejects non-JSON number literal at decode boundary.
                 const rid = seal.b64urlEncode(crypto.randomBytes(16));
@@ -785,6 +786,10 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
             const out = seal.canonicalJson(val);
             if (tc.expect.json !== undefined) expect(out, ctx).toBe(tc.expect.json);
             if (tc.expect.byte_len !== undefined) expect(Buffer.byteLength(out, "utf8"), ctx).toBe(tc.expect.byte_len);
+            if (tc.input.roundtrip_notes) {
+              const rec = seal.notesSeal(link, val);
+              expect(seal.canonicalJson(seal.notesOpen(link, rec)), `${ctx} notes roundtrip`).toBe(out);
+            }
           } else {
             expectCode(() => seal.canonicalJson(val), tc.expect.error);
           }
@@ -820,8 +825,16 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
           const opts = tc.input.layout ? { layout: tc.input.layout } : {};
           if (tc.expect.accept) {
             expect(() => seal.validatePrivateCommand(tc.input.name, args, opts), ctx).not.toThrow();
+            const sealed = seal.seal(link, sc, tc.input.name, args, opts);
+            const opened = seal.openRequest(link, tc.input.name, sealed.blob);
+            expect(() => seal.validatePrivateCommand(tc.input.name, opened.args, opts), `${ctx} opened seal`).not.toThrow();
+            const pending = seal.createPendingRequest(link, sc, t0, tc.input.name, args, opts);
+            const openedPending = seal.openRequest(link, tc.input.name, pending.blob);
+            expect(() => seal.validatePrivateCommand(tc.input.name, openedPending.args, opts), `${ctx} opened pending`).not.toThrow();
           } else {
             expectCode(() => seal.validatePrivateCommand(tc.input.name, args, opts), tc.expect.error);
+            expectCode(() => seal.seal(link, sc, tc.input.name, args, opts), tc.expect.error);
+            expectCode(() => seal.createPendingRequest(link, sc, t0, tc.input.name, args, opts), tc.expect.error);
           }
           break;
         }
@@ -916,10 +929,10 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
             const overhead = '{"args":{"x":""},"rid":""}'.length + 22;
             const val = "a".repeat(tc.input.padded_target - overhead);
             if (tc.expect.accept) {
-              const res = seal.seal(link, sc, "show", { x: val });
+              const res = fxApi.seal(link, sc, "show", { x: val });
               if (tc.expect.max_encoded_len) expect(res.blob.length, ctx).toBeLessThanOrEqual(tc.expect.max_encoded_len);
             } else {
-              expectCode(() => seal.seal(link, sc, "show", { x: val }), tc.expect.error);
+              expectCode(() => fxApi.seal(link, sc, "show", { x: val }), tc.expect.error);
             }
           } else {
             const doc =
@@ -944,8 +957,14 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
           let checkQ: any = q;
           let checkRep: any = rep;
           if (tc.input.missing_at) checkQ = { kid: q.kid, q: q.q };
-          if (tc.input.bare_query_or_wire_roundtrip) checkQ = q.q;
-          if (tc.input.wrong_kid) checkQ = { ...q, kid: "deadbeef01234567" };
+          if (tc.input.bare_query_or_wire_roundtrip || tc.input.json_roundtrip) {
+            const wire = JSON.parse(JSON.stringify(q));
+            if (tc.expect.wire_keys) {
+              expect(Object.keys(wire).sort(), `${ctx} wire keys`).toEqual(tc.expect.wire_keys);
+            }
+            checkQ = wire;
+          }
+          if (tc.input.wrong_kid) checkQ = { kid: "deadbeef01234567", q: q.q, at: q.at };
           if (tc.input.wrong_q) checkQ = seal.scQuery(link, { now: t0 });
           if (tc.input.wrong_device) checkLink = { ...link, device_id: "molty-fedcba9876543210fedcba9876543210" };
           if (tc.input.tamper_tag) {
@@ -958,6 +977,9 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
             expect(seal.scVerify(checkLink, checkQ, checkRep, { now }), ctx).toBe(seal.b64urlEncode(scBytes));
           } else {
             expectCode(() => seal.scVerify(checkLink, checkQ, checkRep, { now }), tc.expect.error);
+            if (tc.expect.original_accepts) {
+              expect(seal.scVerify(link, q, rep, { now }), `${ctx} original query`).toBe(seal.b64urlEncode(scBytes));
+            }
           }
           break;
         }

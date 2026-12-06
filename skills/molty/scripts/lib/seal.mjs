@@ -5,6 +5,7 @@
 // sealed notes records and parseCues.
 
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 export const PROTOCOL_NAME = "Noise_NNpsk0_25519_AESGCM_SHA256";
 export const BLOB_VERSION = 0x01;
@@ -44,80 +45,29 @@ export const NOTES_OVERHEAD = NOTES_HEADER_BYTES + GCM_TAG_BYTES; // 33
 export const MAX_NOTES_PLAINTEXT = 6080; // 95 * 64
 export const MAX_NOTES_RECORD = MAX_NOTES_PLAINTEXT + NOTES_OVERHEAD; // 6113
 
-export const MAX_PRIVATE_SHOW_TEXT_BYTES = 4096;
-export const MAX_SCENE_PARAMS_BYTES = 8192;
-export const MAX_SCENE_TTL_S = 600;
-export const MAX_ASK_OPTIONS = 5;
-export const MAX_ASK_TITLE = 40;
-export const MAX_ASK_TIMEOUT_S = 120;
-export const MAX_PROGRESS_STEP = 80;
-export const MAX_MOOD_HOLD_S = 3600;
-export const MAX_BUZZ_SEGS = 8;
-export const MAX_BUZZ_MS = 2000;
-export const MAX_RHYTHMS = 96;
-export const MAX_RHYTHM_BYTES = 32768;
-export const MAX_RHYTHM_REGIONS = 16;
-export const RHYTHM_SYNC_MS = 250;
-export const MAX_WAVE_KINDS = 32;
-export const MAX_WAVE_BYTES = 8192;
-export const MAX_PKG_BYTES = 262144;
-export const MAX_PKG_URL_BYTES = 383;
-export const PKG_URL_PREFIX = "https://raw.githubusercontent.com/";
+const COMMAND_SCHEMA = JSON.parse(fs.readFileSync(new URL("./command-schema.json", import.meta.url), "utf8"));
+const SCHEMA_ENUMS = Object.fromEntries(Object.entries(COMMAND_SCHEMA.enums).map(([k, v]) => [k, new Set(v)]));
+SCHEMA_ENUMS.cue = new Set([...COMMAND_SCHEMA.enums.mood, ...COMMAND_SCHEMA.enums.action]);
+const SCHEMA_PATTERNS = Object.fromEntries(Object.entries(COMMAND_SCHEMA.patterns).map(([k, p]) => [k, new RegExp(p)]));
+
+export const MAX_ASK_OPTIONS = COMMAND_SCHEMA.commands.ask.fields.options.maxByCount.length;
 export const MAX_SAFE_JSON_INT = Number.MAX_SAFE_INTEGER; // 9007199254740991
 export const MAX_JSON_DEPTH = 64;
 export const SC_QUERY_TIMEOUT_MS = 10_000;
 export const SC_FRESH_MS = 4 * 60 * 1000;
 export const REPLAY_SET_MAX = 128;
-export const MAX_SAY_MARKS = 16;
+export const MAX_SAY_MARKS = COMMAND_SCHEMA.commands.show.fields.marks.maxLen;
 
-export const READ_COMMANDS = Object.freeze(new Set(["status", "creature.list", "pkg.list", "imu"]));
-export const PRIVATE_SEALED_COMMANDS = Object.freeze(
-  new Set([
-    "show", "ask", "progress", "mood", "act", "buzz", "volume", "gestures",
-    "scene.play", "scene.queue", "scene.clear", "creature.select", "creature.list",
-    "rhythm.play", "rhythm.set", "rhythm.stop", "wave.play", "wave.set", "wave.stop",
-    "pkg.install", "pkg.remove", "pkg.list", "status", "imu", "unpair",
-  ]),
-);
-export const PRIVATE_UNSEALED_COMMANDS = Object.freeze(
-  new Set(["status", "mood", "act", "progress", "scene.clear", "sc.get"]),
-);
-export const MOODS = Object.freeze([
-  "idle", "listening", "thinking", "speaking", "happy", "sleepy", "surprised", "working",
-]);
-export const ACTIONS = Object.freeze([
-  "wiggle", "nod", "shake_head", "bounce", "peek", "glance_left", "glance_right",
-  "blink", "wobble", "stretch", "look_up", "yawn", "inspect", "paddle",
-]);
+export const READ_COMMANDS = Object.freeze(new Set(COMMAND_SCHEMA.readCommands));
+export const PRIVATE_SEALED_COMMANDS = Object.freeze(new Set(Object.keys(COMMAND_SCHEMA.commands)));
+export const PRIVATE_UNSEALED_COMMANDS = Object.freeze(new Set(COMMAND_SCHEMA.unsealedCommands));
+export const MOODS = Object.freeze([...COMMAND_SCHEMA.enums.mood]);
+export const ACTIONS = Object.freeze([...COMMAND_SCHEMA.enums.action]);
 
-const ZERO_ARG_COMMANDS = new Set([
-  "status", "creature.list", "pkg.list", "imu", "scene.clear", "rhythm.stop", "wave.stop", "unpair",
-]);
 const INSTALL_END_STATES = new Set(["installed", "declined", "failed"]);
 const SUBSCRIPTION_END_STATES = new Set(["done", "replaced", "cleared"]);
 const ANSWER_REASONS = new Set(["timeout", "cancelled"]);
-const MOOD_SET = new Set(MOODS);
-const CUE_NAMES = new Set([...MOODS, ...ACTIONS]);
-const COLOR_NAMES = new Set(["green", "red", "amber", "blue", "violet", "pink", "cyan", "white"]);
-const GESTURE_INPUTS = new Set(["tap", "double_tap", "button_accept", "button_reject"]);
-const GESTURE_ACTIONS = new Set(["none", "talk", "event", "stop", "screen", "hold"]);
-const SHOW_KEYS = new Set(["text", "marks", "wpm"]);
-const ASK_KEYS = new Set(["options", "title", "colors", "timeout_s", "timeout_ms"]);
-const ASK_OPT_KEYS = new Set(["label", "color"]);
-const SCENE_KEYS = new Set(["pkg", "layout", "params", "ttl_s"]);
-const PROGRESS_KEYS = new Set(["pct", "step", "done"]);
-const MOOD_KEYS = new Set(["mood", "hold_s"]);
-const ACT_KEYS = new Set(["action"]);
-const BUZZ_KEYS = new Set(["pattern", "ms", "strength"]);
-const VOLUME_KEYS = new Set(["volume"]);
-const GESTURES_KEYS = new Set(["bindings"]);
-const ID_KEYS = new Set(["id"]);
-const RHYTHM_PLAY_KEYS = new Set(["rhythms", "regions", "pick", "bpm", "mute", "buzz", "paused", "sync"]);
-const RHYTHM_SET_KEYS = new Set(["bpm", "pick", "mute", "next", "buzz", "paused", "sync"]);
-const WAVE_PLAY_KEYS = new Set(["chords", "pick", "note", "midi", "hz", "tuning", "paused", "mute"]);
-const WAVE_SET_KEYS = new Set(["midi", "hz", "octave", "count", "note", "pick", "tuning", "mute", "paused"]);
-const PKG_INSTALL_KEYS = new Set(["id", "url", "sha256", "size", "name"]);
-const EMPTY_KEYS = new Set();
+const CUE_NAMES = SCHEMA_ENUMS.cue;
 
 const ZERO_NONCE_12 = Buffer.alloc(12);
 const ZERO_BIND_16 = Buffer.alloc(16);
@@ -128,16 +78,10 @@ const X25519_SPKI_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 const INVITE_PREFIX = "mi1.";
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 const HEX_KID_RE = /^[0-9a-f]{16}$/;
-const HEX_SHA256_RE = /^[0-9a-f]{64}$/;
-const HEX_COLOR_RE = /^#[0-9a-f]{6}$/;
-const PKG_ID_RE = /^[a-z0-9-]{1,32}$/;
-const GESTURE_RE = /^[a-z][a-z0-9_]{0,23}$/;
-const BUZZ_NAME_RE = /^[a-z][a-z0-9_]{0,15}$/;
-const RHYTHM_LAYER_RE = /^[a-z][a-z0-9-]{0,15}$/;
-const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const ascii = (s) => Buffer.from(s, "ascii");
+const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
 let trafficSealObserver = null;
 
@@ -949,7 +893,9 @@ function scQueryInternal(link, qOpt, nowOpt) {
   const { kidHex } = parseLink(link, "bad_seal");
   const at = nowOpt ?? Date.now();
   if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) throw new SealError("bad_seal", "invalid query timestamp");
-  return { kid: kidHex, q: b64urlEncode(pickRand(qOpt, 16, "bad_seal")), at };
+  const query = { kid: kidHex, q: b64urlEncode(pickRand(qOpt, 16, "bad_seal")) };
+  Object.defineProperty(query, "at", { value: at, writable: true, configurable: true });
+  return query;
 }
 
 export const scQuery = (link, opts = {}) => scQueryInternal(link, undefined, opts.now);
@@ -1083,7 +1029,10 @@ function sealRequestInternal(link, sc, name, args = {}, ridOpt, nOpt) {
   return { blob: sealWithDir(link, sc, DIR_A2D, KIND_REQUEST, name, ZERO_BIND_16, { rid, args }, nOpt), rid };
 }
 
-export const seal = (link, sc, name, args = {}) => sealRequestInternal(link, sc, name, args, undefined, undefined);
+export function seal(link, sc, name, args = {}, opts = {}) {
+  const { snapshot } = preparePrivateCommand(name, args, opts);
+  return sealRequestInternal(link, sc, name, snapshot, undefined, undefined);
+}
 export const open = (link, name, blob, rid) => openWithDir(link, DIR_D2A, name, blob, asBytes(rid, 16, "bad_seal"));
 
 export function openRequest(link, name, blob) {
@@ -1155,301 +1104,131 @@ export const isPrivateAllowed = (name) => PRIVATE_SEALED_COMMANDS.has(name);
 export const layoutHasAtlasItem = (layout) =>
   isPlainObject(layout) && Array.isArray(layout.items) && layout.items.some((it) => isPlainObject(it) && it.k === "atlas");
 
-function assertOnlyKeys(obj, allowed) {
-  for (const k of Object.keys(obj)) {
-    if (obj[k] !== undefined && !allowed.has(k)) throw new SealError("bad_seal", `unknown argument ${k}`);
-  }
+function checkColor(v) {
+  if (typeof v !== "string") return false;
+  const s = asciiLower(v.trim());
+  return SCHEMA_ENUMS.color.has(s) || SCHEMA_PATTERNS.hexColor.test(s);
 }
 
-function assertIntRange(v, min, max, label) {
-  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
-    throw new SealError("bad_seal", `${label} must be an integer ${min}..${max}`);
-  }
-  return v;
+function checkPkgUrl(v, prefix, maxBytes) {
+  if (typeof v !== "string" || !v || v.includes("\u0000") || Buffer.byteLength(v, "utf8") > maxBytes || !v.startsWith(prefix)) return false;
+  const rest = v.slice(prefix.length);
+  if (!SCHEMA_PATTERNS.pkgUrlPath.test(rest) || rest.includes("..")) return false;
+  const segs = rest.split("/");
+  return segs.length >= 4 && segs.every((s) => s.length > 0 && s !== ".") && segs[segs.length - 1].endsWith(".json");
 }
 
-function assertFiniteRange(v, min, max, label) {
-  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) {
-    throw new SealError("bad_seal", `${label} must be a number ${min}..${max}`);
-  }
-  return v;
-}
-
-function assertColor(v, label) {
-  if (typeof v !== "string") throw new SealError("bad_seal", `invalid ${label}`);
-  const s = v.trim().toLowerCase();
-  if (!COLOR_NAMES.has(s) && !HEX_COLOR_RE.test(s)) throw new SealError("bad_seal", `invalid ${label}`);
-}
-
-function askLabelMax(count) {
-  return count <= 2 ? 14 : count === 3 ? 10 : 8;
-}
-
-function extractAskLabels(args) {
-  const opts = args.options;
-  if (!Array.isArray(opts) || opts.length < 1 || opts.length > MAX_ASK_OPTIONS) {
-    throw new SealError("bad_seal", `ask.options must be 1..${MAX_ASK_OPTIONS} items`);
-  }
-  const maxLen = askLabelMax(opts.length);
+function extractAskLabels(opts, maxByCount) {
+  if (!Array.isArray(opts) || opts.length < 1 || opts.length > maxByCount.length) return null;
+  const maxLen = maxByCount[opts.length - 1];
   const seen = new Set();
   const labels = [];
-  for (let i = 0; i < opts.length; i++) {
-    const item = opts[i];
+  for (const item of opts) {
     let raw = item;
     if (isPlainObject(item)) {
-      assertOnlyKeys(item, ASK_OPT_KEYS);
+      if (Object.keys(item).some((k) => k !== "label" && k !== "color")) return null;
+      if ("color" in item && !checkColor(item.color)) return null;
       raw = item.label;
-      if (item.color !== undefined) assertColor(item.color, `options[${i}].color`);
     }
-    if (typeof raw !== "string") throw new SealError("bad_seal", `options[${i}] must be a label`);
+    if (typeof raw !== "string") return null;
     const label = raw.trim();
-    if (label.length < 1 || label.length > maxLen || !PRINTABLE_ASCII_RE.test(label)) {
-      throw new SealError("bad_seal", `options[${i}] label invalid`);
-    }
-    const lower = label.toLowerCase();
-    if (seen.has(lower)) throw new SealError("bad_seal", "ask.options must be unique");
+    if (label.length < 1 || label.length > maxLen || !SCHEMA_PATTERNS.printableAscii.test(label)) return null;
+    const lower = asciiLower(label);
+    if (seen.has(lower)) return null;
     seen.add(lower);
     labels.push(label);
   }
   return labels;
 }
 
-function isPkgInstallUrlOk(url) {
-  if (typeof url !== "string" || url.length === 0 || url.includes("\u0000") || Buffer.byteLength(url, "utf8") > MAX_PKG_URL_BYTES) {
-    return false;
+function checkRuleOk(val, rule, allArgs) {
+  switch (rule.type) {
+    case "int":
+    case "num": {
+      if (typeof val !== "number" || !Number.isFinite(val) || (rule.type === "int" && !Number.isInteger(val))) return false;
+      const hi = rule.maxIndexOf ? (Array.isArray(allArgs[rule.maxIndexOf]) ? allArgs[rule.maxIndexOf].length - 1 : -1) : rule.max;
+      return (rule.min === undefined || val >= rule.min) && (hi === undefined || val <= hi);
+    }
+    case "bool":
+      return typeof val === "boolean" && (!rule.mustBeTrue || val === true);
+    case "str": {
+      if (typeof val !== "string" || (rule.noNul && val.includes("\u0000"))) return false;
+      const s = rule.trim ? val.trim() : val;
+      const bytes = Buffer.byteLength(s, "utf8");
+      return (rule.minBytes === undefined || bytes >= rule.minBytes) &&
+        (rule.maxBytes === undefined || rule.tooLarge || bytes <= rule.maxBytes) &&
+        (rule.minLen === undefined || s.length >= rule.minLen) &&
+        (rule.maxLen === undefined || s.length <= rule.maxLen) &&
+        (!rule.enum || SCHEMA_ENUMS[rule.enum].has(s)) &&
+        (!rule.pattern || SCHEMA_PATTERNS[rule.pattern].test(s));
+    }
+    case "color": return checkColor(val);
+    case "pkg_url": return checkPkgUrl(val, rule.prefix, rule.maxBytes);
+    case "obj": return isPlainObject(val);
+    case "map":
+      return isPlainObject(val) && (rule.minKeys === undefined || Object.keys(val).length >= rule.minKeys) &&
+        Object.entries(val).every(([k, v]) => (!rule.keyEnum || SCHEMA_ENUMS[rule.keyEnum].has(k)) && typeof v === "string" && (!rule.valEnum || SCHEMA_ENUMS[rule.valEnum].has(v)));
+    case "arr": {
+      if (!Array.isArray(val) || (rule.minLen !== undefined && val.length < rule.minLen) || (rule.maxLen !== undefined && val.length > rule.maxLen)) return false;
+      if (rule.sameLenAs && (!Array.isArray(allArgs[rule.sameLenAs]) || val.length !== allArgs[rule.sameLenAs].length)) return false;
+      return !rule.items || val.every((it) => checkRuleOk(it, rule.items, allArgs));
+    }
+    case "tuple":
+      return Array.isArray(val) && val.length === rule.tuple.length && rule.tuple.every((sub, i) => checkRuleOk(val[i], sub, allArgs));
+    case "anyOf":
+      return rule.anyOf.some((br) => checkRuleOk(val, br, allArgs));
+    default: return false;
   }
-  if (!url.startsWith(PKG_URL_PREFIX)) return false;
-  const rest = url.slice(PKG_URL_PREFIX.length);
-  if (/[^A-Za-z0-9._/-]/.test(rest) || rest.includes("..")) return false;
-  const segs = rest.split("/");
-  return segs.length >= 4 && segs.every((s) => s.length > 0 && s !== ".") && segs[segs.length - 1].endsWith(".json");
 }
 
-function validateWaveCommon(args, maxKinds, allowExtraPitch) {
-  if (args.note !== undefined) assertIntRange(args.note, 0, 11, "wave.note");
-  if (args.pick !== undefined) assertIntRange(args.pick, 0, maxKinds - 1, "wave.pick");
-  const pitchKeys = allowExtraPitch ? ["midi", "hz", "octave", "count"] : ["midi", "hz"];
-  if (pitchKeys.filter((k) => args[k] !== undefined).length > 1) {
-    throw new SealError("bad_seal", "wave pitch fields are mutually exclusive");
-  }
-  if (args.midi !== undefined) assertFiniteRange(args.midi, -36, 127, "wave.midi");
-  if (args.hz !== undefined) assertFiniteRange(args.hz, 1, 5760, "wave.hz");
-  if (args.tuning !== undefined && args.tuning !== "just" && args.tuning !== "equal") {
-    throw new SealError("bad_seal", "wave.tuning must be just or equal");
-  }
-  if (args.mute !== undefined) {
-    if (!Array.isArray(args.mute) || args.mute.length > 5) throw new SealError("bad_seal", "invalid wave.mute");
-    for (const v of args.mute) assertIntRange(v, 1, 5, "wave.mute");
-  }
-  if (args.paused !== undefined && typeof args.paused !== "boolean") throw new SealError("bad_seal", "wave.paused must be a boolean");
+function resolveCommandSpec(name) {
+  let spec = COMMAND_SCHEMA.commands[name];
+  if (spec.alias) spec = COMMAND_SCHEMA.commands[spec.alias];
+  const fields = { ...(spec.extends ? COMMAND_SCHEMA.shared[spec.extends] : null), ...(spec.fields || null) };
+  for (const k of spec.required || []) fields[k] = { ...fields[k], required: true };
+  return { spec, fields };
 }
 
-function validateRhythmCommon(args) {
-  if (args.sync !== undefined) assertIntRange(args.sync, -RHYTHM_SYNC_MS, RHYTHM_SYNC_MS, "rhythm.sync");
-  if (args.mute !== undefined) {
-    if (!Array.isArray(args.mute) || args.mute.length > 4 || !args.mute.every((x) => typeof x === "string" && RHYTHM_LAYER_RE.test(x))) {
-      throw new SealError("bad_seal", "invalid rhythm.mute");
+function preparePrivateCommand(name, args = {}, opts = {}) {
+  if (!isPrivateAllowed(name)) throw new SealError("private_mode", `command ${name} is not allowed in private mode`);
+  if (!isPlainObject(args)) throw new SealError("bad_seal", "args must be an object");
+  const snapshot = parseJsonObject(Buffer.from(canonicalJson(args), "utf8"), "bad_seal");
+  const { spec, fields } = resolveCommandSpec(name);
+  const keys = Object.keys(snapshot);
+  if (keys.some((k) => !(k in fields)) || (spec.minKeys && keys.length < spec.minKeys)) throw new SealError("bad_seal", `invalid ${name} arguments`);
+  for (const grp of spec.oneOf || []) if (grp.filter((k) => k in snapshot).length !== 1) throw new SealError("bad_seal", `invalid ${name} arguments`);
+  for (const grp of spec.maxOneOf || []) if (grp.filter((k) => k in snapshot).length > 1) throw new SealError("bad_seal", `invalid ${name} arguments`);
+  const fieldNames = Object.keys(fields).sort();
+  let askLabels = null;
+  for (const k of fieldNames) {
+    const rule = fields[k];
+    if (!(k in snapshot)) { if (rule.required) throw new SealError("bad_seal", `${name}.${k} is required`); continue; }
+    if (rule.type === "ask_options") {
+      askLabels = extractAskLabels(snapshot[k], rule.maxByCount);
+      if (!askLabels) throw new SealError("bad_seal", `invalid ${name}.${k}`);
+    } else if (!checkRuleOk(snapshot[k], rule, snapshot)) {
+      throw new SealError("bad_seal", `invalid ${name}.${k}`);
     }
   }
-  if (args.buzz !== undefined && typeof args.buzz !== "boolean") throw new SealError("bad_seal", "rhythm.buzz must be a boolean");
-  if (args.paused !== undefined && typeof args.paused !== "boolean") throw new SealError("bad_seal", "rhythm.paused must be a boolean");
+  if (spec.atlasCheck) {
+    const resolved = opts.layout ?? (typeof opts.resolveLayout === "function" ? opts.resolveLayout(snapshot.pkg, snapshot.layout) : undefined);
+    if ((snapshot.pkg === "atlas" && snapshot.layout === "atlas") || layoutHasAtlasItem(resolved)) {
+      throw new SealError("private_mode", "atlas layouts are not allowed in private mode");
+    }
+  }
+  for (const k of fieldNames) {
+    if (!(k in snapshot)) continue;
+    const rule = fields[k];
+    if ((rule.tooLarge && rule.maxBytes !== undefined && Buffer.byteLength(snapshot[k], "utf8") > rule.maxBytes) ||
+        (rule.maxJsonBytes !== undefined && Buffer.byteLength(canonicalJson(snapshot[k]), "utf8") > rule.maxJsonBytes)) {
+      throw new SealError("too_large", `${name}.${k} exceeds byte limit`);
+    }
+  }
+  return { snapshot, askLabels };
 }
 
 export function validatePrivateCommand(name, args = {}, opts = {}) {
-  if (!isPrivateAllowed(name)) throw new SealError("private_mode", `command ${name} is not allowed in private mode`);
-  if (!isPlainObject(args)) throw new SealError("bad_seal", "args must be an object");
-  if (ZERO_ARG_COMMANDS.has(name)) {
-    assertOnlyKeys(args, EMPTY_KEYS);
-    return;
-  }
-  switch (name) {
-    case "show": {
-      assertOnlyKeys(args, SHOW_KEYS);
-      if (typeof args.text !== "string" || args.text.length === 0 || args.text.includes("\u0000")) {
-        throw new SealError("bad_seal", "show.text must be a non-empty string without NUL");
-      }
-      if (Buffer.byteLength(args.text, "utf8") > MAX_PRIVATE_SHOW_TEXT_BYTES) {
-        throw new SealError("too_large", `show.text exceeds ${MAX_PRIVATE_SHOW_TEXT_BYTES} bytes`);
-      }
-      if (args.wpm !== undefined) assertIntRange(args.wpm, 100, 800, "show.wpm");
-      if (args.marks !== undefined) {
-        if (!Array.isArray(args.marks) || args.marks.length > MAX_SAY_MARKS) throw new SealError("bad_seal", "invalid show.marks");
-        for (const m of args.marks) {
-          if (!Array.isArray(m) || m.length !== 2 || !Number.isInteger(m[0]) || m[0] < 0 || m[0] > MAX_PRIVATE_SHOW_TEXT_BYTES || typeof m[1] !== "string" || !CUE_NAMES.has(m[1])) {
-            throw new SealError("bad_seal", "invalid show mark");
-          }
-        }
-      }
-      return;
-    }
-    case "ask": {
-      assertOnlyKeys(args, ASK_KEYS);
-      const labels = extractAskLabels(args);
-      if (args.title !== undefined) {
-        if (typeof args.title !== "string") throw new SealError("bad_seal", "ask.title must be a string");
-        const t = args.title.trim();
-        if (t.length < 1 || t.length > MAX_ASK_TITLE || !PRINTABLE_ASCII_RE.test(t)) {
-          throw new SealError("bad_seal", "invalid ask.title");
-        }
-      }
-      if (args.colors !== undefined) {
-        if (!Array.isArray(args.colors) || args.colors.length !== labels.length) {
-          throw new SealError("bad_seal", "ask.colors must match options length");
-        }
-        for (let i = 0; i < args.colors.length; i++) assertColor(args.colors[i], `colors[${i}]`);
-      }
-      if (args.timeout_s !== undefined && args.timeout_ms !== undefined) {
-        throw new SealError("bad_seal", "give timeout_s or timeout_ms, not both");
-      }
-      if (args.timeout_s !== undefined) assertIntRange(args.timeout_s, 1, MAX_ASK_TIMEOUT_S, "ask.timeout_s");
-      if (args.timeout_ms !== undefined) assertIntRange(args.timeout_ms, 1000, MAX_ASK_TIMEOUT_S * 1000, "ask.timeout_ms");
-      return;
-    }
-    case "progress": {
-      assertOnlyKeys(args, PROGRESS_KEYS);
-      if (args.pct !== undefined) assertFiniteRange(args.pct, 0, 100, "progress.pct");
-      if (args.step !== undefined) {
-        if (typeof args.step !== "string" || args.step.length === 0 || args.step.includes("\u0000") || Buffer.byteLength(args.step, "utf8") > MAX_PROGRESS_STEP) {
-          throw new SealError("bad_seal", "invalid progress.step");
-        }
-      }
-      if (args.done !== undefined && typeof args.done !== "boolean") throw new SealError("bad_seal", "progress.done must be a boolean");
-      return;
-    }
-    case "mood": {
-      assertOnlyKeys(args, MOOD_KEYS);
-      if (typeof args.mood !== "string" || !MOOD_SET.has(args.mood)) throw new SealError("bad_seal", "invalid mood");
-      if (args.hold_s !== undefined) assertFiniteRange(args.hold_s, 0, MAX_MOOD_HOLD_S, "mood.hold_s");
-      return;
-    }
-    case "act": {
-      assertOnlyKeys(args, ACT_KEYS);
-      if (typeof args.action !== "string" || !GESTURE_RE.test(args.action)) throw new SealError("bad_seal", "invalid act.action");
-      return;
-    }
-    case "buzz": {
-      assertOnlyKeys(args, BUZZ_KEYS);
-      if ((args.pattern === undefined) === (args.ms === undefined)) {
-        throw new SealError("bad_seal", "buzz requires pattern or ms, not both");
-      }
-      if (args.ms !== undefined) {
-        assertIntRange(args.ms, 1, MAX_BUZZ_MS, "buzz.ms");
-      } else if (typeof args.pattern === "string") {
-        if (!BUZZ_NAME_RE.test(args.pattern)) throw new SealError("bad_seal", "invalid buzz.pattern");
-      } else if (Array.isArray(args.pattern) && args.pattern.length >= 1 && args.pattern.length <= MAX_BUZZ_SEGS) {
-        for (let i = 0; i < args.pattern.length; i++) assertIntRange(args.pattern[i], 0, MAX_BUZZ_MS, `buzz.pattern[${i}]`);
-      } else {
-        throw new SealError("bad_seal", "invalid buzz.pattern");
-      }
-      if (args.strength !== undefined) assertIntRange(args.strength, 0, 100, "buzz.strength");
-      return;
-    }
-    case "volume": {
-      assertOnlyKeys(args, VOLUME_KEYS);
-      assertIntRange(args.volume, 0, 21, "volume");
-      return;
-    }
-    case "gestures": {
-      assertOnlyKeys(args, GESTURES_KEYS);
-      if (args.bindings === undefined) return;
-      if (!isPlainObject(args.bindings) || Object.keys(args.bindings).length === 0) {
-        throw new SealError("bad_seal", "gestures.bindings must be a non-empty object");
-      }
-      for (const [input, action] of Object.entries(args.bindings)) {
-        if (!GESTURE_INPUTS.has(input) || typeof action !== "string" || !GESTURE_ACTIONS.has(action)) {
-          throw new SealError("bad_seal", "invalid gesture binding");
-        }
-      }
-      return;
-    }
-    case "scene.play":
-    case "scene.queue": {
-      assertOnlyKeys(args, SCENE_KEYS);
-      if (typeof args.pkg !== "string" || !PKG_ID_RE.test(args.pkg) || typeof args.layout !== "string" || !PKG_ID_RE.test(args.layout)) {
-        throw new SealError("bad_seal", "scene pkg and layout must be valid package identifiers");
-      }
-      const resolved = opts.layout ?? (typeof opts.resolveLayout === "function" ? opts.resolveLayout(args.pkg, args.layout) : undefined);
-      if ((args.pkg === "atlas" && args.layout === "atlas") || layoutHasAtlasItem(resolved)) {
-        throw new SealError("private_mode", "atlas layouts are not allowed in private mode");
-      }
-      if (args.params !== undefined) {
-        if (!isPlainObject(args.params)) throw new SealError("bad_seal", "scene params must be an object");
-        if (Buffer.byteLength(canonicalJson(args.params), "utf8") > MAX_SCENE_PARAMS_BYTES) {
-          throw new SealError("too_large", `scene params exceed ${MAX_SCENE_PARAMS_BYTES} bytes`);
-        }
-      }
-      if (args.ttl_s !== undefined) assertIntRange(args.ttl_s, 1, MAX_SCENE_TTL_S, "scene.ttl_s");
-      return;
-    }
-    case "creature.select":
-    case "pkg.remove": {
-      assertOnlyKeys(args, ID_KEYS);
-      if (typeof args.id !== "string" || !PKG_ID_RE.test(args.id)) throw new SealError("bad_seal", "invalid id");
-      return;
-    }
-    case "rhythm.play": {
-      assertOnlyKeys(args, RHYTHM_PLAY_KEYS);
-      if (!Array.isArray(args.rhythms) || args.rhythms.length < 1 || args.rhythms.length > MAX_RHYTHMS || !args.rhythms.every(isPlainObject)) {
-        throw new SealError("bad_seal", "invalid rhythm.play rhythms");
-      }
-      if (Buffer.byteLength(canonicalJson(args.rhythms), "utf8") > MAX_RHYTHM_BYTES) {
-        throw new SealError("too_large", "rhythms exceed limit");
-      }
-      assertIntRange(args.pick, 0, args.rhythms.length - 1, "rhythm.pick");
-      assertFiniteRange(args.bpm, 40, 220, "rhythm.bpm");
-      if (args.regions !== undefined) {
-        if (!Array.isArray(args.regions) || args.regions.length < 1 || args.regions.length > MAX_RHYTHM_REGIONS || !args.regions.every(isPlainObject)) {
-          throw new SealError("bad_seal", "invalid rhythm.regions");
-        }
-      }
-      validateRhythmCommon(args);
-      return;
-    }
-    case "rhythm.set": {
-      assertOnlyKeys(args, RHYTHM_SET_KEYS);
-      if (Object.keys(args).filter((k) => args[k] !== undefined).length === 0) {
-        throw new SealError("bad_seal", "rhythm.set requires at least one field");
-      }
-      if (args.bpm !== undefined) assertFiniteRange(args.bpm, 40, 220, "rhythm.bpm");
-      if (args.pick !== undefined) assertIntRange(args.pick, 0, MAX_RHYTHMS - 1, "rhythm.pick");
-      if (args.next !== undefined && args.next !== true) throw new SealError("bad_seal", "rhythm.next must be true");
-      validateRhythmCommon(args);
-      return;
-    }
-    case "wave.play": {
-      assertOnlyKeys(args, WAVE_PLAY_KEYS);
-      if (!Array.isArray(args.chords) || args.chords.length < 1 || args.chords.length > MAX_WAVE_KINDS || !args.chords.every(isPlainObject)) {
-        throw new SealError("bad_seal", "invalid wave.play chords");
-      }
-      if (Buffer.byteLength(canonicalJson(args.chords), "utf8") > MAX_WAVE_BYTES) {
-        throw new SealError("too_large", "chords exceed limit");
-      }
-      assertIntRange(args.pick, 0, args.chords.length - 1, "wave.pick");
-      validateWaveCommon(args, args.chords.length, false);
-      return;
-    }
-    case "wave.set": {
-      assertOnlyKeys(args, WAVE_SET_KEYS);
-      if (Object.keys(args).filter((k) => args[k] !== undefined).length === 0) {
-        throw new SealError("bad_seal", "wave.set requires at least one field");
-      }
-      validateWaveCommon(args, MAX_WAVE_KINDS, true);
-      if (args.octave !== undefined) assertIntRange(args.octave, -3, 8, "wave.octave");
-      if (args.count !== undefined && args.count !== true) throw new SealError("bad_seal", "wave.count must be true");
-      return;
-    }
-    case "pkg.install": {
-      assertOnlyKeys(args, PKG_INSTALL_KEYS);
-      if (typeof args.id !== "string" || !PKG_ID_RE.test(args.id)) throw new SealError("bad_seal", "invalid pkg.install id");
-      if (!isPkgInstallUrlOk(args.url)) throw new SealError("bad_seal", "invalid pkg.install url");
-      if (typeof args.sha256 !== "string" || !HEX_SHA256_RE.test(args.sha256)) throw new SealError("bad_seal", "invalid pkg.install sha256");
-      assertIntRange(args.size, 1, MAX_PKG_BYTES, "pkg.install size");
-      if (typeof args.name !== "string" || args.name.length < 1 || args.name.length > 32 || !PRINTABLE_ASCII_RE.test(args.name)) {
-        throw new SealError("bad_seal", "invalid pkg.install name");
-      }
-      return;
-    }
-  }
+  preparePrivateCommand(name, args, opts);
 }
 
 const isValidResultError = (d) => isPlainObject(d) && d.ok === false && typeof d.error === "string" && d.error.length > 0;
@@ -1569,14 +1348,12 @@ export function createSubscription(link, rid, seqTracker = createSeqTracker()) {
 }
 
 export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, opts = {}) {
-  validatePrivateCommand(name, args, opts);
-  // Deep immutable snapshot of the validated arguments (prevents caller mutation before reseal).
-  const snapshotArgs = parseJsonObject(Buffer.from(canonicalJson(args), "utf8"), "bad_seal");
-  const askOptionLabels = name === "ask" ? Object.freeze(extractAskLabels(snapshotArgs)) : null;
+  const { snapshot: snapshotArgs, askLabels } = preparePrivateCommand(name, args, opts);
+  const askOptionLabels = askLabels ? Object.freeze(askLabels) : null;
   const mutation = isMutation(name);
   let curSc = b64urlEncode(asBytes(sc, 16, "bad_seal"));
   let curScAt = scVerifiedAt;
-  let sealed = seal(link, curSc, name, snapshotArgs);
+  let sealed = sealRequestInternal(link, curSc, name, snapshotArgs, undefined, undefined);
   let sent = false;
   let done = false;
 
@@ -1601,7 +1378,7 @@ export function createPendingRequest(link, sc, scVerifiedAt, name, args = {}, op
       if (done) throw new SealError("bad_seal", "cannot reseal a completed request");
       if (mutation && sent) throw new SealError("outcome_unknown", "never reseal a mutation after it may have left");
       const nextSc = b64urlEncode(asBytes(newSc, 16, "bad_seal"));
-      const nextSealed = seal(link, nextSc, name, snapshotArgs);
+      const nextSealed = sealRequestInternal(link, nextSc, name, snapshotArgs, undefined, undefined);
       curSc = nextSc;
       curScAt = newScVerifiedAt;
       sealed = nextSealed;

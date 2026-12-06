@@ -153,6 +153,12 @@
       "expect": { "accept": true, "json": "{\"a\":[1,2],\"b\":[1,2]}" }
     },
     {
+      "id": "cjson_enc_shared_prefix_subslice_ok",
+      "role": "canonical_encode",
+      "input": { "special": "shared_prefix_subslice", "roundtrip_notes": true },
+      "expect": { "accept": true, "json": "{\"x\":[1,[1]]}" }
+    },
+    {
       "id": "cjson_enc_invalid_hex_number",
       "role": "canonical_encode",
       "input": { "special": "invalid_json_number_hex" },
@@ -405,6 +411,24 @@
       "expect": { "accept": false, "error": "bad_seal" }
     },
     {
+      "id": "cmd_show_null_marks_fail",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "ok", "marks": null }, "go_variant": "nil_cue_marks" },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_show_empty_cue_marks_ok",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "ok", "marks": [] }, "go_variant": "empty_cue_marks" },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_show_cue_marks_ok",
+      "role": "private_command",
+      "input": { "name": "show", "args": { "text": "ok", "marks": [[0, "nod"]] }, "go_variant": "cue_marks" },
+      "expect": { "accept": true }
+    },
+    {
       "id": "cmd_ask_two_options_ok",
       "role": "private_command",
       "input": { "name": "ask", "args": { "title": "Merge now?", "options": ["yes", "no"], "timeout_s": 30 } },
@@ -465,6 +489,30 @@
       "expect": { "accept": false, "error": "bad_seal" }
     },
     {
+      "id": "cmd_ask_colors_dotted_i_fail",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["yes"], "colors": ["p\u0130nk"] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_option_color_dotted_i_fail",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": [{ "label": "yes", "color": "p\u0130nk" }] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_colors_kelvin_fail",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": ["yes"], "colors": ["pin\u212a"] } },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "cmd_ask_colors_mixed_ascii_ok",
+      "role": "private_command",
+      "input": { "name": "ask", "args": { "options": [{ "label": "yes", "color": "PiNk" }, { "label": "no", "color": " #FF6B6b " }], "colors": ["GREEN", "  #3CCF96 "] } },
+      "expect": { "accept": true }
+    },
+    {
       "id": "cmd_ask_timeout_high",
       "role": "private_command",
       "input": { "name": "ask", "args": { "options": ["yes"], "timeout_s": 121 } },
@@ -486,6 +534,12 @@
       "id": "cmd_volume_21_ok",
       "role": "private_command",
       "input": { "name": "volume", "args": { "volume": 21 } },
+      "expect": { "accept": true }
+    },
+    {
+      "id": "cmd_volume_uint8_ok",
+      "role": "private_command",
+      "input": { "name": "volume", "args": { "volume": 12 }, "go_variant": "uint8_volume" },
       "expect": { "accept": true }
     },
     {
@@ -1126,6 +1180,12 @@
       "role": "sc_verify",
       "input": { "delta_ms": 0, "bare_query_or_wire_roundtrip": true },
       "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_wire_json_roundtrip",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "json_roundtrip": true },
+      "expect": { "accept": false, "error": "bad_seal", "wire_keys": ["kid", "q"], "original_accepts": true }
     },
     {
       "id": "sc_verify_wrong_kid",

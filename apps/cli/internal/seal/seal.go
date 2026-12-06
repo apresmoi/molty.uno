@@ -15,6 +15,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/molty/sealschema"
 )
 
 const (
@@ -50,27 +53,8 @@ const (
 	MaxNotesPlaintext = 6080                           // 95 * 64
 	MaxNotesRecord    = MaxNotesPlaintext + NotesOverhead
 
-	MaxPrivateShowTextBytes       = 4096
-	MaxSceneParamsBytes           = 8192
-	MaxSceneTTLS                  = 600
-	MaxAskOptions                 = 5
-	MaxAskTitle                   = 40
-	MaxAskTimeoutS                = 120
-	MaxProgressStep               = 80
-	MaxMoodHoldS                  = 3600
-	MaxBuzzSegs                   = 8
-	MaxBuzzMS                     = 2000
-	MaxRhythms                    = 96
-	MaxRhythmBytes                = 32768
-	MaxRhythmRegions              = 16
-	RhythmSyncMS                  = 250
-	MaxWaveKinds                  = 32
-	MaxWaveBytes                  = 8192
-	MaxPkgBytes                   = 262144
-	MaxPkgURLBytes                = 383
-	PkgURLPrefix                  = "https://raw.githubusercontent.com/"
-	MaxSafeJSONInt          int64 = 9007199254740991 // 2^53 - 1
-	MaxJSONDepth                  = 64
+	MaxSafeJSONInt int64 = 9007199254740991 // 2^53 - 1
+	MaxJSONDepth         = 64
 
 	SCQueryTimeout = 10 * time.Second
 	SCFreshWindow  = 4 * time.Minute
@@ -105,38 +89,10 @@ var (
 	zeroNonce12 = make([]byte, 12)
 	zeroBind16  = make([]byte, 16)
 
-	readCommands = map[string]bool{"status": true, "creature.list": true, "pkg.list": true, "imu": true}
-	zeroArgCmds  = map[string]bool{
-		"status": true, "creature.list": true, "pkg.list": true, "imu": true,
-		"scene.clear": true, "rhythm.stop": true, "wave.stop": true, "unpair": true,
-	}
-	privateSealedCommands = map[string]bool{
-		"show": true, "ask": true, "progress": true, "mood": true, "act": true,
-		"buzz": true, "volume": true, "gestures": true,
-		"scene.play": true, "scene.queue": true, "scene.clear": true,
-		"creature.select": true, "creature.list": true,
-		"rhythm.play": true, "rhythm.set": true, "rhythm.stop": true,
-		"wave.play": true, "wave.set": true, "wave.stop": true,
-		"pkg.install": true, "pkg.remove": true, "pkg.list": true,
-		"status": true, "imu": true, "unpair": true,
-	}
 	kindToName = map[byte]string{KindRequest: "request", KindAck: "ack", KindResult: "result", KindEvent: "event", KindFinal: "final"}
 	nameToKind = map[string]byte{"request": KindRequest, "ack": KindAck, "result": KindResult, "event": KindEvent, "final": KindFinal}
 
-	moodNames = map[string]bool{
-		"idle": true, "listening": true, "thinking": true, "speaking": true,
-		"happy": true, "sleepy": true, "surprised": true, "working": true,
-	}
-	colorNames = map[string]bool{
-		"green": true, "red": true, "amber": true, "blue": true,
-		"violet": true, "pink": true, "cyan": true, "white": true,
-	}
-	gestureInputs = map[string]bool{
-		"tap": true, "double_tap": true, "button_accept": true, "button_reject": true,
-	}
-	gestureActions = map[string]bool{
-		"none": true, "talk": true, "event": true, "stop": true, "screen": true, "hold": true,
-	}
+	cmdSchema = loadCommandSchema()
 
 	observerMu          sync.RWMutex
 	trafficSealObserver func(dir, kind byte, name string)
@@ -247,19 +203,6 @@ func validateAgentName(name string) error {
 		}
 	}
 	return nil
-}
-
-func isValidPkgID(s string) bool {
-	if len(s) < 1 || len(s) > 32 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 func parseLink(link Link, code string) (devBytes, kidBytes, rootBytes []byte, err error) {
@@ -421,8 +364,9 @@ func parseJSONNumber(numStr string) (float64, error) {
 }
 
 type visitKey struct {
-	typ reflect.Type
-	ptr uintptr
+	typ    reflect.Type
+	ptr    uintptr
+	length int
 }
 
 func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct{}) ([]byte, error) {
@@ -500,7 +444,7 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
 		}
 		if rv.Kind() == reflect.Slice && rv.Len() > 0 {
-			key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
+			key := visitKey{typ: rv.Type(), ptr: rv.Pointer(), length: rv.Len()}
 			if _, dup := seen[key]; dup {
 				return nil, newErr(CodeBadSeal, "cyclic JSON slice")
 			}
@@ -1418,8 +1362,12 @@ func sealWithRandom(link Link, scB64, name string, args map[string]any, ridOpt, 
 	return blob, rid, nil
 }
 
-func Seal(link Link, scB64, name string, args map[string]any) (string, string, error) {
-	return sealWithRandom(link, scB64, name, args, nil, nil)
+func Seal(link Link, scB64, name string, args map[string]any, opts ...PrivateCommandOpts) (string, string, error) {
+	snapshot, _, err := preparePrivateCommand(name, args, opts...)
+	if err != nil {
+		return "", "", err
+	}
+	return sealWithRandom(link, scB64, name, snapshot, nil, nil)
 }
 
 func Open(link Link, name, blobB64, ridB64 string) (Opened, error) {
@@ -1523,77 +1471,126 @@ func NotesOpen(link Link, recordB64 string) (map[string]any, error) {
 	return unpadPlaintext(padded, MaxNotesPlaintext)
 }
 
-// ---- Private client command validation, replay, retry, completion and subscriptions ----
+// ---- Shared command schema and private client validation ----
 
-func IsMutation(name string) bool       { return !readCommands[name] }
-func IsPrivateAllowed(name string) bool { return privateSealedCommands[name] }
+type fieldRule struct {
+	Type, MaxIndexOf, Pattern, Enum, Prefix, SameLenAs, KeyEnum, ValEnum string
+	Required, MustBeTrue, NoNul, TooLarge, Trim                          bool
+	Min, Max                                                             *float64
+	MinLen, MaxLen, MinBytes, MaxBytes, MaxJSONBytes, MinKeys            *int
+	Items                                                                *fieldRule
+	Tuple, AnyOf                                                         []fieldRule
+	MaxByCount                                                           []int
+}
+
+type cmdRule struct {
+	Alias, Extends string
+	AtlasCheck     bool
+	MinKeys        int
+	Required       []string
+	OneOf          [][]string
+	MaxOneOf       [][]string
+	Fields         map[string]fieldRule
+	fieldNames     []string
+}
+
+type compiledSchema struct {
+	readCommands map[string]bool
+	enums        map[string]map[string]bool
+	patterns     map[string]*regexp.Regexp
+	commands     map[string]*cmdRule
+	maxAskOpts   int
+}
+
+func stringSet(list []string) map[string]bool {
+	m := make(map[string]bool, len(list))
+	for _, s := range list {
+		m[s] = true
+	}
+	return m
+}
+
+func loadCommandSchema() *compiledSchema {
+	var raw struct {
+		ReadCommands []string                        `json:"readCommands"`
+		Enums        map[string][]string             `json:"enums"`
+		Patterns     map[string]string               `json:"patterns"`
+		Shared       map[string]map[string]fieldRule `json:"shared"`
+		Commands     map[string]*cmdRule             `json:"commands"`
+	}
+	if err := json.Unmarshal(sealschema.CommandSchemaJSON, &raw); err != nil {
+		panic("invalid embedded command schema: " + err.Error())
+	}
+	s := &compiledSchema{
+		readCommands: stringSet(raw.ReadCommands),
+		enums:        make(map[string]map[string]bool, len(raw.Enums)+1),
+		patterns:     make(map[string]*regexp.Regexp, len(raw.Patterns)),
+		commands:     make(map[string]*cmdRule, len(raw.Commands)),
+	}
+	for k, list := range raw.Enums {
+		s.enums[k] = stringSet(list)
+	}
+	s.enums["cue"] = stringSet(append(append([]string(nil), raw.Enums["mood"]...), raw.Enums["action"]...))
+	for k, pat := range raw.Patterns {
+		s.patterns[k] = regexp.MustCompile(pat)
+	}
+	for name, rule := range raw.Commands {
+		if rule.Alias != "" {
+			rule = raw.Commands[rule.Alias]
+		}
+		if rule.fieldNames == nil {
+			merged := make(map[string]fieldRule, len(rule.Fields)+8)
+			for k, v := range raw.Shared[rule.Extends] {
+				merged[k] = v
+			}
+			for k, v := range rule.Fields {
+				merged[k] = v
+			}
+			for _, k := range rule.Required {
+				r := merged[k]
+				r.Required = true
+				merged[k] = r
+			}
+			rule.Fields = merged
+			rule.fieldNames = make([]string, 0, len(merged))
+			for k := range merged {
+				rule.fieldNames = append(rule.fieldNames, k)
+			}
+			slices.Sort(rule.fieldNames)
+		}
+		s.commands[name] = rule
+	}
+	s.maxAskOpts = len(s.commands["ask"].Fields["options"].MaxByCount)
+	return s
+}
+
+func IsMutation(name string) bool       { return !cmdSchema.readCommands[name] }
+func IsPrivateAllowed(name string) bool { _, ok := cmdSchema.commands[name]; return ok }
 
 type PrivateCommandOpts struct {
 	Layout        map[string]any
 	ResolveLayout func(pkg, layout string) (map[string]any, bool)
 }
 
-func unwrapReflect(v reflect.Value) reflect.Value {
-	for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) {
-		if v.IsNil() {
-			return reflect.Value{}
-		}
+func derefValue(v reflect.Value) reflect.Value {
+	for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && !v.IsNil() {
 		v = v.Elem()
 	}
 	return v
-}
-
-func asSlice(v any) ([]any, bool) {
-	if v == nil {
-		return nil, false
-	}
-	if s, ok := v.([]any); ok {
-		return s, s != nil
-	}
-	rv := unwrapReflect(reflect.ValueOf(v))
-	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
-		return nil, false
-	}
-	if rv.Kind() == reflect.Slice && rv.IsNil() {
-		return nil, false
-	}
-	out := make([]any, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		out[i] = rv.Index(i).Interface()
-	}
-	return out, true
-}
-
-func asStringMap(v any) (map[string]any, bool) {
-	if v == nil {
-		return nil, false
-	}
-	if m, ok := v.(map[string]any); ok {
-		return m, m != nil
-	}
-	rv := unwrapReflect(reflect.ValueOf(v))
-	if !rv.IsValid() || rv.Kind() != reflect.Map || rv.IsNil() || rv.Type().Key().Kind() != reflect.String {
-		return nil, false
-	}
-	out := make(map[string]any, rv.Len())
-	iter := rv.MapRange()
-	for iter.Next() {
-		out[iter.Key().String()] = iter.Value().Interface()
-	}
-	return out, true
 }
 
 func LayoutHasAtlasItem(layout map[string]any) bool {
 	if layout == nil {
 		return false
 	}
-	items, ok := asSlice(layout["items"])
-	if !ok {
+	rv := derefValue(reflect.ValueOf(layout["items"]))
+	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
 		return false
 	}
-	for _, it := range items {
-		if m, ok := asStringMap(it); ok {
-			if k, ok := m["k"].(string); ok && k == "atlas" {
+	for i := 0; i < rv.Len(); i++ {
+		el := derefValue(rv.Index(i))
+		if el.IsValid() && el.Kind() == reflect.Map && !el.IsNil() && el.Type().Key().Kind() == reflect.String {
+			if kv := el.MapIndex(reflect.ValueOf("k").Convert(el.Type().Key())); kv.IsValid() && kv.Interface() == "atlas" {
 				return true
 			}
 		}
@@ -1602,511 +1599,257 @@ func LayoutHasAtlasItem(layout map[string]any) bool {
 }
 
 func asInt64InRange(v any, minVal, maxVal int64) (int64, bool) {
-	switch n := v.(type) {
-	case int:
-		i := int64(n)
-		return i, i >= minVal && i <= maxVal
-	case int64:
-		return n, n >= minVal && n <= maxVal
-	case uint64:
-		if n > uint64(MaxSafeJSONInt) {
-			return 0, false
-		}
-		i := int64(n)
-		return i, i >= minVal && i <= maxVal
-	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || math.Abs(n) > float64(MaxSafeJSONInt) {
-			return 0, false
-		}
-		i := int64(n)
-		return i, i >= minVal && i <= maxVal
-	case json.Number:
-		f, err := parseJSONNumber(string(n))
-		if err != nil || math.Trunc(f) != f {
-			return 0, false
-		}
-		i := int64(f)
-		return i, i >= minVal && i <= maxVal
-	default:
-		return 0, false
-	}
-}
-
-func asFiniteFloatInRange(v any, minVal, maxVal float64) (float64, bool) {
 	var f float64
 	switch n := v.(type) {
 	case int:
 		f = float64(n)
 	case int64:
-		if n < -MaxSafeJSONInt || n > MaxSafeJSONInt {
-			return 0, false
-		}
-		f = float64(n)
+		return n, n >= minVal && n <= maxVal
 	case float64:
 		f = n
 	case json.Number:
-		parsed, err := parseJSONNumber(string(n))
-		if err != nil {
+		var err error
+		if f, err = parseJSONNumber(string(n)); err != nil {
 			return 0, false
 		}
-		f = parsed
 	default:
 		return 0, false
 	}
-	if math.IsNaN(f) || math.IsInf(f, 0) || f < minVal || f > maxVal {
+	if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || math.Abs(f) > float64(MaxSafeJSONInt) {
 		return 0, false
 	}
-	return f, true
+	i := int64(f)
+	return i, i >= minVal && i <= maxVal
 }
 
-func isPrintableASCII(s string) bool {
-	if len(s) == 0 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return false
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
 		}
 	}
-	return true
+	return string(b)
 }
 
-func isLowerHex(s string, exactLen int) bool {
-	if len(s) != exactLen {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
-func isValidIdent(s string, maxLen int, allowDash, allowUnderscore bool) bool {
-	if len(s) < 1 || len(s) > maxLen || s[0] < 'a' || s[0] > 'z' {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
-			continue
-		}
-		if (allowDash && c == '-') || (allowUnderscore && c == '_') {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func isValidColor(v any) bool {
+func checkColor(v any) bool {
 	s, ok := v.(string)
 	if !ok {
 		return false
 	}
-	s = strings.ToLower(strings.TrimFunc(s, isJSTrimSpace))
-	if colorNames[s] {
-		return true
-	}
-	return len(s) == 7 && s[0] == '#' && isLowerHex(s[1:], 6)
+	s = asciiLower(strings.TrimFunc(s, isJSTrimSpace))
+	return cmdSchema.enums["color"][s] || cmdSchema.patterns["hexColor"].MatchString(s)
 }
 
-func askLabelMax(count int) int {
-	if count <= 2 {
-		return 14
+func checkPkgURL(url, prefix string, maxBytes int) bool {
+	if len(url) == 0 || len(url) > maxBytes || strings.IndexByte(url, 0) >= 0 || !strings.HasPrefix(url, prefix) {
+		return false
 	}
-	if count == 3 {
-		return 10
+	rest := url[len(prefix):]
+	if strings.Contains(rest, "..") || !cmdSchema.patterns["pkgUrlPath"].MatchString(rest) {
+		return false
 	}
-	return 8
+	segs := strings.Split(rest, "/")
+	if len(segs) < 4 || !strings.HasSuffix(segs[len(segs)-1], ".json") {
+		return false
+	}
+	return !slices.Contains(segs, "") && !slices.Contains(segs, ".")
 }
 
-func extractAskLabels(args map[string]any) ([]string, error) {
-	opts, ok := asSlice(args["options"])
-	if !ok || len(opts) < 1 || len(opts) > MaxAskOptions {
-		return nil, newErr(CodeBadSeal, "ask.options must be 1..5 items")
+func extractAskLabels(val any, maxByCount []int) ([]string, bool) {
+	opts, ok := val.([]any)
+	if !ok || len(opts) < 1 || len(opts) > len(maxByCount) {
+		return nil, false
 	}
-	maxLen := askLabelMax(len(opts))
-	seen := make(map[string]bool, len(opts))
-	labels := make([]string, 0, len(opts))
+	maxLen, seen, labels := maxByCount[len(opts)-1], make(map[string]bool, len(opts)), make([]string, 0, len(opts))
 	for _, item := range opts {
 		raw := item
-		if m, isObj := asStringMap(item); isObj {
-			if err := assertOnlyKeys(m, map[string]bool{"label": true, "color": true}); err != nil {
-				return nil, err
+		if m, isObj := item.(map[string]any); isObj && m != nil {
+			for k := range m {
+				if k != "label" && k != "color" {
+					return nil, false
+				}
+			}
+			if col, has := m["color"]; has && !checkColor(col) {
+				return nil, false
 			}
 			raw = m["label"]
-			if col, has := m["color"]; has && !isValidColor(col) {
-				return nil, newErr(CodeBadSeal, "invalid ask option color")
-			}
 		}
 		s, ok := raw.(string)
 		if !ok {
-			return nil, newErr(CodeBadSeal, "ask option must be a label")
+			return nil, false
 		}
 		label := strings.TrimFunc(s, isJSTrimSpace)
-		if len(label) < 1 || len(label) > maxLen || !isPrintableASCII(label) {
-			return nil, newErr(CodeBadSeal, "invalid ask option label")
+		if len(label) < 1 || len(label) > maxLen || !cmdSchema.patterns["printableAscii"].MatchString(label) {
+			return nil, false
 		}
-		lower := strings.ToLower(label)
+		lower := asciiLower(label)
 		if seen[lower] {
-			return nil, newErr(CodeBadSeal, "ask.options must be unique")
+			return nil, false
 		}
 		seen[lower] = true
 		labels = append(labels, label)
 	}
-	return labels, nil
+	return labels, true
 }
 
-func isPkgInstallURLOk(url string) bool {
-	if len(url) == 0 || len(url) > MaxPkgURLBytes || strings.IndexByte(url, 0) >= 0 || !strings.HasPrefix(url, PkgURLPrefix) {
-		return false
-	}
-	rest := url[len(PkgURLPrefix):]
-	if strings.Contains(rest, "..") {
-		return false
-	}
-	for i := 0; i < len(rest); i++ {
-		c := rest[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-') {
+func checkRuleOK(val any, rule fieldRule, allArgs map[string]any) bool {
+	switch rule.Type {
+	case "int", "num":
+		f, ok := val.(float64)
+		if !ok || math.IsNaN(f) || math.IsInf(f, 0) || (rule.Type == "int" && math.Trunc(f) != f) {
 			return false
 		}
-	}
-	segs := strings.Split(rest, "/")
-	if len(segs) < 4 {
-		return false
-	}
-	for _, s := range segs {
-		if s == "" || s == "." {
-			return false
-		}
-	}
-	return strings.HasSuffix(segs[len(segs)-1], ".json")
-}
-
-func assertOnlyKeys(args map[string]any, allowed map[string]bool) error {
-	for k := range args {
-		if !allowed[k] {
-			return newErr(CodeBadSeal, "unknown argument "+k)
-		}
-	}
-	return nil
-}
-
-func validateShowMarks(v any) error {
-	switch m := v.(type) {
-	case []CueMark:
-		if len(m) > MaxSayMarks {
-			return newErr(CodeBadSeal, "show.marks exceeds max")
-		}
-		for _, item := range m {
-			if item.Word < 0 || item.Word > MaxPrivateShowTextBytes || !cueNames[item.Name] {
-				return newErr(CodeBadSeal, "invalid show mark")
-			}
-		}
-		return nil
-	default:
-		items, ok := asSlice(v)
-		if !ok || len(items) > MaxSayMarks {
-			return newErr(CodeBadSeal, "show.marks must be an array of at most 16 marks")
-		}
-		for _, item := range items {
-			if cm, ok := item.(CueMark); ok {
-				if cm.Word < 0 || cm.Word > MaxPrivateShowTextBytes || !cueNames[cm.Name] {
-					return newErr(CodeBadSeal, "invalid show mark")
-				}
-				continue
-			}
-			pair, ok := asSlice(item)
-			if !ok || len(pair) != 2 {
-				return newErr(CodeBadSeal, "invalid show mark")
-			}
-			if _, ok := asInt64InRange(pair[0], 0, MaxPrivateShowTextBytes); !ok {
-				return newErr(CodeBadSeal, "invalid show mark word")
-			}
-			if s, ok := pair[1].(string); !ok || !cueNames[s] {
-				return newErr(CodeBadSeal, "invalid show mark name")
-			}
-		}
-		return nil
-	}
-}
-
-func validateRhythmCommon(args map[string]any) error {
-	if v, has := args["sync"]; has {
-		if _, ok := asInt64InRange(v, -RhythmSyncMS, RhythmSyncMS); !ok {
-			return newErr(CodeBadSeal, "invalid rhythm.sync")
-		}
-	}
-	if v, has := args["mute"]; has {
-		items, ok := asSlice(v)
-		if !ok || len(items) > 4 {
-			return newErr(CodeBadSeal, "invalid rhythm.mute")
-		}
-		for _, it := range items {
-			s, ok := it.(string)
-			if !ok || !isValidIdent(s, 16, true, false) {
-				return newErr(CodeBadSeal, "invalid rhythm.mute entry")
-			}
-		}
-	}
-	if v, has := args["buzz"]; has {
-		if _, ok := v.(bool); !ok {
-			return newErr(CodeBadSeal, "rhythm.buzz must be a boolean")
-		}
-	}
-	if v, has := args["paused"]; has {
-		if _, ok := v.(bool); !ok {
-			return newErr(CodeBadSeal, "rhythm.paused must be a boolean")
-		}
-	}
-	return nil
-}
-
-func validateWaveCommon(args map[string]any, maxKinds int, allowExtraPitch bool) error {
-	if v, has := args["note"]; has {
-		if _, ok := asInt64InRange(v, 0, 11); !ok {
-			return newErr(CodeBadSeal, "invalid wave.note")
-		}
-	}
-	if v, has := args["pick"]; has {
-		if _, ok := asInt64InRange(v, 0, int64(maxKinds-1)); !ok {
-			return newErr(CodeBadSeal, "invalid wave.pick")
-		}
-	}
-	pitchCount := 0
-	for _, k := range []string{"midi", "hz"} {
-		if _, has := args[k]; has {
-			pitchCount++
-		}
-	}
-	if allowExtraPitch {
-		for _, k := range []string{"octave", "count"} {
-			if _, has := args[k]; has {
-				pitchCount++
-			}
-		}
-	}
-	if pitchCount > 1 {
-		return newErr(CodeBadSeal, "wave pitch fields are mutually exclusive")
-	}
-	if v, has := args["midi"]; has {
-		if _, ok := asFiniteFloatInRange(v, -36, 127); !ok {
-			return newErr(CodeBadSeal, "invalid wave.midi")
-		}
-	}
-	if v, has := args["hz"]; has {
-		if _, ok := asFiniteFloatInRange(v, 1, 5760); !ok {
-			return newErr(CodeBadSeal, "invalid wave.hz")
-		}
-	}
-	if v, has := args["tuning"]; has {
-		if s, ok := v.(string); !ok || (s != "just" && s != "equal") {
-			return newErr(CodeBadSeal, "wave.tuning must be just or equal")
-		}
-	}
-	if v, has := args["mute"]; has {
-		items, ok := asSlice(v)
-		if !ok || len(items) > 5 {
-			return newErr(CodeBadSeal, "invalid wave.mute")
-		}
-		for _, it := range items {
-			if _, ok := asInt64InRange(it, 1, 5); !ok {
-				return newErr(CodeBadSeal, "invalid wave.mute entry")
-			}
-		}
-	}
-	if v, has := args["paused"]; has {
-		if _, ok := v.(bool); !ok {
-			return newErr(CodeBadSeal, "wave.paused must be a boolean")
-		}
-	}
-	return nil
-}
-
-func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCommandOpts) error {
-	if !IsPrivateAllowed(name) {
-		return newErr(CodePrivateMode, "command not allowed in private mode")
-	}
-	if zeroArgCmds[name] {
-		return assertOnlyKeys(args, nil)
-	}
-	var opt PrivateCommandOpts
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-	switch name {
-	case "show":
-		if err := assertOnlyKeys(args, map[string]bool{"text": true, "marks": true, "wpm": true}); err != nil {
-			return err
-		}
-		text, ok := args["text"].(string)
-		if !ok || len(text) == 0 || strings.IndexByte(text, 0) >= 0 {
-			return newErr(CodeBadSeal, "show.text must be a non-empty string without NUL")
-		}
-		if len(text) > MaxPrivateShowTextBytes {
-			return newErr(CodeTooLarge, "show.text exceeds 4096 bytes")
-		}
-		if wpm, has := args["wpm"]; has {
-			if _, ok := asInt64InRange(wpm, 100, 800); !ok {
-				return newErr(CodeBadSeal, "show.wpm must be an integer 100..800")
-			}
-		}
-		if marks, has := args["marks"]; has {
-			return validateShowMarks(marks)
-		}
-	case "ask":
-		if err := assertOnlyKeys(args, map[string]bool{"options": true, "title": true, "colors": true, "timeout_s": true, "timeout_ms": true}); err != nil {
-			return err
-		}
-		labels, err := extractAskLabels(args)
-		if err != nil {
-			return err
-		}
-		if titleVal, has := args["title"]; has {
-			ts, ok := titleVal.(string)
+		maxVal := rule.Max
+		if rule.MaxIndexOf != "" {
+			peer, ok := allArgs[rule.MaxIndexOf].([]any)
 			if !ok {
-				return newErr(CodeBadSeal, "ask.title must be a string")
+				return false
 			}
-			t := strings.TrimFunc(ts, isJSTrimSpace)
-			if len(t) < 1 || len(t) > MaxAskTitle || !isPrintableASCII(t) {
-				return newErr(CodeBadSeal, "invalid ask.title")
+			hi := float64(len(peer) - 1)
+			maxVal = &hi
+		}
+		return (rule.Min == nil || f >= *rule.Min) && (maxVal == nil || f <= *maxVal)
+	case "bool":
+		b, ok := val.(bool)
+		return ok && (!rule.MustBeTrue || b)
+	case "str":
+		s, ok := val.(string)
+		if !ok || (rule.NoNul && strings.IndexByte(s, 0) >= 0) {
+			return false
+		}
+		if rule.Trim {
+			s = strings.TrimFunc(s, isJSTrimSpace)
+		}
+		return (rule.MinBytes == nil || len(s) >= *rule.MinBytes) &&
+			(rule.MaxBytes == nil || rule.TooLarge || len(s) <= *rule.MaxBytes) &&
+			(rule.MinLen == nil || utf8.RuneCountInString(s) >= *rule.MinLen) &&
+			(rule.MaxLen == nil || utf8.RuneCountInString(s) <= *rule.MaxLen) &&
+			(rule.Enum == "" || cmdSchema.enums[rule.Enum][s]) &&
+			(rule.Pattern == "" || cmdSchema.patterns[rule.Pattern].MatchString(s))
+	case "color":
+		return checkColor(val)
+	case "pkg_url":
+		s, ok := val.(string)
+		return ok && rule.MaxBytes != nil && checkPkgURL(s, rule.Prefix, *rule.MaxBytes)
+	case "obj":
+		m, ok := val.(map[string]any)
+		return ok && m != nil
+	case "map":
+		m, ok := val.(map[string]any)
+		if !ok || m == nil || (rule.MinKeys != nil && len(m) < *rule.MinKeys) {
+			return false
+		}
+		for k, v := range m {
+			vs, ok := v.(string)
+			if (rule.KeyEnum != "" && !cmdSchema.enums[rule.KeyEnum][k]) || !ok || (rule.ValEnum != "" && !cmdSchema.enums[rule.ValEnum][vs]) {
+				return false
 			}
 		}
-		if colVal, has := args["colors"]; has {
-			cols, ok := asSlice(colVal)
-			if !ok || len(cols) != len(labels) {
-				return newErr(CodeBadSeal, "ask.colors must match options length")
+		return true
+	case "arr":
+		arr, ok := val.([]any)
+		if !ok || arr == nil || (rule.MinLen != nil && len(arr) < *rule.MinLen) || (rule.MaxLen != nil && len(arr) > *rule.MaxLen) {
+			return false
+		}
+		if rule.SameLenAs != "" {
+			if peer, ok := allArgs[rule.SameLenAs].([]any); !ok || len(arr) != len(peer) {
+				return false
 			}
-			for _, c := range cols {
-				if !isValidColor(c) {
-					return newErr(CodeBadSeal, "invalid ask.colors entry")
+		}
+		if rule.Items != nil {
+			for _, it := range arr {
+				if !checkRuleOK(it, *rule.Items, allArgs) {
+					return false
 				}
 			}
 		}
-		_, hasS := args["timeout_s"]
-		_, hasMS := args["timeout_ms"]
-		if hasS && hasMS {
-			return newErr(CodeBadSeal, "give timeout_s or timeout_ms, not both")
+		return true
+	case "tuple":
+		arr, ok := val.([]any)
+		if !ok || len(arr) != len(rule.Tuple) {
+			return false
 		}
-		if hasS {
-			if _, ok := asInt64InRange(args["timeout_s"], 1, MaxAskTimeoutS); !ok {
-				return newErr(CodeBadSeal, "invalid ask.timeout_s")
+		for i, sub := range rule.Tuple {
+			if !checkRuleOK(arr[i], sub, allArgs) {
+				return false
 			}
 		}
-		if hasMS {
-			if _, ok := asInt64InRange(args["timeout_ms"], 1000, MaxAskTimeoutS*1000); !ok {
-				return newErr(CodeBadSeal, "invalid ask.timeout_ms")
+		return true
+	case "anyOf":
+		for _, br := range rule.AnyOf {
+			if checkRuleOK(val, br, allArgs) {
+				return true
 			}
 		}
-	case "progress":
-		if err := assertOnlyKeys(args, map[string]bool{"pct": true, "step": true, "done": true}); err != nil {
-			return err
+		return false
+	default:
+		return false
+	}
+}
+
+func countPresent(m map[string]any, keys []string) int {
+	n := 0
+	for _, k := range keys {
+		if _, has := m[k]; has {
+			n++
 		}
-		if pct, has := args["pct"]; has {
-			if _, ok := asFiniteFloatInRange(pct, 0, 100); !ok {
-				return newErr(CodeBadSeal, "invalid progress.pct")
-			}
+	}
+	return n
+}
+
+func preparePrivateCommand(name string, args map[string]any, opts ...PrivateCommandOpts) (map[string]any, []string, error) {
+	spec, ok := cmdSchema.commands[name]
+	if !ok {
+		return nil, nil, newErr(CodePrivateMode, "command not allowed in private mode")
+	}
+	snapshot, err := snapshotArgsMap(args)
+	if err != nil {
+		return nil, nil, err
+	}
+	for k := range snapshot {
+		if _, allowed := spec.Fields[k]; !allowed {
+			return nil, nil, newErr(CodeBadSeal, "unknown argument "+k)
 		}
-		if step, has := args["step"]; has {
-			s, ok := step.(string)
-			if !ok || len(s) == 0 || strings.IndexByte(s, 0) >= 0 || len(s) > MaxProgressStep {
-				return newErr(CodeBadSeal, "invalid progress.step")
-			}
+	}
+	if spec.MinKeys > 0 && len(snapshot) < spec.MinKeys {
+		return nil, nil, newErr(CodeBadSeal, name+" requires at least one field")
+	}
+	for _, grp := range spec.OneOf {
+		if countPresent(snapshot, grp) != 1 {
+			return nil, nil, newErr(CodeBadSeal, "invalid "+name+" arguments")
 		}
-		if done, has := args["done"]; has {
-			if _, ok := done.(bool); !ok {
-				return newErr(CodeBadSeal, "progress.done must be a boolean")
-			}
+	}
+	for _, grp := range spec.MaxOneOf {
+		if countPresent(snapshot, grp) > 1 {
+			return nil, nil, newErr(CodeBadSeal, "invalid "+name+" arguments")
 		}
-	case "mood":
-		if err := assertOnlyKeys(args, map[string]bool{"mood": true, "hold_s": true}); err != nil {
-			return err
-		}
-		m, ok := args["mood"].(string)
-		if !ok || !moodNames[m] {
-			return newErr(CodeBadSeal, "invalid mood")
-		}
-		if h, has := args["hold_s"]; has {
-			if _, ok := asFiniteFloatInRange(h, 0, MaxMoodHoldS); !ok {
-				return newErr(CodeBadSeal, "invalid mood.hold_s")
-			}
-		}
-	case "act":
-		if err := assertOnlyKeys(args, map[string]bool{"action": true}); err != nil {
-			return err
-		}
-		a, ok := args["action"].(string)
-		if !ok || !isValidIdent(a, 24, false, true) {
-			return newErr(CodeBadSeal, "invalid act.action")
-		}
-	case "buzz":
-		if err := assertOnlyKeys(args, map[string]bool{"pattern": true, "ms": true, "strength": true}); err != nil {
-			return err
-		}
-		pat, hasPat := args["pattern"]
-		ms, hasMS := args["ms"]
-		if hasPat == hasMS {
-			return newErr(CodeBadSeal, "buzz requires pattern or ms, not both")
-		}
-		if hasMS {
-			if _, ok := asInt64InRange(ms, 1, MaxBuzzMS); !ok {
-				return newErr(CodeBadSeal, "invalid buzz.ms")
-			}
-		} else if s, ok := pat.(string); ok {
-			if !isValidIdent(s, 16, false, true) {
-				return newErr(CodeBadSeal, "invalid buzz.pattern")
-			}
-		} else if segs, ok := asSlice(pat); ok && len(segs) >= 1 && len(segs) <= MaxBuzzSegs {
-			for _, seg := range segs {
-				if _, ok := asInt64InRange(seg, 0, MaxBuzzMS); !ok {
-					return newErr(CodeBadSeal, "invalid buzz.pattern segment")
-				}
-			}
-		} else {
-			return newErr(CodeBadSeal, "invalid buzz.pattern")
-		}
-		if st, has := args["strength"]; has {
-			if _, ok := asInt64InRange(st, 0, 100); !ok {
-				return newErr(CodeBadSeal, "invalid buzz.strength")
-			}
-		}
-	case "volume":
-		if err := assertOnlyKeys(args, map[string]bool{"volume": true}); err != nil {
-			return err
-		}
-		if _, ok := asInt64InRange(args["volume"], 0, 21); !ok {
-			return newErr(CodeBadSeal, "volume must be an integer 0..21")
-		}
-	case "gestures":
-		if err := assertOnlyKeys(args, map[string]bool{"bindings": true}); err != nil {
-			return err
-		}
-		bVal, has := args["bindings"]
+	}
+	var askLabels []string
+	for _, k := range spec.fieldNames {
+		rule := spec.Fields[k]
+		val, has := snapshot[k]
 		if !has {
-			return nil
-		}
-		bindings, ok := asStringMap(bVal)
-		if !ok || len(bindings) == 0 {
-			return newErr(CodeBadSeal, "gestures.bindings must be a non-empty object")
-		}
-		for inp, actVal := range bindings {
-			act, ok := actVal.(string)
-			if !gestureInputs[inp] || !ok || !gestureActions[act] {
-				return newErr(CodeBadSeal, "invalid gesture binding")
+			if rule.Required {
+				return nil, nil, newErr(CodeBadSeal, name+"."+k+" is required")
 			}
+			continue
 		}
-	case "scene.play", "scene.queue":
-		if err := assertOnlyKeys(args, map[string]bool{"pkg": true, "layout": true, "params": true, "ttl_s": true}); err != nil {
-			return err
+		if rule.Type == "ask_options" {
+			if askLabels, ok = extractAskLabels(val, rule.MaxByCount); !ok {
+				return nil, nil, newErr(CodeBadSeal, "invalid "+name+"."+k)
+			}
+		} else if !checkRuleOK(val, rule, snapshot) {
+			return nil, nil, newErr(CodeBadSeal, "invalid "+name+"."+k)
 		}
-		pkgName, ok1 := args["pkg"].(string)
-		layoutName, ok2 := args["layout"].(string)
-		if !ok1 || !ok2 || !isValidPkgID(pkgName) || !isValidPkgID(layoutName) {
-			return newErr(CodeBadSeal, "scene pkg and layout must be valid package identifiers")
+	}
+	if spec.AtlasCheck {
+		var opt PrivateCommandOpts
+		if len(opts) > 0 {
+			opt = opts[0]
 		}
+		pkgName, _ := snapshot["pkg"].(string)
+		layoutName, _ := snapshot["layout"].(string)
 		resolved := opt.Layout
 		if resolved == nil && opt.ResolveLayout != nil {
 			if l, ok := opt.ResolveLayout(pkgName, layoutName); ok {
@@ -2114,159 +1857,34 @@ func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCom
 			}
 		}
 		if (pkgName == "atlas" && layoutName == "atlas") || LayoutHasAtlasItem(resolved) {
-			return newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
-		}
-		if params, has := args["params"]; has {
-			pm, ok := asStringMap(params)
-			if !ok {
-				return newErr(CodeBadSeal, "scene params must be an object")
-			}
-			b, err := CanonicalJSON(pm)
-			if err != nil {
-				return err
-			}
-			if len(b) > MaxSceneParamsBytes {
-				return newErr(CodeTooLarge, "scene params exceed 8192 bytes")
-			}
-		}
-		if ttl, has := args["ttl_s"]; has {
-			if _, ok := asInt64InRange(ttl, 1, MaxSceneTTLS); !ok {
-				return newErr(CodeBadSeal, "scene ttl_s must be an integer 1..600")
-			}
-		}
-	case "creature.select", "pkg.remove":
-		if err := assertOnlyKeys(args, map[string]bool{"id": true}); err != nil {
-			return err
-		}
-		if id, ok := args["id"].(string); !ok || !isValidPkgID(id) {
-			return newErr(CodeBadSeal, "invalid id")
-		}
-	case "rhythm.play":
-		if err := assertOnlyKeys(args, map[string]bool{"rhythms": true, "regions": true, "pick": true, "bpm": true, "mute": true, "buzz": true, "paused": true, "sync": true}); err != nil {
-			return err
-		}
-		rhythms, ok := asSlice(args["rhythms"])
-		if !ok || len(rhythms) < 1 || len(rhythms) > MaxRhythms {
-			return newErr(CodeBadSeal, "invalid rhythm.play rhythms")
-		}
-		for _, r := range rhythms {
-			if _, ok := asStringMap(r); !ok {
-				return newErr(CodeBadSeal, "rhythm pattern must be an object")
-			}
-		}
-		b, err := CanonicalJSON(args["rhythms"])
-		if err != nil {
-			return err
-		}
-		if len(b) > MaxRhythmBytes {
-			return newErr(CodeTooLarge, "rhythms exceed limit")
-		}
-		if _, ok := asInt64InRange(args["pick"], 0, int64(len(rhythms)-1)); !ok {
-			return newErr(CodeBadSeal, "invalid rhythm.pick")
-		}
-		if _, ok := asFiniteFloatInRange(args["bpm"], 40, 220); !ok {
-			return newErr(CodeBadSeal, "invalid rhythm.bpm")
-		}
-		if regVal, has := args["regions"]; has {
-			regs, ok := asSlice(regVal)
-			if !ok || len(regs) < 1 || len(regs) > MaxRhythmRegions {
-				return newErr(CodeBadSeal, "invalid rhythm.regions")
-			}
-			for _, g := range regs {
-				if _, ok := asStringMap(g); !ok {
-					return newErr(CodeBadSeal, "invalid rhythm.regions entry")
-				}
-			}
-		}
-		return validateRhythmCommon(args)
-	case "rhythm.set":
-		if err := assertOnlyKeys(args, map[string]bool{"bpm": true, "pick": true, "mute": true, "next": true, "buzz": true, "paused": true, "sync": true}); err != nil {
-			return err
-		}
-		if len(args) == 0 {
-			return newErr(CodeBadSeal, "rhythm.set requires at least one field")
-		}
-		if v, has := args["bpm"]; has {
-			if _, ok := asFiniteFloatInRange(v, 40, 220); !ok {
-				return newErr(CodeBadSeal, "invalid rhythm.bpm")
-			}
-		}
-		if v, has := args["pick"]; has {
-			if _, ok := asInt64InRange(v, 0, MaxRhythms-1); !ok {
-				return newErr(CodeBadSeal, "invalid rhythm.pick")
-			}
-		}
-		if v, has := args["next"]; has {
-			if b, ok := v.(bool); !ok || !b {
-				return newErr(CodeBadSeal, "rhythm.next must be true")
-			}
-		}
-		return validateRhythmCommon(args)
-	case "wave.play":
-		if err := assertOnlyKeys(args, map[string]bool{"chords": true, "pick": true, "note": true, "midi": true, "hz": true, "tuning": true, "paused": true, "mute": true}); err != nil {
-			return err
-		}
-		chords, ok := asSlice(args["chords"])
-		if !ok || len(chords) < 1 || len(chords) > MaxWaveKinds {
-			return newErr(CodeBadSeal, "invalid wave.play chords")
-		}
-		for _, c := range chords {
-			if _, ok := asStringMap(c); !ok {
-				return newErr(CodeBadSeal, "chord kind must be an object")
-			}
-		}
-		b, err := CanonicalJSON(args["chords"])
-		if err != nil {
-			return err
-		}
-		if len(b) > MaxWaveBytes {
-			return newErr(CodeTooLarge, "chords exceed limit")
-		}
-		if _, ok := asInt64InRange(args["pick"], 0, int64(len(chords)-1)); !ok {
-			return newErr(CodeBadSeal, "invalid wave.pick")
-		}
-		return validateWaveCommon(args, len(chords), false)
-	case "wave.set":
-		if err := assertOnlyKeys(args, map[string]bool{"midi": true, "hz": true, "octave": true, "count": true, "note": true, "pick": true, "tuning": true, "mute": true, "paused": true}); err != nil {
-			return err
-		}
-		if len(args) == 0 {
-			return newErr(CodeBadSeal, "wave.set requires at least one field")
-		}
-		if err := validateWaveCommon(args, MaxWaveKinds, true); err != nil {
-			return err
-		}
-		if v, has := args["octave"]; has {
-			if _, ok := asInt64InRange(v, -3, 8); !ok {
-				return newErr(CodeBadSeal, "invalid wave.octave")
-			}
-		}
-		if v, has := args["count"]; has {
-			if b, ok := v.(bool); !ok || !b {
-				return newErr(CodeBadSeal, "wave.count must be true")
-			}
-		}
-	case "pkg.install":
-		if err := assertOnlyKeys(args, map[string]bool{"id": true, "url": true, "sha256": true, "size": true, "name": true}); err != nil {
-			return err
-		}
-		if id, ok := args["id"].(string); !ok || !isValidPkgID(id) {
-			return newErr(CodeBadSeal, "invalid pkg.install id")
-		}
-		if u, ok := args["url"].(string); !ok || !isPkgInstallURLOk(u) {
-			return newErr(CodeBadSeal, "invalid pkg.install url")
-		}
-		if sha, ok := args["sha256"].(string); !ok || !isLowerHex(sha, 64) {
-			return newErr(CodeBadSeal, "invalid pkg.install sha256")
-		}
-		if _, ok := asInt64InRange(args["size"], 1, MaxPkgBytes); !ok {
-			return newErr(CodeBadSeal, "invalid pkg.install size")
-		}
-		if nm, ok := args["name"].(string); !ok || len(nm) < 1 || len(nm) > 32 || !isPrintableASCII(nm) {
-			return newErr(CodeBadSeal, "invalid pkg.install name")
+			return nil, nil, newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
 		}
 	}
-	return nil
+	for _, k := range spec.fieldNames {
+		val, has := snapshot[k]
+		if !has {
+			continue
+		}
+		rule := spec.Fields[k]
+		if rule.TooLarge && rule.MaxBytes != nil {
+			if s, ok := val.(string); ok && len(s) > *rule.MaxBytes {
+				return nil, nil, newErr(CodeTooLarge, name+"."+k+" exceeds byte limit")
+			}
+		}
+		if rule.MaxJSONBytes != nil {
+			if b, err := CanonicalJSON(val); err != nil {
+				return nil, nil, err
+			} else if len(b) > *rule.MaxJSONBytes {
+				return nil, nil, newErr(CodeTooLarge, name+"."+k+" exceeds byte limit")
+			}
+		}
+	}
+	return snapshot, askLabels, nil
+}
+
+func ValidatePrivateCommand(name string, args map[string]any, opts ...PrivateCommandOpts) error {
+	_, _, err := preparePrivateCommand(name, args, opts...)
+	return err
 }
 
 func isValidResultError(data map[string]any) bool {
@@ -2276,7 +1894,7 @@ func isValidResultError(data map[string]any) bool {
 }
 
 func isValidAnswerPayload(data map[string]any, optionLabels []string) bool {
-	maxOpts := MaxAskOptions
+	maxOpts := cmdSchema.maxAskOpts
 	if len(optionLabels) > 0 {
 		maxOpts = len(optionLabels)
 	}
@@ -2540,10 +2158,7 @@ func snapshotArgsMap(args map[string]any) (map[string]any, error) {
 }
 
 func NewPendingRequest(link Link, sc string, scVerifiedAt time.Time, name string, args map[string]any, opts ...PrivateCommandOpts) (*PendingRequest, error) {
-	if err := ValidatePrivateCommand(name, args, opts...); err != nil {
-		return nil, err
-	}
-	snapshot, err := snapshotArgsMap(args)
+	snapshot, askOpts, err := preparePrivateCommand(name, args, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2551,14 +2166,7 @@ func NewPendingRequest(link Link, sc string, scVerifiedAt time.Time, name string
 	if err != nil {
 		return nil, err
 	}
-	var askOpts []string
-	if name == "ask" {
-		askOpts, err = extractAskLabels(snapshot)
-		if err != nil {
-			return nil, err
-		}
-	}
-	blob, rid, err := Seal(link, sc, name, snapshot)
+	blob, rid, err := sealWithRandom(link, sc, name, snapshot, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2594,7 +2202,7 @@ func (p *PendingRequest) ResealRead(newSC string, newSCVerifiedAt time.Time) err
 	if p.Mutation && p.Sent {
 		return newErr(CodeOutcomeUnknown, "never reseal a mutation after it may have left")
 	}
-	blob, rid, err := Seal(p.Link, newSC, p.Name, p.argsSnapshot)
+	blob, rid, err := sealWithRandom(p.Link, newSC, p.Name, p.argsSnapshot, nil, nil)
 	if err != nil {
 		return err
 	}
