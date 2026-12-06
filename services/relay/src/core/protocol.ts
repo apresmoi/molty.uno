@@ -1,7 +1,10 @@
 // Device <-> relay wire protocol (docs/AGENT-LINK.md, "Device <-> relay wire").
 // Pure TypeScript: no Cloudflare imports anywhere under src/core.
 
-export const DEVICE_ID_RE = /^molty-[a-z2-9]{10}$/;
+export const BOUND_DEVICE_ID_HEX = 32;
+export const DEVICE_ID_PATTERN = "molty-(?:[a-z2-9]{10}|[0-9a-f]{32})";
+export const DEVICE_ID_RE = new RegExp(`^${DEVICE_ID_PATTERN}$`);
+export const OWNER_KEY_RE = /^[0-9a-f]{32}$/;
 export const LINK_CODE_RE = /^[A-Z2-9]{8}$/;
 export const LINK_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789";
 
@@ -37,6 +40,7 @@ export interface HelloFrame {
   /** device/firmware/boards/ name of the hardware, e.g. "waveshare-esp32-s3-touch-lcd-1.28". */
   board?: string;
   link_code?: string;
+  owner_key?: string;
 }
 
 export const BOARD_RE = /^[a-z0-9][a-z0-9.-]{0,63}$/;
@@ -132,6 +136,7 @@ export function parseHello(frame: Record<string, unknown>): HelloFrame | undefin
   if (frame.caps !== undefined && !(Array.isArray(frame.caps) && frame.caps.every((c) => typeof c === "string"))) return undefined;
   if (frame.board !== undefined && (typeof frame.board !== "string" || !BOARD_RE.test(frame.board))) return undefined;
   if (frame.link_code !== undefined && (typeof frame.link_code !== "string" || !LINK_CODE_RE.test(frame.link_code))) return undefined;
+  if (frame.owner_key !== undefined && (typeof frame.owner_key !== "string" || !OWNER_KEY_RE.test(frame.owner_key))) return undefined;
   return frame as unknown as HelloFrame;
 }
 

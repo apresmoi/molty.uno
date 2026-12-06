@@ -19,7 +19,7 @@ type Link struct {
 // DefaultRelay is the CLI's default agent-link relay, used by `molty pair` when
 // neither --relay nor MOLTY_RELAY is set. Same value as the firmware's
 // CONFIG_MOLTY_DEFAULT_RELAY and the console's DEFAULT_RELAY (docs/AGENT-LINK.md).
-const DefaultRelay = "https://molty-relay.alicenet.workers.dev"
+const DefaultRelay = "https://relay.molty.uno"
 
 func linkPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -107,7 +107,7 @@ func SaveLink(link Link) error {
 func (c *Client) PairAndSave(ctx context.Context, code, name string) (Result, error) {
 	result, err := c.Pair(ctx, code, name)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	relay, ok := c.Transport.(*RelayTransport)
 	if !ok {

@@ -211,6 +211,54 @@ func TestRelayConfigPrecedence(t *testing.T) {
 	}
 }
 
+func TestRelayWaitUsesLongPollAfterThrottling(t *testing.T) {
+	calls := 0
+	c := relayClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/v1/jobs/slow" || r.URL.Query().Get("wait_s") == "" {
+			t.Errorf("expected a job long poll, got %s", r.URL)
+		}
+		if calls == 1 {
+			http.Error(w, "try again", http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{"job":"slow","status":"done","result":{"installed":"example"}}`)
+	})
+	out, err := c.Wait(context.Background(), "slow", 8*time.Second)
+	if err != nil || out["installed"] != "example" || calls != 2 {
+		t.Fatalf("calls=%d result=%v err=%v", calls, out, err)
+	}
+}
+
+func TestRelayPairPicksUpPendingApproval(t *testing.T) {
+	var requests []Result
+	server := testdevice.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input Result
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			return
+		}
+		requests = append(requests, input)
+		if len(requests) == 1 {
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprint(w, `{"ok":true,"status":"pending","pair_id":"p_test"}`)
+		} else if len(requests) == 2 {
+			http.Error(w, "try again", http.StatusTooManyRequests)
+		} else {
+			fmt.Fprint(w, `{"ok":true,"device_id":"molty-test","agent_token":"approved"}`)
+		}
+	}))
+	defer server.Close()
+	relay, err := NewRelayTransport(server.URL, "molty-test", "", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := relay.Pair(context.Background(), "ABCDEFG2", "Test")
+	if err != nil || out["agent_token"] != "approved" || len(requests) != 3 || requests[2]["pair_id"] != "p_test" || requests[2]["link_code"] != nil {
+		t.Fatalf("requests=%v result=%v err=%v", requests, out, err)
+	}
+}
+
 func TestRelayWaitTimeoutAndCancellation(t *testing.T) {
 	c := relayClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {

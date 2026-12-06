@@ -30,6 +30,8 @@ extern "C" {
 #endif
 
 #define PKG_FILE_MAX      (256 * 1024)  /* bytes of JSON                                   */
+#define PKG_JSON_DEPTH    16           /* container levels, including the package object  */
+#define PKG_JSON_NODES    32768        /* cJSON nodes (conservative upper bound)           */
 #define PKG_ID_MAX        32            /* [a-z0-9-]{1,32}                                  */
 #define PKG_TEXT_MAX      32            /* name: printable ASCII                            */
 #define PKG_VERSION_MAX   15            /* [0-9A-Za-z.-]                                    */

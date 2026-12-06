@@ -1,6 +1,7 @@
 // Surface-neutral agent API. Surfaces (REST, MCP, later OpenClaw node) speak
 // only this; hosts (Durable Object, Node) implement RelayBackend.
 
+import { DEVICE_ID_PATTERN } from "./protocol.js";
 import type { AgentEvent } from "./events.js";
 import type { NotesRequest } from "./notes.js";
 import type { JsonObject } from "./protocol.js";
@@ -183,21 +184,24 @@ export type VoiceOwnerRequest = { action: "get" } | { action: "set"; mode?: unkn
 
 /**
  * The device owner's calls (the setup console). Authenticated by the device's CURRENT
- * link code: the console reads it from the device over the LAN (GET /api/link), the
+ * owner key: the console reads it from the device over the LAN (GET /api/link), the
  * same "on Molty's network = owner" model as every local device setting.
  */
+export type AgentOwnerRequest = { action: "list" } | { action: "remove"; id: string };
+
 export interface OwnerApi {
+  agents(ownerKey: string, req: AgentOwnerRequest): Promise<Outcome>;
   /** get / set: `{mode, voice, cloud, box:{paired, name, connected, …}}`; unpair: `{unpaired: n}`. */
-  voiceSettings(linkCode: string, req: VoiceOwnerRequest): Promise<Outcome>;
+  voiceSettings(ownerKey: string, req: VoiceOwnerRequest): Promise<Outcome>;
   /** `{entries, next, more, transcripts, limits}` (core/activity.ts); set: changes "log transcripts" first. */
-  ownerActivity(linkCode: string, req: ActivityOwnerRequest): Promise<Outcome>;
+  ownerActivity(ownerKey: string, req: ActivityOwnerRequest): Promise<Outcome>;
   /**
    * One kept listen's audio (core/audio-keep.ts) as a WAV file: `{wav}` bytes. The owner only
-   * (link code); agents have no route to it. not_found when never kept or expired.
+   * (owner key); agents have no route to it. not_found when never kept or expired.
    */
-  ownerAudio(linkCode: string, job: string): Promise<Outcome<{ wav: Uint8Array }>>;
+  ownerAudio(ownerKey: string, job: string): Promise<Outcome<{ wav: Uint8Array }>>;
   /** How this Molty's human talks and what the relay derived from it (core/calibration.ts); reset: start over. */
-  speechStats(linkCode: string, req: { action: "get" | "reset" }): Promise<Outcome>;
+  speechStats(ownerKey: string, req: { action: "get" | "reset" }): Promise<Outcome>;
 }
 
 export interface RelayBackend {
@@ -208,14 +212,14 @@ export interface RelayBackend {
 /** `agent_token` = `<device_id>.<base64url(32 random bytes)>`; the prefix is a public routing hint. */
 export function tokenDevice(token: string | undefined): string | undefined {
   if (!token) return undefined;
-  const m = /^(molty-[a-z2-9]{10})\.[A-Za-z0-9_-]{43}$/.exec(token);
+  const m = new RegExp(`^(${DEVICE_ID_PATTERN})\\.[A-Za-z0-9_-]{43}$`).exec(token);
   return m?.[1];
 }
 
 /** job id = `<device_id>.j_<random>` so it routes without a lookup. */
 export function jobDevice(job: string | undefined): string | undefined {
   if (!job) return undefined;
-  const m = /^(molty-[a-z2-9]{10})\.j_[A-Za-z0-9_-]{8,32}$/.exec(job);
+  const m = new RegExp(`^(${DEVICE_ID_PATTERN})\\.j_[A-Za-z0-9_-]{8,32}$`).exec(job);
   return m?.[1];
 }
 

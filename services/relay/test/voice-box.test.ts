@@ -7,7 +7,7 @@ import { decodeAudioFrame, encodeAudioFrame } from "../src/core/protocol.js";
 import { DEFAULT_TIMINGS, type DeviceRoom } from "../src/core/room.js";
 import { handleMcp } from "../src/surfaces/mcp.js";
 import { handleRest } from "../src/surfaces/rest.js";
-import { DEVICE, type FakeHost, type FakeSocket, LINK, connect, makeRoom, spoken } from "./helpers.js";
+import { OWNER, DEVICE, type FakeHost, type FakeSocket, LINK, connect, makeRoom, spoken } from "./helpers.js";
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300, boxSttFinalMs: 300 };
 const NEXT = ["NEWC2345", "NEWD2345", "NEWE2345", "NEWF2345"];
@@ -180,7 +180,7 @@ describe("voice box pairing", () => {
     expect(r).toMatchObject({ status: "approved", role: "voice", agent_name: "gpu box", device_id: DEVICE });
     expect(s.last("pair.request").agent_name).toBe("voice box · gpu box");
     const recs = [...(await kv.list<any>("tok:")).values()];
-    expect(recs).toEqual([{ agent_name: "gpu box", created: expect.any(Number), role: "voice" }]);
+    expect(recs).toEqual([{ agent_name: "gpu box", created: expect.any(Number), claimed: true, role: "voice" }]);
     // no inbox cursor for a box
     expect((await kv.list("cur:")).size).toBe(0);
     // a name that already says it is not prefixed twice
@@ -333,14 +333,14 @@ describe("voice socket", () => {
       expect(w.host.sockets()).toContain(w.box!.sock);
       const out = await w.room.talk(w.token, { say: "Hi." });
       expect(out).toMatchObject({ ok: true, result: { timings: { say: { voice: "fake" }, listen: { voice: "fake" } } } });
-      await w.room.voiceSettings(w.link, { action: "set", mode: "box" });
+      await w.room.voiceSettings(OWNER, { action: "set", mode: "box" });
       expect(await w.room.talk(w.token, {})).toMatchObject({ ok: false, error: "voice_box_offline" });
-      expect((await w.room.voiceSettings(w.link, { action: "get" })).ok && (await w.room.voiceSettings(w.link, { action: "get" }) as any).result.box.connected).toBe(false);
+      expect((await w.room.voiceSettings(OWNER, { action: "get" })).ok && (await w.room.voiceSettings(OWNER, { action: "get" }) as any).result.box.connected).toBe(false);
     });
 
     it("after the owner unpairs, the closing box is not shown as connected nor picked", async () => {
       const w = await setup({ keepClosing: true });
-      const un = await w.room.voiceSettings(w.link, { action: "unpair" });
+      const un = await w.room.voiceSettings(OWNER, { action: "unpair" });
       expect(un).toMatchObject({ ok: true, result: { serving: { tts: "fake", stt: "fake" }, box: { connected: false } } });
     });
   });
@@ -376,7 +376,7 @@ describe("provider selection (voice_mode)", () => {
 
   it("the owner's default box voice is used when the agent gives none", async () => {
     const w = await setup();
-    expect((await w.room.voiceSettings(w.link, { action: "set", voice: "a.wav" })).ok).toBe(true);
+    expect((await w.room.voiceSettings(OWNER, { action: "set", voice: "a.wav" })).ok).toBe(true);
     await w.room.talk(w.token, { say: "Hi.", listen: false });
     expect(w.box!.tts[0].voice).toBe("a.wav");
   });
@@ -391,7 +391,7 @@ describe("provider selection (voice_mode)", () => {
 
   it("cloud mode ignores a connected box", async () => {
     const w = await setup();
-    await w.room.voiceSettings(w.link, { action: "set", mode: "cloud" });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "cloud" });
     const out = await w.room.talk(w.token, { say: "Hi." });
     expect(out).toMatchObject({ ok: true, result: { timings: { say: { voice: "fake" }, listen: { voice: "fake" } } } });
     expect(w.box!.control.filter((f) => f.t === "tts" || f.t === "stt.start")).toHaveLength(0);
@@ -399,7 +399,7 @@ describe("provider selection (voice_mode)", () => {
 
   it("box mode without a box: voice_box_offline (REST 503), before anything reaches the device", async () => {
     const w = await setup({ box: false });
-    await w.room.voiceSettings(w.link, { action: "set", mode: "box" });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "box" });
     expect(await w.room.talk(w.token, { say: "Hi." })).toMatchObject({ ok: false, error: "voice_box_offline" });
     expect(await w.room.talk(w.token, {})).toMatchObject({ ok: false, error: "voice_box_offline" });
     const r = await rest(w.backend, "POST", `/v1/devices/${DEVICE}/talk`, {}, { authorization: `Bearer ${w.token}` });
@@ -438,7 +438,7 @@ describe("box drops mid-job", () => {
 
   it("box mode: the box drops during the listen -> the job fails voice_box_offline", async () => {
     const w = await setup({ box: { silent: true } });
-    await w.room.voiceSettings(w.link, { action: "set", mode: "box" });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "box" });
     const p = w.room.talk(w.token, {});
     await until(() => w.box!.control.some((f) => f.t === "stt.start"));
     w.box!.sock.close(1006, "gone");
@@ -572,7 +572,7 @@ describe("owner voice settings (console)", () => {
     const w = await setup();
     expect(await w.room.voiceSettings(LINK, { action: "get" })).toMatchObject({ ok: false, error: "unauthorized" }); // rotated away
     expect(await w.room.voiceSettings("garbage", { action: "get" })).toMatchObject({ ok: false, error: "unauthorized" });
-    const r = await rest(w.backend, "GET", `/v1/devices/${DEVICE}/voice`, undefined, { "x-molty-link-code": "ZZZZ2345" });
+    const r = await rest(w.backend, "GET", `/v1/devices/${DEVICE}/voice`, undefined, { "x-molty-owner-key": "ZZZZ2345" });
     expect(r.status).toBe(401);
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
   });
@@ -580,7 +580,7 @@ describe("owner voice settings (console)", () => {
   it("reads status, sets mode and voice, unpairs the box", async () => {
     const w = await setup();
     await w.room.talk(w.token, { say: "Hi." });
-    const h = { "x-molty-link-code": w.link };
+    const h = { "x-molty-owner-key": OWNER };
     const get = await rest(w.backend, "GET", `/v1/devices/${DEVICE}/voice`, undefined, h);
     expect(get.body).toMatchObject({
       ok: true,
@@ -602,12 +602,12 @@ describe("owner voice settings (console)", () => {
     expect(await w.room.voiceAuth(w.voiceToken)).toMatchObject({ ok: false, error: "unauthorized" });
     const pre = await rest(w.backend, "OPTIONS", `/v1/devices/${DEVICE}/voice`);
     expect(pre.status).toBe(204);
-    expect(pre.headers.get("access-control-allow-headers")).toContain("x-molty-link-code");
+    expect(pre.headers.get("access-control-allow-headers")).toContain("x-molty-owner-key");
   });
 
   it("forgetting the device drops the box and its settings", async () => {
     const w = await setup();
-    await w.room.voiceSettings(w.link, { action: "set", mode: "box" });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "box" });
     await w.room.socketMessage(w.sock, JSON.stringify({ t: "forget" }));
     expect(w.box!.sock.closed?.code).toBe(4401);
     expect(w.kv.data.has("voicecfg")).toBe(false);
@@ -759,7 +759,7 @@ describe("semantic end of turn is the default with a voice box", () => {
     expect(await cloud.room.talk(cloud.token, {})).toMatchObject({ ok: true, result: { timings: { listen: { voice: "fake" } } } });
     expect(lastListen(cloud)).not.toHaveProperty("vad");
     const cm = await setup({ caps: NEW_FW, box: { turnEndAfter: 2 } });
-    await cm.room.voiceSettings(cm.link, { action: "set", mode: "cloud" });
+    await cm.room.voiceSettings(OWNER, { action: "set", mode: "cloud" });
     expect(await cm.room.talk(cm.token, {})).toMatchObject({ ok: true });
     expect(lastListen(cm)).not.toHaveProperty("vad");
   });
@@ -829,7 +829,7 @@ describe("quick phrases follow the voice (core/phrases.ts)", () => {
     expect(set.result).toMatchObject({ voice: "box", phrases: [{ id: "check", ready: true }] });
     expect(w.box!.tts.filter((f) => f.text === text).map((f) => f.voice)).toEqual([undefined]);
     // the owner picks another box voice: the phrase is synthesised again, in it
-    await w.room.voiceSettings(w.link, { action: "set", voice: "b.wav" });
+    await w.room.voiceSettings(OWNER, { action: "set", voice: "b.wav" });
     await until(() => w.box!.tts.filter((f) => f.text === text).length === 2);
     expect(w.box!.tts.filter((f) => f.text === text).map((f) => f.voice)).toEqual([undefined, "b.wav"]);
     for (let i = 0; i < 100 && !((await w.room.phrases(w.token, {})) as any).result.phrases[0].ready; i++) await new Promise((r) => setTimeout(r, 5));

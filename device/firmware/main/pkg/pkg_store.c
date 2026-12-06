@@ -47,11 +47,41 @@ bool pkg_hex32(const char *hex, uint8_t out[32]) {
 
 bool pkg_url_ok(const char *url) {
     const size_t pre = strlen(PKG_URL_PREFIX), n = url ? strlen(url) : 0;
-    if (n <= pre + 5 || n >= PKG_URL_MAX || strncmp(url, PKG_URL_PREFIX, pre) || strcmp(url + n - 5, ".json")) return false;
-    for (const char *c = url + pre; *c; c++)
-        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '/' || *c == '-'))
+    if (n <= pre + 5 || n >= PKG_URL_MAX || strncmp(url, PKG_URL_PREFIX, pre) ||
+        strcmp(url + n - 5, ".json") || strstr(url + pre, "..")) return false;
+    const char *segment = url + pre;
+    int slashes = 0;
+    for (const char *c = segment; *c; c++) {
+        if (*c == '/') {
+            if (c == segment || (c == segment + 1 && *segment == '.')) return false;
+            segment = c + 1;
+            slashes++;
+        } else if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                     (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '-')) {
             return false;
-    return !strstr(url + pre, "..") && !strstr(url + pre, "//") && url[pre] != '/';
+        }
+    }
+    return slashes >= 3;
+}
+
+void pkg_install_detail(const pkg_req_t *r, char *out, size_t cap) {
+    static const char official[] = "apresmoi/molty.uno/";
+    const char *owner = r->url + sizeof(PKG_URL_PREFIX) - 1;
+    if (cap < 10) { if (cap) out[0] = 0; return; }
+    if (!strncmp(owner, official, sizeof(official) - 1)) {
+        snprintf(out, cap, "a new package for molty");
+        return;
+    }
+    const char *repo = strchr(owner, '/') + 1;
+    const size_t owner_len = (size_t)(repo - owner - 1);
+    const size_t repo_len = (size_t)(strchr(repo, '/') - repo);
+    const size_t room = cap - 2;  /* slash and terminator */
+    const size_t half = room / 2;
+    const size_t owner_cap = room - (repo_len < half ? repo_len : half);
+    const size_t repo_cap = room - (owner_len < owner_cap ? owner_len : owner_cap);
+    const bool cut_owner = owner_len > owner_cap, cut_repo = repo_len > repo_cap;
+    snprintf(out, cap, "%.*s%s/%.*s%s", (int)(cut_owner ? owner_cap - 3 : owner_len), owner, cut_owner ? "..." : "",
+             (int)(cut_repo ? repo_cap - 3 : repo_len), repo, cut_repo ? "..." : "");
 }
 
 const char *pkg_req_parse(const cJSON *args, pkg_req_t *r) {
@@ -263,6 +293,17 @@ const char *pkg_store_put(const char *root, const pkg_req_t *r, const uint8_t *b
     snprintf(ent.file, sizeof(ent.file), "%.8s.json", ent.sha256);
     if ((e = pkg_store_room(root, r->id, r->size))) return e;
 
+    pkg_entry_t *all = entries();
+    if (!all) return "no_space";
+    int n = load(root, all, PKG_INSTALLED_MAX), i = find(all, n, r->id);
+    for (int q = 0; q < n; q++) {
+        /* A short filename collision must never overwrite another package's bytes. */
+        if (!strcmp(all[q].file, ent.file) && strcmp(all[q].sha256, ent.sha256)) {
+            STORE_FREE(all);
+            return "no_space";
+        }
+    }
+
     char fp[96];
     path(fp, sizeof(fp), root, ent.file);
     STORE_MAKE_ROOM(r->size);
@@ -271,15 +312,13 @@ const char *pkg_store_put(const char *root, const pkg_req_t *r, const uint8_t *b
     bool ok = f && fwrite(buf, 1, r->size, f) == r->size;
     if (f && !ok) STORE_WARN("write %s failed: errno %d", fp, errno);
     if (f && fclose(f) != 0) { STORE_WARN("close %s failed: errno %d", fp, errno); ok = false; }
-    pkg_entry_t *all = ok ? entries() : NULL;
-    int n = all ? load(root, all, PKG_INSTALLED_MAX) : 0, i = all ? find(all, n, r->id) : -1;
     pkg_entry_t old = i >= 0 ? all[i] : (pkg_entry_t){ 0 };
-    if (all) {
+    if (ok) {
         if (i < 0) i = n++;
         all[i] = ent;
         ok = save(root, all, n);
         if (ok && old.file[0] && strcmp(old.file, ent.file)) { all[i] = old; drop_file(root, all, n, i); }
-    } else ok = false;
+    }
     STORE_FREE(all);
     if (!ok) { remove(fp); return "no_space"; }
     *out = ent;

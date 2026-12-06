@@ -29,7 +29,7 @@ make creatures         # re-export device/creatures/molty/*.molty (output must b
   The action names are also `ACTIONS` in `services/relay/src/core/commands.ts` (check-skill
   compares all three). These are the shared gestures; a creature package adds its own by name with a `dur`
   (docs/CREATURE-PACKAGES.md section 1): never list a package's gesture in firmware or relay code.
-- The default relay URL lives in exactly three constants (firmware Kconfig, console,
-  CLI); see `docs/AGENT-LINK.md#default-relay`.
+- Keep relay defaults in sync across firmware, console, CLI, website and skills. See
+  `docs/AGENT-LINK.md#default-relay`.
 - Don't put personal data (device IDs, IPs, account names, local paths) in code, tests
   or docs; use the example values already in the tests.

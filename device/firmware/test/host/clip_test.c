@@ -141,6 +141,22 @@ static void test_strict(const char *pkgdir) {
     c = cc_create(cJSON_GetObjectItemCaseSensitive(j, "creature"), &err);
     CHECK(!c && err && strstr(err, "parent"), "a node before its parent: %s", err ? err : "accepted");
     cc_destroy(c); cJSON_SetNumberValue(par, keep);
+    cJSON *clip = cJSON_GetObjectItemCaseSensitive(rig, "clips")->child;
+    cJSON *frames = cJSON_GetObjectItemCaseSensitive(clip, "frames");
+    const double frame_count = frames->valuedouble;
+    cJSON_SetNumberValue(frames, INT32_MAX);
+    c = cc_create(cJSON_GetObjectItemCaseSensitive(j, "creature"), &err);
+    CHECK(!c && err && strstr(err, "length"), "a clip with too many frames");
+    cc_destroy(c);
+    cJSON_SetNumberValue(frames, frame_count);
+    cJSON *pk = cJSON_GetObjectItemCaseSensitive(clip, "pk");
+    char *packed = strdup(pk->valuestring);
+    cJSON_SetValuestring(pk, "//8=");
+    c = cc_create(cJSON_GetObjectItemCaseSensitive(j, "creature"), &err);
+    CHECK(!c && err && strstr(err, "packed channels"), "a packed clip with too many channels");
+    cc_destroy(c);
+    cJSON_SetValuestring(pk, packed);
+    free(packed);
     /* 2: an edge naming a clip it lacks */
     cJSON *edges = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rig, "graph"), "edges");
     cJSON_AddStringToObject(edges, "sit>stand", "no_such_clip");
@@ -359,14 +375,28 @@ static void test_stop(const char *pkgdir) {
     free(prev);
 }
 
+static void test_clip_budget(const char *path) {
+    size_t len;
+    char *json = slurp(path, &len);
+    cJSON *j = json ? cJSON_ParseWithLength(json, len) : NULL;
+    CHECK(j && len <= 256 * 1024, "packed fixture fits the package file limit");
+    const char *err = NULL;
+    cc_t *c = j ? cc_create(cJSON_GetObjectItemCaseSensitive(j, "creature"), &err) : NULL;
+    CHECK(!c && err && !strcmp(err, "rig: decoded clips too large"), "packed clips must fit the decoded byte limit");
+    cc_destroy(c);
+    cJSON_Delete(j);
+    free(json);
+}
+
 int main(int argc, char **argv) {
-    if (argc < 3) { printf("usage: clip_test <packages dir> <golden dir> [plain cat]\n"); return 2; }
+    if (argc < 3) { printf("usage: clip_test <packages dir> <golden dir> [plain cat] [oversized clips]\n"); return 2; }
     printf("rigged creature host test\n");
     test_golden(argv[1], argv[2], "cat");
     test_strict(argv[1]);
     test_chains(argv[1]);
     test_props(argv[1]);
     if (argc > 3) test_packed(argv[1], argv[3]);
+    if (argc > 4) test_clip_budget(argv[4]);
     test_stop(argv[1]);
     printf("%d passed, %d failed\n", s_pass, s_fail);
     return s_fail ? 1 : 0;

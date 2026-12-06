@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SpeechApiError, getSpeech, resetSpeech, speechRows, type SpeechStats } from './speech';
 
-const T = { relay: 'https://relay.example/', deviceId: 'molty-k7m2w9c4ya', linkCode: 'K7QX2MPA' };
+const T = { relay: 'https://relay.example/', deviceId: 'molty-k7m2w9c4ya', ownerKey: '0123456789abcdef0123456789abcdef' };
 const S: SpeechStats = {
   turns: { sampled: 12, total: 30, needed: 8 },
   words: { median: 14, p25: 8, p75: 22 },
@@ -30,9 +30,9 @@ describe('speech habits (owner API)', () => {
     const { f, calls } = fakeFetch({ body: { ok: true, result: S } });
     expect(await getSpeech(T, f)).toEqual(S);
     await resetSpeech(T, f);
-    expect(calls.map((c) => [c.url, c.init.method, (c.init.headers as Record<string, string>)['x-molty-link-code']])).toEqual([
-      ['https://relay.example/v1/devices/molty-k7m2w9c4ya/speech', 'GET', 'K7QX2MPA'],
-      ['https://relay.example/v1/devices/molty-k7m2w9c4ya/speech', 'DELETE', 'K7QX2MPA'],
+    expect(calls.map((c) => [c.url, c.init.method, (c.init.headers as Record<string, string>)['x-molty-owner-key']])).toEqual([
+      ['https://relay.example/v1/devices/molty-k7m2w9c4ya/speech', 'GET', T.ownerKey],
+      ['https://relay.example/v1/devices/molty-k7m2w9c4ya/speech', 'DELETE', T.ownerKey],
     ]);
   });
 

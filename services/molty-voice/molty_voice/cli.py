@@ -21,7 +21,7 @@ from . import __version__
 from .bridge import Bridge, Fatal
 from .config import Config, default_path, load, save
 
-DEVICE_RE = re.compile(r"^molty-[a-z2-9]{10}$")
+DEVICE_RE = re.compile(r"^molty-(?:[a-z2-9]{10}|[0-9a-f]{32})$")
 LINK_RE = re.compile(r"^[A-Z2-9]{8}$")
 
 

@@ -1,6 +1,6 @@
 // How this Molty's human talks, and what the relay derived from it (docs/AGENT-LINK.md
 // "Calibration"): the relay's owner API GET|DELETE <relay>/v1/devices/<id>/speech, authenticated
-// with the device's CURRENT link code (header X-Molty-Link-Code), like the Voice card and the
+// with the device's owner key (header X-Molty-Owner-Key), like the Voice card and the
 // activity log. Pure: the activity page's "speech habits" card renders what these return.
 
 export interface SpeechStats {
@@ -23,7 +23,7 @@ export class SpeechApiError extends Error {
   constructor(public code: string, message?: string) { super(message || code); }
 }
 
-export interface SpeechTarget { relay: string; deviceId: string; linkCode: string }
+export interface SpeechTarget { relay: string; deviceId: string; ownerKey: string }
 
 async function call(t: SpeechTarget, method: 'GET' | 'DELETE', fetchImpl: typeof fetch, timeoutMs = 8000): Promise<SpeechStats> {
   const ctl = new AbortController();
@@ -32,7 +32,7 @@ async function call(t: SpeechTarget, method: 'GET' | 'DELETE', fetchImpl: typeof
     let res: Response;
     try {
       res = await fetchImpl(`${t.relay.replace(/\/+$/, '')}/v1/devices/${encodeURIComponent(t.deviceId)}/speech`, {
-        method, headers: { 'x-molty-link-code': t.linkCode }, signal: ctl.signal, cache: 'no-store',
+        method, headers: { 'x-molty-owner-key': t.ownerKey }, signal: ctl.signal, cache: 'no-store',
       });
     } catch {
       throw new SpeechApiError('unreachable', 'can’t reach the relay');

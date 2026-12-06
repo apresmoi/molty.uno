@@ -1,3 +1,4 @@
+import { BodyTooLarge, readBody } from "./body.js";
 // REST surface (docs/AGENT-LINK.md "REST envelopes"). Fetch-API only.
 //
 //   POST   /v1/pair                     {device_id, link_code, agent_name}  (no token; long-polls <= 120 s)
@@ -15,11 +16,11 @@
 //   DELETE /v1/token                    revoke the calling token
 //   GET    /v1/devices/<id>/events[?since=e41&wait_s=0..25] -> {ok, events, next, more}
 //   GET|PUT|DELETE /v1/webhook          read / register (secret once) / remove the caller's webhook
-//   GET|POST|DELETE /v1/devices/<id>/voice  owner voice-box settings (header X-Molty-Link-Code: the
-//                                       device's current link code; CORS, for the device-served console):
+//   GET|POST|DELETE /v1/devices/<id>/voice  owner voice-box settings (header X-Molty-Owner-Key: the
+//                                       device's local owner key; CORS, for the device-served console):
 //                                       read / {mode?, voice?, reflex?, reflex_compare?, liveliness?, first_words?, front?} / unpair the voice box
-//   GET    /v1/devices/<id>/activity/audio/<job>  owner only (link code): a kept listen's audio as audio/wav
-//   GET|POST /v1/devices/<id>/activity   owner activity log (same link-code auth + CORS):
+//   GET    /v1/devices/<id>/activity/audio/<job>  owner only (owner key): a kept listen's audio as audio/wav
+//   GET|POST /v1/devices/<id>/activity   owner activity log (same owner-key auth + CORS):
 //                                       ?since=a42|<unix ms>&limit&agent&kind=a,b&job&errors=1 -> {entries, next, more,
 //                                       transcripts, limits}; POST {transcripts: bool} sets "log transcripts"
 //   GET    /v1/activity[?since&limit&kind&job&errors]  the CALLING agent's own activity -> {ok, result:{entries, next, more}}
@@ -30,7 +31,7 @@
 //   GET    /v1/notes[?key=k]            the caller's private notes: list, or one key -> {key, value, updated}
 //   PUT    /v1/notes {key, value}       store (value: any JSON, <= 8 KB; <= 64 keys / 32 KB per token: 413 too_large)
 //   DELETE /v1/notes?key=k              remove one key
-//   GET|DELETE /v1/devices/<id>/speech  owner (link code, CORS): the human's speech habits + calibration; DELETE resets
+//   GET|DELETE /v1/devices/<id>/speech  owner (owner key, CORS): the human's speech habits + calibration; DELETE resets
 //   GET|POST|DELETE /v1/devices/<id>/phrases  the caller's quick phrases (core/phrases.ts): list / {phrases:[{id,text}]}
 //                                       (upsert, audio synthesised now) / ?id=a,b (or ?id=* = all) -> {ok, result:{phrases, builtins, limits, voice}}
 //                                       (play one: POST .../cmd {name:"quick", args:{id, in_reply_to?, force?}})
@@ -94,11 +95,15 @@ function failure(out: { error: string; message?: string; details?: Record<string
   return json({ ok: false, error: out.error, ...(out.message ? { message: out.message } : {}), ...(out.details ?? {}), ...inboxExtra(out.inbox), ...rideAlong }, STATUS[out.error] ?? 502);
 }
 
+function decodeSegment(encoded: string): string {
+  try { return decodeURIComponent(encoded); }
+  catch { return ""; }
+}
+
 type RideAlong = Pick<Outcome, "inbox" | "fw_notice">;
 
 async function body(request: Request): Promise<Record<string, unknown> | undefined> {
-  const text = await request.text();
-  if (text.length > 64 * 1024) return undefined;
+  const text = await readBody(request, 64 * 1024);
   try {
     const v: unknown = text ? JSON.parse(text) : {};
     return isRecord(v) ? v : undefined;
@@ -132,7 +137,18 @@ function jobResponse(
   return json({ ok: true, result: { job: j.job, status: "pending", state: j.status, ...(j.phase ? { phase: j.phase } : {}) }, ...all }, 202);
 }
 
-export async function handleRest(request: Request, backend: RelayBackend): Promise<Response> {
+export async function handleRest(request: Request, backend: RelayBackend, invite?: (id: string) => Promise<boolean>): Promise<Response> {
+  try {
+    return await routeRest(request, backend, invite);
+  } catch (e) {
+    if (e instanceof BodyTooLarge) {
+      return ownerCors(failure({ error: "too_large" }));
+    }
+    throw e;
+  }
+}
+
+async function routeRest(request: Request, backend: RelayBackend, invite?: (id: string) => Promise<boolean>): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const token = bearer(request.headers.get("authorization"));
@@ -148,12 +164,13 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
     const b = await body(request);
     if (!b) return failure({ error: "bad_request", message: "body must be a JSON object" });
-    if (typeof b.device_id !== "string" || !DEVICE_ID_RE.test(b.device_id)) return failure({ error: "invalid_args", message: "device_id must look like molty-xxxxxxxxxx" });
+    if (typeof b.device_id !== "string" || !DEVICE_ID_RE.test(b.device_id)) return failure({ error: "invalid_args", message: "invalid Molty device_id" });
     let waitMs: number | undefined;
     if (b.wait_s !== undefined) {
       if (!Number.isInteger(b.wait_s) || (b.wait_s as number) < 0 || (b.wait_s as number) > 120) return failure({ error: "invalid_args", message: "wait_s must be 0..120" });
       waitMs = (b.wait_s as number) * 1000;
     }
+    if (b.pair_id === undefined && invite && !(await invite(b.device_id))) return failure({ error: "rate_limited" });
     const out = await backend.device(b.device_id).pair({
       device_id: b.device_id,
       link_code: b.link_code as string | undefined,
@@ -173,7 +190,7 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
   const cmd = /^\/v1\/devices\/([^/]+)\/cmd$/.exec(path);
   if (cmd) {
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
-    const id = decodeURIComponent(cmd[1]);
+    const id = decodeSegment(cmd[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const b = await body(request);
@@ -187,13 +204,16 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
     // Block on the job. Both outcomes may carry ride-alongs (already marked read): hand over both,
     // whatever the job's outcome.
     const waited = await api.job(token!, out.result.job as string, Math.max(0, TALK_BUDGET_MS - (Date.now() - t0)));
+    if (!waited.ok && (waited.error === "too_many_polls" || waited.error === "rate_limited")) {
+      return json({ ok: true, result: { job: out.result.job, status: "pending" }, ...extra(out) }, 202);
+    }
     return jobResponse(waited, out, extra);
   }
 
   const turn = /^\/v1\/devices\/([^/]+)\/(talk|ask|draft|react)$/.exec(path);
   if (turn) {
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
-    const id = decodeURIComponent(turn[1]);
+    const id = decodeSegment(turn[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const b = await body(request);
@@ -208,16 +228,15 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
   if (upd) {
     const want = upd[2] === "updates" ? "GET" : "POST";
     if (request.method !== want) return json({ ok: false, error: "method_not_allowed" }, 405);
-    const id = decodeURIComponent(upd[1]);
+    const id = decodeSegment(upd[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
-    const api = backend.device(id);
     let out: Outcome;
-    if (want === "GET") out = await api.updates(token!);
+    if (want === "GET") out = await backend.device(id).updates(token!);
     else {
       const b = await body(request);
       if (!b) return failure({ error: "bad_request", message: "body must be a JSON object (empty: {})" });
-      out = await api.update(token!, b);
+      out = await backend.device(id).update(token!, b);
     }
     if (!out.ok) return failed(out);
     return json({ ok: true, result: out.result, ...extra(out) }, out.result.status === "pending" ? 202 : 200);
@@ -225,7 +244,7 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
 
   const phrases = /^\/v1\/devices\/([^/]+)\/phrases$/.exec(path);
   if (phrases) {
-    const id = decodeURIComponent(phrases[1]);
+    const id = decodeSegment(phrases[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     let req: Record<string, unknown>;
@@ -245,7 +264,7 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
   const events = /^\/v1\/devices\/([^/]+)\/events$/.exec(path);
   if (events) {
     if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
-    const id = decodeURIComponent(events[1]);
+    const id = decodeSegment(events[1]);
     if (!DEVICE_ID_RE.test(id)) return failure({ error: "not_found" });
     if (tokenDevice(token) !== id) return failure({ error: "unauthorized" });
     const w = url.searchParams.get("wait_s");
@@ -287,6 +306,19 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
     return out.ok ? json({ ok: true, result: out.result, ...extra(out) }) : failed(out);
   }
 
+  const agents = /^\/v1\/devices\/([^/]+)\/agents(?:\/([0-9a-f]{64}))?$/.exec(path);
+  if (agents) {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: OWNER_CORS });
+    const id = decodeSegment(agents[1]);
+    if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
+    const agent = agents[2];
+    if (request.method !== (agent ? "DELETE" : "GET")) return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+    const api = backend.device(id);
+    if (!api.agents) return ownerCors(failure({ error: "not_found" }));
+    const out = await api.agents(request.headers.get("x-molty-owner-key") ?? "", agent ? { action: "remove", id: agent } : { action: "list" });
+    return ownerCors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
+  }
+
   const speech = /^\/v1\/devices\/([^/]+)\/speech$/.exec(path);
   if (speech) return speechOwner(request, speech[1], backend);
 
@@ -309,7 +341,7 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
   const job = /^\/v1\/jobs\/([^/]+)$/.exec(path);
   if (job) {
     if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
-    const jobId = decodeURIComponent(job[1]);
+    const jobId = decodeSegment(job[1]);
     const dev = jobDevice(jobId);
     if (!dev) return failure({ error: "not_found" });
     if (tokenDevice(token) !== dev) return failure({ error: "unauthorized" });
@@ -333,11 +365,17 @@ export async function handleRest(request: Request, backend: RelayBackend): Promi
 
 // The setup console runs on the device's own origin (http://<molty>), so this route answers CORS.
 const OWNER_CORS = {
+  "cache-control": "no-store",
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "content-type, x-molty-link-code",
+  "access-control-allow-headers": "content-type, x-molty-owner-key",
   "access-control-max-age": "86400",
 };
+
+function ownerCors(response: Response): Response {
+  for (const [k, v] of Object.entries(OWNER_CORS)) response.headers.set(k, v);
+  return response;
+}
 
 /** The activity query params, raw (core/activity.ts parses and checks them). */
 function queryParams(url: URL): Record<string, unknown> {
@@ -349,87 +387,71 @@ function queryParams(url: URL): Record<string, unknown> {
   return q;
 }
 
-/** Owner activity log: the device's current link code, like the voice settings (OwnerApi). */
+/** Owner activity log: the device's local owner key, like the voice settings (OwnerApi). */
 async function activityOwner(request: Request, rawId: string, backend: RelayBackend): Promise<Response> {
-  const cors = (r: Response) => {
-    for (const [k, v] of Object.entries(OWNER_CORS)) r.headers.set(k, v);
-    return r;
-  };
-  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
-  const id = decodeURIComponent(rawId);
-  if (!DEVICE_ID_RE.test(id)) return cors(failure({ error: "not_found" }));
-  const api = backend.device(id);
-  if (!api.ownerActivity) return cors(failure({ error: "not_found" }));
-  const code = request.headers.get("x-molty-link-code") ?? "";
+  if (request.method === "OPTIONS") return ownerCors(new Response(null, { status: 204 }));
+  const id = decodeSegment(rawId);
+  if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
+  const ownerKey = request.headers.get("x-molty-owner-key") ?? "";
   let req: ActivityOwnerRequest;
   if (request.method === "GET") req = { action: "get", query: queryParams(new URL(request.url)) };
   else if (request.method === "POST") {
     const b = await body(request);
-    if (!b) return cors(failure({ error: "bad_request", message: "body must be a JSON object" }));
+    if (!b) return ownerCors(failure({ error: "bad_request", message: "body must be a JSON object" }));
     req = { action: "set", transcripts: b.transcripts, keep_audio: b.keep_audio };
-  } else return cors(json({ ok: false, error: "method_not_allowed" }, 405));
-  const out = await api.ownerActivity(code, req);
-  return cors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
+  } else return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+  const api = backend.device(id);
+  if (!api.ownerActivity) return ownerCors(failure({ error: "not_found" }));
+  const out = await api.ownerActivity(ownerKey, req);
+  return ownerCors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
 }
 
 /**
- * Owner: one kept listen's audio as WAV (core/audio-keep.ts), by the device's current link code
+ * Owner: one kept listen's audio as WAV (core/audio-keep.ts), by the device's local owner key
  * only — no bearer token is read here, so an agent can never fetch it.
  */
 async function activityAudio(request: Request, rawId: string, rawJob: string, backend: RelayBackend): Promise<Response> {
-  const cors = (r: Response) => {
-    for (const [k, v] of Object.entries(OWNER_CORS)) r.headers.set(k, v);
-    return r;
-  };
-  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
-  if (request.method !== "GET") return cors(json({ ok: false, error: "method_not_allowed" }, 405));
-  const id = decodeURIComponent(rawId);
-  const job = decodeURIComponent(rawJob);
-  if (!DEVICE_ID_RE.test(id) || jobDevice(job) !== id) return cors(failure({ error: "not_found" }));
+  if (request.method === "OPTIONS") return ownerCors(new Response(null, { status: 204 }));
+  if (request.method !== "GET") return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+  const id = decodeSegment(rawId);
+  const job = decodeSegment(rawJob);
+  if (!DEVICE_ID_RE.test(id) || jobDevice(job) !== id) return ownerCors(failure({ error: "not_found" }));
   const api = backend.device(id);
-  if (!api.ownerAudio) return cors(failure({ error: "not_found" }));
-  const out = await api.ownerAudio(request.headers.get("x-molty-link-code") ?? "", job);
-  if (!out.ok) return cors(failure(out));
+  if (!api.ownerAudio) return ownerCors(failure({ error: "not_found" }));
+  const out = await api.ownerAudio(request.headers.get("x-molty-owner-key") ?? "", job);
+  if (!out.ok) return ownerCors(failure(out));
   const name = `${job.replace(/[^A-Za-z0-9_.-]/g, "_")}.wav`;
-  return cors(new Response(out.result.wav, { status: 200, headers: { "content-type": "audio/wav", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" } }));
+  return ownerCors(new Response(out.result.wav, { status: 200, headers: { "content-type": "audio/wav", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" } }));
 }
 
-/** Owner speech stats + calibration (core/calibration.ts): the device's current link code, like the voice settings. */
+/** Owner speech stats + calibration (core/calibration.ts): the device's local owner key, like the voice settings. */
 async function speechOwner(request: Request, rawId: string, backend: RelayBackend): Promise<Response> {
-  const cors = (r: Response) => {
-    for (const [k, v] of Object.entries(OWNER_CORS)) r.headers.set(k, v);
-    return r;
-  };
-  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
-  const id = decodeURIComponent(rawId);
-  if (!DEVICE_ID_RE.test(id)) return cors(failure({ error: "not_found" }));
+  if (request.method === "OPTIONS") return ownerCors(new Response(null, { status: 204 }));
+  const id = decodeSegment(rawId);
+  if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
   const api = backend.device(id);
-  if (!api.speechStats) return cors(failure({ error: "not_found" }));
-  if (request.method !== "GET" && request.method !== "DELETE") return cors(json({ ok: false, error: "method_not_allowed" }, 405));
-  const out = await api.speechStats(request.headers.get("x-molty-link-code") ?? "", { action: request.method === "GET" ? "get" : "reset" });
-  return cors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
+  if (!api.speechStats) return ownerCors(failure({ error: "not_found" }));
+  if (request.method !== "GET" && request.method !== "DELETE") return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+  const out = await api.speechStats(request.headers.get("x-molty-owner-key") ?? "", { action: request.method === "GET" ? "get" : "reset" });
+  return ownerCors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
 }
 
-/** Owner voice-box settings: authenticated by the device's current link code (OwnerApi). */
+/** Owner voice-box settings: authenticated by the device's local owner key (OwnerApi). */
 async function voiceOwner(request: Request, rawId: string, backend: RelayBackend): Promise<Response> {
-  const cors = (r: Response) => {
-    for (const [k, v] of Object.entries(OWNER_CORS)) r.headers.set(k, v);
-    return r;
-  };
-  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
-  const id = decodeURIComponent(rawId);
-  if (!DEVICE_ID_RE.test(id)) return cors(failure({ error: "not_found" }));
-  const api = backend.device(id);
-  if (!api.voiceSettings) return cors(failure({ error: "not_found" }));
-  const code = request.headers.get("x-molty-link-code") ?? "";
+  if (request.method === "OPTIONS") return ownerCors(new Response(null, { status: 204 }));
+  const id = decodeSegment(rawId);
+  if (!DEVICE_ID_RE.test(id)) return ownerCors(failure({ error: "not_found" }));
+  const ownerKey = request.headers.get("x-molty-owner-key") ?? "";
   let req: VoiceOwnerRequest;
   if (request.method === "GET") req = { action: "get" };
   else if (request.method === "DELETE") req = { action: "unpair" };
   else if (request.method === "POST") {
     const b = await body(request);
-    if (!b) return cors(failure({ error: "bad_request", message: "body must be a JSON object" }));
+    if (!b) return ownerCors(failure({ error: "bad_request", message: "body must be a JSON object" }));
     req = { action: "set", mode: b.mode, voice: b.voice, reflex: b.reflex, reflex_compare: b.reflex_compare, first_words: b.first_words, liveliness: b.liveliness, front: b.front };
-  } else return cors(json({ ok: false, error: "method_not_allowed" }, 405));
-  const out = await api.voiceSettings(code, req);
-  return cors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
+  } else return ownerCors(json({ ok: false, error: "method_not_allowed" }, 405));
+  const api = backend.device(id);
+  if (!api.voiceSettings) return ownerCors(failure({ error: "not_found" }));
+  const out = await api.voiceSettings(ownerKey, req);
+  return ownerCors(out.ok ? json({ ok: true, result: out.result }) : failure(out));
 }

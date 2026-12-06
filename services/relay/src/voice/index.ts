@@ -1,4 +1,4 @@
-// Voice provider selection. VOICE_PROVIDER = workers-ai | openai | none.
+// Voice provider selection. VOICE_PROVIDER = workers-ai | openai | box-only | none.
 // Default: workers-ai when an AI binding exists, else none.
 import { NoneVoice } from "./none.js";
 import { OpenAiVoice } from "./openai.js";
@@ -25,6 +25,8 @@ export function createVoice(env: VoiceEnv): VoiceProvider {
       return new WorkersAiVoice(env.AI, { ttsModel: env.TTS_MODEL, sttModel: env.STT_MODEL, defaultVoice: env.TTS_VOICE });
     case "openai":
       return new OpenAiVoice({ apiKey: env.OPENAI_API_KEY ?? "", baseUrl: env.OPENAI_BASE_URL, ttsModel: env.TTS_MODEL, sttModel: env.STT_MODEL, defaultVoice: env.TTS_VOICE });
+    case "box-only":
+      return new NoneVoice("box-only");
     case "none":
       return new NoneVoice();
     default:

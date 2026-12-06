@@ -7,7 +7,7 @@ import type { AgentEvent } from "../src/core/events.js";
 import { decodeAudioFrame, encodeAudioFrame } from "../src/core/protocol.js";
 import type { DeviceRoom } from "../src/core/room.js";
 import { FRONT, FRONT_ROLE, FRONT_SETUP, FrontTalk, frontText, frontTurnSummary, stopPhrase } from "../src/core/front.js";
-import { DEVICE, type FakeHost, type FakeSocket, LINK, connect, makeRoom } from "./helpers.js";
+import { OWNER, DEVICE, type FakeHost, type FakeSocket, LINK, connect, makeRoom } from "./helpers.js";
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300, boxSttFinalMs: 400, frontWaitMs: 150, frontSaidWaitMs: 300 };
 const CAPS = ["say", "say_cues", "say_marks", "listen", "listen_stop", "listen_window", "ack", "shake_talk", "dnd"];
@@ -239,7 +239,7 @@ async function setup(o: { box?: BoxOpts; front?: "on" | "off"; chunks?: number; 
   const token = await pair(LINK, "agent");
   const voiceToken = await pair(NEXT[0], "laptop", "voice");
   const box = await openBox(ctx.room, ctx.host, voiceToken, o.box);
-  const owner = NEXT[1];
+  const owner = OWNER;
   if (o.front !== "off") expect((await ctx.room.voiceSettings(owner, { action: "set", front: "on" })).ok).toBe(true);
   const shake = (n = 1) => ctx.room.socketMessage(sock, JSON.stringify({ t: "evt", name: "shake", data: { peak_g: 2.4, reversals: 5, ms: 900, listen: `shake-${n}` } }));
   // every event read so far (a read moves the agent's cursor)
@@ -821,6 +821,7 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     const CARD = { molty: "Molty: the agent's voice and face.", "molty-astro": "Astro: the real sky on the screen." } as Record<string, string>;
     const fetch = async (req: Request) => {
       seen.push(req.url);
+      if (req.url.endsWith("/packages/index.json")) return Response.json({ astro: { name: "Astro", version: "1", kind: "scenes", path: "packages/astro/astro.json", size: 12, sha256: "a".repeat(64), skills: ["molty-astro"] } });
       const m = /\/skills\/([a-z0-9-]+)\/TALKER\.md$/.exec(req.url);
       return m && CARD[m[1]] ? new Response(CARD[m[1]]) : new Response("no", { status: 404 });
     };
@@ -831,7 +832,7 @@ describe("voice front: every spoken word shown (cap say_text)", () => {
     expect(r.result.cards).toBe(true);
     expect(ctx.box.of("front.context").filter((m) => m.cards).at(-1).text).toBe(`${CARD.molty}\n\n${CARD["molty-astro"]}`);
     expect(await ctx.kv.get("front:skills")).toEqual(["molty-astro", "molty-none"]);
-    expect(seen.some((u) => u.endsWith("/skills/molty-none/TALKER.md"))).toBe(true);
+    expect(seen.some((u) => u.endsWith("/skills/molty-none/TALKER.md"))).toBe(false);
     expect(((await ctx.room.command(ctx.token, "front", { skills: ["Not A Skill"] })) as any).ok).toBe(false);
   });
 

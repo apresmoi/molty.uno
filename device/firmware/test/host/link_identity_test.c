@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mbedtls/sha256.h"
 
 static bool motor;   /* haptic.h: a vibration motor wired and up (the stub board has none) */
 bool haptic_available(void) { return motor; }
@@ -14,13 +15,20 @@ int main(void)
     assert(link_identity_init() == ESP_OK);
     char first[LINK_ID_LEN+1]; strcpy(first,link_identity_id());
     uint8_t key[32]; memcpy(key,sdk_key,32);
-    assert(link_id_valid(first) && !strcmp(first,sdk_id));
+    uint8_t digest[32];
+    assert(mbedtls_sha256(key, sizeof(key), digest, 0) == 0);
+    char bound[LINK_ID_LEN+1]; link_id_from_hash(bound, digest);
+    assert(link_id_valid(first) && !strcmp(first, bound) && !strcmp(first,sdk_id));
     assert(sdk_commits==1 && sdk_key_len==32);
+    char owner[33]; strcpy(owner, link_identity_owner_key());
+    assert(strlen(owner) == 32 && !strcmp(owner, sdk_owner_key));
     assert(link_identity_init()==ESP_OK && !strcmp(first,link_identity_id()));
+    assert(!strcmp(owner, link_identity_owner_key()));
     assert(sdk_commits==1 && !memcmp(key,sdk_key,32));
     cJSON *hello=link_identity_hello(); assert(hello);
     assert(!strcmp(cJSON_GetObjectItem(hello,"id")->valuestring,first));
     assert(cJSON_GetObjectItem(hello,"key") && cJSON_GetObjectItem(hello,"link_code"));
+    assert(!strcmp(cJSON_GetObjectItem(hello, "owner_key")->valuestring, owner));
     assert(!strcmp(cJSON_GetObjectItem(hello,"board")->valuestring,"test-board"));
     char *caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(hello,"caps"));
     assert(!strcmp(caps,"[\"fluid\",\"say\",\"say_cues\",\"say_marks\",\"say_text\",\"listen\",\"listen_stop\",\"listen_window\",\"ack\",\"shake_talk\",\"trace\",\"hints\",\"resume\",\"say_cancel\",\"rhythm\",\"wave\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"ask\",\"ask_title\",\"update\",\"pkg\",\"scene\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps);
@@ -49,10 +57,28 @@ int main(void)
     assert(link_identity_forget()==ESP_OK && sdk_erases==1 && !sdk_url[0]);
     assert(link_id_valid(link_identity_id()) && strcmp(first,link_identity_id()));
     assert(memcmp(key,sdk_key,32));
+    assert(strcmp(owner, link_identity_owner_key()));
     /* Migrate old installations that stored only the MAC identity's key. */
     memcpy(key,sdk_key,32); sdk_id[0]=0;
     assert(link_identity_init()==ESP_OK && link_id_valid(link_identity_id()));
     assert(memcmp(key,sdk_key,32));
+    strcpy(sdk_id,"molty-yz23456789");
+    sdk_bound_url[0]=0;
+    memcpy(key,sdk_key,32);
+    assert(link_identity_init()==ESP_OK && !strcmp(link_identity_id(), "molty-yz23456789"));
+    assert(link_identity_bind_id("wss://other.example")==ESP_OK && !memcmp(key,sdk_key,32));
+    assert(strlen(link_identity_id())==LINK_ID_LEN && !strcmp(sdk_id, "molty-yz23456789"));
+    assert(!strcmp(sdk_bound_url, "wss://other.example"));
+    assert(link_identity_bind_id("wss://other.example")==ESP_ERR_INVALID_STATE);
+    /* Reboot on the bound relay keeps using the key-derived ID. */
+    assert(link_identity_init()==ESP_OK);
+    link_identity_select_relay("wss://other.example");
+    assert(strlen(link_identity_id())==LINK_ID_LEN);
+    hello=link_identity_hello(); assert(hello && !strcmp(cJSON_GetObjectItem(hello,"id")->valuestring, link_identity_id())); cJSON_Delete(hello);
+    /* Switching back to the original relay restores the preserved legacy ID. */
+    link_identity_select_relay("wss://relay.molty.uno");
+    assert(!strcmp(link_identity_id(), "molty-yz23456789"));
+    hello=link_identity_hello(); assert(hello && !strcmp(cJSON_GetObjectItem(hello,"id")->valuestring, "molty-yz23456789")); cJSON_Delete(hello);
     strcpy(sdk_id,"molty-a1b2c3");
     assert(link_identity_init()==ESP_ERR_INVALID_SIZE);
     puts("LINK IDENTITY PASS: persisted ID/key, reboot, rotation, forget and legacy migration");

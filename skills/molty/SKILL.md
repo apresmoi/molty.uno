@@ -19,7 +19,7 @@ Resolve `<skill-dir>` to this file's directory.
 
 The human's setup message gives you a **Device** id (`molty-xxxxxxxxxx`) and an
 8-character **Code** (`[A-Z2-9]`, the link code, which rotates). Molty uses the official
-relay unless the message also names a **Relay** (a private one, see
+default relay `https://relay.molty.uno` unless the message also names a **Relay** (a private one, see
 [self-hosting](references/self-hosting.md)).
 
 1. **Pair once.** With a shell (macOS/Linux, `zsh` or `bash`, `curl`, `python3`):
@@ -80,8 +80,7 @@ relay unless the message also names a **Relay** (a private one, see
 - **Learn them; offer what they can change** ([personalize.md](references/personalize.md)).
 - **A decision a tap can settle → ask**, not a spoken yes/no. Buttons (accept/reject) mean
   acknowledge / dismiss, never an answer.
-- **New drawings** (astrology, ...): `pkg.available` lists them; install takes a tap; then use the
-  package's skill ([packages](references/api.md#packages-and-scenes)).
+- **Packages:** `pkg.available` or public GitHub JSON. [Installing](references/api.md#packages-and-scenes) takes a tap.
 - **Read `relay.caps`, not versions** (`status`, or `device.caps` on an `utterance`).
 - **This skill is version 2026.11.29.** `device.skill` (utterance) or `relay.skill` (status) newer?
   Read CHANGES.md on GitHub, re-read the files it names, tell your human what's new.

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Scripted agent for local e2e: pairs, then calls every tool over remote MCP
-// (official @modelcontextprotocol/sdk client, Streamable HTTP) and every
-// command over REST, including say/listen jobs via molty_wait / GET /v1/jobs.
+// Scripted agent for local e2e: pair using the MCP SDK, exercise REST and MCP
+// commands, confirm text rendering, and check that recording is unavailable.
 //
 //   node tools/agent-e2e.mjs --relay http://127.0.0.1:8787 --device molty-k7m2q9xa4c --link-file /tmp/link
 import assert from "node:assert/strict";
@@ -16,7 +15,6 @@ const { values: o } = parseArgs({
     device: { type: "string", default: "molty-k7m2q9xa4c" },
     "link-file": { type: "string" },
     "token-out": { type: "string" },
-    "expect-stt": { type: "string", default: "[stt unavailable]" },
   },
 });
 const relay = o.relay.replace(/\/$/, "");
@@ -66,7 +64,7 @@ log("mcp molty_pair wait_s=0 -> pending", { code: sc(pair).code });
 pair = await anon.callTool({ name: "molty_pair", arguments: { device_id: o.device, pair_id: sc(pair).pair_id, wait_s: 8 } });
 check(!pair.isError && sc(pair).status === "approved", `approved: ${JSON.stringify(sc(pair))}`);
 const token = sc(pair).agent_token;
-check(/^molty-[a-z2-9]{10}\.[A-Za-z0-9_-]{43}$/.test(token), "token format");
+check(token.startsWith(o.device + ".") && /^[A-Za-z0-9_-]{43}$/.test(token.split(".")[1]), "token format");
 log("mcp molty_pair resume -> approved", { device_id: sc(pair).device_id });
 await anon.close();
 if (o["token-out"]) writeFileSync(o["token-out"], token, { mode: 0o600 });
@@ -91,28 +89,13 @@ check(typeof (await call("molty_imu")).az === "number", "imu");
 check((await call("molty_diag", { timeline: 10 })).frames.sim.fps === 30, "diag");
 check((await call("molty_log", { since: 4 })).next === 5, "log");
 
-const say = await call("molty_say", { text: "Hello, this is Molty speaking through the relay." });
-const sayDone = await waitJob(mcp, say.job);
-check(!sayDone.isError && sc(sayDone).status === "done" && sc(sayDone).ms > 0, `say done: ${JSON.stringify(sc(sayDone))}`);
-log("mcp molty_wait(say)", sc(sayDone));
-
-const busy1 = await call("molty_say", { text: "one two three four five six seven eight" });
-const busy = await mcp.callTool({ name: "molty_listen", arguments: { ms: 500 } });
-check(busy.isError && sc(busy).error === "audio_busy", "second audio job is audio_busy");
-log("mcp molty_listen during say -> audio_busy");
-await waitJob(mcp, busy1.job);
-
-const listen = await call("molty_listen", { ms: 1500 });
-const heard = await waitJob(mcp, listen.job);
-check(!heard.isError && sc(heard).text === o["expect-stt"], `listen text: ${JSON.stringify(sc(heard))}`);
-check(sc(heard).duration_ms === 1500 && sc(heard).peak > 0.25 && sc(heard).rms > 0.15, "listen levels from fake tone");
-log("mcp molty_wait(listen)", sc(heard));
-
-// one conversation turn in one call: say (two sentences: streamed) -> listen -> transcript
-const talk = await call("molty_talk", { say: "Short reply. Then a second sentence.", listen_ms: 1200 });
-check(talk.status === "done" && talk.said && talk.heard === o["expect-stt"] && talk.reason === "max" && talk.ms.total > 0 && talk.ms.tts_first_audio >= 0, `talk: ${JSON.stringify(talk)}`);
-const sayWait = await call("molty_say", { text: "Blocking say.", wait: true });
-check(sayWait.status === "done" && sayWait.ms > 0 && sayWait.timings.first_audio >= 0, `say wait:true: ${JSON.stringify(sayWait)}`);
+const say = await call("molty_say", { text: "Hello from Molty." });
+const shown = await waitJob(mcp, say.job);
+check(!shown.isError && sc(shown).status === "done" && sc(shown).text === "Hello from Molty.", "say shows text");
+const listen = await mcp.callTool({ name: "molty_listen", arguments: { ms: 500 } });
+check(listen.isError && sc(listen).error === "voice_off", "listen is refused");
+const talk = await call("molty_talk", { say: "A text reply.", listen_ms: 1200 });
+check(talk.status === "done" && talk.said === "A text reply." && talk.reason === "voice_off", "talk shows text without listening");
 
 // events: long-poll wakes on a device evt; ride-along on the next tool result
 const polled = mcp.callTool({ name: "molty_events", arguments: { wait_s: 8 } });
@@ -125,9 +108,8 @@ await new Promise((s) => setTimeout(s, 300));
 const ride = await call("molty_imu");
 check(ride.events?.[0]?.type === "tap", `ride-along tap: ${JSON.stringify(ride)}`);
 check(!(await call("molty_imu")).events, "ride-along delivered once");
-const hook = await call("molty_webhook", { url: "https://example.org/molty", headers: { "X-Key": "e2e-secret" } });
-check(/^whsec_/.test(hook.secret) && !JSON.stringify(hook.dry_run).includes("e2e-secret"), "webhook registered, secret once, header redacted");
-check((await call("molty_webhook", { remove: true })).removed === true, "webhook removed");
+const hook = await mcp.callTool({ name: "molty_webhook", arguments: { url: "https://hooks.example/molty" } });
+check(hook.isError && sc(hook).error === "forbidden", "webhooks are disabled");
 await mcp.close();
 
 // ---------------------------------------------------------------- REST
@@ -178,14 +160,12 @@ const pollJob = async (job) => {
 const s2 = await rest("POST", `/v1/devices/${o.device}/cmd`, { name: "say", args: { text: "REST say test" } }, t2);
 check(s2.status === 200 && typeof s2.body.result.job === "string", "REST say job");
 const s2done = await pollJob(s2.body.result.job);
-check(s2done.status === "done" && s2done.result.ms > 0, `REST say done ${JSON.stringify(s2done)}`);
+check(s2done.status === "done" && s2done.result.text === "REST say test", `REST say done ${JSON.stringify(s2done)}`);
 log("rest say + GET /v1/jobs", s2done);
 const l2 = await rest("POST", `/v1/devices/${o.device}/cmd`, { name: "listen", args: { ms: 800 } }, t2);
-const l2done = await pollJob(l2.body.result.job);
-check(l2done.status === "done" && l2done.result.text === o["expect-stt"], `REST listen ${JSON.stringify(l2done)}`);
-log("rest listen + GET /v1/jobs", l2done);
+check(l2.status === 409 && l2.body.error === "voice_off", "REST listen is refused");
 const t2talk = await rest("POST", `/v1/devices/${o.device}/talk`, { say: "REST talk.", listen_ms: 600 }, t2);
-check(t2talk.status === 200 && t2talk.body.result.heard === o["expect-stt"] && t2talk.body.result.said === "REST talk.", `REST talk ${JSON.stringify(t2talk)}`);
+check(t2talk.status === 200 && t2talk.body.result.reason === "voice_off" && t2talk.body.result.said === "REST talk.", "REST talk shows text");
 log("rest POST /v1/devices/<id>/talk", t2talk.body.result);
 
 await rest("POST", `/v1/devices/${o.device}/cmd`, { name: "show", args: { text: "evt:button" } }, t2);

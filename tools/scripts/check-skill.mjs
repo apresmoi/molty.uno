@@ -44,7 +44,7 @@ function walk(dir, out = []) {
 }
 const SKILLS = readdirSync(join(ROOT, 'skills')).filter((n) => !n.startsWith('.')).sort();
 if (!SKILLS.includes('molty')) bad('skills/ must hold the core skill: molty');
-const DEFAULT_RELAY = /https:\/\/molty-relay\.alicenet\.workers\.dev/;
+const DEFAULT_RELAY = /https:\/\/relay\.molty\.uno/;
 // GitHub's anchors: lower case, punctuation dropped except - and _, spaces to -
 const slug = (h) => h.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replace(/ /g, '-');
 const anchors = (text) => new Set([...text.matchAll(/^#{1,6} (.+)$/gm)].map((m) => slug(m[1])));

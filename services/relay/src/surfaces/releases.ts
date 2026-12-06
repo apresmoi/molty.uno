@@ -11,7 +11,7 @@
 //        features: [{feature, cap, needs}]}
 //   400 bad board · 405 not GET · 429 rate limited
 
-import { BOARD_NAME_RE, type ReleaseSource } from "../core/releases.js";
+import { BOARD_NAME_RE, type ReleaseLookup, type ReleaseSource } from "../core/releases.js";
 import { FEATURES } from "../core/version.js";
 
 export const RELEASES_PATH = "/v1/releases/latest";
@@ -32,9 +32,12 @@ export async function handleReleases(request: Request, source: ReleaseSource, op
   const board = new URL(request.url).searchParams.get("board");
   if (board !== null && !BOARD_NAME_RE.test(board)) return json({ ok: false, error: "invalid_args", message: "board must be a board name like waveshare-esp32-s3-touch-lcd-1.46" }, 400, "no-store");
   if (opts.limit && !(await opts.limit())) return json({ ok: false, error: "rate_limited" }, 429, "no-store");
-  const lookup = await source.latest("wait");
+  return releaseResponse(await source.latest("wait"), board);
+}
+
+function releaseResponse(lookup: ReleaseLookup, board: string | null): Response {
   const r = lookup.release;
-  const asset = r && board ? r.boards[board] : undefined;
+  const asset = r && board && Object.hasOwn(r.boards, board) ? r.boards[board] : undefined;
   const body = {
     ok: true,
     release_check: lookup.state,
@@ -54,7 +57,7 @@ export interface ReleasesEdgeCache {
 
 /**
  * The public endpoint as the host serves it: GET answers from the edge cache
- * (keyed on the normalized URL) when it can; every request that reaches the
+ * (one shared release document per origin) when it can; every request that reaches the
  * release lookup (GET on a cache miss, HEAD always) passes the rate limit first.
  */
 export async function servePublicRelease(
@@ -66,14 +69,16 @@ export async function servePublicRelease(
   if (request.method !== "GET" || !host.cache) return handleReleases(request, source, opts);
   const url = new URL(request.url);
   const board = url.searchParams.get("board");
-  const key = new Request(`${url.origin}${RELEASES_PATH}${board === null ? "" : `?board=${encodeURIComponent(board)}`}`);
+  if (board !== null && !BOARD_NAME_RE.test(board)) return handleReleases(request, source, opts);
+  // Stored documents differ from the per-board JSON cached by earlier Workers.
+  const key = new Request(`${url.origin}${RELEASES_PATH}?document=1`);
   const hit = await host.cache.match(key);
-  if (hit) return hit;
-  const res = await handleReleases(request, source, opts);
-  if (res.status === 200) {
-    const put = host.cache.put(key, res.clone());
-    if (host.waitUntil) host.waitUntil(put);
-    else await put;
-  }
-  return res;
+  if (hit) return releaseResponse(await hit.json() as ReleaseLookup, board);
+  if (host.limit && !(await host.limit())) return json({ ok: false, error: "rate_limited" }, 429, "no-store");
+  const lookup = await source.latest("wait");
+  const response = releaseResponse(lookup, board);
+  const put = host.cache.put(key, Response.json(lookup, { headers: { "cache-control": response.headers.get("cache-control")! } }));
+  if (host.waitUntil) host.waitUntil(put);
+  else await put;
+  return response;
 }

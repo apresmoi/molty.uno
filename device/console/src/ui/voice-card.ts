@@ -21,12 +21,20 @@ export function voiceCard(fetchImpl: typeof fetch = (...a) => fetch(...a)): Voic
   let status: VoiceStatus | null = null;
   let problem: string | null = null;
   let unsupported = false;
+  let invitation = '';
   let alive = true, timer = 0, busy = false, key = '';
 
   function update(link: LinkInfo | null) {
-    if (!link || !link.device_id || !link.link_code) return;
+    if (!link || !link.device_id) return;
+    if (!link.owner_key) {
+      clearTimeout(timer);
+      target = null;
+      mount(el, note('warn', 'Update Molty to use relay owner settings.'));
+      return;
+    }
     const c = linkContext(link);
-    target = { relay: c.relay, deviceId: c.deviceId, linkCode: c.linkCode };
+    invitation = c.linkCode;
+    target = { relay: c.relay, deviceId: c.deviceId, ownerKey: link.owner_key };
     const k = `${c.relay}|${c.deviceId}`;
     if (k !== key) { key = k; status = null; unsupported = false; void refresh(); }
   }
@@ -38,7 +46,7 @@ export function voiceCard(fetchImpl: typeof fetch = (...a) => fetch(...a)): Voic
       try { status = await getVoice(target, fetchImpl); problem = null; }
       catch (e) {
         if (e instanceof VoiceApiError && e.code === 'unsupported') unsupported = true;
-        // the code rotates every 15 min: the next poll uses the new one, so a 401 is transient
+        // The board may still be reconnecting with its owner key.
         else if (!(e instanceof VoiceApiError && e.code === 'unauthorized')) problem = (e as Error).message;
       }
       render();
@@ -59,6 +67,10 @@ export function voiceCard(fetchImpl: typeof fetch = (...a) => fetch(...a)): Voic
     if (unsupported) { mount(el, head, h('p', { class: 'dim small' }, 'this relay has no voice box support yet.')); return; }
     if (!status) { mount(el, head, problem ? note('warn', problem) : h('p', { class: 'dim small' }, 'asking the relay…')); return; }
     const s = status;
+    if (s.cloud === 'none') {
+      mount(el, head, h('p', { class: 'dim small' }, 'This relay is text only.'));
+      return;
+    }
     const line = boxLine(s);
     const modes = h('div', { class: 'chips', role: 'group', 'aria-label': 'voice mode' },
       VOICE_MODES.map((m) => h('button', {
@@ -119,7 +131,7 @@ export function voiceCard(fetchImpl: typeof fetch = (...a) => fetch(...a)): Voic
 
   function pairHelp() {
     if (!target) return null;
-    const cmd = h('code', null, pairCommand(target));
+    const cmd = h('code', null, pairCommand(target, invitation));
     return h('details', { class: 'adv' }, h('summary', null, status?.box.paired ? 'Pair another voice box' : 'Pair a voice box'),
       h('p', { class: 'adv-note' }, 'Run your own speech on a GPU box (Kyutai STT + TTS). On the box, install molty-voice (services/molty-voice/ in the molty repo), run this, then tap Molty when it shows the code:'),
       h('div', { class: 'copy' }, cmd, copyButton(() => cmd.textContent || '', 'Copy', 'Copied', 'pill')),

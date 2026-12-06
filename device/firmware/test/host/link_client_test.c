@@ -11,6 +11,7 @@ static unsigned starts, stops, hellos, codes, forgets, wipes, steps, stage;
 static int64_t close_at, forget_at;
 static char test_code[9]="ABCDEFGH";
 static unsigned scenario, injected_close;
+extern char sdk_forget[2];
 /* the creature on screen (link_cmd_creature_frame): its generation, and the frames sent */
 static unsigned creature_gen=1, creatures;
 cJSON *link_cmd_creature_frame(unsigned *gen) {
@@ -53,7 +54,9 @@ static void close_event(unsigned code) {
     close_at=sdk_now;
 }
 esp_websocket_client_handle_t esp_websocket_client_init(const esp_websocket_client_config_t *cfg) {
-    assert(!strcmp(cfg->uri,"ws://192.168.1.2:8787/v1/device?id=molty-abcdefghij"));
+    const char *uri = scenario==6 && stage ? "ws://relay.example:8787/v1/device?id=molty-abcdefghij"
+                                          : "ws://192.168.1.2:8787/v1/device?id=molty-abcdefghij";
+    assert(!strcmp(cfg->uri, uri));
     assert(cfg->disable_auto_reconnect && cfg->crt_bundle_attach);
     /* a radio stall rides on TCP retransmit; the component aborts when this runs out */
     assert(cfg->network_timeout_ms>=15000 && cfg->pingpong_timeout_sec>cfg->network_timeout_ms/1000);
@@ -65,6 +68,7 @@ esp_err_t esp_websocket_register_events(esp_websocket_client_handle_t ws,int id,
 esp_err_t esp_websocket_client_start(esp_websocket_client_handle_t ws) {
     starts++; ws->connected=true; callback(NULL,NULL,WEBSOCKET_EVENT_CONNECTED,NULL);
     /* scenario 5: a relay that takes log uploads (and gives its clock); else an older one */
+    if (scenario==2 && starts==2) return ESP_OK;   /* the revoked room closes after hello */
     text_event(scenario==5 ? "{\"t\":\"welcome\",\"now\":1790000000000,\"log\":{\"max_lines\":48}}" : "{\"t\":\"welcome\"}");
     /* the relay's listener hints (cap hints): handed to link_audio; a malformed one is not */
     if (scenario==5) { text_event("{\"t\":\"hint\",\"job\":5,\"k\":\"pause\"}"); text_event("{\"t\":\"hint\",\"job\":\"j1\",\"k\":\"question\"}"); }
@@ -77,7 +81,10 @@ int esp_websocket_client_send_text(esp_websocket_client_handle_t ws,const char *
     (void)ws;(void)timeout;
     cJSON *j=cJSON_Parse(text); assert(j);
     const char *type=cJSON_GetObjectItem(j,"t")->valuestring;
-    if(!strcmp(type,"hello")) hellos++;
+    if(!strcmp(type,"hello")) {
+        hellos++;
+        if (scenario==2 && starts==2) close_event(LINK_CLOSE_FORGOTTEN);
+    }
     if(!strcmp(type,"evt") && !strcmp(cJSON_GetObjectItem(j,"name")->valuestring,"creature")) {
         assert(link_client_connected() && !strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(j,"data"),"id")->valuestring,"duck"));
         creatures++;
@@ -102,15 +109,20 @@ int esp_websocket_client_send_text(esp_websocket_client_handle_t ws,const char *
 }
 int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p,int n,unsigned ticks) { (void)ws;(void)p;assert(ticks>=10000);return n; }
 esp_err_t link_identity_init(void) { return ESP_OK; }
+static char selected_relay[128];
+void link_identity_select_relay(const char *relay_url) { snprintf(selected_relay, sizeof(selected_relay), "%s", relay_url ? relay_url : ""); }
+esp_err_t link_identity_bind_id(const char *relay_url) { (void)relay_url; return ESP_ERR_INVALID_STATE; }
 const char *link_identity_id(void) { return "molty-abcdefghij"; }
 const char *link_identity_code(void) { return test_code; }
+const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
 bool link_identity_tick(void) { return false; }
 cJSON *link_identity_hello(void) { return cJSON_Parse("{\"t\":\"hello\"}"); }
 esp_err_t link_identity_forget(void) {
     wipes++;
     if(scenario==1) { assert(forgets==1 && atomic_load(&s_close_code)==4410); assert(sdk_now-forget_at<3000000); }
-    if(scenario==2) { assert(forgets==1 && sdk_now-forget_at==3000000); }
-    if(scenario==3) assert(!forgets);
+    if(scenario==2) assert(forgets==1 && starts==2 && sdk_now-forget_at>=3000000);
+    if(scenario==3) assert(forgets==1 && starts==1);
+    assert(!strcmp(sdk_forget, "1"));
     assert(!s_ws); /* socket stopped before changing its identity */
     longjmp(stopped,1);
 }
@@ -147,11 +159,34 @@ esp_err_t link_audio_receive(const void *data,size_t n) { (void)data;(void)n; re
 esp_err_t link_cmd_run(const char *name,const cJSON *args,cJSON **out) { (void)name;(void)args;(void)out; assert(!"unexpected command"); return ESP_FAIL; }
 
 static void tick(void) {
-    assert(++steps<100); /* deterministic watch/termination condition */
+    assert(++steps<160); /* deterministic watch/termination condition */
     if(scenario==0) {
+        httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
+        assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring, link_identity_id()));
         /* the creature and do not disturb went up once on the welcome; a change goes up too, on the same socket */
         if(link_client_connected() && !stage) { assert(creatures==1 && dnds==1 && !dnd_last); strcpy(test_code,"JKLMNPQR"); creature_gen++; dnd_on=true; dnd_gen++; stage++; }
         else if(codes) { assert(starts==1 && stops==0 && hellos==1 && creatures==2 && dnds==2 && dnd_last); longjmp(stopped,1); }
+    } else if(scenario==6) {
+        if (link_client_connected() && !stage) {
+            const char *body = "{\"relay_url\":\"ws://relay.example:8787\"}";
+            httpd_req_t r = {.content_len=(int)strlen(body), .body=body};
+            assert(http_set(&r)==ESP_OK);
+            assert(!cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring[0]);
+            assert(!cJSON_IsTrue(cJSON_GetObjectItem(sdk_sent,"connected")));
+            stage=1;
+            text_event("{\"t\":\"welcome\"}"); /* still the old socket */
+        } else if (stage && link_client_connected()) {
+            assert(starts==2);
+            assert(!strcmp(selected_relay, "ws://relay.example:8787"));
+            httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
+            assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring, link_identity_id()));
+            assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"relay_url")->valuestring, "ws://relay.example:8787"));
+            char announced[9];
+            const unsigned before=hellos;
+            assert(!send_hello(announced, "ws://wrong.example") && hellos==before);
+            assert(send_hello(announced, "ws://relay.example:8787") && hellos==before+1);
+            longjmp(stopped,1);
+        }
     } else if(scenario==5) {
         /* the previous boot's lines first, then this boot's backlog, 2 s apart */
         if(logs==2 && !stage) {
@@ -164,10 +199,10 @@ static void tick(void) {
             stage=2; steps=0;
         } else if(stage==2 && steps>60) { assert(logs==3 && s_prev_done && !s_log_due); longjmp(stopped,1); }
     } else if(scenario<=3) {
-        if(scenario==3 && !stage) { atomic_store(&s_connected,false); stage++; atomic_store(&s_forget,true); }
-        else if(link_client_connected() && !stage) {
+        if(link_client_connected() && !stage) {
             httpd_req_t r={0}; assert(http_forget(&r)==ESP_OK); stage++;
         }
+        if (forgets && scenario==3) close_event(LINK_CLOSE_FORGOTTEN);
         if(forgets && scenario==1 && !injected_close) {
             assert(wipes==0); text_event("{\"t\":\"forgotten\"}");
             /* Forgotten text alone must not trigger the identity wipe. */
@@ -192,7 +227,13 @@ static void run(unsigned which,unsigned code) {
     disconnect("test");
     strcpy(s_url,"ws://192.168.1.2:8787"); strcpy(test_code,"ABCDEFGH");
     atomic_store(&s_auth,false); atomic_store(&s_connected,false); atomic_store(&s_lost,false);
-    atomic_store(&s_forget,false); atomic_store(&s_reconnect,false); atomic_store(&s_close_code,0);
+    strcpy(sdk_forget, which==3 ? "1" : "");
+    atomic_store(&s_forget, which==3); atomic_store(&s_forget_force, false); atomic_store(&s_reconnect,false); atomic_store(&s_close_code,0);
+    s_confirmed=false;
+    httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
+    assert(!cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring[0]);
+    assert(!cJSON_GetObjectItem(sdk_sent,"link_code")->valuestring[0]);
+    assert(!cJSON_GetObjectItem(sdk_sent,"owner_key"));
     starts=stops=hellos=codes=forgets=wipes=steps=stage=creatures=dnds=0; dnd_on=false; dnd_gen=1;
     sdk_now=close_at=forget_at=0; scenario=which; injected_close=code; sdk_wait=tick;
     logs=0; prev_left=which==5 ? 1 : 0; cur_left=which==5 ? 1 : 0;
@@ -227,13 +268,14 @@ static void test_receive_bounds(void) {
     free(data);
 }
 int main(void) {
-    assert(link_client_init()==ESP_OK);
+    strcpy(sdk_forget, "1");
+    assert(link_client_init()==ESP_OK && atomic_load(&s_forget));
     run(0,0); run(1,0); run(2,0); run(3,0);
     sdk_log_frame=fake_log_frame;
     run(4,4401); run(4,4400); run(4,4409); run(4,4410);
     /* an older relay (welcome without `log`): never asked for a frame, nothing sent */
     assert(logs==0 && log_calls==0);
-    run(5,0);
+    run(5,0); run(6,0);
     test_receive_bounds();
     disconnect("test"); free(s_rxq); cJSON_Delete(sdk_sent);
     /* every disconnect ended the question, with the link already marked down (no event) */
@@ -242,5 +284,5 @@ int main(void) {
     assert(!relay_adopts);   /* a welcome without listen_adopt: no shake to talk */
     assert(hints==1 && !strcmp(hint_job,"j1") && !strcmp(hint_kind,"question"));
     assert(!strcmp(error_code(LINK_CMD_REFUSED),"bad_url") && !strcmp(error_code(ESP_ERR_INVALID_STATE),"busy"));
-    puts("LINK CLIENT PASS: code update without reconnect, forget ack/timeout/offline, close codes, 5-minute auth retry, API status, welcome → self-update, the creature on each welcome and change, refusal codes, log uploads only for a relay that asks (prev boot first, backlog bound, job end, 2 s gap, time sync)");
+    puts("LINK CLIENT PASS: code update without reconnect, forget ack, reconnect retry, persisted intent, close codes, 5-minute auth retry, setup hides the ID until the selected relay welcomes, API status, welcome → self-update, the creature on each welcome and change, refusal codes, log uploads only for a relay that asks (prev boot first, backlog bound, job end, 2 s gap, time sync)");
 }

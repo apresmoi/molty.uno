@@ -11,6 +11,7 @@ export const spoken = (texts: string[]) => texts.filter((t) => !FILLER_TEXTS.has
 
 export const DEVICE = "molty-k7m2q9xa4c";
 export const KEY = b64Encode(new Uint8Array(32).fill(7));
+export const OWNER = "0123456789abcdef0123456789abcdef";
 export const LINK = "ABCD2345";
 
 export class FakeSocket implements DeviceSocket {
@@ -83,18 +84,23 @@ export class FakeVoice implements VoiceProvider {
 /** The skill's CHANGES.md on GitHub: tests that don't pass `skillChanges` never see the room read it. */
 const CHANGES_RE = /\/skills\/molty\/CHANGES\.md$/;
 
-export function makeRoom(opts: { kv?: MemoryKV; host?: FakeHost; voice?: FakeVoice; timings?: Partial<RoomTimings>; skillChanges?: string } & Partial<Pick<RoomDeps, "clock" | "scheduler" | "fetch" | "resolveHost" | "log" | "releases" | "classifier" | "reflexKeys" | "packagesRef" | "voiced">> = {}) {
+export function makeRoom(opts: { kv?: MemoryKV; deviceId?: string; host?: FakeHost; voice?: FakeVoice; timings?: Partial<RoomTimings>; skillChanges?: string } & Partial<Pick<RoomDeps, "github" | "enroll" | "requireBoundId" | "admitDevice" | "webhooksEnabled" | "clock" | "scheduler" | "fetch" | "resolveHost" | "log" | "releases" | "classifier" | "reflexKeys" | "packagesRef" | "voiced">> = {}) {
   const kv = opts.kv ?? new MemoryKV();
   const host = opts.host ?? new FakeHost();
   const voice = opts.voice ?? new FakeVoice();
   const room = new DeviceRoom({
-    deviceId: DEVICE,
+    deviceId: opts.deviceId ?? DEVICE,
     kv,
     clock: opts.clock ?? realClock,
     voice,
     host,
     timings: opts.timings,
     scheduler: opts.scheduler,
+    enroll: opts.enroll,
+    requireBoundId: opts.requireBoundId,
+    admitDevice: opts.admitDevice,
+    webhooksEnabled: opts.webhooksEnabled,
+    github: opts.github,
     fetch: async (req: Request) => {
       if (CHANGES_RE.test(req.url)) return opts.skillChanges ? new Response(opts.skillChanges) : new Response("offline in tests", { status: 503 });
       return opts.fetch ? opts.fetch(req) : new Response("offline in tests", { status: 503 });
@@ -116,7 +122,7 @@ export function makeRoom(opts: { kv?: MemoryKV; host?: FakeHost; voice?: FakeVoi
 export async function connect(room: DeviceRoom, host: FakeHost, key = KEY, link: string | null = LINK, hello: Record<string, unknown> = {}) {
   const s = host.open();
   room.socketOpen(s);
-  await room.socketMessage(s, JSON.stringify({ t: "hello", id: DEVICE, key, fw: "test-fw", caps: ["say", "listen"], ...(link ? { link_code: link } : {}), ...hello }));
+  await room.socketMessage(s, JSON.stringify({ t: "hello", id: room.deviceId, key, fw: "test-fw", owner_key: OWNER, caps: ["say", "listen"], ...(link ? { link_code: link } : {}), ...hello }));
   return s;
 }
 

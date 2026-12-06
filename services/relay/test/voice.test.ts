@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { encodeWav, floatToPcm16, pcm16ToBytes, parseWav } from "../src/core/audio.js";
 import { b64Decode } from "../src/core/crypto.js";
 import { createVoice } from "../src/voice/index.js";
-import { NoneVoice, STT_UNAVAILABLE } from "../src/voice/none.js";
+import { NoneVoice } from "../src/voice/none.js";
 import { OpenAiVoice } from "../src/voice/openai.js";
 import { WorkersAiVoice, toBytes } from "../src/voice/workers-ai.js";
 
@@ -91,12 +91,10 @@ describe("OpenAI provider", () => {
 });
 
 describe("none provider + selection", () => {
-  it("none returns silence sized to the text and a fixed STT marker", async () => {
+  it("none refuses synthesis and transcription", async () => {
     const v = new NoneVoice();
-    const pcm = await v.tts("one two three four", {});
-    expect(pcm.length).toBe(16000);
-    expect(pcm.every((x) => x === 0)).toBe(true);
-    expect(await v.stt(new Int16Array(1))).toBe(STT_UNAVAILABLE);
+    await expect(v.tts()).rejects.toThrow("voice_off");
+    await expect(v.stt()).rejects.toThrow("voice_off");
   });
   it("createVoice picks by VOICE_PROVIDER, defaulting on the AI binding", () => {
     const ai = { run: async () => ({}) };

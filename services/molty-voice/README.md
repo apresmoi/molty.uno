@@ -136,12 +136,12 @@ molty-voice run --engine realtime
 ```
 
 Tap Molty when it shows the code during `pair`. Pairing this box replaces any other voice box
-(one per device). Then turn the front on, with the device's current link code from the console's
+(one per device). Then turn the front on, with the device's owner key from the console's
 agent page:
 
 ```sh
 curl -sS -X POST https://<your relay>/v1/devices/molty-xxxxxxxxxx/voice \
-  -H 'content-type: application/json' -H 'X-Molty-Link-Code: K7M2W9C4' -d '{"front":"on"}'
+  -H 'content-type: application/json' -H 'X-Molty-Owner-Key: <owner_key from GET /api/link>' -d '{"front":"on"}'
 ```
 
 The answer's `front` says whether it serves now, and why not. Then shake Molty and talk.

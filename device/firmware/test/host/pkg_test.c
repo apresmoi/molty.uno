@@ -107,6 +107,30 @@ static const char *parse_with(const char *from, const char *to) {
     return err;
 }
 
+static void test_json_limits(void) {
+    const char prefix[] = "{\"v\":\"molty-pkg/1\",\"id\":\"shapes\",\"name\":\"Shapes\","
+                          "\"version\":\"1.0.0\",\"kind\":\"creature\",\"creature\":{\"extra\":";
+    char *buf = malloc(PKG_FILE_MAX);
+    const char *err;
+    size_t n = sizeof(prefix) - 1;
+    memcpy(buf, prefix, n);
+    memset(buf + n, '[', PKG_JSON_DEPTH); n += PKG_JSON_DEPTH;
+    memset(buf + n, ']', PKG_JSON_DEPTH); n += PKG_JSON_DEPTH;
+    memcpy(buf + n, "}}", 2);
+    pkg_t *p = pkg_parse(buf, n + 2, &err);
+    CHECK(!p && IS(err, "package: JSON limits"), "nested JSON is stopped before cJSON");
+    pkg_unref(p);
+
+    n = sizeof(prefix) - 1;
+    buf[n++] = '[';
+    for (int i = 0; i < PKG_JSON_NODES; i++) { buf[n++] = '0'; buf[n++] = ','; }
+    memcpy(buf + n, "0]}}", 4);
+    p = pkg_parse(buf, n + 4, &err);
+    CHECK(!p && IS(err, "package: JSON limits"), "wide JSON is stopped before cJSON");
+    pkg_unref(p);
+    free(buf);
+}
+
 static void test_parse(void) {
     const char *err;
     pkg_t *p = pkg_parse(s_fix, s_fix_len, &err);
@@ -132,6 +156,8 @@ static void test_parse(void) {
     /* malformed / oversized */
     CHECK(!pkg_parse(s_fix, s_fix_len / 2, &err) && err, "truncated JSON");
     CHECK(!pkg_parse("[]", 2, &err) && err, "not an object");
+    CHECK(!parse_with("\"Shapes\"", "\"Shapes [ ] \\\"quoted\\\" {} , :\""), "punctuation in a string does not affect nesting");
+    CHECK(IS(parse_with("\"Shapes\"", "\"Shapes\\u0000hidden\""), "package: JSON limits"), "a decoded NUL cannot truncate a value");
     char *big = malloc(PKG_FILE_MAX + 2); memset(big, ' ', PKG_FILE_MAX + 1); memcpy(big, s_fix, s_fix_len);
     CHECK(!pkg_parse(big, PKG_FILE_MAX + 1, &err) && !strcmp(err, "package: size"), "oversized");
     free(big);
@@ -184,10 +210,12 @@ static const char *pkg_install(const char *root, const pkg_req_t *r, const pkg_i
 }
 static char s_sha[65];
 
+#define SAMPLE_URL PKG_URL_PREFIX "sample-owner/sample.repo/main/skills/shapes/build/shapes.json"
+
 static pkg_req_t req(const char *id, const char *body_sha, uint32_t size) {
     char args[1024];
     snprintf(args, sizeof(args), "{\"job\":\"j1\",\"id\":\"%s\",\"name\":\"Shapes\",\"url\":\"%spackages/%s/%s.json\",\"sha256\":\"%s\",\"size\":%u}",
-             id, PKG_URL_PREFIX, id, id, body_sha, size);
+             id, PKG_URL_PREFIX "sample-owner/sample.repo/main/", id, id, body_sha, size);
     cJSON *a = cJSON_Parse(args);
     pkg_req_t r; const char *e = pkg_req_parse(a, &r);
     cJSON_Delete(a);
@@ -197,8 +225,8 @@ static pkg_req_t req(const char *id, const char *body_sha, uint32_t size) {
 
 static const char *req_err(const char *key, const char *json_value) {
     char args[1024];
-    snprintf(args, sizeof(args), "{\"id\":\"shapes\",\"name\":\"Shapes\",\"url\":\"%spackages/shapes/shapes.json\",\"sha256\":\"%s\",\"size\":%u,\"timeout_ms\":30000}",
-             PKG_URL_PREFIX, s_sha, (unsigned)s_fix_len);
+    snprintf(args, sizeof(args), "{\"id\":\"shapes\",\"name\":\"Shapes\",\"url\":\"" SAMPLE_URL "\",\"sha256\":\"%s\",\"size\":%u,\"timeout_ms\":30000}",
+             s_sha, (unsigned)s_fix_len);
     cJSON *a = cJSON_Parse(args);
     cJSON_DeleteItemFromObject(a, key);
     if (json_value) cJSON_AddItemToObject(a, key, cJSON_Parse(json_value));
@@ -210,22 +238,47 @@ static const char *req_err(const char *key, const char *json_value) {
 static void test_request(void) {
     CHECK(!req_err("job", NULL), "a valid request (job optional)");
     CHECK(!req_err("timeout_ms", NULL), "timeout optional");
-    /* the allowlist: only the project repo's raw files, nothing that walks out of it */
+    /* The raw GitHub host, four nonempty segments or more, and a literal JSON file path. */
     const char *bad[] = {
         "\"https://example.com/packages/shapes/shapes.json\"",
-        "\"http://raw.githubusercontent.com/apresmoi/molty.uno/main/packages/shapes/shapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno.evil/main/shapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/other/main/shapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno/../../evil/x/shapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno//evil.com/shapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno/main/shapes.json?x=1\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno/main/sh%2e%2eapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno/main/shapes.bin\"",
-        "\"https://raw.githubusercontent.com@evil.com/apresmoi/molty.uno/main/shapes.json\"",
-        "\"https://raw.githubusercontent.com/apresmoi/molty.uno/main/shapes.json#.json\"",
+        "\"http://raw.githubusercontent.com/owner/repo/main/shapes.json\"",
+        "\"https://raw.githubusercontent.com.example.org/owner/repo/main/shapes.json\"",
+        "\"https://raw.githubusercontent.com:443/owner/repo/main/shapes.json\"",
+        "\"https://raw.githubusercontent.com@evil.com/owner/repo/main/shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/../shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/s..hapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/./shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/dir//shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/shapes?x=.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/sh%61pes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/shapes.bin\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/shapes#.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/shapes.json\\n\"",
+        "\"" PKG_URL_PREFIX "/repo/main/shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner//main/shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo//shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/shapes.json\"",
+        "\"" PKG_URL_PREFIX "owner/repo/main/\"",
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) CHECK(IS(req_err("url", bad[i]), "bad_url"), "url %s refused", bad[i]);
     CHECK(!req_err("url", "\"https://raw.githubusercontent.com/apresmoi/molty.uno/main/packages/shapes/shapes.json\""), "the repo's raw url");
+    CHECK(!req_err("url", "\"" SAMPLE_URL "\""), "package from another repo");
+    CHECK(!req_err("url", "\"" PKG_URL_PREFIX "owner/repo/release/v1.0/shapes.json\""), "slash in a ref");
+    char url[PKG_URL_MAX + 1] = PKG_URL_PREFIX "owner/repo/main/";
+    size_t start = strlen(url);
+    memset(url + start, 'a', PKG_URL_MAX - start - 6);
+    strcpy(url + PKG_URL_MAX - 6, ".json");
+    CHECK(pkg_url_ok(url), "URL at the byte cap");
+    strcpy(url + PKG_URL_MAX - 6, "a.json");
+    CHECK(!pkg_url_ok(url), "URL beyond the byte cap");
+
+    pkg_req_t origin = req("shapes", s_sha, (uint32_t)s_fix_len);
+    char detail[37];
+    pkg_install_detail(&origin, detail, sizeof(detail));
+    CHECK(!strcmp(detail, "sample-owner/sample.repo"), "question shows the package source");
+    strcpy(origin.url, PKG_URL_PREFIX "abcdefghijklmnopqrstuvwxyz/abcdefghijklmnopqrstuvwxyz/main/shapes.json");
+    pkg_install_detail(&origin, detail, sizeof(detail));
+    CHECK(!strcmp(detail, "abcdefghijklmno.../abcdefghijklmn..."), "long source shows both names with visible cuts");
     CHECK(IS(req_err("size", "262145"), "too_big"), "over 256 KB");
     CHECK(!req_err("size", "262144"), "256 KB exactly");
     CHECK(IS(req_err("size", "0"), "invalid_args") && IS(req_err("size", "1.5"), "invalid_args") && IS(req_err("size", "\"9\""), "invalid_args"), "size");
@@ -278,6 +331,12 @@ static void test_store(void) {
     CHECK(!pkg_store_read(ROOT, "nope", &len), "an unknown id reads nothing");
     char p[256]; snprintf(p, sizeof(p), "%s/%.8s.json", ROOT, s_sha);
     CHECK(access(p, F_OK) == 0, "the file is named by its hash");
+
+    /* Simulate a verified update whose digest shares the installed file's short name. */
+    pkg_req_t collision = r;
+    collision.sha256[31] ^= 1;
+    CHECK(IS(pkg_store_put(ROOT, &collision, buf, &e), "no_space"), "a short filename collision is refused");
+    CHECK(pkg_store_find(ROOT, "shapes", &e) && !strcmp(e.sha256, s_sha), "the existing package keeps its digest");
 
     /* the quota: another 1 MB does not fit beside it; replacing it with the same size does */
     CHECK(IS(pkg_store_room(ROOT, "big", PKG_QUOTA - (uint32_t)s_fix_len + 1), "no_space"), "over the quota");
@@ -343,6 +402,7 @@ int main(int argc, char **argv) {
     if (mkdir(root, 0700) != 0) { printf("cannot create %s\n", root); return 2; }
     ROOT = root;
     test_parse();
+    test_json_limits();
     test_request();
     test_store();
     char cmd[300]; snprintf(cmd, sizeof(cmd), "rm -rf %s", ROOT); if (system(cmd)) {}

@@ -1,3 +1,4 @@
+import { BodyTooLarge, readBody } from "./body.js";
 // Remote MCP surface: Streamable HTTP transport (spec 2025-03-26 .. 2025-11-25)
 // at POST /mcp, stateless, tools only, JSON responses (no SSE stream: every
 // tool answers within ~8 s, or ~24 s for the blocking talk/wait calls, so the
@@ -78,7 +79,10 @@ async function commandWait(api: AgentApi, t: string, name: "say" | "listen" | "p
   const start = Date.now();
   const out = await api.command(t, name, args);
   if (!out.ok || wait !== true) return out;
-  return jobOutcome(await api.job(t, out.result.job as string, Math.max(0, TALK_BUDGET_MS - (Date.now() - start))));
+  const job = out.result.job as string;
+  const waited = await api.job(t, job, Math.max(0, TALK_BUDGET_MS - (Date.now() - start)));
+  if (!waited.ok && (waited.error === "too_many_polls" || waited.error === "rate_limited")) return { ok: true, result: { job, status: "pending" } };
+  return jobOutcome(waited);
 }
 
 /** Shapes a job view like molty_wait: done -> result + {job, status}, failed -> error, else pending. */
@@ -173,13 +177,13 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "molty_package",
-    description: `Packages (cap pkg): data-only drawings a Molty keeps, e.g. the astrology package (docs/PACKAGES.md). op available -> {ref, device, packages:[{id, name, version, kind, description, layouts?, skills?, install, installed?, update?}]}: every package that exists (works offline; installed = the version on this Molty or null, when it is online), for offering one to your human; pass an entry's install object as is to op install. catalog_unavailable when the repo's index can't be read. op list -> {packages:[{id, name, version, kind, size}]} (installed only); op remove {id}; op install {id, url, sha256, size, name}: Molty asks its owner with one tap, downloads the file itself, checks its sha256 and stores it -> {installed, version}, or declined, bad_url, too_big, hash_mismatch, no_space, busy. install is a job: wait true blocks at most ${TALK_BUDGET_MS / 1000} s, then {job, status:"pending"} (molty_wait). An entry's skills (molty-astro) know how to play it: use them, not raw scene calls.`,
+    description: `Packages (cap pkg): data-only drawings a Molty keeps, e.g. the astrology package (docs/PACKAGES.md). op available -> {ref, device, packages:[{id, name, version, kind, description, layouts?, skills?, install, installed?, update?}]}: the official catalog (works offline; installed = the version on this Molty or null, when it is online), for offering one to your human; pass an entry's install object as is to op install. catalog_unavailable when the repo's index can't be read. op list -> {packages:[{id, name, version, kind, size}]} (installed only); op remove {id}; op install {id, url, sha256, size, name}: accepts raw JSON files from any public GitHub repository. Molty shows the source for third-party packages, asks its owner with one tap, downloads the file, checks its sha256 and stores it -> {installed, version}, or declined, bad_url, too_big, hash_mismatch, no_space, busy. install is a job: wait true blocks at most ${TALK_BUDGET_MS / 1000} s, then {job, status:"pending"} (molty_wait). An entry's skills (molty-astro) know how to play it: use them, not raw scene calls.`,
     inputSchema: obj(
       {
-        op: { type: "string", enum: ["available", "install", "remove", "list"], description: "available (what exists), install, remove or list (what is installed)." },
+        op: { type: "string", enum: ["available", "install", "remove", "list"], description: "available (official catalog), install, remove or list (what is installed)." },
         id: { type: "string", description: "Package id (a-z 0-9 -), for install and remove." },
-        url: { type: "string", description: "install: the package file's raw URL in the repo." },
-        sha256: { type: "string", description: "install: the file's sha256 (hex), from packages/index.json." },
+        url: { type: "string", description: "install: https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>.json in any public GitHub repository." },
+        sha256: { type: "string", description: "install: the exact file's SHA-256 (64 lowercase hex digits)." },
         size: { type: "integer", description: "install: the file's size in bytes." },
         name: { type: "string", description: "install: the name Molty shows in its question." },
         wait: { type: "boolean", description: "install: block until it is installed (bounded)." },
@@ -593,7 +597,7 @@ function toolResult(out: Outcome<JsonObject>) {
 export const firmwareLine = (n: FirmwareNotice): string =>
   `Molty firmware ${n.latest} is out (Molty runs ${n.current}). Mention it to your human once and ask before updating; molty_updates has the details.`;
 
-async function callTool(backend: RelayBackend, token: string | undefined, params: unknown) {
+async function callTool(backend: RelayBackend, token: string | undefined, params: unknown, invite?: McpAdmission["invite"]) {
   if (!isRecord(params) || typeof params.name !== "string") return { error: [-32602, "Invalid tool parameters"] as const };
   const tool = TOOL_MAP.get(params.name);
   if (!tool) return { error: [-32602, `Unknown tool ${params.name}`] as const };
@@ -606,7 +610,10 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     if (!deviceId) return { result: toolResult({ ok: false, error: "unauthorized", message: "missing or malformed bearer agent_token; pair with molty_pair first" }) };
   } else {
     deviceId = args.device_id as string;
-    if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "device_id must look like molty-xxxxxxxxxx" }) };
+    if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "invalid Molty device_id" }) };
+  }
+  if (!tool.auth && args.pair_id === undefined && invite && !(await invite(deviceId))) {
+    return { result: toolResult({ ok: false, error: "rate_limited" }) };
   }
   try {
     // Ride-along events were already marked read by the backend: whatever a
@@ -660,7 +667,7 @@ function mergeInbox(list: Inbox[]): Inbox {
   return { events: list.flatMap((i) => i.events), more: list.some((i) => i.more), now: Math.max(...list.map((i) => i.now)) };
 }
 
-async function handleOne(msg: unknown, backend: RelayBackend, token: string | undefined): Promise<object | undefined> {
+async function handleOne(msg: unknown, backend: RelayBackend, token: string | undefined, invite?: McpAdmission["invite"]): Promise<object | undefined> {
   if (!isRecord(msg)) return rpcError(null, -32600, "Invalid Request");
   const m = msg as RpcMessage;
   const isRequest = "id" in m && m.id !== null && m.id !== undefined;
@@ -683,7 +690,7 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
     case "tools/list":
       return rpcResult(m.id, { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case "tools/call": {
-      const out = await callTool(backend, token, m.params);
+      const out = await callTool(backend, token, m.params, invite);
       return "error" in out && out.error ? rpcError(m.id, out.error[0], out.error[1]) : rpcResult(m.id, out.result);
     }
     default:
@@ -694,7 +701,12 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...extra } });
 
-export async function handleMcp(request: Request, backend: RelayBackend): Promise<Response> {
+interface McpAdmission {
+  call?: () => Promise<boolean>;
+  invite?: (id: string) => Promise<boolean>;
+}
+
+export async function handleMcp(request: Request, backend: RelayBackend, admission: McpAdmission = {}): Promise<Response> {
   if (request.method === "GET" || request.method === "DELETE") {
     // No server-initiated SSE stream and no sessions in this stateless server.
     return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST" } });
@@ -702,21 +714,35 @@ export async function handleMcp(request: Request, backend: RelayBackend): Promis
   if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST" } });
   const version = request.headers.get("mcp-protocol-version");
   if (version && !SUPPORTED_VERSIONS.includes(version)) return json(rpcError(null, -32600, `Unsupported MCP-Protocol-Version ${version}`), 400);
-  const text = await request.text();
-  if (text.length > MAX_BODY) return json(rpcError(null, -32600, "Request too large"), 413);
+  const limited = () => json(rpcError(null, -32000, "Rate limited"), 429);
+  if (admission.call && !(await admission.call())) return limited();
   let body: unknown;
   try {
-    body = JSON.parse(text);
-  } catch {
+    body = JSON.parse(await readBody(request, MAX_BODY));
+  } catch (e) {
+    if (e instanceof BodyTooLarge) return json(rpcError(null, -32600, "Request too large"), 413);
     return json(rpcError(null, -32700, "Parse error"), 400);
   }
   const token = bearer(request.headers.get("authorization"));
-  if (Array.isArray(body)) {
-    // Batches were allowed in 2025-03-26 (removed later); accept for older clients.
-    if (body.length === 0) return json(rpcError(null, -32600, "Invalid Request"), 400);
-    const replies = (await Promise.all(body.map((m) => handleOne(m, backend, token)))).filter(Boolean);
+  const batch = Array.isArray(body);
+  const messages = batch ? body as unknown[] : [body];
+  if (messages.length > 8) return json(rpcError(null, -32600, "Batch too large"), 413);
+  if (batch && ((version && version !== "2025-03-26") || messages.length === 0 ||
+    messages.filter((m) => isRecord(m) && m.method === "tools/list").length > 1)) {
+    return json(rpcError(null, -32600, "Invalid batch"), 400);
+  }
+  for (let i = 1; i < messages.length; i++) {
+    if (admission.call && !(await admission.call())) return limited();
+  }
+  if (batch) {
+    const replies: object[] = [];
+    for (let i = 0; i < messages.length; i += 2) {
+      for (const reply of await Promise.all(messages.slice(i, i + 2).map((m) => handleOne(m, backend, token, admission.invite)))) {
+        if (reply) replies.push(reply);
+      }
+    }
     return replies.length ? json(replies) : new Response(null, { status: 202 });
   }
-  const reply = await handleOne(body, backend, token);
+  const reply = await handleOne(body, backend, token, admission.invite);
   return reply ? json(reply) : new Response(null, { status: 202 });
 }

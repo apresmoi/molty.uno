@@ -8,14 +8,19 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "mbedtls/base64.h"
+#include "mbedtls/sha256.h"
 #include "nvs.h"
 
-static char s_id[LINK_ID_LEN + 1], s_code[9];
+static char s_id[LINK_ID_LEN + 1], s_bound_id[LINK_ID_LEN + 1], s_code[9];
+static char s_bound_url[LINK_URL_MAX];
+static bool s_use_bound;
 static uint8_t s_key[32];
+static char s_owner_key[33];
 static int64_t s_rotated;
 
-const char *link_identity_id(void) { return s_id; }
+const char *link_identity_id(void) { return s_use_bound ? s_bound_id : s_id; }
 const char *link_identity_code(void) { return s_code; }
+const char *link_identity_owner_key(void) { return s_owner_key; }
 
 static uint32_t random_word(void *ctx) { (void)ctx; return esp_random(); }
 
@@ -32,11 +37,45 @@ bool link_identity_tick(void)
     return true;
 }
 
+static esp_err_t bound_id(char id[LINK_ID_LEN + 1])
+{
+    uint8_t hash[32];
+    if (mbedtls_sha256(s_key, sizeof(s_key), hash, 0) != 0) return ESP_FAIL;
+    link_id_from_hash(id, hash);
+    return ESP_OK;
+}
+
+void link_identity_select_relay(const char *relay_url)
+{
+    s_use_bound = strlen(s_id) != LINK_ID_LEN &&
+                  relay_url && s_bound_url[0] && !strcmp(relay_url, s_bound_url);
+}
+
+/* The selected relay refused an unclaimed legacy ID. Keep the legacy ID and key
+ * intact so switching back to the original relay preserves its room and pairings. */
+esp_err_t link_identity_bind_id(const char *relay_url)
+{
+    if (strlen(s_id) == LINK_ID_LEN || s_use_bound) return ESP_ERR_INVALID_STATE;
+    if (!relay_url || !link_url_valid(relay_url)) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t n;
+    esp_err_t e = nvs_open("agent_link", NVS_READWRITE, &n);
+    if (e != ESP_OK) return e;
+    e = nvs_set_str(n, "bound_url", relay_url);
+    if (e == ESP_OK) e = nvs_commit(n);
+    nvs_close(n);
+    if (e == ESP_OK) {
+        strcpy(s_bound_url, relay_url);
+        s_use_bound = true;
+    }
+    return e;
+}
+
 esp_err_t link_identity_init(void)
 {
     nvs_handle_t n;
     esp_err_t e = nvs_open("agent_link", NVS_READWRITE, &n);
     if (e != ESP_OK) return e;
+    bool dirty = false;
     size_t len = sizeof(s_key);
     esp_err_t key_err = nvs_get_blob(n, "device_key", s_key, &len);
     size_t id_len = sizeof(s_id);
@@ -46,14 +85,35 @@ esp_err_t link_identity_init(void)
     if ((key_err == ESP_OK || key_err == ESP_ERR_NVS_NOT_FOUND) &&
         (id_err == ESP_OK || id_err == ESP_ERR_NVS_NOT_FOUND) &&
         (key_err == ESP_ERR_NVS_NOT_FOUND || id_err == ESP_ERR_NVS_NOT_FOUND)) {
-        link_id_generate(s_id, random_word, NULL);
         esp_fill_random(s_key, sizeof(s_key));
-        e = nvs_set_str(n, "device_id", s_id);
+        e = bound_id(s_id);
+        if (e == ESP_OK) e = nvs_set_str(n, "device_id", s_id);
         if (e == ESP_OK) e = nvs_set_blob(n, "device_key", s_key, sizeof(s_key));
-        if (e == ESP_OK) e = nvs_commit(n);
+        dirty = true;
     } else if (key_err != ESP_OK) e = key_err;
     else if (id_err != ESP_OK) e = id_err;
     else if (len != sizeof(s_key) || !link_id_valid(s_id)) e = ESP_ERR_INVALID_SIZE;
+    if (e == ESP_OK) e = bound_id(s_bound_id);
+    if (e == ESP_OK) {
+        size_t bound_len = sizeof(s_bound_url);
+        esp_err_t be = nvs_get_str(n, "bound_url", s_bound_url, &bound_len);
+        if (be == ESP_ERR_NVS_NOT_FOUND) s_bound_url[0] = 0;
+        else if (be != ESP_OK) e = be;
+        else if (!link_url_valid(s_bound_url)) s_bound_url[0] = 0;
+        s_use_bound = false;
+    }
+    if (e == ESP_OK) {
+        size_t owner_len = sizeof(s_owner_key);
+        e = nvs_get_str(n, "owner_key", s_owner_key, &owner_len);
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            uint8_t bytes[16];
+            esp_fill_random(bytes, sizeof(bytes));
+            for (size_t i = 0; i < sizeof(bytes); i++) snprintf(s_owner_key + i * 2, 3, "%02x", bytes[i]);
+            e = nvs_set_str(n, "owner_key", s_owner_key);
+            dirty = true;
+        } else if (e == ESP_OK && owner_len != sizeof(s_owner_key)) e = ESP_ERR_INVALID_SIZE;
+    }
+    if (e == ESP_OK && dirty) e = nvs_commit(n);
     nvs_close(n);
     if (e == ESP_OK) link_identity_rotate();
     return e;
@@ -69,6 +129,8 @@ esp_err_t link_identity_forget(void)
     nvs_close(n);
     if (e == ESP_OK) {
         memset(s_key, 0, sizeof(s_key));
+        s_bound_url[0] = 0;
+        s_use_bound = false;
         e = link_identity_init();
     }
     return e;
@@ -82,7 +144,7 @@ cJSON *link_identity_hello(void)
     cJSON *j = cJSON_CreateObject();
     if (!j) return NULL;
     cJSON_AddStringToObject(j, "t", "hello");
-    cJSON_AddStringToObject(j, "id", s_id);
+    cJSON_AddStringToObject(j, "id", link_identity_id());
     cJSON_AddStringToObject(j, "key", key);
     memset(key, 0, sizeof(key));
     cJSON_AddStringToObject(j, "fw", esp_app_get_description()->version);
@@ -123,5 +185,6 @@ cJSON *link_identity_hello(void)
     cJSON_AddItemToObject(j, "caps", cJSON_CreateStringArray(caps, n));
     cJSON_AddStringToObject(j, "board", molty_board_id());
     cJSON_AddStringToObject(j, "link_code", s_code);
+    cJSON_AddStringToObject(j, "owner_key", s_owner_key);
     return j;
 }

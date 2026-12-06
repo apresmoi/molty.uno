@@ -10,6 +10,7 @@ export const CARDS = { max: 6, card: 800, budget: 4000 } as const;
 export const SKILL_NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 export class TalkerCards {
+  private readonly pending = new Map<string, Promise<string | null>>();
   private readonly cache = new Map<string, { text: string | null; at: number }>();
 
   constructor(
@@ -32,7 +33,16 @@ export class TalkerCards {
     return out.join("\n\n");
   }
 
-  private async card(skill: string): Promise<string | null> {
+  private card(skill: string): Promise<string | null> {
+    const existing = this.pending.get(skill);
+    if (existing) return existing;
+    if (this.pending.size >= 32) return Promise.resolve(null);
+    const read = this.readCard(skill).finally(() => this.pending.delete(skill));
+    this.pending.set(skill, read);
+    return read;
+  }
+
+  private async readCard(skill: string): Promise<string | null> {
     const now = this.clock.now(), hit = this.cache.get(skill);
     if (hit && now - hit.at < (hit.text ? CATALOG_LIMITS.freshMs : CATALOG_LIMITS.failRetryMs)) return hit.text;
     let text: string | null = hit?.text ?? null;
@@ -42,7 +52,9 @@ export class TalkerCards {
     } catch {
       // unreachable: keep the last card, try again after failRetryMs
     }
+    this.cache.delete(skill);
     this.cache.set(skill, { text, at: now });
+    if (this.cache.size > 32) this.cache.delete(this.cache.keys().next().value!);
     return text;
   }
 }

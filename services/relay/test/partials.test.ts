@@ -8,7 +8,7 @@ import { CALIBRATION, addOutcome, addTurn, emptyStats, markMisfire, policyFor, s
 import type { AgentEvent } from "../src/core/events.js";
 import { NOTES_LIMITS } from "../src/core/notes.js";
 import { DEFAULT_PARTIAL_POLICY, PartialChunker, PauseTracker, judgeDraft, sentenceEnd } from "../src/core/partials.js";
-import { DEVICE, LINK, connect, makeRoom } from "./helpers.js";
+import { OWNER, DEVICE, LINK, connect, makeRoom } from "./helpers.js";
 import { CAPS, FAST, type Speech, device, evs, jobRec, mcp, readUntil, rest, setup, until } from "./turn-harness.js";
 
 // ---------------------------------------------------------------- pure: chunking, judging, calibration
@@ -164,7 +164,7 @@ describe("partials during an open shake turn", () => {
     expect(utt.data).toMatchObject({ turn_id: turn, text: LONG.join(" ") });
     expect(utt.data.claimed).toBeUndefined();
     // and the activity log counts them on the utterance (no entry per partial)
-    const act = (await w.room.ownerActivity(w.link, { action: "get", query: { kind: "device" } })) as any;
+    const act = (await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "device" } })) as any;
     const u = act.result.entries.find((e: any) => e.ev === "utterance");
     expect(u.data).toMatchObject({ partials: partials.length, drafts: 0, words: LONG.length });
     expect(act.result.entries.filter((e: any) => e.ev === "utterance.partial")).toEqual([]);
@@ -314,7 +314,7 @@ describe("drafts", () => {
       expect(w.dev.log.filter((l) => l.name === "say")).toEqual([]);
       // anyone may answer it (the first claims it)
       expect((await w.room.command(w.b, "say", { text: "Okay.", in_reply_to: turn })).ok).toBe(true);
-      const stats = (await w.room.speechStats(w.link, { action: "get" })) as any;
+      const stats = (await w.room.speechStats(OWNER, { action: "get" })) as any;
       expect(stats.result.drafts).toMatchObject({ made: 1, used: 0, dropped: { [reason]: 1 } });
     }
   });
@@ -383,7 +383,7 @@ describe("react", () => {
     expect(await w.room.react(w.a, { turn_id: turn, mood: "happy", action: "nod" })).toMatchObject({ ok: false, error: "invalid_args" });
     await readUntil(w.room, w.a, (e) => e.type === "utterance");
     expect(await w.room.react(w.a, { turn_id: turn, mood: "happy" })).toMatchObject({ ok: false, error: "turn_closed" });
-    expect(((await w.room.speechStats(w.link, { action: "get" })) as any).result.reacts).toBe(1);
+    expect(((await w.room.speechStats(OWNER, { action: "get" })) as any).result.reacts).toBe(1);
   });
 
   it("an action is the device's gesture (act, screen only), under the same rate limit; in the turn trace with partials and drafts", async () => {
@@ -400,8 +400,8 @@ describe("react", () => {
     expect((await w.room.draft(w.a, { turn_id: turn, based_on: seen.find((e) => e.type === "utterance.partial")!.data.seq, opener: "Let me look." })).ok).toBe(true);
     await readUntil(w.room, w.a, (e) => e.type === "utterance", seen);
     // the listen's turn trace (activity job entry): partials, the draft, both reacts and the outcome — counts, never words
-    await until(async () => (((await w.room.ownerActivity(w.link, { action: "get", query: { job: turn, kind: "job" } })) as any).result.entries.length > 0));
-    const job = ((await w.room.ownerActivity(w.link, { action: "get", query: { job: turn, kind: "job" } })) as any).result.entries[0];
+    await until(async () => (((await w.room.ownerActivity(OWNER, { action: "get", query: { job: turn, kind: "job" } })) as any).result.entries.length > 0));
+    const job = ((await w.room.ownerActivity(OWNER, { action: "get", query: { job: turn, kind: "job" } })) as any).result.entries[0];
     const relay = job.data.trace.relay;
     expect(relay.partials.length).toBeGreaterThan(0);
     expect(relay.partials[0]).toEqual([1, expect.any(Number), 4]);
@@ -430,14 +430,14 @@ describe("speech stats + calibration", () => {
       await until(async () => (await jobRec(w.kv, turn))?.status === "done");
       await until(() => !w.dev.log.some((l) => l.name === "say") || true);
     }
-    const out = (await rest(w.backend, "", "GET", `/v1/devices/${DEVICE}/speech`, undefined, { "x-molty-link-code": w.link })).body;
+    const out = (await rest(w.backend, "", "GET", `/v1/devices/${DEVICE}/speech`, undefined, { "x-molty-owner-key": OWNER })).body;
     expect(out.ok).toBe(true);
     expect(out.result).toMatchObject({ turns: { sampled: CALIBRATION.minTurns }, words: { median: LONG.length }, policy: { source: "calibrated", every_words: 4 }, drafts: { threshold: CALIBRATION.threshold.initial } });
-    const act = (await w.room.ownerActivity(w.link, { action: "get", query: { kind: "settings" } })) as any;
+    const act = (await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "settings" } })) as any;
     expect(act.result.entries.find((e: any) => e.ev === "calibration").data).toMatchObject({ partials: { source: "calibrated", every_words: 4 } });
     // the owner route is the link code's only: wrong code 401; DELETE resets
-    expect((await rest(w.backend, "", "GET", `/v1/devices/${DEVICE}/speech`, undefined, { "x-molty-link-code": "ZZZZ2345" })).status).toBe(401);
-    expect((await rest(w.backend, "", "DELETE", `/v1/devices/${DEVICE}/speech`, undefined, { "x-molty-link-code": w.link })).body.result.turns.sampled).toBe(0);
+    expect((await rest(w.backend, "", "GET", `/v1/devices/${DEVICE}/speech`, undefined, { "x-molty-owner-key": "ZZZZ2345" })).status).toBe(401);
+    expect((await rest(w.backend, "", "DELETE", `/v1/devices/${DEVICE}/speech`, undefined, { "x-molty-owner-key": OWNER })).body.result.turns.sampled).toBe(0);
   });
 });
 
@@ -466,7 +466,7 @@ describe("notes", () => {
     expect(await w.room.notes(w.b, { action: "put", key: "one-too-many", value: 1 })).toMatchObject({ ok: false, error: "too_large" });
     expect(await w.room.notes(w.a, { action: "put", key: "bad key!", value: 1 })).toMatchObject({ ok: false, error: "invalid_args" });
     // never in the activity log (op + key only), for the owner or the agent
-    const act = JSON.stringify(((await w.room.ownerActivity(w.link, { action: "get", query: {} })) as any).result.entries);
+    const act = JSON.stringify(((await w.room.ownerActivity(OWNER, { action: "get", query: {} })) as any).result.entries);
     expect(act).toContain('"op":"notes"');
     expect(act).not.toContain("smiled");
     expect(act).not.toContain("yyyy");

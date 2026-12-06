@@ -296,7 +296,11 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 	pollCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		out, err := r.request(pollCtx, "GET", "/v1/jobs/"+url.PathEscape(job), nil, true)
+		remaining, _ := pollCtx.Deadline()
+		waitS := (time.Until(remaining) + time.Second - 1) / time.Second
+		started := time.Now()
+		path := fmt.Sprintf("/v1/jobs/%s?wait_s=%d", url.PathEscape(job), waitS)
+		out, err := r.request(pollCtx, "GET", path, nil, true)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -304,7 +308,11 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 			if errors.Is(pollCtx.Err(), context.DeadlineExceeded) {
 				return pending, nil
 			}
-			return nil, err
+			var httpErr *RelayHTTPError
+			if !errors.As(err, &httpErr) || httpErr.Status != http.StatusTooManyRequests {
+				return nil, err
+			}
+			out = pending
 		}
 		status, _ := out["status"].(string)
 		switch status {
@@ -319,7 +327,7 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 		default:
 			return nil, fmt.Errorf("relay job %s: missing or unknown status %q", job, status)
 		}
-		timer := time.NewTimer(100 * time.Millisecond)
+		timer := time.NewTimer(time.Second - time.Since(started))
 		select {
 		case <-pollCtx.Done():
 			timer.Stop()
@@ -340,7 +348,29 @@ func (r *RelayTransport) Pair(ctx context.Context, code, name string) (Result, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	out, err := r.request(ctx, "POST", "/v1/pair", Result{"device_id": r.device, "link_code": code, "agent_name": name}, false)
+	out, err := r.request(ctx, "POST", "/v1/pair", Result{"device_id": r.device, "link_code": code, "agent_name": name, "wait_s": 8}, false)
+	for err == nil && out["status"] == "pending" {
+		id, _ := out["pair_id"].(string)
+		if id == "" {
+			return nil, fmt.Errorf("relay pair returned pending without a pickup ID")
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return out, fmt.Errorf("pair pickup %s: %w", id, ctx.Err())
+		case <-timer.C:
+		}
+		picked, pickupErr := r.request(ctx, "POST", "/v1/pair", Result{"device_id": r.device, "pair_id": id, "wait_s": 8}, false)
+		if pickupErr != nil {
+			var httpErr *RelayHTTPError
+			if errors.As(pickupErr, &httpErr) && httpErr.Status == http.StatusTooManyRequests {
+				continue
+			}
+			return out, fmt.Errorf("pair pickup %s: %w", id, pickupErr)
+		}
+		out = picked
+	}
 	if err != nil {
 		return nil, err
 	}

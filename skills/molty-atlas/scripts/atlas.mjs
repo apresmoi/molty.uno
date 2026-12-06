@@ -18,7 +18,7 @@ import { CAT, byId, glassName, list, load } from './wire.mjs';
 const PKG = 'atlas';
 const RAW = 'https://raw.githubusercontent.com/apresmoi/molty.uno/main/';
 const INDEX = process.env.MOLTY_PKG_INDEX ?? `${RAW}packages/index.json`;
-const DEFAULT_RELAY = 'https://molty-relay.alicenet.workers.dev'; // the molty skill's default relay (MOLTY_RELAY overrides)
+const DEFAULT_RELAY = 'https://relay.molty.uno'; // the molty skill's default relay (MOLTY_RELAY overrides)
 const VALUED = ['--name', '--lat', '--lon', '--tz', '--see', '--at', '--order', '--ttl'];
 const argv = process.argv.slice(2), flag = (k) => argv.includes(k), opt = (k, d) => { const i = argv.indexOf(k); return i < 0 ? d : argv[i + 1]; };
 const [what, ...words] = argv.filter((a, i) => !a.startsWith('--') && !VALUED.includes(argv[i - 1]));

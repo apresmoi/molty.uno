@@ -12,7 +12,7 @@ export interface LinkContext {
 // The project's hosted relay, used until the device reports its own relay_url.
 // Same value as the firmware's CONFIG_MOLTY_DEFAULT_RELAY and the CLI's DefaultRelay —
 // see docs/AGENT-LINK.md "Default relay".
-export const DEFAULT_RELAY = 'https://molty-relay.alicenet.workers.dev';
+export const DEFAULT_RELAY = 'https://relay.molty.uno';
 
 /** The agent skill: one folder in the repo, shipped as the molty plugin (the relay does not serve it). */
 export const SKILL_HOME = 'https://github.com/apresmoi/molty.uno/tree/main/skills/molty';

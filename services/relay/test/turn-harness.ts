@@ -188,6 +188,7 @@ export async function setup(
   const sent: Array<{ url: string; body: string }> = [];
   const ctx = makeRoom({
     timings: { ...FAST, ...o.timings },
+    webhooksEnabled: true,
     scheduler: { setAlarm: async () => {} },
     reflexKeys: o.reflexKeys,
     log: o.log,

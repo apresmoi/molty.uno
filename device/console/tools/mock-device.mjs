@@ -47,7 +47,7 @@ const fluid = {
 let current = 'fluid';
 let pkg = 'duck';   // the selected creature package: a device that never chose plays the first built-in
 const PKGS = [['duck', 'Duck', 'builtin'], ['cat', 'Cat', 'builtin'], ['octopus', 'Octopus', 'builtin']].map(([id, name, source]) => ({ id, name, version: '1.0.0', source }));
-const LINK0 = { device_id: 'molty-k7m2w9c4ya', link_code: 'K7QX2MPA', relay_url: 'wss://molty-relay.example.workers.dev', connected: true, auth_failed: false, close_code: 0,
+const LINK0 = { device_id: 'molty-k7m2w9c4ya', link_code: 'K7QX2MPA', owner_key: '0123456789abcdef0123456789abcdef', relay_url: 'wss://molty-relay.example.workers.dev', connected: true, auth_failed: false, close_code: 0,
   pair: null, last_pair: { seq: 3, agent_name: 'an-older-agent', ok: true } };
 const link = structuredClone(LINK0);
 let legacy = false;
@@ -98,6 +98,7 @@ createServer(async (req, res) => {
   if (p === '/__mock/config') {
     const c = b();
     if (c.reset) { fw = VERSION; upd = { state: 'idle' }; cfg.update = false; cfg.rollback = false; cfg.fail = false; Object.assign(wifi, WIFI0); Object.assign(link, structuredClone(LINK0)); legacy = false; current = 'fluid'; pkg = 'duck'; cfg.pkgs = true; delete c.reset; }
+    if (typeof c.relayConnected === "boolean") { link.connected = c.relayConnected; delete c.relayConnected; }
     if (c.wifi === 'none') Object.assign(wifi, { state: 'setup_needed', ssid: undefined, ip: undefined, rssi: undefined });
     delete c.wifi;
     Object.assign(cfg, c); log.length = 0; return json(res, { ok: true, cfg });

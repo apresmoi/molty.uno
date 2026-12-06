@@ -152,12 +152,13 @@ esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *);
 #define ESP_LOGE(tag, fmt, ...) ((void)(tag))
 void esp_log_level_set(const char *, int);
 typedef void *httpd_handle_t;
-typedef struct { int content_len; } httpd_req_t;
+typedef struct { int content_len; const char *body; } httpd_req_t;
 typedef struct { const char *uri; int method; esp_err_t (*handler)(httpd_req_t *); } httpd_uri_t;
 #define HTTP_GET 0
 #define HTTP_POST 1
 #define HTTPD_500_INTERNAL_SERVER_ERROR 500
 #define HTTPD_400_BAD_REQUEST 400
+esp_err_t httpd_resp_set_hdr(httpd_req_t *, const char *, const char *);
 esp_err_t httpd_resp_set_type(httpd_req_t *, const char *);
 esp_err_t httpd_resp_set_status(httpd_req_t *, const char *);
 esp_err_t httpd_resp_sendstr(httpd_req_t *, const char *);
@@ -175,7 +176,7 @@ extern int sdk_locks; extern bool sdk_state_locked;
 /* run as a mutex is acquired / about to be released (critical-section boundaries) */
 extern void (*sdk_on_lock)(void), (*sdk_on_unlock)(void);
 extern char sdk_event[4096];   /* the diag events so far (mole_diag_event), one per line */
-extern char sdk_id[64], sdk_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
+extern char sdk_id[64], sdk_owner_key[33], sdk_url[384], sdk_bound_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
 extern const char *sdk_saved_state;   /* what mole_creature_state_get reports */
 extern uint8_t sdk_key[32];
 extern size_t sdk_key_len, sdk_written;

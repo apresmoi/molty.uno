@@ -46,6 +46,9 @@ reading shows in the middle, one word at a time.
 
 ## Install progress
 
+For a package from another public GitHub repository, the install question shows the owner
+and repository on its detail line.
+
 When a package installs, a thin line grows around the rim as the download arrives. It
 flashes when the package is in. The same line fills while your agent works on a long job.
 

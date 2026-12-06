@@ -5,6 +5,7 @@ export interface KV {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
   delete(key: string): Promise<void>;
+  write(puts: Record<string, unknown>, deletes: string[]): Promise<void>;
   /** All entries whose key starts with `prefix`. */
   list<T>(prefix: string): Promise<Map<string, T>>;
   /**
@@ -30,6 +31,10 @@ export class MemoryKV implements KV {
   }
   async delete(key: string) {
     this.data.delete(key);
+  }
+  async write(puts: Record<string, unknown>, deletes: string[]) {
+    for (const [k, v] of Object.entries(puts)) this.data.set(k, structuredClone(v));
+    for (const key of deletes) this.data.delete(key);
   }
   // No await inside: the whole read-check-write runs in one synchronous step,
   // which is exactly the guarantee KV.update promises.

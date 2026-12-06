@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { gapOptions, reflexOptions, voiceOptions, VoiceApiError, boxLine, getVoice, latencyLine, pairCommand, servingLine, setVoice, unpairBox, voiceChoices, voiceLabel, type VoiceStatus } from './voice';
 
-const T = { relay: 'https://relay.example', deviceId: 'molty-k7m2w9c4ya', linkCode: 'K7QX2MPA' };
+const T = { relay: 'https://relay.example', deviceId: 'molty-k7m2w9c4ya', ownerKey: '0123456789abcdef0123456789abcdef' };
 
 const status = (over: Partial<VoiceStatus> = {}, box: Partial<VoiceStatus['box']> = {}): VoiceStatus => ({
   mode: 'auto', voice: null, cloud: 'workers-ai', serving: { tts: 'box', stt: 'box' },
@@ -20,12 +20,12 @@ function fakeFetch(reply: { status?: number; body: unknown } | Error) {
 }
 
 describe('voice box owner API', () => {
-  it('reads with the current link code as a header, never in the URL', async () => {
+  it('reads with the owner key as a header, never in the URL', async () => {
     const { f, calls } = fakeFetch({ body: { ok: true, result: status() } });
     expect((await getVoice(T, f)).mode).toBe('auto');
     expect(calls[0].url).toBe('https://relay.example/v1/devices/molty-k7m2w9c4ya/voice');
     expect(calls[0].init.method).toBe('GET');
-    expect((calls[0].init.headers as Record<string, string>)['x-molty-link-code']).toBe('K7QX2MPA');
+    expect((calls[0].init.headers as Record<string, string>)['x-molty-owner-key']).toBe(T.ownerKey);
   });
   it('sets mode / voice (POST JSON) and unpairs (DELETE)', async () => {
     const { f, calls } = fakeFetch({ body: { ok: true, result: status({ mode: 'box' }) } });
@@ -63,7 +63,7 @@ describe('voice card text', () => {
     expect(voiceLabel('unmute-prod-website/default_voice.wav')).toBe('default voice');
   });
   it('pair command is filled with this Molty', () => {
-    expect(pairCommand(T)).toBe('molty-voice pair --relay https://relay.example --device molty-k7m2w9c4ya --link-code K7QX2MPA');
+    expect(pairCommand(T, 'K7QX2MPA')).toBe('molty-voice pair --relay https://relay.example --device molty-k7m2w9c4ya --link-code K7QX2MPA');
   });
 });
 

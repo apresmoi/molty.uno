@@ -146,6 +146,7 @@ void mole_fluid_spoke(void) { spoke++; }
 static unsigned ask_cancels;
 void link_ask_cancel(void) { ask_cancels++; }
 const char *link_identity_code(void) { return "ABCDEFGH"; }
+const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
 static double sdk_hold_s;
 esp_err_t link_cmd_mood(const char *mood,double hold_s) { strcpy(sdk_mood,mood); sdk_hold_s=hold_s; return ESP_OK; }
 static unsigned mood_gen;            /* link_cmd.c's explicit-mood count (link_cmd_test.c) */

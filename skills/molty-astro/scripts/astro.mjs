@@ -18,7 +18,7 @@ import { EVENTS, SIGNS, aspect, chart, closeup, instant, tonight } from './sky.m
 const PKG = 'astrology';
 const RAW = 'https://raw.githubusercontent.com/apresmoi/molty.uno/main/';
 const INDEX = process.env.MOLTY_PKG_INDEX ?? `${RAW}packages/index.json`;
-const DEFAULT_RELAY = 'https://molty-relay.alicenet.workers.dev'; // the molty skill's default relay (MOLTY_RELAY overrides)
+const DEFAULT_RELAY = 'https://relay.molty.uno'; // the molty skill's default relay (MOLTY_RELAY overrides)
 const ASPECT_KINDS = ['conjunction', 'sextile', 'square', 'trine', 'opposition'];
 // The screens' own lengths (../screens/*.yaml, duration); a scene's ttl covers it, a held one (chart) gets --ttl.
 const DUR = { globe: 2.5, saturn: 2.5, sign: 4, signs: 36, aspect: 5, chart: 0, transit: 6, occultation: 6, appulse: 6, 'solar-eclipse': 6, 'lunar-eclipse': 6 };

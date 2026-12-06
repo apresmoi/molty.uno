@@ -2,7 +2,7 @@
 #   ~/.config/molty/env    MOLTY_DEVICE=molty-… [MOLTY_RELAY=https://… only for a private relay]
 #   ~/.config/molty/token  the agent token (0600)
 # MOLTY_CONFIG_DIR overrides the dir; MOLTY_RELAY / MOLTY_DEVICE in the environment win over the file.
-MOLTY_DEFAULT_RELAY=https://molty-relay.alicenet.workers.dev
+MOLTY_DEFAULT_RELAY=https://relay.molty.uno
 C=${MOLTY_CONFIG_DIR:-$HOME/.config/molty}
 OLD=$HOME/.config/molty-claude
 if [ -z "${MOLTY_CONFIG_DIR:-}" ] && [ ! -e "$C/env" ] && [ ! -e "$C/token" ] && [ -d "$OLD" ]; then

@@ -39,6 +39,7 @@
 
 import {
   type AgentApi,
+  type AgentOwnerRequest,
   type EventsRequest,
   type FirmwareNotice,
   type JobView,
@@ -61,12 +62,13 @@ import { PcmFeed, estimateSpeechMs, speechWords, splitSpeech, synthesize } from 
 import { DRAFT_DROPPED_EVENT, DRAFT_USED_EVENT, type DropReason, PARTIAL_EVENT, PartialChunker, PauseTracker, judgeDraft, words } from "./partials.js";
 import { CALIBRATION, type DraftOutcome, type SpeechStats, addOutcome, addTurn, emptyStats, markMisfire, policyFor, speechSummary } from "./calibration.js";
 import { NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from "./notes.js";
-import { b64Decode, b64urlEncode, randomBytes, randomDigits, safeEqual, sha256Hex } from "./crypto.js";
+import { b64Decode, b64urlEncode, randomBytes, safeEqual, sha256Hex } from "./crypto.js";
 import {
   CLOSE_FORGOTTEN,
   CLOSE_PROTOCOL,
   CLOSE_REPLACED,
   CLOSE_UNAUTHORIZED,
+  OWNER_KEY_RE,
   LINK_CODE_RE,
   MAX_LISTEN_BYTES,
   PONG_TEXT,
@@ -77,6 +79,7 @@ import {
   isRecord,
   parseHello,
   parseTextFrame,
+  BOUND_DEVICE_ID_HEX,
   type JsonObject,
 } from "./protocol.js";
 import { type Clock, type KV, sleep } from "./store.js";
@@ -85,8 +88,8 @@ import { type Play, SCREEN, type Screen, deviceSaid, held, played, queued, recon
 import { LISTEN_ADOPT_FEATURE, LOCAL_LISTEN_RE, type TurnClaim, type TurnRecord, claimTurn, turnTimings, utteranceData } from "./turns.js";
 import { API_VERSION, FEATURES, compareVersions } from "./version.js";
 import type { ReleaseSource } from "./releases.js";
-import { PackageCatalog } from "./catalog.js";
-import { SkillVersion } from "./skill-version.js";
+import { githubMetadata, type GithubMetadata } from "./github.js";
+import { Pairing, PAIR_KEYS } from "./pairing.js";
 import { type DeviceFacts, CONSOLE_HINT, firmwareBlock, howToUpdate, installable, tooOld, updateActions } from "./updates.js";
 import {
   type DeliveryError,
@@ -135,6 +138,11 @@ export interface SocketMeta {
   /** hello: device not yet authenticated; live: the device; voice: a voice box (authenticated at upgrade). */
   stage: "hello" | "live" | "voice";
   opened: number;
+  authenticating?: boolean;
+  ipHash?: string;
+  pairRequest?: string;
+  frames?: { at: number; left: number };
+  linkCodes?: { at: number; left: number };
   fw?: string;
   caps?: string[];
   board?: string;
@@ -166,7 +174,6 @@ export interface SocketHost {
 
 import { DEFAULT_TIMINGS, type RoomTimings } from "./timings.js";
 import { CodedError, errorCode, withTimeout } from "./errors.js";
-import { TalkerCards } from "./cards.js";
 export { DEFAULT_TIMINGS, type RoomTimings };
 
 /** Firmware cap: say {cues:true} and frames with "w" word cues (the text follows the voice). */
@@ -210,6 +217,11 @@ export interface RoomDeps {
   releases?: ReleaseSource;
   /** The branch or tag whose packages/index.json is the catalog (pkg.available, core/catalog.ts); default main. */
   packagesRef?: string;
+  github?: GithubMetadata;
+  requireBoundId?: boolean;
+  admitDevice?: (role: "agent" | "owner") => Promise<boolean>;
+  enroll?: (ipHash: string) => Promise<boolean>;
+  webhooksEnabled?: boolean;
   /** The reflex's model engines (core/reflex.ts): Worker secrets TYPESAFE_API_KEY / OPENAI_API_KEY. Never logged. */
   reflexKeys?: { jev?: string; openai?: string };
   /**
@@ -224,6 +236,9 @@ export interface RoomDeps {
 interface DeviceRecord {
   key_hash: string;
   claimed_at: number;
+  room_id?: string;
+  owner_hash?: string;
+  forgotten?: boolean;
 }
 interface TokenRecord {
   agent_name: string;
@@ -241,6 +256,8 @@ interface TokenRecord {
   skill_seen?: number;
   /** Newest firmware release this agent was told about (fw_notice / molty_updates). */
   fw_seen?: string;
+  calls?: { start: number; count: number };
+  claimed?: true;
 }
 
 /** The last hello's identity, kept for while the device is offline. */
@@ -274,18 +291,6 @@ interface RateRecord {
   start: number;
   n: number;
   dropped: number;
-}
-interface PairRecord {
-  id: string;
-  req: string;
-  code: string;
-  agent_name: string;
-  /** A voice box pairing (absent = agent). */
-  role?: "voice";
-  created: number;
-  expires: number;
-  status: "pending" | "approved" | "rejected" | "timeout";
-  token?: string;
 }
 interface JobRecord extends JobView {
   created: number;
@@ -547,15 +552,10 @@ function concat(a: Int16Array, b: Int16Array): Int16Array {
 
 const K = {
   device: "device",
-  link: "link",
-  pairCurrent: "paircur",
-  token: (hash: string) => `tok:${hash}`,
-  pair: (id: string) => `pair:${id}`,
+  ...PAIR_KEYS,
   job: (id: string) => `job:${id}`,
-  evSeq: "evseq",
   evRate: "evrate",
   ev: (seq: number) => `ev:${String(seq).padStart(12, "0")}`,
-  cur: (hash: string) => `cur:${hash}`,
   whq: (hash: string, seq: number) => `whq:${hash}:${String(seq).padStart(12, "0")}`,
   /** Legacy keys (skill versions, removed): only cleared on reset. */
   skillEv: "skillev",
@@ -582,7 +582,6 @@ const K = {
 };
 
 /** Device-facing name of a voice box pairing (the console shows it next to the code). */
-const voiceLabel = (name: string) => (/^voice box\b/i.test(name) ? name : `voice box · ${name}`);
 
 
 
@@ -598,6 +597,7 @@ const fail = (error: string, message?: string, details?: JsonObject): { ok: fals
  * sound or take the screen. (talk / ask likewise; `state` only when it patches.) Agents draft and react instead.
  */
 const VOICE_OFF = "voice_off";
+const PUBLIC_STATUS_EVENTS = new Set(["shake", "tap", "double_tap", "button", "ring", "rhythm", "wave", CREATURE_EVENT, DND_EVENT, SCENE_EVENT]);
 const HUSHED: readonly string[] = ["say", "quick", "listen", "mood", "show", "act"];
 
 /** An event as agents see it: the internal recipient (`to`) never leaves the relay. */
@@ -620,9 +620,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly fetcher: NonNullable<RoomDeps["fetch"]>;
   private readonly resolveHost: RoomDeps["resolveHost"];
   private readonly releases: ReleaseSource;
-  private readonly catalog: PackageCatalog;
-  private readonly skillVersion: SkillVersion;
-  private readonly cards: TalkerCards;
+  private readonly github: GithubMetadata;
   /** An override of the filler's classifier (RoomDeps.classifier); absent = Molty's reflex (fillerCategory). */
   private readonly classifier: UtteranceClassifier | undefined;
   private readonly voiced: (pcm: Int16Array) => boolean;
@@ -657,6 +655,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private screenRev = 0;
   /** Explicit `mood` / `ask` commands sent but not yet answered: no automatic mood may overtake one on the wire. */
   private screenInFlight = 0;
+  private readonly textOnly: boolean;
+  private readonly webhooksEnabled: boolean;
+  private readonly requireBoundId: boolean;
+  private readonly admitDevice: RoomDeps["admitDevice"];
+  private linkAnnouncement?: { sock: DeviceSocket; code: string; pending: boolean };
+  private readonly enroll: RoomDeps["enroll"];
+  private helloTimer?: unknown;
+  private pendingHellos = 0;
+  private helloChain = Promise.resolve();
+  private readonly pairing: Pairing;
+  private alarmChain = Promise.resolve();
+  private droppedEvents = 0;
   private readonly lastEvents = new Map<string, { data: unknown; at: number }>();
   private readonly inboxWaiters = new Map<string, Set<() => void>>();
   /** Outstanding long-polls per token hash (admission control). */
@@ -681,6 +691,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** The fallback has claimed these words; its `delivered_as` marker lands when the promise does. */
   private readonly delivering = new Map<string, Promise<void>>();
   private updTimer: unknown;
+  /** The stored update's job and phase: read once a wake, then kept in step with every K.upd write, so device frames cost no storage reads. */
+  private updGate?: { job: string; phase: string } | null;
   /** The human is talking (an adopted shake listen): agents may only draft and react. */
   private openTurn: OpenTurn | undefined;
   /** A queued job waiting for the audio lock of `after` (the owner's follow-up behind its opener). */
@@ -726,6 +738,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.kv = deps.kv;
     this.clock = deps.clock;
     this.voice = deps.voice;
+    this.textOnly = deps.voice.name === "none";
+    this.webhooksEnabled = deps.webhooksEnabled === true;
+    this.enroll = deps.enroll;
+    this.requireBoundId = deps.requireBoundId ?? false;
+    this.admitDevice = deps.admitDevice;
     this.host = deps.host;
     this.t = { ...DEFAULT_TIMINGS, ...deps.timings };
     this.log = deps.log ?? (() => {});
@@ -733,10 +750,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.fetcher = deps.fetch ?? ((req) => globalThis.fetch(req));
     this.resolveHost = deps.resolveHost;
     this.releases = deps.releases ?? NO_RELEASES;
-    this.catalog = new PackageCatalog(this.fetcher, this.clock, deps.packagesRef);
-    this.skillVersion = new SkillVersion(this.fetcher, this.clock, this.catalog.ref);
-    this.cards = new TalkerCards(this.fetcher, this.clock, this.catalog.ref);
-    this.reflexKeys = { ...(deps.reflexKeys?.jev ? { jev: deps.reflexKeys.jev } : {}), ...(deps.reflexKeys?.openai ? { openai: deps.reflexKeys.openai } : {}) };
+    this.github = deps.github ?? githubMetadata(this.fetcher, this.clock, deps.packagesRef);
+    this.reflexKeys = this.textOnly ? {} : { ...(deps.reflexKeys?.jev ? { jev: deps.reflexKeys.jev } : {}), ...(deps.reflexKeys?.openai ? { openai: deps.reflexKeys.openai } : {}) };
     this.classifier = deps.classifier;
     this.voiced = deps.voiced ?? ((pcm) => hasVoice(pcm));
     this.box = new RemoteVoiceProvider(() => this.boxSocket(), this.clock);
@@ -772,7 +787,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       },
       cards: async (skills) => {
         const a = await this.available(); // the skills that play the packages on this Molty, then the agent's
-        return this.cards.text([...(a.ok ? (a.result.packages as JsonObject[]) : []).filter((e) => e.installed).flatMap((e) => (e.skills as string[]) ?? []), ...skills]);
+        return this.github.cards([...(a.ok ? (a.result.packages as JsonObject[]) : []).filter((e) => e.installed).flatMap((e) => (e.skills as string[]) ?? []), ...skills]);
       },
       jobStatus: async (job) => (await this.kv.get<JobRecord>(K.job(job)))?.status,
       doneJob: async (kind, by, result) => {
@@ -796,6 +811,30 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.box.onFrontShow = (f) => void this.ft.show(f);
     this.activity = new ActivityLog({ deviceId: this.deviceId, kv: this.kv, clock: this.clock, log: this.log });
     this.audioKeep = new AudioKeep(this.kv, this.clock);
+    this.pairing = new Pairing({
+      deviceId: this.deviceId,
+      kv: this.kv,
+      clock: this.clock,
+      windowMs: this.t.pairWindowMs,
+      textOnly: this.textOnly,
+      prompt: () => {
+        const sock = this.liveSocket();
+        if (!sock) return undefined;
+        return (frame) => {
+          const meta = sock.getMeta()!;
+          if (meta.retired) throw new Error("device offline");
+          sock.setMeta({ ...meta, pairRequest: frame.req });
+          sock.sendText(JSON.stringify(frame));
+        };
+      },
+      record: (draft) => this.activity.record(draft),
+      wait: (id, ms) => this.waitOn(this.pairWaiters, id, ms),
+      notify: (id) => this.notify(this.pairWaiters, id),
+      withPoll: (id, ms, run) => this.withPoll(id, ms, run),
+      schedule: () => this.scheduleAlarm(),
+      unpairBox: () => this.unpairBoxes("replaced by a newly paired voice box"),
+      expireBox: (hash) => this.closeBoxes((m) => m.tok === hash, CLOSE_UNAUTHORIZED, "pairing expired"),
+    });
     this.phraseCache = new PhraseCache(this.kv, () => this.clock.now());
   }
 
@@ -803,53 +842,189 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // Device socket side
   // =====================================================================
 
-  socketOpen(sock: DeviceSocket): void {
+  socketOpen(sock: DeviceSocket, ipHash?: string): void {
     const now = this.clock.now();
-    sock.setMeta({ stage: "hello", opened: now });
+    sock.setMeta({ stage: "hello", opened: now, ...(ipHash ? { ipHash } : {}) });
     // Bound unauthenticated sockets: drop stale ones and keep at most 4 waiting.
     const waiting = this.host
       .sockets()
-      .filter((s) => !s.same(sock) && s.getMeta()?.stage !== "live" && s.getMeta()?.stage !== "voice")
+      .filter((s) => !s.same(sock) && s.getMeta()?.stage === "hello" && !s.getMeta()?.retired)
       .sort((a, b) => (a.getMeta()?.opened ?? 0) - (b.getMeta()?.opened ?? 0));
     for (const [i, s] of waiting.entries()) {
       const stale = now - (s.getMeta()?.opened ?? 0) > this.t.helloTimeoutMs;
-      if (stale || waiting.length - i > 3) s.close(CLOSE_PROTOCOL, "hello timeout");
+      if (stale || waiting.length - i > 3) this.expireHello(s);
     }
+    this.armHelloDeadline();
+  }
+
+  private expireHello(sock: DeviceSocket) {
+    const meta = sock.getMeta();
+    if (!meta || meta.retired) return;
+    sock.setMeta({ ...meta, retired: true });
+    sock.close(CLOSE_PROTOCOL, "hello timeout");
+  }
+
+  private armHelloDeadline() {
+    this.clock.clearTimeout(this.helloTimer);
+    const now = this.clock.now();
+    let next = Infinity;
+    for (const sock of this.host.sockets()) {
+      const meta = sock.getMeta();
+      if (meta?.stage !== "hello" || meta.retired) continue;
+      const at = meta.opened + this.t.helloTimeoutMs;
+      if (at <= now) this.expireHello(sock);
+      else next = Math.min(next, at);
+    }
+    // A short in-memory timer keeps the object awake without writing to storage.
+    if (next !== Infinity) this.helloTimer = this.clock.setTimeout(() => this.armHelloDeadline(), next - now);
   }
 
   async socketMessage(sock: DeviceSocket, data: string | Uint8Array): Promise<void> {
     const meta = sock.getMeta();
     if (!meta) return sock.close(CLOSE_PROTOCOL, "unknown socket");
-    if (meta.stage === "voice") return this.voiceMessage(sock, meta, data);
+    if (meta.retired) return;
+    if (meta.stage === "voice") {
+      if (this.textOnly) return sock.close(CLOSE_UNAUTHORIZED, VOICE_OFF);
+      return this.voiceMessage(sock, meta, data);
+    }
     if (meta.stage === "hello") {
-      if (this.clock.now() - meta.opened > this.t.helloTimeoutMs) return sock.close(CLOSE_PROTOCOL, "hello timeout");
+      if (meta.authenticating) return;
+      if (this.pendingHellos >= 4 || this.clock.now() - meta.opened >= this.t.helloTimeoutMs) return this.expireHello(sock);
       const frame = typeof data === "string" ? parseTextFrame(data) : undefined;
       if (!frame || frame.t !== "hello") return sock.close(CLOSE_PROTOCOL, "first frame must be hello");
-      return this.onHello(sock, frame);
+      sock.setMeta({ ...meta, authenticating: true });
+      this.pendingHellos++;
+      const work = this.helloChain.then(() => this.onHello(sock, frame));
+      this.helloChain = work.catch(() => {});
+      try {
+        await work;
+      } finally {
+        this.pendingHellos--;
+        this.armHelloDeadline();
+      }
+      return;
     }
-    if (typeof data !== "string") return this.onAudio(data);
+    if (typeof data !== "string") {
+      if (!this.textOnly) return this.onAudio(data);
+      return;
+    }
     const frame = parseTextFrame(data);
     if (!frame) return;
+    // Replies consume an existing command or prompt. A forget retires its socket
+    // immediately. Link rotations coalesce while a storage write is pending.
+    switch (frame.t) {
+      case "res":
+        return this.onRes(frame);
+      case "pair.result":
+        if (!meta.pairRequest || frame.req !== meta.pairRequest) return;
+        sock.setMeta({ ...meta, pairRequest: undefined });
+        return this.pairing.decide(frame);
+      case "link_code":
+        return this.announceLink(sock, frame.link_code);
+      case "forget": {
+        sock.setMeta({ ...meta, retired: true });
+        const work = this.helloChain.then(() => this.pairing.exclusive(() => this.onForget(sock)));
+        this.helloChain = work.catch(() => sock.close(1011, "retry revocation"));
+        return this.helloChain;
+      }
+    }
+    if (frame.t === "evt" && isRecord(frame.data)) {
+      if (frame.name === "link_code") return this.announceLink(sock, frame.data.link_code);
+      if (this.isPendingTerminalJobEvent(frame.name, frame.data)) return this.onEvt(frame);
+      if (frame.name === "update" && (await this.isPendingUpdateEvent(frame.data))) {
+        if (sock.getMeta()?.retired) return;
+        return this.onEvt(frame);
+      }
+    }
+    if (this.textOnly) {
+      const cur = sock.getMeta();
+      if (!cur || cur.retired) return;
+      const now = this.clock.now();
+      const last = cur.frames ?? { at: now, left: 40 };
+      const left = Math.min(40, last.left + Math.max(0, now - last.at) / 50);
+      if (left < 1) return;
+      sock.setMeta({ ...cur, frames: { at: now, left: left - 1 } });
+    }
     switch (frame.t) {
       case "ping":
         sock.sendText(PONG_TEXT);
         return;
       case "pong":
         return;
-      case "res":
-        return this.onRes(frame);
       case "evt":
         return this.onEvt(frame);
-      case "pair.result":
-        return this.onPairResult(frame);
-      case "link_code":
-        return this.onLinkCode(frame.link_code);
-      case "forget":
-        return this.onForget(sock);
       case "log":
         return this.activity.deviceLog(frame);
       default:
         return;
+    }
+  }
+
+  /** Matches an in-flight job's terminal device event so a full frame budget never drops it. */
+  private isPendingTerminalJobEvent(name: unknown, data: Record<string, unknown>): boolean {
+    if (name === "answer") {
+      const clean = agentEventData("answer", data);
+      if (!clean) return false;
+      const p = this.pendingAsks.get(clean.job as string);
+      if (!p) return false;
+      if (clean.index === null) return true;
+      const index = clean.index as number;
+      return index < p.options.length && (clean.label === null || clean.label === p.options[index]);
+    }
+    if (name === "pkg") {
+      if (data.state !== "installed" && data.state !== "declined" && data.state !== "failed") return false;
+      const job = typeof data.job === "string" ? data.job : [...this.pendingPkgs].find(([, p]) => p.id === data.id)?.[0];
+      const p = job ? this.pendingPkgs.get(job) : undefined;
+      return !!p && data.id === p.id;
+    }
+    return false;
+  }
+
+  /** Matches an in-flight update's forward phase transition or terminal outcome from stored state. */
+  private async isPendingUpdateEvent(data: Record<string, unknown>): Promise<boolean> {
+    if (typeof data.job !== "string" || typeof data.state !== "string") return false;
+    const terminal = data.state === "declined" || data.state === "failed";
+    const nextPhase = UPDATE_PHASES.indexOf(data.state);
+    if (!terminal && nextPhase < 0) return false;
+    if (this.updGate === undefined) {
+      const u = await this.kv.get<UpdateRecord>(K.upd);
+      if (this.updGate === undefined) this.updGate = u ? { job: u.job, phase: u.phase } : null; // unless a write landed meanwhile
+    }
+    const u = this.updGate;
+    if (!u || data.job !== u.job) return false;
+    return terminal || nextPhase > UPDATE_PHASES.indexOf(u.phase);
+  }
+
+  private takeLinkCodeBudget(sock: DeviceSocket): boolean {
+    if (!this.textOnly) return true;
+    const meta = sock.getMeta();
+    if (!meta || meta.retired) return false;
+    const now = this.clock.now();
+    const last = meta.linkCodes ?? { at: now, left: 4 };
+    const left = Math.min(4, last.left + Math.max(0, now - last.at) / 15_000);
+    if (left < 1) return false;
+    sock.setMeta({ ...meta, linkCodes: { at: now, left: left - 1 } });
+    return true;
+  }
+
+  private async announceLink(sock: DeviceSocket, code: unknown) {
+    if (typeof code !== "string" || !LINK_CODE_RE.test(code)) return;
+    const queued = this.linkAnnouncement;
+    if (queued?.sock.same(sock)) {
+      queued.code = code;
+      queued.pending = true;
+      return;
+    }
+    const latest = { sock, code, pending: true };
+    this.linkAnnouncement = latest;
+    try {
+      while (latest.pending && this.linkAnnouncement === latest && !sock.getMeta()?.retired) {
+        latest.pending = false;
+        if (!this.takeLinkCodeBudget(sock)) break;
+        await this.pairing.announce(latest.code);
+      }
+    } finally {
+      if (this.linkAnnouncement === latest) this.linkAnnouncement = undefined;
     }
   }
 
@@ -866,7 +1041,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (sock.getMeta()?.box) void this.rewarmPhrases(); // auto mode: the cloud's voice speaks now
       return;
     }
-    if (sock.getMeta()?.stage !== "live") return;
+    if (stage !== "live" || sock.getMeta()?.retired) return;
     // The runtime may still list the closing socket; anything else live is a replacement.
     if (this.liveSocket(sock)) return;
     void this.ft.end("device_offline");
@@ -874,7 +1049,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private liveSocket(except?: DeviceSocket): DeviceSocket | undefined {
-    return this.host.sockets().find((s) => (!except || !s.same(except)) && s.getMeta()?.stage === "live");
+    return this.host.sockets().find((s) => (!except || !s.same(except)) && s.getMeta()?.stage === "live" && !s.getMeta()?.retired);
   }
 
   private dropInFlight(error: string, resumable = false) {
@@ -950,37 +1125,54 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async onHello(sock: DeviceSocket, frame: Record<string, unknown>) {
+    if (sock.getMeta()?.retired) return;
     const hello = parseHello(frame);
     if (!hello) return sock.close(CLOSE_PROTOCOL, "malformed hello");
     if (hello.id !== this.deviceId) return sock.close(CLOSE_UNAUTHORIZED, "device id mismatch");
     const key = b64Decode(hello.key);
     if (!key || key.byteLength < 16 || key.byteLength > 64) return sock.close(CLOSE_UNAUTHORIZED, "bad device key");
     const hash = await sha256Hex(key);
+    const ownerHash = hello.owner_key && await sha256Hex(hello.owner_key);
     const record = await this.kv.get<DeviceRecord>(K.device);
+    if (record && !safeEqual(record.key_hash, hash)) return sock.close(CLOSE_UNAUTHORIZED, "device key mismatch");
+    if (sock.getMeta()?.retired) return;
+    if (record?.forgotten) return sock.close(CLOSE_FORGOTTEN, "forgotten");
     if (!record) {
-      await this.kv.put<DeviceRecord>(K.device, { key_hash: hash, claimed_at: this.clock.now() });
-      this.log("device claimed (tofu)", { device: this.deviceId });
-    } else if (!safeEqual(record.key_hash, hash)) {
-      void this.activity.device("refused", { code: CLOSE_UNAUTHORIZED, reason: "device key mismatch" });
-      return sock.close(CLOSE_UNAUTHORIZED, "device key mismatch");
+      const bound = this.deviceId.length === "molty-".length + BOUND_DEVICE_ID_HEX;
+      if (!bound && this.requireBoundId) return sock.close(4403, "key-bound device id required");
+      if (bound && this.deviceId !== `molty-${hash.slice(0, BOUND_DEVICE_ID_HEX)}`) {
+        return sock.close(CLOSE_UNAUTHORIZED, "device id does not match key");
+      }
     }
+    if (!record && this.enroll && !(await this.enroll(sock.getMeta()?.ipHash ?? "unknown"))) {
+      return sock.close(4429, "device enrollment paused");
+    }
+    if (sock.getMeta()?.retired) return;
+    const { owner_hash: _, ...pinned } = record ?? { key_hash: hash, claimed_at: this.clock.now() };
+    if (!record || record.owner_hash !== ownerHash) {
+      await this.kv.put<DeviceRecord>(K.device, { ...pinned, room_id: this.deviceId, ...(ownerHash ? { owner_hash: ownerHash } : {}) });
+    }
+    if (!record) this.log("device claimed", { device: this.deviceId });
     const previous = this.liveSocket(sock);
     sock.setMeta({ stage: "live", opened: sock.getMeta()?.opened ?? this.clock.now(), fw: hello.fw, caps: hello.caps, board: hello.board, since: this.clock.now() });
     if (previous) {
       const resumable = !!previous.getMeta()?.caps?.includes(RESUME_CAP);
+      previous.setMeta({ ...previous.getMeta()!, retired: true });
       previous.close(CLOSE_REPLACED, "replaced by a newer connection");
       this.dropInFlight("device_offline", resumable);
     }
-    const resume = this.settleResume(frame.resume);
-    if (hello.link_code) await this.kv.put(K.link, { code: hello.link_code, at: this.clock.now() });
+    const resume = this.textOnly ? undefined : this.settleResume(frame.resume);
+    if (hello.link_code) await this.pairing.announce(hello.link_code);
     await this.screenTo(reconnected); // what the device said while away is lost
     await this.kv.put<DevInfo>(K.devinfo, { fw: hello.fw ?? null, board: hello.board ?? null, caps: hello.caps ?? null, at: this.clock.now() });
     // features: what this relay does for the device (listen_adopt: shake to talk, core/turns.ts);
     // now: the relay's clock (the device's time sync for log uploads); log: uploads welcome (core/activity.ts)
-    sock.sendText(JSON.stringify({ t: "welcome", features: [LISTEN_ADOPT_FEATURE, RESUME_FEATURE], ...(resume ? { resume } : {}), now: this.clock.now(), log: { max_lines: ACTIVITY_LIMITS.deviceLinesAdvertised } }));
+    sock.sendText(JSON.stringify({ t: "welcome", features: this.textOnly ? [] : [LISTEN_ADOPT_FEATURE, RESUME_FEATURE], ...(resume ? { resume } : {}), now: this.clock.now(), log: { max_lines: ACTIVITY_LIMITS.deviceLinesAdvertised } }));
     await this.activity.device("connect", { fw: hello.fw ?? null, board: hello.board ?? null, ...(typeof frame.rssi === "number" ? { rssi: frame.rssi } : {}) });
     // Back from an update's reboot (or a reconnect during one): settle it by the version it runs.
     await this.settleUpdate(hello.fw ?? null);
+    await this.pairing.purge();
+    await this.scheduleAlarm();
   }
 
   private onRes(frame: Record<string, unknown>) {
@@ -999,13 +1191,15 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async onEvt(frame: Record<string, unknown>) {
     if (typeof frame.name !== "string" || frame.name.length > 64) return;
     const data = isRecord(frame.data) ? frame.data : {};
-    this.lastEvents.set(frame.name, { data, at: this.clock.now() });
-    if (this.lastEvents.size > 32) this.lastEvents.delete(this.lastEvents.keys().next().value!);
+    // Only public device events, and only the fields allowed in the inbox.
+    if (PUBLIC_STATUS_EVENTS.has(frame.name)) {
+      const clean = agentEventData(frame.name, data);
+      if (clean) this.lastEvents.set(frame.name, { data: clean, at: this.clock.now() });
+    }
     if (frame.name === "say.done" && typeof data.job === "string") {
       this.sayDone.get(data.job)?.();
       this.sayWake.get(data.job)?.(); // it may be late: the wait for a replacement socket ends here too
     }
-    if (frame.name === "link_code") await this.onLinkCode(data.link_code);
     if (frame.name === "answer") return this.onAnswer(data); // its inbox event is appended when the ask job ends
     if (frame.name === "update") return this.onUpdateEvent(data); // relay-internal: drives the molty_update job
     if (frame.name === "pkg") return this.onPkgEvent(data); // relay-internal: ends the pkg.install job
@@ -1076,7 +1270,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * version, and the scene the human was looking at when they began to speak (`since`), with the spot they last touched.
    */
   private async withDevice(data: JsonObject, since: number): Promise<JsonObject> {
-    const c = await this.kv.get<DeviceCreature>(K.creature), skill = this.skillVersion.peek();
+    const c = await this.kv.get<DeviceCreature>(K.creature), skill = (await this.github.skill());
     if (c) (data.device as JsonObject).creature = c as JsonObject;
     if (skill) (data.device as JsonObject).skill = skill;
     const scene = sceneContext(await this.kv.get<Screen>(K.screen), since);
@@ -1112,26 +1306,35 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     return this.screenTo((s) => held(s, from, to));
   }
 
-  private async onLinkCode(code: unknown) {
-    if (typeof code === "string" && LINK_CODE_RE.test(code)) await this.kv.put(K.link, { code, at: this.clock.now() });
-  }
-
   private async onForget(sock: DeviceSocket) {
     // before any await: nothing in flight may write the forgotten device's activity or audio back
+    for (const other of this.host.sockets()) {
+      if (other.same(sock) || other.getMeta()?.stage !== "live") continue;
+      other.setMeta({ ...other.getMeta()!, retired: true });
+      other.close(CLOSE_REPLACED, "device being forgotten");
+    }
     this.roomGen++;
     this.audioKeep.generation++;
     this.jobTraces.clear(); // (a trace tail ends with dropInFlight below: its entry is then void)
-    await this.activity.settle(); // activity writes queued before the forget land BEFORE the wipe, never after
+    await this.activity.stop(); // finish queued writes before wiping storage
+    const record = await this.kv.get<DeviceRecord>(K.device);
+    if (!record) return;
+    const { owner_hash: _, ...pin } = record;
+    const keys = ["room_id", K.link, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin,
+      K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.dnd, K.screen];
     for (const prefix of ["tok:", "pair:", "job:", "ev:", "cur:", "whq:", NOTES_PREFIX, ACTIVITY_PREFIX, AUDIO_PREFIX, ...PHRASE_PREFIXES]) {
-      for (const key of (await this.kv.list(prefix)).keys()) await this.kv.delete(key);
+      keys.push(...(await this.kv.list(prefix)).keys());
     }
-    for (const key of [K.device, K.link, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin, K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.screen]) await this.kv.delete(key);
+    await this.kv.write({ [K.device]: { ...pin, forgotten: true } }, keys);
+    this.updGate = null;
+    for (const id of this.pairWaiters.keys()) this.notify(this.pairWaiters, id);
     // Its token is gone with the rest: so is the voice box.
     this.closeBoxes(() => true, CLOSE_UNAUTHORIZED, "device forgotten");
     this.log("device forgotten", { device: this.deviceId });
-    sock.sendText(JSON.stringify({ t: "forgotten" }));
-    sock.close(CLOSE_FORGOTTEN, "forgotten");
     this.dropInFlight("device_offline");
+    try { sock.sendText(JSON.stringify({ t: "forgotten" })); }
+    catch { /* a retry with the pinned key gets the same close code */ }
+    sock.close(CLOSE_FORGOTTEN, "forgotten");
   }
 
   // =====================================================================
@@ -1141,6 +1344,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private sendCmd(name: string, args: JsonObject, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
     const sock = this.liveSocket();
     if (!sock) return Promise.resolve(fail("device_offline"));
+    if (this.pendingCmds.size >= 4) return Promise.resolve(fail("rate_limited", "Molty already has four commands in flight"));
     const id = `c${++this.cmdSeq}${b64urlEncode(randomBytes(3))}`;
     return new Promise((resolve) => {
       const timer = this.clock.setTimeout(() => {
@@ -1166,7 +1370,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (typeof token !== "string" || !token.startsWith(`${this.deviceId}.`)) return undefined;
     const hash = await sha256Hex(token);
     const rec = await this.kv.get<TokenRecord>(K.token(hash));
-    return rec ? { rec, hash } : undefined;
+    if (!rec) return undefined;
+    if (!rec.claimed && await this.pairing.uncollected(token)) return undefined;
+    return { rec, hash };
   }
 
   /** An AGENT token: every agent surface (commands, jobs, inbox, webhooks, updates) goes through here. */
@@ -1186,14 +1392,32 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async logged<T extends Outcome<any>>(token: string, op: string, args: unknown, run: () => Promise<T>): Promise<T> {
     const t0 = this.clock.now();
     const a = await this.auth(token);
-    const out = await run();
-    return a && a.rec.role !== "voice" ? this.activity.call(this.who(a), op, args, t0, out) : out;
+    if (!a || a.rec.role) return run();
+    if (this.admitDevice && !(await this.admitDevice("agent"))) return fail("rate_limited") as T;
+    if (op !== "wait" && op !== "events" && op !== "notes") {
+      const admitted = await this.kv.update<TokenRecord, boolean>(K.token(a.hash), (cur) => {
+        if (!cur) return { result: false };
+        const last = cur.calls;
+        const calls = !last || t0 - last.start >= 60000 ? { start: t0, count: 0 } : last;
+        if (calls.count >= 60) return { result: false };
+        return { next: { ...cur, claimed: true, calls: { ...calls, count: calls.count + 1 } }, result: true };
+      });
+      if (!admitted) return fail("rate_limited", "at most 60 commands per agent per minute") as T;
+    }
+    const waits = op === "talk" || op === "ask" || op === "update";
+    const out = waits ? await this.withPoll(a.hash, this.t.talkBudgetMs, run) as T : await run();
+    if (!out.ok && out.error === "too_many_polls") return out;
+    return this.activity.call(this.who(a), op, args, t0, out);
   }
 
   /** Revokes the calling token, agent or voice box (a box's socket closes with it). */
   async revoke(token: string): Promise<Outcome> {
     const a = await this.auth(token);
     if (!a) return fail("unauthorized");
+    return this.revokeToken(a);
+  }
+
+  private async revokeToken(a: { rec: TokenRecord; hash: string }): Promise<Outcome> {
     await this.activity.record({ ts: this.clock.now(), kind: "pair", ev: "revoked", ...this.who(a), ...(a.rec.role === "voice" ? { data: { role: "voice" } } : {}) });
     await this.kv.delete(K.token(a.hash));
     await this.kv.delete(K.cur(a.hash));
@@ -1306,7 +1530,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // A device that lists its caps and leaves say/listen out has no speaker/mic
       // (device/firmware/boards/): refuse before spending a TTS call. No caps = older firmware.
       const caps = live.getMeta()?.caps;
-      if (caps && !caps.includes(cmd.name)) {
+      if (caps && !caps.includes(cmd.name) && !this.textOnly) {
         return fail("unsupported", `this device has no ${cmd.name === "say" ? "speaker" : "microphone"}`);
       }
       if (cmd.name === "listen") {
@@ -1372,11 +1596,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           // the scene on screen, as on an utterance's device.scene (null: none is up, as far as the relay can tell)
           scene: sceneContext(await this.kv.get<Screen>(K.screen), this.clock.now()) ?? null,
           // the skill's newest version (skills/molty/CHANGES.md); null until GitHub has answered once
-          skill: this.skillVersion.peek() ?? null,
+          skill: (await this.github.skill()) ?? null,
           // do not disturb: speak, listen, ask or buzz only in reply to an utterance (null: the firmware does not say)
           dnd: meta?.caps?.includes(DND_CAP) ? ((await this.kv.get<boolean>(K.dnd)) ?? false) : null,
           events,
-          webhook: agent.webhook ? (redactWebhook(agent.webhook) as JsonObject) : null,
+          webhook: this.webhooksEnabled && agent.webhook ? (redactWebhook(agent.webhook) as JsonObject) : null,
           firmware: firmware as unknown as JsonObject,
         },
       },
@@ -1385,114 +1609,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   // ---------------- pairing ----------------
 
-  async pair(req: PairRequest): Promise<Outcome<PairResult>> {
-    const waitMs = Math.max(0, Math.min(req.wait_ms ?? this.t.pairWindowMs, this.t.pairWindowMs));
-    if (req.pair_id !== undefined) {
-      if (typeof req.pair_id !== "string" || !/^p_[A-Za-z0-9_-]{22}$/.test(req.pair_id)) return fail("invalid_args", "bad pair_id");
-      const rec = await this.kv.get<PairRecord>(K.pair(req.pair_id));
-      if (!rec) return fail("not_found", "unknown or already-claimed pair_id");
-      return this.awaitPair(rec.id, waitMs);
-    }
-    const name = req.agent_name;
-    if (typeof name !== "string" || name.trim().length === 0 || name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
-      return fail("invalid_args", "agent_name must be 1..64 printable characters");
-    }
-    if (req.role !== undefined && req.role !== "agent" && req.role !== "voice") return fail("invalid_args", 'role must be "agent" or "voice"');
-    const voice = req.role === "voice";
-    if (typeof req.link_code !== "string" || !LINK_CODE_RE.test(req.link_code)) return fail("bad_link_code");
-    const sock = this.liveSocket();
-    if (!sock) return fail("device_offline");
-    const link = await this.kv.get<{ code: string }>(K.link);
-    if (!link || !safeEqual(link.code, req.link_code)) return fail("bad_link_code");
-    const now = this.clock.now();
-    const currentId = await this.kv.get<string>(K.pairCurrent);
-    if (currentId) {
-      const current = await this.kv.get<PairRecord>(K.pair(currentId));
-      if (current && current.status === "pending" && current.expires > now) return fail("pair_busy");
-    }
-    const rec: PairRecord = {
-      id: `p_${b64urlEncode(randomBytes(16))}`,
-      req: b64urlEncode(randomBytes(6)),
-      code: randomDigits(4),
-      agent_name: name.trim(),
-      ...(voice ? { role: "voice" as const } : {}),
-      created: now,
-      expires: now + this.t.pairWindowMs,
-      status: "pending",
-    };
-    await this.kv.put(K.pair(rec.id), rec);
-    await this.kv.put(K.pairCurrent, rec.id);
-    // The device (and its console) show this name next to the code: a voice box says so.
-    const shown = voice ? voiceLabel(rec.agent_name) : rec.agent_name;
-    sock.sendText(JSON.stringify({ t: "pair.request", req: rec.req, agent_name: shown, code: rec.code }));
-    return this.awaitPair(rec.id, waitMs);
-  }
-
-  private async awaitPair(id: string, waitMs: number): Promise<Outcome<PairResult>> {
-    const deadline = this.clock.now() + waitMs;
-    for (;;) {
-      const rec = await this.kv.get<PairRecord>(K.pair(id));
-      if (!rec) return fail("not_found", "unknown or already-claimed pair_id");
-      const now = this.clock.now();
-      if (rec.status === "pending" && now >= rec.expires) rec.status = "timeout";
-      if (rec.status === "approved" && rec.token) {
-        await this.kv.delete(K.pair(id)); // the token is handed out exactly once
-        const result: PairResult = { status: "approved", agent_token: rec.token, device_id: this.deviceId, agent_name: rec.agent_name, code: rec.code, api_version: API_VERSION };
-        if (rec.role === "voice") result.role = "voice";
-        return { ok: true, result };
-      }
-      if (rec.status !== "pending") {
-        await this.kv.delete(K.pair(id));
-        if ((await this.kv.get<string>(K.pairCurrent)) === id) await this.kv.delete(K.pairCurrent);
-        return fail(rec.status === "rejected" ? "rejected" : "timeout");
-      }
-      const remaining = Math.min(deadline, rec.expires) - now;
-      if (remaining <= 0) {
-        return { ok: true, result: { status: "pending", pair_id: rec.id, code: rec.code, expires_in_s: Math.ceil((rec.expires - now) / 1000) } };
-      }
-      await this.waitOn(this.pairWaiters, id, remaining);
-    }
-  }
-
-  private async onPairResult(frame: Record<string, unknown>) {
-    const id = await this.kv.get<string>(K.pairCurrent);
-    if (!id) return;
-    const rec = await this.kv.get<PairRecord>(K.pair(id));
-    if (!rec || rec.status !== "pending" || typeof frame.req !== "string" || !safeEqual(rec.req, frame.req)) return;
-    if (this.clock.now() >= rec.expires) {
-      rec.status = "timeout";
-    } else if (frame.ok === true) {
-      const token = `${this.deviceId}.${b64urlEncode(randomBytes(32))}`;
-      const hash = await sha256Hex(token);
-      if (rec.role === "voice") {
-        // One voice box per device: the new one replaces any earlier box (token and socket).
-        await this.unpairBoxes("replaced by a newly paired voice box");
-        await this.kv.put<TokenRecord>(K.token(hash), { agent_name: rec.agent_name, created: this.clock.now(), role: "voice" });
-      } else {
-        await this.kv.put<TokenRecord>(K.token(hash), { agent_name: rec.agent_name, created: this.clock.now() });
-        // A new agent starts at the head: it hears what happens from now on.
-        await this.kv.put(K.cur(hash), (await this.kv.get<number>(K.evSeq)) ?? 0);
-      }
-      rec.status = "approved";
-      rec.token = token;
-    } else {
-      rec.status = frame.reason === "timeout" ? "timeout" : "rejected";
-    }
-    await this.kv.put(K.pair(id), rec);
-    await this.kv.delete(K.pairCurrent);
-    await this.activity.record({
-      ts: this.clock.now(),
-      kind: "pair",
-      ev: rec.status,
-      agent: rec.agent_name,
-      ...(rec.token ? { who: (await sha256Hex(rec.token)).slice(0, 16) } : {}),
-      ...(rec.role === "voice" ? { data: { role: "voice" } } : {}),
-    });
-    // The device rotates its link code after a pairing; the old one is dead
-    // until the device reports the new one (here, in hello, or link_code).
-    if (rec.status === "approved") await this.kv.delete(K.link);
-    if (typeof frame.link_code === "string") await this.onLinkCode(frame.link_code);
-    this.notify(this.pairWaiters, id);
+  pair(req: PairRequest): Promise<Outcome<PairResult>> {
+    return this.pairing.pair(req);
   }
 
   // ---------------- jobs ----------------
@@ -1511,7 +1629,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const rec = await this.kv.get<JobRecord>(K.job(jobId));
       if (rec?.by && rec.by.who !== this.who(a).who) return fail("not_found");
     }
-    let out = await this.runJob(jobId, waitMs);
+    let out = await this.withPoll(a.hash, waitMs, () => this.runJob(jobId, waitMs));
     // A failed job is an error to every surface: nothing rides along on it.
     if (out.ok && out.result.status === "failed") return out;
     if (out.ok && out.result.status === "done" && (await this.collect(jobId))) out = await this.runJob(jobId, 0);
@@ -1541,9 +1659,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const live = this.liveSocket();
       if (!live) return fail("device_offline");
       const caps = live.getMeta()?.caps;
-      if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker");
-      if (caps && args.listen && !caps.includes("listen")) return fail("unsupported", "this device has no microphone");
-      if (args.listen) {
+      if (!this.textOnly && caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker");
+      if (!this.textOnly && caps && args.listen && !caps.includes("listen")) return fail("unsupported", "this device has no microphone");
+      if (!this.textOnly && args.listen) {
         const w = this.listenWindow(args.listen_ms);
         if (!w.ok) return w;
       }
@@ -1602,7 +1720,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (old) return old;
       if (caps) return fail("unsupported", "this device has no touch screen for answers: use molty_talk instead");
     }
-    if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker: ask without say, or show the question first");
+    if (!this.textOnly && caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker: ask without say, or show the question first");
     // Firmware before the question screen with a title (no ASK_TITLE_CAP) shows 8 characters a label and no title: a
     // longer label would be refused there, so say so here; a title is left out (the spoken question carries it).
     if (!caps?.includes(ASK_TITLE_CAP)) {
@@ -1733,7 +1851,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * it is online with packages: `installed` (its version or null) and `update` (the catalog's is newer).
    */
   private async available(): Promise<Outcome> {
-    const cat = await this.catalog.entries();
+    const cat = await this.github.packages();
     if (!cat.ok) return cat;
     const live = this.liveSocket();
     const device = !live ? "offline" : live.getMeta()?.caps?.includes(PKG_CAP) ? "online" : "unsupported";
@@ -1755,10 +1873,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const p = job ? this.pendingPkgs.get(job) : undefined;
     if (!p || data.id !== p.id) return;
     const reason = short(data.reason), error = short(data.error), version = short(data.version);
-    if (data.state === "installed") p.settle({ ok: true, result: { installed: p.id, ...(version ? { version } : {}) } });
-    else if (data.state === "declined") p.settle(fail("declined", reason === "timeout" ? "nobody tapped Molty's install question in time" : reason === "cancelled" ? "Molty's install question was cancelled" : "your human said no on Molty"));
-    else if (data.state === "failed") p.settle(fail(error && /^[a-z0-9_]+$/.test(error) ? error : "install_failed", `Molty could not install ${p.id}${error ? ` (${error})` : ""}`));
-    else return;
+    if (data.state === "installed") {
+      this.pendingPkgs.delete(job!);
+      p.settle({ ok: true, result: { installed: p.id, ...(version ? { version } : {}) } });
+    } else if (data.state === "declined") {
+      this.pendingPkgs.delete(job!);
+      p.settle(fail("declined", reason === "timeout" ? "nobody tapped Molty's install question in time" : reason === "cancelled" ? "Molty's install question was cancelled" : "your human said no on Molty"));
+    } else if (data.state === "failed") {
+      this.pendingPkgs.delete(job!);
+      p.settle(fail(error && /^[a-z0-9_]+$/.test(error) ? error : "install_failed", `Molty could not install ${p.id}${error ? ` (${error})` : ""}`));
+    } else return;
     await this.activity.device("pkg", { job: job!, id: p.id, state: data.state as string, ...(reason ? { reason } : {}), ...(error ? { error } : {}), ...(version ? { version } : {}) });
   }
 
@@ -1767,6 +1891,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const now = this.clock.now();
     await this.setJob(id, { status: "running", phase: "confirm" });
     await this.kv.put<UpdateRecord>(K.upd, { job: id, from: args.from as string, to: args.version as string, phase: "confirm", deadline: now + this.t.updateConfirmMs + this.t.askGraceMs });
+    this.updGate = { job: id, phase: "confirm" };
     this.armUpdateTimer(this.t.updateConfirmMs + this.t.askGraceMs);
     const { from: _from, ...wire } = args;
     // The confirmation takes the screen like an ask: no automatic mood (an older listen's) may cancel it.
@@ -1819,6 +1944,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   private async endUpdate(job: string, patch: Partial<JobRecord> & { status: "done" | "failed" }) {
     await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === job ? { next: null, result: undefined } : { result: undefined }));
+    if (this.updGate?.job === job) this.updGate = null;
     if (this.updTimer !== undefined) {
       this.clock.clearTimeout(this.updTimer);
       this.updTimer = undefined;
@@ -1845,6 +1971,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const deadline = u.phase === "confirm" ? this.clock.now() + this.t.updateMs : u.deadline;
     if (u.phase === "confirm") this.armUpdateTimer(this.t.updateMs);
     await this.kv.put<UpdateRecord>(K.upd, { ...u, phase: state, deadline });
+    this.updGate = { job: u.job, phase: state };
     await this.setJob(u.job, { phase: state });
     this.notify(this.jobWaiters, u.job);
   }
@@ -1915,6 +2042,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     admit?: (id: string) => Promise<Outcome<JsonObject>>,
     opts: { takeover?: string; after?: string; prepared?: Prepared; lead?: string } = {},
   ): Promise<Outcome> {
+    if (this.textOnly && (kind === "listen" || kind === "quick")) return fail(VOICE_OFF);
+    if (this.tasks.size >= 4) return fail("rate_limited", "Molty already has four jobs in flight");
     const id = this.jobId();
     let ready: Promise<void> | undefined;
     if (audio && this.audioJob) {
@@ -1934,6 +2063,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // the running job's id is not disclosed: it may be another agent's
       else return fail("audio_busy", "another say / listen / talk is still running on Molty");
     } else if (audio) this.takeLock(id, opts.lead);
+    this.tasks.add(id);
     if (admit) {
       let ok: Outcome<JsonObject>;
       try {
@@ -1942,6 +2072,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         ok = fail(errorCode(e));
       }
       if (!ok.ok) {
+        this.tasks.delete(id);
         this.dropHandoff(id);
         this.releaseAudio(id);
         return ok;
@@ -1951,8 +2082,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // anything an agent starts (a draft's opener too) means it is answering: Molty's own filler stands down
     if (by) this.agentSeq++;
     const now = this.clock.now();
-    this.tasks.add(id);
-    await this.kv.put<JobRecord>(K.job(id), { job: id, kind, status: "queued", created: now, updated: now, ...(by ? { by } : {}) });
+    try {
+      await this.kv.put<JobRecord>(K.job(id), { job: id, kind, status: "queued", created: now, updated: now, ...(by ? { by } : {}) });
+    } catch (e) {
+      this.tasks.delete(id);
+      this.dropHandoff(id);
+      this.releaseAudio(id);
+      throw e;
+    }
     if (opts.takeover === undefined) void this.purgeJobs(now); // an opener's path stays short: the next job purges
     const run =
       kind === "say"
@@ -2857,7 +2994,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         const gen = this.audioKeep.generation;
         const cfg = await this.activity.settings();
         if (cfg.keep_audio && cfg.transcripts) audio = await this.audioKeep.store(buf.job, buf.chunks, gen);
-        if (audio) await this.scheduleDeliveries(); // the alarm also expires kept audio
+        if (audio) await this.scheduleAlarm(); // the alarm also expires kept audio
       } catch (e) {
         this.log("keep audio failed", { device: this.deviceId, error: errorCode(e) });
       }
@@ -3193,7 +3330,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const clean = agentEventData("shake", data);
     if (!clean) return;
     await this.noteMisfire();
-    if (typeof data.listen === "string" && LOCAL_LISTEN_RE.test(data.listen)) {
+    if (!this.textOnly && typeof data.listen === "string" && LOCAL_LISTEN_RE.test(data.listen)) {
       // the adopted listen's turn trace starts with its shake (record() takes it by the local id)
       this.shakes.set(data.listen, { at: this.clock.now(), data: { peak_g: clean.peak_g ?? null, rev: clean.reversals ?? null, ms: clean.ms ?? null } });
       while (this.shakes.size > 4) this.shakes.delete(this.shakes.keys().next().value!);
@@ -3676,12 +3813,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** Something owns Molty's screen besides the listen: a question, a pairing code, an update. */
   private async ownerScreen(): Promise<boolean> {
     if (this.pendingAsks.size) return true;
-    const now = this.clock.now();
-    const pid = await this.kv.get<string>(K.pairCurrent);
-    if (pid) {
-      const p = await this.kv.get<PairRecord>(K.pair(pid));
-      if (p && p.status === "pending" && p.expires > now) return true;
-    }
+    if (await this.pairing.pending()) return true;
     return !!(await this.kv.get<UpdateRecord>(K.upd));
   }
 
@@ -3741,9 +3873,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     });
   }
 
-  /** Owner: how this Molty's human talks, the partial policy and the draft record (link-code auth). */
-  async speechStats(linkCode: string, req: { action: "get" | "reset" }): Promise<Outcome> {
-    const denied = await this.ownerAuth(linkCode);
+  /** Owner: how this Molty's human talks, the partial policy and the draft record (owner-key auth). */
+  async speechStats(ownerKey: string, req: { action: "get" | "reset" }): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied;
     if (req.action === "reset") {
       await this.speechChain;
@@ -3760,6 +3892,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   /** The voice socket's upgrade: a VOICE token of this device, nothing else. */
   async voiceAuth(token: string): Promise<Outcome<{ hash: string }>> {
+    if (this.textOnly) return fail(VOICE_OFF);
     const a = await this.auth(token);
     if (!a) return fail("unauthorized", "unknown or revoked voice box token: pair the box again (molty-voice pair)");
     if (a.rec.role !== "voice") return fail("forbidden", 'this is an agent token: the voice socket takes a voice box token (pair with role "voice")');
@@ -3881,6 +4014,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async voiceCfg(): Promise<VoiceCfg> {
+    if (this.textOnly) return { mode: "off" };
     return (await this.kv.get<VoiceCfg>(K.voiceCfg)) ?? { mode: "auto" };
   }
 
@@ -3893,10 +4027,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const cfg = await this.voiceCfg();
     if (cfg.mode === "off") return { ok: false, error: VOICE_OFF, message: "voice is off: Molty is text only" };
     const cloud: VoicePick = { ok: true, provider: this.voice, name: this.voice.name, mode: cfg.mode, box: false, cfg };
-    if (cfg.mode === "cloud") return cloud;
+    if (cfg.mode === "cloud") return this.voice.name === "box-only" ? { ok: false, error: BOX_OFFLINE, message: "no cloud voice is configured" } : cloud;
     const s = this.boxSocket();
     if (s?.getMeta()?.box?.[kind]) return { ok: true, provider: this.box, name: this.box.name, mode: cfg.mode, box: true, cfg };
-    if (cfg.mode === "box") {
+    if (cfg.mode === "box" || this.voice.name === "box-only") {
       return { ok: false, error: BOX_OFFLINE, message: s ? `the voice box offers no ${kind.toUpperCase()}` : "no voice box is connected (voice_mode is box)" };
     }
     return cloud;
@@ -3915,18 +4049,35 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     await this.kv.update<BoxStats, void>(K.vstat, (cur) => ({ next: { ...cur, ...patch }, result: undefined }));
   }
 
-  /** Owner calls: the device's CURRENT link code (the console reads it from Molty over the LAN). */
-  private async ownerAuth(linkCode: string): Promise<Outcome | undefined> {
-    const link = await this.kv.get<{ code: string }>(K.link);
-    if (typeof linkCode !== "string" || !LINK_CODE_RE.test(linkCode) || !link || !safeEqual(link.code, linkCode)) {
-      return fail("unauthorized", "wrong or expired link code (it rotates every 15 min: read it from Molty's console)");
+  /** The board sends its separate owner key only over its authenticated socket. */
+  private async ownerAuth(ownerKey: string): Promise<Outcome | undefined> {
+    const device = await this.kv.get<DeviceRecord>(K.device);
+    if (!OWNER_KEY_RE.test(ownerKey) || !device?.owner_hash || !safeEqual(device.owner_hash, await sha256Hex(ownerKey))) {
+      return fail("unauthorized", "read the owner key from Molty's local console");
     }
+    if (this.admitDevice && !(await this.admitDevice("owner"))) return fail("rate_limited");
     return undefined;
   }
 
-  /** Owner (console) voice settings, authenticated by the device's current link code. */
-  async voiceSettings(linkCode: string, req: VoiceOwnerRequest): Promise<Outcome> {
-    const denied = await this.ownerAuth(linkCode);
+  async agents(ownerKey: string, req: AgentOwnerRequest): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
+    if (denied) return denied;
+    if (req.action === "list") {
+      const agents = [...await this.kv.list<TokenRecord>("tok:")]
+        .filter(([, token]) => !token.role)
+        .map(([key, token]) => ({ id: key.slice(4), name: token.agent_name, created: token.created }));
+      return { ok: true, result: { agents } };
+    }
+    return this.pairing.exclusive(async () => {
+      const rec = await this.kv.get<TokenRecord>(K.token(req.id));
+      if (!rec || rec.role) return fail("not_found");
+      return this.revokeToken({ rec, hash: req.id });
+    });
+  }
+
+  /** Owner (console) voice settings. */
+  async voiceSettings(ownerKey: string, req: VoiceOwnerRequest): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied;
     if (req.action === "unpair") {
       const n = await this.unpairBoxes("voice box unpaired by the owner");
@@ -3934,6 +4085,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       return { ok: true, result: { unpaired: n, ...(await this.voiceView()) } };
     }
     if (req.action === "set") {
+      if (this.textOnly) return fail(VOICE_OFF);
       const cfg = await this.voiceCfg();
       if (req.mode !== undefined) {
         if (!VOICE_MODES.includes(req.mode as VoiceMode)) return fail("invalid_args", `mode must be one of ${VOICE_MODES.join(", ")}`);
@@ -3984,11 +4136,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   // ---------------- activity log (core/activity.ts) ----------------
 
-  /** Owner: the whole merged timeline, or set "log transcripts" (link-code auth, like voiceSettings). */
-  async ownerActivity(linkCode: string, req: ActivityOwnerRequest): Promise<Outcome> {
-    const denied = await this.ownerAuth(linkCode);
+  /** Owner: the whole merged timeline, or set "log transcripts" (owner-key auth, like voiceSettings). */
+  async ownerActivity(ownerKey: string, req: ActivityOwnerRequest): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied;
     if (req.action === "set") {
+      if (this.textOnly && req.keep_audio === true) return fail(VOICE_OFF);
       if (req.transcripts === undefined && req.keep_audio === undefined) return fail("invalid_args", "give transcripts and/or keep_audio (true or false)");
       if (req.transcripts !== undefined && typeof req.transcripts !== "boolean") return fail("invalid_args", "transcripts must be true or false");
       if (req.keep_audio !== undefined && typeof req.keep_audio !== "boolean") return fail("invalid_args", "keep_audio must be true or false");
@@ -4012,17 +4165,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       result: {
         ...page,
         transcripts: cfg.transcripts,
-        keep_audio: !!cfg.keep_audio,
-        audio: { turns: AUDIO_KEEP.turns, max_s: AUDIO_KEEP.maxMs / 1000, max_age_h: AUDIO_KEEP.maxAgeMs / 3600000 },
+        keep_audio: !this.textOnly && !!cfg.keep_audio,
+        audio: { turns: this.textOnly ? 0 : AUDIO_KEEP.turns, max_s: AUDIO_KEEP.maxMs / 1000, max_age_h: AUDIO_KEEP.maxAgeMs / 3600000 },
         limits: { max_age_h: ACTIVITY_LIMITS.maxAgeMs / 3600000, max_entries: ACTIVITY_LIMITS.chunkEntries * ACTIVITY_LIMITS.maxChunks },
       } as unknown as JsonObject,
     };
   }
 
-  /** Owner: one kept listen's audio as WAV (link-code auth; agents never reach this). */
-  async ownerAudio(linkCode: string, job: string): Promise<Outcome<{ wav: Uint8Array }>> {
-    const denied = await this.ownerAuth(linkCode);
+  /** Owner: one kept listen's audio as WAV (owner-key auth; agents never reach this). */
+  async ownerAudio(ownerKey: string, job: string): Promise<Outcome<{ wav: Uint8Array }>> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied as Outcome<{ wav: Uint8Array }>;
+    if (this.textOnly) return fail(VOICE_OFF);
     if (typeof job !== "string" || !job.startsWith(`${this.deviceId}.j_`)) return fail("not_found");
     const pcm = await this.audioKeep.get(job);
     if (!pcm) return fail("not_found", "no audio kept for this turn (keep audio is off, or it expired after 24 h)");
@@ -4033,6 +4187,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   async activityLog(token: string, req: unknown): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    if (this.admitDevice && !(await this.admitDevice("agent"))) return fail("rate_limited");
     const { agent: _agent, ...params } = isRecord(req) ? req : {};
     const q = parseActivityQuery(params);
     if (typeof q === "string") return fail("invalid_args", q);
@@ -4110,10 +4265,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const now = this.clock.now();
     if (!relay) {
       const rate = (await this.kv.get<RateRecord>(K.evRate)) ?? { start: now, n: 0, dropped: 0 };
-      if (now - rate.start >= 60000) Object.assign(rate, { start: now, n: 0 });
+      if (now - rate.start >= 60000) {
+        Object.assign(rate, { start: now, n: 0, dropped: rate.dropped + this.droppedEvents });
+        this.droppedEvents = 0;
+      }
       if (rate.n >= INBOX_LIMITS.perMinute) {
-        rate.dropped++;
-        await this.kv.put(K.evRate, rate);
+        this.droppedEvents++;
         return;
       }
       rate.n++;
@@ -4128,6 +4285,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (oldSeq <= seq - INBOX_LIMITS.keep || now - old.ts > INBOX_LIMITS.maxAgeMs) await this.kv.delete(key);
     }
     this.notify(this.inboxWaiters, "inbox");
+    if (!this.webhooksEnabled) return;
     let queued = false;
     for (const [key, tok] of await this.kv.list<TokenRecord>("tok:")) {
       const hash = key.slice(4);
@@ -4135,7 +4293,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       await this.kv.put<Delivery>(K.whq(hash, seq), { tok: hash, seq, attempt: 0, due: now });
       queued = true;
     }
-    if (queued) await this.scheduleDeliveries();
+    if (queued) await this.scheduleAlarm();
   }
 
   /** Unread events after `since` (default: the agent's cursor), oldest first, at most `limit`. */
@@ -4217,19 +4375,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if ("ok" in a) return a;
     if (req.since !== undefined && (!Number.isInteger(req.since) || req.since < 0)) return fail("invalid_args", "since must be an event id like e42");
     const waitMs = Math.max(0, Math.min(req.wait_ms, INBOX_LIMITS.restWaitS * 1000));
-    // Admission: bounded concurrent long-polls per token and per device.
-    let admitted = false;
-    if (waitMs > 0) {
-      const mine = this.polls.get(a.hash) ?? 0;
-      let total = 0;
-      for (const n of this.polls.values()) total += n;
-      if (mine >= INBOX_LIMITS.pollsPerToken || total >= INBOX_LIMITS.pollsPerDevice) {
-        return fail("too_many_polls", `at most ${INBOX_LIMITS.pollsPerToken} concurrent waits per agent and ${INBOX_LIMITS.pollsPerDevice} per device; wait for one to return`);
-      }
-      this.polls.set(a.hash, mine + 1);
-      admitted = true;
-    }
-    try {
+    return this.withPoll(a.hash, waitMs, async () => {
       const deadline = this.clock.now() + waitMs;
       for (;;) {
         const r = await this.readInbox(a.hash, req.since, INBOX_LIMITS.page);
@@ -4241,18 +4387,31 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         }
         await this.waitOn(this.inboxWaiters, "inbox", remaining, req.signal);
       }
+    });
+  }
+
+  private async withPoll<T>(key: string, waitMs: number, run: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
+    if (!(waitMs > 0)) return run();
+    const mine = this.polls.get(key) ?? 0;
+    let total = 0;
+    for (const n of this.polls.values()) total += n;
+    if (mine >= INBOX_LIMITS.pollsPerToken || total >= INBOX_LIMITS.pollsPerDevice) {
+      return fail("too_many_polls", `at most ${INBOX_LIMITS.pollsPerToken} concurrent waits per credential and ${INBOX_LIMITS.pollsPerDevice} per device`);
+    }
+    this.polls.set(key, mine + 1);
+    try {
+      return await run();
     } finally {
-      if (admitted) {
-        const n = (this.polls.get(a.hash) ?? 1) - 1;
-        if (n > 0) this.polls.set(a.hash, n);
-        else this.polls.delete(a.hash);
-      }
+      const active = (this.polls.get(key) ?? 1) - 1;
+      if (active) this.polls.set(key, active);
+      else this.polls.delete(key);
     }
   }
 
   // ---------------- agent events: webhooks ----------------
 
   async webhook(token: string, req: WebhookRequest): Promise<Outcome> {
+    if (!this.webhooksEnabled) return fail("forbidden", "webhook delivery is disabled on this relay");
     return this.logged(token, "webhook", req, () => this.webhookNow(token, req));
   }
 
@@ -4329,18 +4488,31 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     for (const key of (await this.kv.list(`whq:${hash}:`)).keys()) await this.kv.delete(key);
   }
 
-  private async scheduleDeliveries() {
-    if (!this.scheduler) return;
-    let next = Infinity;
-    for (const d of (await this.kv.list<Delivery>("whq:")).values()) next = Math.min(next, d.due);
-    // kept debug audio expires on the same alarm (core/audio-keep.ts)
-    next = Math.min(next, (await this.audioKeep.nextExpiry()) ?? Infinity);
-    if (next !== Infinity) await this.scheduler.setAlarm(Math.max(next, this.clock.now()));
+  private async scheduleAlarm() {
+    const scheduler = this.scheduler;
+    if (!scheduler) return;
+    const run = this.alarmChain.then(async () => {
+      let next = Infinity;
+      if (this.webhooksEnabled) {
+        for (const d of (await this.kv.list<Delivery>("whq:")).values()) next = Math.min(next, d.due);
+      }
+      next = Math.min(next, await this.pairing.nextExpiry());
+      next = Math.min(next, (await this.audioKeep.nextExpiry()) ?? Infinity);
+      if (next !== Infinity) await scheduler.setAlarm(Math.max(next, this.clock.now()));
+    });
+    this.alarmChain = run.catch(() => {});
+    await run;
   }
 
-  /** Host alarm handler: delivers due webhook requests, then reschedules. */
+  /** One alarm handles pairing expiry, kept audio and enabled webhook deliveries. */
   async alarm(): Promise<void> {
+    await this.pairing.purge();
     await this.audioKeep.purge();
+    if (!this.webhooksEnabled) {
+      for (const key of (await this.kv.list("whq:")).keys()) await this.kv.delete(key);
+      await this.scheduleAlarm();
+      return;
+    }
     const now = this.clock.now();
     const byToken = new Map<string, Array<[string, Delivery]>>();
     for (const [key, d] of await this.kv.list<Delivery>("whq:")) {
@@ -4353,7 +4525,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     await Promise.all([...byToken.values()].map(async (list) => {
       for (const [key, d] of list) await this.deliver(key, d);
     }));
-    await this.scheduleDeliveries();
+    await this.scheduleAlarm();
   }
 
   /**
