@@ -12,7 +12,7 @@ import type { DeviceRoom } from "../src/core/room.js";
 import { MemoryKV } from "../src/core/store.js";
 import { ListenTrace, SeqOrder, TRACE_LIMITS, capTrace, cleanBoxTrace } from "../src/core/trace.js";
 import { handleRest } from "../src/surfaces/rest.js";
-import { DEVICE, type FakeSocket, LINK, connect, flush, makeRoom } from "./helpers.js";
+import { OWNER, DEVICE, type FakeSocket, LINK, connect, flush, makeRoom } from "./helpers.js";
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300, boxSttFinalMs: 400, askGraceMs: 100 };
 const CAPS = ["say", "listen", "listen_stop", "listen_window", "ack", "shake_talk", "trace", "hints"];
@@ -80,6 +80,7 @@ function box(room: DeviceRoom, sock: FakeSocket, finalTrace?: Record<string, unk
 
 async function setup(o: { caps?: string[]; box?: boolean; finalTrace?: Record<string, unknown>; noFinal?: boolean; fetch?: (r: Request) => Promise<Response>; kv?: MemoryKV } = {}) {
   const ctx = makeRoom({
+    webhooksEnabled: true,
     timings: FAST,
     kv: o.kv,
     scheduler: { setAlarm: async () => {} },
@@ -106,10 +107,9 @@ async function setup(o: { caps?: string[]; box?: boolean; finalTrace?: Record<st
     b = box(ctx.room, vs, o.finalTrace, o.noFinal);
     await ctx.room.socketMessage(vs, JSON.stringify({ t: "voice.hello", name: "gpu box", version: "0.1.0", voices: [], stt: true, tts: true }));
   }
-  const code = async () => (await ctx.kv.get<{ code: string }>("link"))!.code;
-  const owner = async (query: Record<string, unknown> = {}) => ((await ctx.room.ownerActivity(await code(), { action: "get", query })) as any).result;
+  const owner = async (query: Record<string, unknown> = {}) => ((await ctx.room.ownerActivity(OWNER, { action: "get", query })) as any).result;
   const backend: RelayBackend = { device: () => ctx.room };
-  return { ...ctx, sock, dev, token, pair, box: b, code, owner, backend };
+  return { ...ctx, sock, dev, token, pair, box: b, owner, backend };
 }
 
 const jobEntry = async (w: Awaited<ReturnType<typeof setup>>, job: string) => {
@@ -299,7 +299,7 @@ describe("a shake turn's trace (device + box + relay)", () => {
 
   it("transcripts off: the trace keeps its timings but loses the box's words", async () => {
     const w = await setup({ box: true, finalTrace: BOX_TRACE });
-    await w.room.ownerActivity(await w.code(), { action: "set", transcripts: false });
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: false });
     void w.room.talk(w.token, {});
     await until(() => !!w.dev.lastListen() && !!w.box!.sttId());
     const job = w.dev.lastListen().job;
@@ -446,18 +446,18 @@ describe("keep audio for debugging (owner only)", () => {
     expect(await w.owner()).toMatchObject({ keep_audio: false, audio: { turns: 5, max_s: 30, max_age_h: 24 } });
     const off = await listen(w);
     expect((await jobEntry(w, off)).data).not.toHaveProperty("audio");
-    expect((await audioReq(w, off, { "x-molty-link-code": await w.code() })).status).toBe(404);
+    expect((await audioReq(w, off, { "x-molty-owner-key": OWNER })).status).toBe(404);
     // the console's POST (REST, link code), alone without transcripts
-    const set = await handleRest(new Request(`https://relay.test/v1/devices/${DEVICE}/activity`, { method: "POST", headers: { "content-type": "application/json", "x-molty-link-code": await w.code() }, body: JSON.stringify({ keep_audio: true }) }), w.backend);
+    const set = await handleRest(new Request(`https://relay.test/v1/devices/${DEVICE}/activity`, { method: "POST", headers: { "content-type": "application/json", "x-molty-owner-key": OWNER }, body: JSON.stringify({ keep_audio: true }) }), w.backend);
     expect(((await set.json()) as any).result).toMatchObject({ keep_audio: true, transcripts: true });
     const pre = await handleRest(new Request(`https://relay.test/v1/devices/${DEVICE}/activity/audio/${DEVICE}.j_abcdefghijkl`, { method: "OPTIONS" }), w.backend);
     expect(pre.status).toBe(204);
-    expect(pre.headers.get("access-control-allow-headers")?.toLowerCase()).toContain("x-molty-link-code");
+    expect(pre.headers.get("access-control-allow-headers")?.toLowerCase()).toContain("x-molty-owner-key");
     const job = await listen(w, 1234);
     const e = await jobEntry(w, job);
     expect(e.data.audio).toBe(true);
     expect(e.data.trace.relay.audio_kept).toBe(true);
-    const r = await audioReq(w, job, { "x-molty-link-code": await w.code() });
+    const r = await audioReq(w, job, { "x-molty-owner-key": OWNER });
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toBe("audio/wav");
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
@@ -466,38 +466,38 @@ describe("keep audio for debugging (owner only)", () => {
     expect(bytes.byteLength).toBe(44 + 6400 * 2);
     expect(new DataView(bytes.buffer).getInt16(44, true)).toBe(1234);
     // the wrong code, an agent's token (as a bearer or as the code), nothing: 401
-    expect((await audioReq(w, job, { "x-molty-link-code": "WRONG234" })).status).toBe(401);
+    expect((await audioReq(w, job, { "x-molty-owner-key": "WRONG234" })).status).toBe(401);
     expect((await audioReq(w, job, { authorization: `Bearer ${w.token}` })).status).toBe(401);
-    expect((await audioReq(w, job, { "x-molty-link-code": w.token })).status).toBe(401);
+    expect((await audioReq(w, job, { "x-molty-owner-key": w.token })).status).toBe(401);
     // a job of another device: not found
-    expect((await audioReq(w, "molty-zzzzzzzzzz.j_abcdefghijkl", { "x-molty-link-code": await w.code() })).status).toBe(404);
+    expect((await audioReq(w, "molty-zzzzzzzzzz.j_abcdefghijkl", { "x-molty-owner-key": OWNER })).status).toBe(404);
     // the setting change is in the log
     expect((await w.owner({ kind: "settings" })).entries.some((x: any) => x.ev === "activity" && x.data.keep_audio === true)).toBe(true);
   });
 
   it("transcripts off: nothing is kept and what was kept is deleted; keep_audio off deletes too", async () => {
     const w = await setup({ caps: ["say", "listen"] });
-    await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: true });
+    await w.room.ownerActivity(OWNER, { action: "set", keep_audio: true });
     const a = await listen(w);
     expect((await w.kv.list("aud:")).size).toBeGreaterThan(0);
-    await w.room.ownerActivity(await w.code(), { action: "set", transcripts: false });
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: false });
     expect((await w.kv.list("aud:")).size).toBe(0);
     const b = await listen(w);
     expect((await w.kv.list("aud:")).size).toBe(0);
     expect((await jobEntry(w, b)).data).not.toHaveProperty("audio");
-    expect((await audioReq(w, a, { "x-molty-link-code": await w.code() })).status).toBe(404);
-    await w.room.ownerActivity(await w.code(), { action: "set", transcripts: true });
+    expect((await audioReq(w, a, { "x-molty-owner-key": OWNER })).status).toBe(404);
+    await w.room.ownerActivity(OWNER, { action: "set", transcripts: true });
     await listen(w);
     expect((await w.kv.list("aud:")).size).toBeGreaterThan(0);
-    await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: false });
+    await w.room.ownerActivity(OWNER, { action: "set", keep_audio: false });
     expect((await w.kv.list("aud:")).size).toBe(0);
-    expect(((await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: "yes" })) as any).error).toBe("invalid_args");
-    expect(((await w.room.ownerActivity(await w.code(), { action: "set" })) as any).error).toBe("invalid_args");
+    expect(((await w.room.ownerActivity(OWNER, { action: "set", keep_audio: "yes" })) as any).error).toBe("invalid_args");
+    expect(((await w.room.ownerActivity(OWNER, { action: "set" })) as any).error).toBe("invalid_args");
   });
 
   it("forgetting the device deletes kept audio", async () => {
     const w = await setup({ caps: ["say", "listen"] });
-    await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: true });
+    await w.room.ownerActivity(OWNER, { action: "set", keep_audio: true });
     await listen(w);
     expect((await w.kv.list("aud:")).size).toBeGreaterThan(0);
     await w.room.socketMessage(w.sock, JSON.stringify({ t: "forget" }));
@@ -604,7 +604,7 @@ describe("review round 1: the trace survives a relay-side end and a failed STT",
 
   it("P1: STT failures keep the trace — the box never sends its final (box mode: stt_timeout), the cloud rejects", async () => {
     const w = await setup({ box: true, noFinal: true, caps: ["say", "listen"] });
-    await w.room.voiceSettings(await w.code(), { action: "set", mode: "box" });
+    await w.room.voiceSettings(OWNER, { action: "set", mode: "box" });
     const job = ((await w.room.command(w.token, "listen", {})) as any).result.job;
     await until(() => !!w.dev.lastListen());
     await w.dev.frame(job, { seq: 0, ct: 0, lv: "a0a0a0" });
@@ -726,7 +726,7 @@ describe("review round 3: the trace tail starts where audio acceptance stops; fo
       }
     }
     const w = await setup({ box: true, finalTrace: BOX_TRACE, kv: new SlowKV() });
-    await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: true });
+    await w.room.ownerActivity(OWNER, { action: "set", keep_audio: true });
     armed = true;
     const talk = w.room.talk(w.token, {});
     await until(() => !!w.dev.lastListen() && !!w.box!.sttId());
@@ -759,7 +759,7 @@ describe("review round 3: the trace tail starts where audio acceptance stops; fo
 
   it("P1: forget during the tail: after 3.1 s no activity entry, no audio, no job comes back", async () => {
     const w = await setup({ box: true, finalTrace: BOX_TRACE });
-    await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: true });
+    await w.room.ownerActivity(OWNER, { action: "set", keep_audio: true });
     const talk = w.room.talk(w.token, {});
     await until(() => !!w.dev.lastListen() && !!w.box!.sttId());
     const job = w.dev.lastListen().job;
@@ -788,7 +788,7 @@ describe("review round 3: the trace tail starts where audio acceptance stops; fo
       }
     }
     const w = await setup({ caps: ["say", "listen"], kv: new SlowKV() });
-    await w.room.ownerActivity(await w.code(), { action: "set", keep_audio: true });
+    await w.room.ownerActivity(OWNER, { action: "set", keep_audio: true });
     armed = true;
     const job = ((await w.room.command(w.token, "listen", {})) as any).result.job;
     await until(() => !!w.dev.lastListen());
@@ -820,15 +820,14 @@ describe("review round 3: the trace tail starts where audio acceptance stops; fo
     const first = log.record({ ts: Date.now(), kind: "job", job: `${DEVICE}.j_a`, op: "listen", ok: true, data: { heard: "secret words" } }); // running: held inside append
     const queued = log.record({ ts: Date.now(), kind: "job", job: `${DEVICE}.j_b`, op: "listen", ok: true, data: { heard: "more words" } }); // queued behind it
     await until(() => !!gate);
-    const settled = log.settle().then(async () => {
+    const settled = log.stop().then(async () => {
       for (const key of (await kv.list("al:")).keys()) await kv.delete(key); // the room's prefix delete
     });
     gate!();
     await Promise.all([first, queued, settled]);
     expect((await kv.list("al:")).size).toBe(0);
-    log.record({ ts: Date.now(), kind: "settings", ev: "activity", data: {} }); // a write after forget still works
-    await log.settle();
-    expect((await log.query({}, { owner: true })).entries).toHaveLength(1);
+    await log.record({ ts: Date.now(), kind: "settings", ev: "activity", data: {} });
+    expect((await log.query({}, { owner: true })).entries).toHaveLength(0);
   });
 
   it("P1: forget while the listen's job entry is being written: the wipe waits for it, nothing comes back", async () => {

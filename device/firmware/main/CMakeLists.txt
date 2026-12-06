@@ -71,6 +71,23 @@ if(NOT _cr_old STREQUAL _cr_src)
     file(WRITE "${CREATURE_BUILTIN_C}" "${_cr_src}")
 endif()
 
+# Command allowlist and validation tables generated from skills/molty/scripts/lib/command-schema.json.
+get_filename_component(LINK_COMMAND_SCHEMA "${CMAKE_CURRENT_LIST_DIR}/../../../skills/molty/scripts/lib/command-schema.json" ABSOLUTE)
+get_filename_component(LINK_GEN_SCHEMA "${CMAKE_CURRENT_LIST_DIR}/link/gen_schema.py" ABSOLUTE)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LINK_COMMAND_SCHEMA}" "${LINK_GEN_SCHEMA}")
+set(LINK_SCHEMA_GEN_C "${CMAKE_CURRENT_BINARY_DIR}/link_schema_gen.c")
+idf_build_get_property(_link_python PYTHON)
+if(NOT _link_python)
+    set(_link_python python3)
+endif()
+execute_process(
+    COMMAND "${_link_python}" "${LINK_GEN_SCHEMA}" "${LINK_COMMAND_SCHEMA}" "${LINK_SCHEMA_GEN_C}"
+    RESULT_VARIABLE _link_schema_rc
+)
+if(NOT _link_schema_rc EQUAL 0)
+    message(FATAL_ERROR "gen_schema.py failed (${_link_schema_rc}) on ${LINK_COMMAND_SCHEMA}")
+endif()
+
 idf_component_register(
     SRCS
         "app_main.c"
@@ -121,6 +138,13 @@ idf_component_register(
         "link/listen_react.c"    # listener reactions: nod / glance / perk while the human speaks (host-tested)
         "link/link_pair.c"
         "link/link_ask.c"        # ask: a question answered by a tap
+        "link/link_rand.c"       # entropy-guarded RNG for E2E pairing and sealing (host-tested)
+        "link/link_cjson.c"      # strict RFC 8259 JSON parser and canonical serializer (host-tested)
+        "link/link_noise.c"      # Noise NNpsk0 responder and E2E KDFs (host-tested)
+        "link/link_schema.c"     # private command allowlist and schema validator (host-tested)
+        "${LINK_SCHEMA_GEN_C}"   # command-schema.json tables (generated above)
+        "link/link_seal.c"       # E2E sessions, sc.get, sealed blobs, replay window, seq (host-tested)
+        "link/link_e2e.c"        # E2E board state, blob writer, private pairing, sealed dispatch (host-tested)
         # update: firmware self-update (link `update`, /api/update, the mark-valid guard)
         "update/update_core.c"   # the rules (plain C, host-tested)
         "update/self_update.c"

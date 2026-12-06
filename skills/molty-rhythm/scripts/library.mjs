@@ -40,7 +40,7 @@ export const REGIONS = [
   { id: 'usa', label: 'USA', name: 'The United States', color: '#a3b8ff' },
   { id: 'basics', label: 'BASICS', name: 'Basics: meters and polyrhythms', color: '#cfd3e0' },
 ];
-export const LIMITS = { steps: 32, layers: 4, bars: 8, order: 16, label: 12, bpm: [40, 220], rhythms: 96, regions: 16 };
+export const LIMITS = { steps: 32, layers: 4, bars: 8, order: 16, label: 12, bpm: [40, 220], rhythms: 96, regions: 16, jsonValues: 3600 };
 
 const KEYS = ['id', 'name', 'label', 'status', 'region', 'country', 'steps', 'lengths', 'swing', 'tempo', 'beats', 'count', 'layers', 'bars', 'phrase', 'source', 'sources'];
 const isSteps = (a, n) => Array.isArray(a) && a.every((s) => Number.isInteger(s) && s >= 1 && s <= n) && new Set(a).size === a.length;
@@ -110,17 +110,56 @@ export function load(dir = DIR) {
     return r;
   });
   const rank = (r) => (ORDER.includes(r.id) ? ORDER.indexOf(r.id) : ORDER.length), reg = (r) => REGIONS.findIndex((g) => g.id === r.region);
-  return all.sort((a, b) => reg(a) - reg(b) || rank(a) - rank(b) || a.id.localeCompare(b.id));
+  const sorted = all.sort((a, b) => reg(a) - reg(b) || rank(a) - rank(b) || a.id.localeCompare(b.id));
+  const libBad = checkLibrary(sorted);
+  if (libBad.length) throw new Error(libBad.join('\n'));
+  return sorted;
+}
+
+/** Count JSON values (objects, arrays, primitives; not object keys), matching the board's 4,096-value cap. */
+export function countJsonValues(v) {
+  if (v === null || typeof v !== 'object') return 1;
+  if (Array.isArray(v)) {
+    let n = 1;
+    for (const item of v) n += countJsonValues(item);
+    return n;
+  }
+  let n = 1;
+  for (const val of Object.values(v)) if (val !== undefined) n += countJsonValues(val);
+  return n;
 }
 
 /** One rhythm as Molty's beat player takes it (docs/AGENT-LINK.md "Rhythm"). */
 /** The regions the library has rhythms in, in REGIONS' order. */
 export const regionsOf = (lib) => REGIONS.filter((g) => lib.some((r) => r.region === g.id));
+
+function buildWireLibrary(lib) {
+  const regions = regionsOf(lib);
+  return { regions: regions.map((g) => ({ label: g.label, color: g.color })), rhythms: lib.map((r) => ({ ...wire(r), region: regions.findIndex((g) => g.id === r.region) })) };
+}
+
+/** Whole-library checks (none: []). Keeps the wired library within count, region and board JSON-value limits. */
+export function checkLibrary(lib) {
+  const bad = [];
+  if (lib.length > LIMITS.rhythms) bad.push(`library has ${lib.length} rhythms (limit ${LIMITS.rhythms})`);
+  const regCount = regionsOf(lib).length;
+  if (regCount > LIMITS.regions) bad.push(`library has ${regCount} regions (limit ${LIMITS.regions})`);
+  const values = countJsonValues(buildWireLibrary(lib));
+  if (values > LIMITS.jsonValues) {
+    bad.push(`library has ${values} JSON values (limit ${LIMITS.jsonValues}, keeping margin below the board's 4,096-value cap)`);
+  }
+  return bad;
+}
+
 /** The whole library as rhythm.play takes it: {regions: [{label, color}], rhythms: [wire(r), each with its region's
  *  index]}. */
 export function wireLibrary(lib) {
-  const regions = regionsOf(lib);
-  return { regions: regions.map((g) => ({ label: g.label, color: g.color })), rhythms: lib.map((r) => ({ ...wire(r), region: regions.findIndex((g) => g.id === r.region) })) };
+  const out = buildWireLibrary(lib);
+  const values = countJsonValues(out);
+  if (values > LIMITS.jsonValues) {
+    throw new Error(`library has ${values} JSON values (limit ${LIMITS.jsonValues}, keeping margin below the board's 4,096-value cap)`);
+  }
+  return out;
 }
 
 export function wire(r) {

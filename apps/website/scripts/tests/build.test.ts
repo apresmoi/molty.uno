@@ -3,6 +3,7 @@
 // Associates tag (one helper, one constant). Run: pnpm test (node --test; Node 22 strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -128,4 +129,40 @@ test("waitlist: the no-JavaScript redirect's query maps to a state and a message
   assert.equal(readWaitlistResult("?m=x"), null);
   assert.match(waitlistMessage("bad_email"), /email address/);
   assert.match(waitlistMessage("<script>"), /Try again/);
+});
+
+test("Pages builds with the configured Turnstile key and supports an open waitlist", () => {
+  const workflow = readFileSync(
+    join(ROOT, ".github/workflows/deploy-website.yml"),
+    "utf8",
+  );
+  const build =
+    workflow.split("      - name: Build\n")[1]?.split(/^      (?:-|#)/m)[0] ??
+    "";
+  assert.match(
+    build,
+    /PUBLIC_TURNSTILE_SITE_KEY: \$\{\{ vars\.PUBLIC_TURNSTILE_SITE_KEY \}\}/,
+  );
+  const script =
+    build.split("        run: |\n")[1]?.replace(/^ {10}/gm, "") ?? "";
+  assert.ok(script.trim());
+  const run = (required: string, key: string) =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        'pnpm() { echo "building $PUBLIC_TURNSTILE_SITE_KEY"; }\n' + script,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PUBLIC_TURNSTILE_SITE_KEY: key,
+          WAITLIST_TURNSTILE_REQUIRED: required,
+        },
+      },
+    );
+  assert.match(run("", "").stdout, /^building /m);
+  assert.match(run("true", "test-key").stdout, /^building test-key$/m);
+  assert.equal(run("true", " ").status, 1);
 });

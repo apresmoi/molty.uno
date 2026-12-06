@@ -31,7 +31,8 @@ jobs_for() {
     Makefile) echo all ;;                       # every job's entry point
     .gitattributes|*/.gitattributes) echo all ;; # eol/filter rewrite the bytes every job checks out
     # other workflows run on their own triggers; no ci.yml job reads them
-    .github/workflows/deploy-website.yml|.github/workflows/deploy-relay.yml|.github/workflows/release.yml) echo none ;;
+    .github/workflows/deploy-website.yml) echo website ;;   # website build.test.ts reads it
+    .github/workflows/deploy-relay.yml|.github/workflows/release.yml) echo none ;;
     .github/PULL_REQUEST_TEMPLATE/*|.github/ISSUE_TEMPLATE/*) echo none ;;
     .github/*) echo all ;;
     # baked into the console (vite define), its mock device, the firmware (CMake PROJECT_VER),
@@ -47,6 +48,7 @@ jobs_for() {
     README.md|CONTRIBUTING.md|device/creatures/MOLTY-FORMAT.md) echo website ;;
     docs/AGENT-LINK.md) echo website relay ;;   # relay events.test.ts
     docs/*.md) echo website ;;
+    skills/molty/scripts/lib/client.mjs|skills/molty/scripts/lib/seal.mjs|skills/molty/scripts/lib/command-schema.json) echo firmware_test relay website ;;   # e2e diff test, relay e2e tests, skills.test.ts
     skills/molty/SKILL.md) echo website relay ;; # relay skill.test.ts
     skills/*.md) echo website ;;
     # README pictures, examples: hygiene's package tests read docs/examples

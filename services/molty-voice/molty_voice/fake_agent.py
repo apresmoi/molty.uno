@@ -17,7 +17,14 @@ import os
 import re
 from pathlib import Path
 
-from .cli import PairError, http_base, pair_token, post_json
+from .relay_transport import (
+    PairError,
+    PrivateGuardError,
+    assert_no_private_material,
+    http_base,
+    pair_token,
+    post_json,
+)
 
 log = logging.getLogger("molty_voice")
 TOKEN_FILE = "fake-agent.json"
@@ -40,9 +47,18 @@ def agent_dir(d: str | Path, relay: str, device: str) -> str:
         raise PairError(f"{d}/env is for {env.get('MOLTY_DEVICE') or 'no device'}, this box serves {device}")
     if env.get("MOLTY_RELAY") and http_base(env["MOLTY_RELAY"]) != http_base(relay):
         raise PairError(f"{d}/env names another relay than this box's")
-    tok = (d / "token").read_text().strip()
-    if not tok:
-        raise PairError(f"{d}/token is empty")
+    raw_tok = (d / "token").read_text()
+    tok = raw_tok[:-1] if raw_tok.endswith("\n") else raw_tok
+    if tok.endswith("\r"):
+        tok = tok[:-1]
+    if not tok or any(ch.isspace() for ch in tok):
+        raise PairError(f"{d}/token is empty or malformed")
+    assert_no_private_material(
+        device=device,
+        token=tok,
+        extra_links_dirs=[d / "links"],
+        context="loading legacy fake-agent skill credentials",
+    )
     return tok
 
 
@@ -55,10 +71,17 @@ def token(folder: Path, relay: str, device: str, code: str | None, from_dir: str
     if p.exists():
         d = json.loads(p.read_text())
         if d.get("device_id") == device and d.get("token"):
-            return d["token"]
+            tok = d["token"]
+            assert_no_private_material(
+                device=device,
+                token=tok,
+                extra_links_dirs=[folder / "links"],
+                context="loading saved fake-agent token",
+            )
+            return tok
     if not code:
         return None
-    tok = pair_token(relay, device, code, "fake agent")
+    tok = pair_token(relay, device, code, "fake agent", extra_links_dirs=[folder / "links"])
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump({"device_id": device, "token": tok}, f)
@@ -66,7 +89,24 @@ def token(folder: Path, relay: str, device: str, code: str | None, from_dir: str
 
 
 class FakeAgent:
-    def __init__(self, relay: str, device: str, tok: str, turns: list[dict], note=None):
+    def __init__(
+        self,
+        relay: str,
+        device: str,
+        tok: str,
+        turns: list[dict],
+        note=None,
+        *,
+        extra_links_dirs: list[Path] | None = None,
+    ):
+        self.device = device
+        self.extra_links_dirs = list(extra_links_dirs or [])
+        assert_no_private_material(
+            device=device,
+            token=tok,
+            extra_links_dirs=self.extra_links_dirs,
+            context="initializing legacy fake agent",
+        )
         self.base, self.tok, self.turns = f"{relay}/v1/devices/{device}", tok, turns
         self.relay = relay
         self.note = note or (lambda k, v: None)
@@ -88,7 +128,15 @@ class FakeAgent:
 
     async def _say(self, after_s: float, text: str, turn_id: str) -> None:
         await asyncio.sleep(after_s)
-        status, out = await asyncio.to_thread(post_json, f"{self.base}/talk", {"say": text, "listen": True, "in_reply_to": turn_id}, 30, token=self.tok)
+        status, out = await asyncio.to_thread(
+            post_json,
+            f"{self.base}/talk",
+            {"say": text, "listen": True, "in_reply_to": turn_id},
+            30,
+            token=self.tok,
+            device_id=self.device,
+            extra_links_dirs=self.extra_links_dirs,
+        )
         self.note("agent", {"said": text, "turn_id": turn_id, "status": status, "error": out.get("error")})
         log.info("fake agent: %r for %s: HTTP %s %s", text[:50], turn_id, status, out.get("error") or "")
 
@@ -96,7 +144,15 @@ class FakeAgent:
         """Opens a conversation as an agent does: Molty listens (a front listen, hands-free after it). That listen's
         words come back as its job's result, not as an utterance: read there, they are the first turn."""
         for _ in range(30):
-            status, out = await asyncio.to_thread(post_json, f"{self.base}/cmd", {"name": "listen", "args": {}}, 30, token=self.tok)
+            status, out = await asyncio.to_thread(
+                post_json,
+                f"{self.base}/cmd",
+                {"name": "listen", "args": {}},
+                30,
+                token=self.tok,
+                device_id=self.device,
+                extra_links_dirs=self.extra_links_dirs,
+            )
             job = (out.get("result") or {}).get("job")
             if out.get("ok") and job:
                 return self._spawn(self._first(job))
@@ -106,7 +162,16 @@ class FakeAgent:
 
     async def _first(self, job: str) -> None:
         while True:
-            status, j = await asyncio.to_thread(post_json, f"{self.relay}/v1/jobs/{job}?wait_s=8", {}, 30, "GET", self.tok)
+            status, j = await asyncio.to_thread(
+                post_json,
+                f"{self.relay}/v1/jobs/{job}?wait_s=8",
+                None,
+                30,
+                "GET",
+                self.tok,
+                device_id=self.device,
+                extra_links_dirs=self.extra_links_dirs,
+            )
             if j.get("status") in ("done", "failed") or status >= 400:
                 r = j.get("result") or {}
                 return self.heard(job, r.get("text") or r.get("heard"), r.get("front"), "listen job")
@@ -114,7 +179,16 @@ class FakeAgent:
     async def run(self) -> None:
         log.info("fake agent: answering %d scripted turns", len(self.turns))
         while True:
-            status, out = await asyncio.to_thread(post_json, f"{self.base}/events?wait_s=25", {}, 40, "GET", self.tok)
+            status, out = await asyncio.to_thread(
+                post_json,
+                f"{self.base}/events?wait_s=25",
+                None,
+                40,
+                "GET",
+                self.tok,
+                device_id=self.device,
+                extra_links_dirs=self.extra_links_dirs,
+            )
             if status in (401, 403):
                 log.warning("fake agent: the relay refused its token (HTTP %s): delete %s and pair it again", status, TOKEN_FILE)
                 return

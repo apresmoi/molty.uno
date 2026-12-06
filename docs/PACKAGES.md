@@ -38,12 +38,21 @@ sequenceDiagram
   M->>Y: draws it
 ```
 
-1. Molty asks you on its screen, by name: `INSTALL ASTROLOGY?`
+1. Molty asks you on its screen, by name: `INSTALL ASTROLOGY?` For packages outside the official repo, it also shows the GitHub owner and repository.
 2. You tap `install` or `not now`. No tap within a minute counts as no.
-3. Molty downloads the package itself from the project's repository and checks it is the right file (its SHA-256).
+3. Molty downloads the package itself from GitHub and checks its SHA-256 and exact byte count.
    A line grows around the rim while it arrives.
 
 A package stays on your Molty until it is removed.
+
+### Publishing your own package
+
+1. Build the package JSON and commit it to your public GitHub repository. Use a distinct package `id` because installing the same id replaces the existing package.
+2. Open the JSON file on GitHub and copy its **Raw** URL. Use a commit SHA as the ref to keep the URL tied to the exact file you built.
+3. Give your agent the URL, the file's `id` and `name`, its size in bytes (`wc -c < package.json`), and its lowercase SHA-256 digest (`shasum -a 256 package.json`).
+4. Have your agent call `molty_package` with `op: "install"` or send [`pkg.install`](#writing-your-own-client) with those fields. Check the source on the glass and tap **install**. Afterward, use `creature.select` for a creature or `scene.play` for a scene.
+
+The official catalog (`pkg.available`) lists the project's packages. A paired agent can request an install with your raw URL and file metadata.
 
 ## Showing a scene
 
@@ -80,7 +89,7 @@ When the scene ends, your creature comes back. Writing your own client instead o
 ## 1. The package file
 
 One JSON file, at most **256 KB**, built from its sources by the package's own build script.
-The package index lists every package: `{ "<id>": { "name", "version", "kind", "description", "layouts"?, "skills"?, "path", "size", "sha256" } }`.
+The official package index lists the project's packages: `{ "<id>": { "name", "version", "kind", "description", "layouts"?, "skills"?, "path", "size", "sha256" } }`.
 `description` is one line on what it adds, for an agent to pitch it to its human; a scenes package lists its `layouts`
 and the `skills` that play it. A check validates every package and the index (size, hash, schema, every reference resolves).
 
@@ -263,7 +272,7 @@ Over the existing command path (`link_cmd_register`), gated by device caps `pkg`
 | `scene.queue` | same as play | plays after the current one ends (at once when nothing plays); `busy` when 8 wait already |
 | `scene.clear` | `{}` | melts back to the creature |
 
-- **URL allowlist:** `url` must start with `https://raw.githubusercontent.com/apresmoi/molty.uno/` (one constant in firmware, the only place a host is named).
+- **URL allowlist:** `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>.json` from any public GitHub repository, at most 383 bytes.
   The device downloads directly from there; package bytes never pass through the relay.
 - **ttl_s** (default 60, max 600): an agent that died cannot leave a scene on screen. Back to the creature when it ends.
 - A scene lives in RAM. Reboot = the creature.
@@ -273,12 +282,14 @@ Over the existing command path (`link_cmd_register`), gated by device caps `pkg`
   `install` (green) and `not now` (white). It waits 60 s for a tap (the relay's `timeout_ms`). The size is not shown;
   it is checked against 256 KB and the quota instead.
   The name shown is the one the agent sent; the stored name and version are the file's own.
+  For a package outside the official repo, the detail line shows `owner/repo`, with ellipses if a name is too long to fit.
 - **Progress on screen:** after the tap the question dissolves back into the cat and a ring forms on the rim. It grows clockwise from
   12 o'clock as the bytes arrive (to 90 % when the download is complete), then fills, flashes and melts when the package
   is stored. On a failure it lets go where it got to. It is the same ring as an agent's `progress`
   ([AGENT-LINK.md](AGENT-LINK.md#inline-cues-and-actions)): over the cat it forms from a wave at the centre as a thin green line, over the duck or the octopus it is a mint line.
-- **Download:** straight from the allowlisted URL over verified TLS; redirects are not followed. The URL may use only
-  `[A-Za-z0-9._/-]` after the prefix, no `..` or `//`, and must end in `.json`.
+- **Download:** straight from the allowlisted URL over verified TLS with redirects disabled. The URL may use only
+  `[A-Za-z0-9._/-]` after the host. Each path segment must have a name. The device rejects `.` segments, `..`, `//`,
+  query strings, fragments and percent escapes.
 - Another screen owner (a say's words, a mood that shows the creature) drops the scene; a question covers it and it
   flows back after. Last writer wins.
 
@@ -286,8 +297,8 @@ Over the existing command path (`link_cmd_register`), gated by device caps `pkg`
 
 - **The store** installs, removes, lists and opens packages. They are files in the device's flash (SPIFFS) with an
   index file and a 1 MB quota. A file is named by the first 8 hex digits of its SHA-256, because SPIFFS names are at
-  most 31 characters; the index maps ids to files.
-- **The parser** is strict and bounded: it reads the JSON into PSRAM and rejects anything unknown.
+  most 31 characters; the index maps ids to files. If a different SHA-256 would reuse that filename, the install fails with `no_space`.
+- **The parser** limits JSON to 16 container levels and a budget of 32,768 nodes before it allocates the tree in PSRAM.
 - **The scene player** is one more thing the fluid can show, beside the blob, the words and the creature. It draws
   the items into the fluid each frame and handles `on` / `off`, the ttl and the queue.
 - SPIFFS can vanish (a factory flash overwrites it): a missing file is reported as not installed, and the agent reinstalls.
@@ -389,8 +400,8 @@ The relay validates each command, checks the device's caps and forwards it; noth
 
 - Caps: `pkg.*` need `pkg`, `scene.*` need `scene`, `creature.*` need `creatures` in the device's hello caps; otherwise
   `409 unsupported` and nothing is sent.
-- `pkg.install` `{ id, url (https, at most 512 bytes), sha256 (64 lower-case hex), size (1..262144), name (1..32 printable ASCII) }`.
-  The host allowlist is the firmware's alone. The relay runs it as a job (agent: `{job}`; REST `wait: true` blocks at most
+- `pkg.install` `{ id, url (raw GitHub HTTPS URL, at most 383 bytes), sha256 (64 lower-case hex), size (1..262144), name (1..32 printable ASCII) }`.
+  The relay validates the URL and runs the install as a job (agent: `{job}`; REST `wait: true` blocks at most
   24 s; `GET /v1/jobs/<job>`; MCP `molty_package`): it adds `job` and `timeout_ms` (60 s for the tap), takes the device's
   refusal from the `res`, and ends the job on the device's `pkg` event for that job (or, without `job`, that id):
   `installed` -> `{ installed, version }`; `declined` -> error `declined` (the reason in its message); `failed` -> its `error`.

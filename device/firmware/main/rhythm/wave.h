@@ -38,6 +38,7 @@
 const char *wave_play(const cJSON *args, cJSON **out);
 const char *wave_set(const cJSON *args, cJSON **out);
 const char *wave_stop(void);
+void wave_clear_library(void);
 
 enum { WAVE_AT_CHORDS, WAVE_AT_PLAYING };
 

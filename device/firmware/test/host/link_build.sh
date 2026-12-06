@@ -18,7 +18,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 ${LINK_TEST_CFLAGS:-} \
 
 # Shadow only SDK/driver boundaries; compile the real firmware control paths.
 mkdir -p "$OUT/stubs/freertos" "$OUT/stubs/driver" "$OUT/stubs/mbedtls"
-for header in esp_err.h esp_app_desc.h esp_random.h esp_timer.h nvs.h \
+for header in esp_err.h esp_app_desc.h esp_random.h esp_timer.h esp_system.h nvs.h \
   esp_http_server.h esp_websocket_client.h esp_crt_bundle.h esp_heap_caps.h \
   esp_netif.h esp_wifi.h esp_log.h molty_board.h mole_creature.h mole_diag.h sdkconfig.h \
   freertos/idf_additions.h \
@@ -26,6 +26,11 @@ for header in esp_err.h esp_app_desc.h esp_random.h esp_timer.h nvs.h \
   freertos/ringbuf.h driver/gpio.h driver/ledc.h http.h mbedtls/base64.h; do
   printf '#include "link_sdk_stub.h"\n' > "$OUT/stubs/$header"
 done
+
+# Use the actual SDK SHA-256 implementation for the device ID proof.
+MBEDTLS="$(dirname "$IDF_JSON")/../mbedtls/mbedtls"
+cc -std=c11 -I"$MBEDTLS/include" -c "$MBEDTLS/library/sha256.c" -o "$OUT/sha256.o"
+cc -std=c11 -I"$MBEDTLS/include" -c "$MBEDTLS/library/platform_util.c" -o "$OUT/platform_util.o"
 
 # Compile the actual driver streaming seam without unrelated mic/board setup.
 python3 - "$HW/mole_audio.c" "$OUT/audio_stream_under_test.inc" <<'PY'
@@ -51,13 +56,13 @@ PY
 RHY="$HERE/../../main/rhythm"
 for test in identity audio_pair client cmd ask haptic rhythm; do
   extra=()
-  if [ "$test" = identity ]; then extra+=("$LINK/link_identity.c"); fi
+  if [ "$test" = identity ]; then extra+=("-I$MBEDTLS/include" "$LINK/link_identity.c" "$OUT/sha256.o" "$OUT/platform_util.o"); fi
   if [ "$test" = audio_pair ]; then extra+=("$AUDIO/vad.c" "$AUDIO/chirp.c" "$LINK/link_uplink.c" "$LINK/listen_react.c" "$HERE/../../main/sense/shake_settle.c" "$HERE/../../main/fluid/fluid_ask.c"); fi
   if [ "$test" = haptic ]; then extra+=("$HERE/../../main/haptic/haptic_plan.c"); fi
   if [ "$test" = audio_pair ] || [ "$test" = cmd ]; then extra+=("$HERE/rhythm_stub.c"); fi
   if [ "$test" = rhythm ]; then extra+=("$RHY/rhythm_core.c" "$RHY/rhythm_player.c" "$RHY/rhythm_wire.c" "$RHY/wave_core.c" "$RHY/wave_player.c" "$HERE/../../main/haptic/haptic_plan.c"); fi
   if [ "$test" = ask ]; then extra+=("$HERE/../../main/fluid/fluid_ask.c" "$HERE/../../main/sense/gesture.c"); fi
-  cc -std=c11 -Wall -Wextra -Werror -O2 ${LINK_TEST_CFLAGS:-} \
+  cc -std=c11 -Wall -Wextra -Werror -O2 -pthread ${LINK_TEST_CFLAGS:-} \
     -I"$OUT/stubs" -I"$OUT" -I"$HERE" -I"$LINK" -I"$AUDIO" -I"$HERE/../../main/fluid" -I"$HERE/../../main/creature" -I"$HERE/../../main/sense" -I"$HERE/../../main/update" -I"$HERE/../../main/pkg" -I"$HERE/../../main/diag" -I"$HERE/../../main/power" -I"$HERE/../../main/haptic" -I"$RHY" -I"$IDF_JSON" \
     "$HERE/link_${test}_test.c" "$HERE/link_sdk_stub.c" \
     "$LINK/link_protocol.c" ${extra[@]+"${extra[@]}"} "$OUT/cJSON.o" -lm -o "$OUT/link_${test}_test"

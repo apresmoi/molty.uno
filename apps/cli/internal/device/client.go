@@ -15,7 +15,8 @@ const (
 	pingTimeout    = 2 * time.Second
 )
 
-// Client is an HTTP client for a single Molty device.
+// Client is a local-LAN HTTP client for a single Molty device (/api/eye/state only).
+// It never contacts a relay, never sends agent tokens, and never carries private relay payloads.
 type Client struct {
 	baseURL    string
 	httpClient *http.Client

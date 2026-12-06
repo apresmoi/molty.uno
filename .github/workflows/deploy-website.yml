@@ -92,7 +92,15 @@ jobs:
 
       - name: Build
         working-directory: apps/website
-        run: pnpm build
+        env:
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
+          WAITLIST_TURNSTILE_REQUIRED: ${{ vars.WAITLIST_TURNSTILE_REQUIRED }}
+        run: |
+          if [ "$WAITLIST_TURNSTILE_REQUIRED" = "true" ] && [ -z "${PUBLIC_TURNSTILE_SITE_KEY//[[:space:]]/}" ]; then
+            echo "Set PUBLIC_TURNSTILE_SITE_KEY when WAITLIST_TURNSTILE_REQUIRED is true."
+            exit 1
+          fi
+          pnpm build
 
       # Without CNAME in the artifact, Pages drops the custom domain on deploy.
       - name: Verify custom domain

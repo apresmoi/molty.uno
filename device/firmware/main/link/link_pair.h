@@ -14,3 +14,5 @@ void link_pair_tap(float dx, float dy);
  * decision, or null) to j. Caller holds the link client's config lock. */
 void link_pair_status(cJSON *j);
 esp_err_t link_ui_show_pair(const char *agent_name, const char *code);
+esp_err_t link_ui_show_pair_private(const char *agent_name, bool switching_to_private);
+void link_pair_ui_close(int pick);

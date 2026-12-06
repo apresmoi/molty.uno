@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "limits": {
+    "maxPairM1Bytes": 1024,
+    "maxJsonValues": 4096,
+    "maxScMsgBytes": 512
+  },
+  "readCommands": ["status", "creature.list", "pkg.list", "imu"],
+  "unsealedCommands": ["status", "mood", "act", "progress", "scene.clear", "sc.get"],
+  "enums": {
+    "mood": ["idle", "listening", "thinking", "speaking", "happy", "sleepy", "surprised", "working"],
+    "action": ["wiggle", "nod", "shake_head", "bounce", "peek", "glance_left", "glance_right", "blink", "wobble", "stretch", "look_up", "yawn", "inspect", "paddle"],
+    "color": ["green", "red", "amber", "blue", "violet", "pink", "cyan", "white"],
+    "gestureInput": ["tap", "double_tap", "button_accept", "button_reject"],
+    "gestureAction": ["none", "talk", "event", "stop", "screen", "hold"],
+    "tuning": ["just", "equal"]
+  },
+  "patterns": {
+    "pkgId": "^[a-z0-9-]{1,32}$",
+    "gesture": "^[a-z][a-z0-9_]{0,23}$",
+    "buzzName": "^[a-z][a-z0-9_]{0,15}$",
+    "rhythmLayer": "^[a-z][a-z0-9-]{0,15}$",
+    "sha256": "^[0-9a-f]{64}$",
+    "hexColor": "^#[0-9a-f]{6}$",
+    "printableAscii": "^[ -~]+$",
+    "pkgUrlPath": "^[A-Za-z0-9._/-]+$"
+  },
+  "shared": {
+    "rhythm": {
+      "bpm": { "type": "num", "min": 40, "max": 220 },
+      "sync": { "type": "int", "min": -250, "max": 250 },
+      "mute": { "type": "arr", "maxLen": 4, "items": { "type": "str", "pattern": "rhythmLayer" } },
+      "buzz": { "type": "bool" },
+      "paused": { "type": "bool" }
+    },
+    "wave": {
+      "note": { "type": "int", "min": 0, "max": 11 },
+      "midi": { "type": "num", "min": -36, "max": 127 },
+      "hz": { "type": "num", "min": 1, "max": 5760 },
+      "tuning": { "type": "str", "enum": "tuning" },
+      "mute": { "type": "arr", "maxLen": 5, "items": { "type": "int", "min": 1, "max": 5 } },
+      "paused": { "type": "bool" }
+    }
+  },
+  "commands": {
+    "status": {},
+    "creature.list": {},
+    "pkg.list": {},
+    "imu": {},
+    "scene.clear": {},
+    "rhythm.stop": {},
+    "wave.stop": {},
+    "unpair": {},
+    "show": {
+      "fields": {
+        "text": { "type": "str", "required": true, "minBytes": 1, "maxBytes": 4096, "noNul": true, "tooLarge": true },
+        "wpm": { "type": "int", "min": 100, "max": 800 },
+        "marks": { "type": "arr", "maxLen": 16, "items": { "type": "tuple", "tuple": [{ "type": "int", "min": 0, "max": 4096 }, { "type": "str", "enum": "cue" }] } }
+      }
+    },
+    "ask": {
+      "maxOneOf": [["timeout_s", "timeout_ms"]],
+      "fields": {
+        "options": { "type": "ask_options", "required": true, "maxByCount": [14, 14, 10, 8, 8] },
+        "title": { "type": "str", "trim": true, "minLen": 1, "maxLen": 40, "pattern": "printableAscii" },
+        "colors": { "type": "arr", "sameLenAs": "options", "items": { "type": "color" } },
+        "timeout_s": { "type": "int", "min": 1, "max": 120 },
+        "timeout_ms": { "type": "int", "min": 1000, "max": 120000 }
+      }
+    },
+    "progress": {
+      "fields": {
+        "pct": { "type": "num", "min": 0, "max": 100 },
+        "step": { "type": "str", "minBytes": 1, "maxBytes": 80, "noNul": true },
+        "done": { "type": "bool" }
+      }
+    },
+    "mood": {
+      "fields": {
+        "mood": { "type": "str", "required": true, "enum": "mood" },
+        "hold_s": { "type": "num", "min": 0, "max": 3600 }
+      }
+    },
+    "act": { "fields": { "action": { "type": "str", "required": true, "pattern": "gesture" } } },
+    "buzz": {
+      "oneOf": [["pattern", "ms"]],
+      "fields": {
+        "pattern": { "type": "anyOf", "anyOf": [{ "type": "str", "pattern": "buzzName" }, { "type": "arr", "minLen": 1, "maxLen": 8, "items": { "type": "int", "min": 0, "max": 2000 } }] },
+        "ms": { "type": "int", "min": 1, "max": 2000 },
+        "strength": { "type": "int", "min": 0, "max": 100 }
+      }
+    },
+    "volume": { "fields": { "volume": { "type": "int", "required": true, "min": 0, "max": 21 } } },
+    "gestures": { "fields": { "bindings": { "type": "map", "minKeys": 1, "keyEnum": "gestureInput", "valEnum": "gestureAction" } } },
+    "scene.play": {
+      "atlasCheck": true,
+      "fields": {
+        "pkg": { "type": "str", "required": true, "pattern": "pkgId" },
+        "layout": { "type": "str", "required": true, "pattern": "pkgId" },
+        "params": { "type": "obj", "maxJsonBytes": 8192 },
+        "ttl_s": { "type": "int", "min": 1, "max": 600 }
+      }
+    },
+    "scene.queue": { "alias": "scene.play" },
+    "creature.select": { "fields": { "id": { "type": "str", "required": true, "pattern": "pkgId" } } },
+    "pkg.remove": { "alias": "creature.select" },
+    "rhythm.play": {
+      "extends": "rhythm",
+      "required": ["bpm"],
+      "fields": {
+        "rhythms": { "type": "arr", "required": true, "minLen": 1, "maxLen": 96, "maxJsonBytes": 32768, "items": { "type": "obj" } },
+        "regions": { "type": "arr", "minLen": 1, "maxLen": 16, "items": { "type": "obj" } },
+        "pick": { "type": "int", "required": true, "min": 0, "maxIndexOf": "rhythms" }
+      }
+    },
+    "rhythm.set": {
+      "extends": "rhythm",
+      "minKeys": 1,
+      "fields": { "pick": { "type": "int", "min": 0, "max": 95 }, "next": { "type": "bool", "mustBeTrue": true } }
+    },
+    "wave.play": {
+      "extends": "wave",
+      "maxOneOf": [["midi", "hz"]],
+      "fields": {
+        "chords": { "type": "arr", "required": true, "minLen": 1, "maxLen": 32, "maxJsonBytes": 8192, "items": { "type": "obj" } },
+        "pick": { "type": "int", "required": true, "min": 0, "maxIndexOf": "chords" }
+      }
+    },
+    "wave.set": {
+      "extends": "wave",
+      "minKeys": 1,
+      "maxOneOf": [["midi", "hz", "octave", "count"]],
+      "fields": { "pick": { "type": "int", "min": 0, "max": 31 }, "octave": { "type": "int", "min": -3, "max": 8 }, "count": { "type": "bool", "mustBeTrue": true } }
+    },
+    "pkg.install": {
+      "fields": {
+        "id": { "type": "str", "required": true, "pattern": "pkgId" },
+        "url": { "type": "pkg_url", "required": true, "prefix": "https://raw.githubusercontent.com/", "maxBytes": 383 },
+        "sha256": { "type": "str", "required": true, "pattern": "sha256" },
+        "size": { "type": "int", "required": true, "min": 1, "max": 262144 },
+        "name": { "type": "str", "required": true, "minLen": 1, "maxLen": 32, "pattern": "printableAscii" }
+      }
+    }
+  }
+}

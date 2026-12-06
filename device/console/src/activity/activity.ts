@@ -1,8 +1,8 @@
 // The activity log (docs/AGENT-LINK.md "Activity log"): everything that happened on this Molty,
 // with which agent did it — agent calls, jobs (stage timings, voice, heard/said), device
 // events and the device's own log lines, joined by job id. The relay's owner API
-// GET|POST <relay>/v1/devices/<id>/activity, authenticated with the device's CURRENT link
-// code (header X-Molty-Link-Code), like the Voice card (voice/voice.ts).
+// GET|POST <relay>/v1/devices/<id>/activity, authenticated with the device's owner
+// key (header X-Molty-Owner-Key), like the Voice card (voice/voice.ts).
 // Pure: the Activity page (pages/activity.ts) renders what these return.
 
 export type ActivityKind = 'call' | 'job' | 'device' | 'device_log' | 'pair' | 'voice_box' | 'settings' | 'trace';
@@ -51,7 +51,7 @@ export class ActivityApiError extends Error {
   constructor(public code: string, message?: string) { super(message || code); }
 }
 
-export interface ActivityTarget { relay: string; deviceId: string; linkCode: string }
+export interface ActivityTarget { relay: string; deviceId: string; ownerKey: string }
 
 async function call(t: ActivityTarget, method: 'GET' | 'POST', q: ActivityQuery, body: unknown, fetchImpl: typeof fetch, timeoutMs = 8000): Promise<ActivityPage> {
   const ctl = new AbortController();
@@ -69,7 +69,7 @@ async function call(t: ActivityTarget, method: 'GET' | 'POST', q: ActivityQuery,
     try {
       res = await fetchImpl(`${t.relay.replace(/\/+$/, '')}/v1/devices/${encodeURIComponent(t.deviceId)}/activity${qs ? `?${qs}` : ''}`, {
         method,
-        headers: { 'x-molty-link-code': t.linkCode, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { 'x-molty-owner-key': t.ownerKey, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: ctl.signal,
         cache: 'no-store',
@@ -104,7 +104,7 @@ export async function getAudio(t: ActivityTarget, job: string, fetchImpl: typeof
     let res: Response;
     try {
       res = await fetchImpl(`${t.relay.replace(/\/+$/, '')}/v1/devices/${encodeURIComponent(t.deviceId)}/activity/audio/${encodeURIComponent(job)}`, {
-        method: 'GET', headers: { 'x-molty-link-code': t.linkCode }, signal: ctl.signal, cache: 'no-store',
+        method: 'GET', headers: { 'x-molty-owner-key': t.ownerKey }, signal: ctl.signal, cache: 'no-store',
       });
     } catch {
       throw new ActivityApiError('unreachable', 'can’t reach the relay');

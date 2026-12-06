@@ -9,15 +9,24 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/molty/cli/internal/seal"
 )
 
 // RelayTransport uses the agent REST surface; it never contacts local firmware
 // or starts local speech processes. Credentials are never sent on redirects.
 type RelayTransport struct {
-	base, device, token string
-	http                *http.Client
+	base, device, token, kid string
+	http                     *http.Client
+	privateLink              *seal.Link
+	cachedSC                 string
+	cachedSCAt               time.Time
+	persistState             bool
+	// PollDelay overrides pairing/event retry delay in tests (0 = default 100ms).
+	PollDelay time.Duration
 	// Warn receives reconnect notices from long-running verbs (events); nil = silent.
 	Warn io.Writer
 }
@@ -25,13 +34,140 @@ type RelayTransport struct {
 // ErrRelayAuth marks a rejected agent token (HTTP 401/403): retrying cannot help.
 var ErrRelayAuth = errors.New("relay authentication rejected")
 
-// RelayHTTPError is any other non-2xx relay answer.
+// RelayHTTPError is a relay error response (HTTP non-2xx, 401/403 auth, or 2xx ok=false).
 type RelayHTTPError struct {
 	Status int
+	Code   string
 	Body   string
+	auth   bool
 }
 
-func (e *RelayHTTPError) Error() string { return fmt.Sprintf("relay HTTP %d: %s", e.Status, e.Body) }
+func (e *RelayHTTPError) Error() string {
+	if e.auth {
+		if e.Code == "4401" && e.Status >= 200 && e.Status < 300 {
+			return fmt.Sprintf("%s (4401)", ErrRelayAuth)
+		}
+		return fmt.Sprintf("%s (HTTP %d): %s", ErrRelayAuth, e.Status, e.Body)
+	}
+	if e.Status >= 200 && e.Status < 300 {
+		return fmt.Sprintf("relay error: %s", e.Body)
+	}
+	return fmt.Sprintf("relay HTTP %d: %s", e.Status, e.Body)
+}
+
+func (e *RelayHTTPError) Is(target error) bool {
+	return e.auth && target == ErrRelayAuth
+}
+
+func extractJSONErrorCode(data []byte) string {
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return ""
+	}
+	if s, ok := obj["error"].(string); ok && s != "" {
+		return s
+	}
+	if c, ok := obj["code"]; ok && c != nil {
+		return fmt.Sprint(c)
+	}
+	return ""
+}
+
+func onlyAllowedKeys(m map[string]any, allowed map[string]bool) bool {
+	for k := range m {
+		if !allowed[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func deviceFromRelayPath(cleanPath string) string {
+	if !strings.HasPrefix(cleanPath, "/v1/devices/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(cleanPath, "/v1/devices/")
+	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+		rest = rest[:idx]
+	}
+	if unescaped, err := url.PathUnescape(rest); err == nil {
+		return unescaped
+	}
+	return rest
+}
+
+// guardPlaintextRequest is the single outbound choke point before any HTTP request leaves.
+// Every request that can carry plaintext user content or legacy pair codes is refused if
+// the target device or token is related to any saved private material (intact or orphaned).
+func (r *RelayTransport) guardPlaintextRequest(method, path string, rawBody []byte) error {
+	cleanPath := strings.SplitN(strings.SplitN(path, "?", 2)[0], "#", 2)[0]
+	var obj map[string]any
+	if len(rawBody) > 0 {
+		if err := json.Unmarshal(rawBody, &obj); err != nil {
+			obj = nil
+		}
+	}
+	exempt, err := isPlaintextExempt(method, path, rawBody, obj)
+	if err != nil {
+		return err
+	}
+	if exempt {
+		return nil
+	}
+	if r.privateLink != nil {
+		return &ResolveError{
+			Code:    "private_guard",
+			Message: fmt.Sprintf("refusing unsealed %s %s on private link %s-%s", method, cleanPath, r.privateLink.DeviceID, r.privateLink.Kid),
+		}
+	}
+	cfgDir, err := configDir()
+	if err != nil {
+		return &ResolveError{Code: "private_guard", Message: fmt.Sprintf("refusing unsealed %s %s: cannot inspect private links: %v", method, cleanPath, err)}
+	}
+	records, err := scanPrivateMaterial(filepath.Join(cfgDir, "links"))
+	if err != nil {
+		return &ResolveError{Code: "private_guard", Message: fmt.Sprintf("refusing unsealed %s %s: cannot scan private links: %v", method, cleanPath, err)}
+	}
+	devices := []string{}
+	addDev := func(d string) {
+		if d == "" {
+			return
+		}
+		for _, existing := range devices {
+			if existing == d {
+				return
+			}
+		}
+		devices = append(devices, d)
+	}
+	addDev(r.device)
+	addDev(deviceFromRelayPath(cleanPath))
+	if obj != nil {
+		if bodyDev, ok := obj["device_id"].(string); ok {
+			addDev(bodyDev)
+		}
+	}
+	for _, rec := range records {
+		if len(devices) == 0 {
+			if isRecordRelated(rec, "", r.token, r.kid) {
+				return &ResolveError{
+					Code:    "private_guard",
+					Message: fmt.Sprintf("refusing unsealed %s %s: token matches private material %s", method, cleanPath, rec.stem),
+				}
+			}
+			continue
+		}
+		for _, dev := range devices {
+			if isRecordRelated(rec, dev, r.token, r.kid) {
+				return &ResolveError{
+					Code:    "private_guard",
+					Message: fmt.Sprintf("refusing unsealed %s %s: target matches private material %s", method, cleanPath, rec.stem),
+				}
+			}
+		}
+	}
+	return nil
+}
 
 // Long-poll budget per events request (the relay caps REST at 25 s) and the
 // reconnect backoff bounds.
@@ -42,22 +178,24 @@ var (
 )
 
 func NewRelayTransport(base, device, token string, client *http.Client) (*RelayTransport, error) {
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("invalid relay URL")
+	canonBase, err := canonicalizeRelayURL(base)
+	if err != nil {
+		return nil, err
 	}
-	if device == "" || strings.ContainsAny(device, "/?#\\\x00") || device == "." || device == ".." {
-		return nil, fmt.Errorf("relay requires a valid --device ID")
+	if err := validateDeviceID(device); err != nil {
+		return nil, err
 	}
-	if strings.ContainsAny(token, "\r\n") {
-		return nil, fmt.Errorf("invalid relay token")
+	if token != "" {
+		if err := validateToken(token); err != nil {
+			return nil, err
+		}
 	}
 	if client == nil {
 		client = &http.Client{}
 	}
 	hc := *client
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &RelayTransport{base: strings.TrimRight(base, "/"), device: device, token: token, http: &hc}, nil
+	return &RelayTransport{base: canonBase, device: device, token: token, http: &hc}, nil
 }
 
 func (r *RelayTransport) request(ctx context.Context, method, path string, body any, auth bool) (Result, error) {
@@ -72,11 +210,22 @@ func (r *RelayTransport) request(ctx context.Context, method, path string, body 
 			return nil, err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, r.base+path, bytes.NewReader(data))
+	if err := r.guardPlaintextRequest(method, path, data); err != nil {
+		return nil, err
+	}
+	upperMethod := strings.ToUpper(method)
+	if (upperMethod == "GET" || upperMethod == "HEAD") && len(data) > 0 {
+		return nil, &ResolveError{Code: "invalid_args", Message: fmt.Sprintf("%s %s must not carry a request body", upperMethod, path)}
+	}
+	var bodyReader io.Reader
+	if len(data) > 0 {
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.base+path, bodyReader)
 	if err != nil {
 		return nil, err
 	}
-	if body != nil {
+	if len(data) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if auth {
@@ -95,20 +244,20 @@ func (r *RelayTransport) request(ctx context.Context, method, path string, body 
 		return nil, fmt.Errorf("relay response exceeds 64 KB")
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, fmt.Errorf("%w (HTTP %d): %s", ErrRelayAuth, resp.StatusCode, data)
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: extractJSONErrorCode(data), Body: string(data), auth: true}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &RelayHTTPError{resp.StatusCode, string(data)}
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: extractJSONErrorCode(data), Body: string(data)}
 	}
 	out, err := decode(data)
 	if err != nil {
 		return nil, err
 	}
 	if fmt.Sprint(out["code"]) == "4401" || fmt.Sprint(out["error"]) == "4401" {
-		return nil, fmt.Errorf("%w (4401)", ErrRelayAuth)
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: "4401", Body: string(data), auth: true}
 	}
 	if out["ok"] == false || out["error"] != nil {
-		return nil, fmt.Errorf("relay error: %v", out)
+		return nil, &RelayHTTPError{Status: resp.StatusCode, Code: extractJSONErrorCode(data), Body: string(data)}
 	}
 	return out, nil
 }
@@ -202,6 +351,9 @@ func (r *RelayTransport) Events(ctx context.Context, n int, emit func(json.RawMe
 	}
 }
 func (r *RelayTransport) State(ctx context.Context, patch Result) (Result, error) {
+	if r.privateLink != nil {
+		return nil, fmt.Errorf("private_mode: state is disabled on private links")
+	}
 	return r.command(ctx, "state", patch)
 }
 func (r *RelayTransport) Mood(ctx context.Context, mood string) (Result, error) {
@@ -211,6 +363,9 @@ func (r *RelayTransport) Mood(ctx context.Context, mood string) (Result, error) 
 	return r.command(ctx, "mood", Result{"mood": mood})
 }
 func (r *RelayTransport) Show(ctx context.Context, text string, wpm int) (Result, error) {
+	if r.privateLink != nil {
+		return r.showPrivate(ctx, text, wpm)
+	}
 	if err := validateText(text); err != nil {
 		return nil, err
 	}
@@ -257,6 +412,9 @@ func (r *RelayTransport) Say(ctx context.Context, opts SayOptions) (Result, erro
 	if opts.WAV != "" {
 		return nil, fmt.Errorf("relay say accepts text, not local WAV files")
 	}
+	if r.privateLink != nil {
+		return r.showPrivate(ctx, opts.Text, 300)
+	}
 	if err := validateText(opts.Text); err != nil {
 		return nil, err
 	}
@@ -267,6 +425,9 @@ func (r *RelayTransport) Say(ctx context.Context, opts SayOptions) (Result, erro
 	return r.audio(ctx, "say", args, opts.Async)
 }
 func (r *RelayTransport) Listen(ctx context.Context, opts ListenOptions) (Result, error) {
+	if r.privateLink != nil {
+		return nil, fmt.Errorf("private_mode: listen is disabled on private links")
+	}
 	if opts.Out != "" || opts.Force {
 		return nil, fmt.Errorf("relay listen returns text; --out and --force require HTTP mode")
 	}
@@ -296,7 +457,11 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 	pollCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		out, err := r.request(pollCtx, "GET", "/v1/jobs/"+url.PathEscape(job), nil, true)
+		remaining, _ := pollCtx.Deadline()
+		waitS := (time.Until(remaining) + time.Second - 1) / time.Second
+		started := time.Now()
+		path := fmt.Sprintf("/v1/jobs/%s?wait_s=%d", url.PathEscape(job), waitS)
+		out, err := r.request(pollCtx, "GET", path, nil, true)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -304,7 +469,11 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 			if errors.Is(pollCtx.Err(), context.DeadlineExceeded) {
 				return pending, nil
 			}
-			return nil, err
+			var httpErr *RelayHTTPError
+			if !errors.As(err, &httpErr) || httpErr.Status != http.StatusTooManyRequests {
+				return nil, err
+			}
+			out = pending
 		}
 		status, _ := out["status"].(string)
 		switch status {
@@ -319,7 +488,7 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 		default:
 			return nil, fmt.Errorf("relay job %s: missing or unknown status %q", job, status)
 		}
-		timer := time.NewTimer(100 * time.Millisecond)
+		timer := time.NewTimer(time.Second - time.Since(started))
 		select {
 		case <-pollCtx.Done():
 			timer.Stop()
@@ -332,15 +501,40 @@ func (r *RelayTransport) Wait(ctx context.Context, job string, timeout time.Dura
 	}
 }
 func (r *RelayTransport) Pair(ctx context.Context, code, name string) (Result, error) {
-	if len(code) != 8 || strings.Trim(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789") != "" {
+	if !isValidLegacyCode(code) {
 		return nil, fmt.Errorf("link code must be 8 characters A-Z or 2-9")
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("agent name is required")
 	}
+	if r.Warn != nil {
+		fmt.Fprintln(r.Warn, "this Molty is not private")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	out, err := r.request(ctx, "POST", "/v1/pair", Result{"device_id": r.device, "link_code": code, "agent_name": name}, false)
+	out, err := r.request(ctx, "POST", "/v1/pair", Result{"device_id": r.device, "link_code": code, "agent_name": name, "wait_s": 8}, false)
+	for err == nil && out["status"] == "pending" {
+		id, _ := out["pair_id"].(string)
+		if id == "" {
+			return nil, fmt.Errorf("relay pair returned pending without a pickup ID")
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return out, fmt.Errorf("pair pickup %s: %w", id, ctx.Err())
+		case <-timer.C:
+		}
+		picked, pickupErr := r.request(ctx, "POST", "/v1/pair", Result{"device_id": r.device, "pair_id": id, "wait_s": 8}, false)
+		if pickupErr != nil {
+			var httpErr *RelayHTTPError
+			if errors.As(pickupErr, &httpErr) && httpErr.Status == http.StatusTooManyRequests {
+				continue
+			}
+			return out, fmt.Errorf("pair pickup %s: %w", id, pickupErr)
+		}
+		out = picked
+	}
 	if err != nil {
 		return nil, err
 	}

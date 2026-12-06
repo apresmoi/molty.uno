@@ -24,6 +24,12 @@ char *mole_fluid_creature_info(unsigned *gen) {
 }
 static int acted = -1, acts;
 void mole_fluid_act(int a) { acted = a; acts++; }
+void mole_fluid_cue_mood(int mood, unsigned ver) { (void)mood; (void)ver; }
+unsigned mole_fluid_text_ver(void) { return 1; }
+bool mole_fluid_text_shown(unsigned ver, int word) { (void)ver; (void)word; return true; }
+bool mole_fluid_screen_on(void) { return true; }
+bool link_ask_pending(void) { return false; }
+bool self_update_busy(void) { return false; }
 static float prog_pct = -2.f; static int prog_n, prog_done;
 void mole_fluid_progress(float pct, bool done) { prog_pct = pct; prog_n++; prog_done += done; }
 /* the creature's gestures: the shared ones, and one of its own (a package's eat) */

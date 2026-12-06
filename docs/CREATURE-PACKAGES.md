@@ -298,6 +298,7 @@ per output component.
   (rotations take the shorter way and are normalised); CUBICSPLINE: in-tangent, value, out-tangent a key (glTF's order),
   the tangents per frame; STEP: one value. A channel that is the rest pose all through is left out.
 - A loop's last key interpolates to frame `frames` (its first key again), so it closes smoothly.
+- The device accepts up to 4096 frames and 240 channels per clip. Decoded key frames and values across all clips may use up to 2 MiB.
 - `from`, `to`: the pose families it starts and ends in. `view`: the camera's yaw for it in degrees (0 in front, -90 from the
   creature's right). Root motion is the root node's translation: it carries on from clip to clip.
 - Keys come from the posed Blender rig (IK solved, so plain FK), reduced greedily while the curve stays within 0.003

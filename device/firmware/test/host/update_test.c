@@ -317,39 +317,88 @@ static void test_download(void) {
 static void test_boot(void) {
     assert(upd_boot_rule(false, false) == UPD_BOOT_NOTHING && upd_boot_rule(false, true) == UPD_BOOT_NOTHING);
     assert(upd_boot_rule(true, false) == UPD_BOOT_AWAIT_SETTLE);       /* /api/ota, no relay link at install */
-    assert(upd_boot_rule(true, true) == UPD_BOOT_AWAIT_WELCOME);   /* a self-update while linked */
-    /* await: valid on welcome, rollback only after the window, wait in between */
-    upd_boot_t r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, false, 0) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_WELCOME);
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US - 1) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_WELCOME);
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US) == UPD_GUARD_ROLLBACK);
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, true, 5) == UPD_GUARD_MARK_VALID);
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US * 2) == UPD_GUARD_MARK_VALID);   /* welcome wins */
-    /* one decision per boot: the window's timer rolled back, then the welcome lands -> nothing */
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US) == UPD_GUARD_ROLLBACK);
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US + 1) == UPD_GUARD_DONE);
-    /* the welcome kept it, then the timer fires -> nothing (no rollback of a kept image) */
-    r = UPD_BOOT_AWAIT_WELCOME;
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US - 1) == UPD_GUARD_MARK_VALID);
-    assert(upd_guard_step(&r, true, UPD_WELCOME_WINDOW_US) == UPD_GUARD_DONE);
-    assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US * 2) == UPD_GUARD_DONE);
-    /* not armed: valid once it has run UPD_SETTLE_US (once), welcome or not, never a rollback of its own: a
-     * crash before that is a reset while pending, which the bootloader rolls back */
-    r = UPD_BOOT_AWAIT_SETTLE;
-    assert(upd_guard_step(&r, false, 0) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_boot_rule(true, true) == UPD_BOOT_AWAIT_SETTLE);        /* first boot after legacy update: local validation, never welcome-gated */
+    /* pending image with welcome withheld forever: valid once settle passes, never rolls back */
+    upd_boot_t r = upd_boot_rule(true, true);
+    assert(upd_guard_step_local(&r, true, 0) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_step_local(&r, true, UPD_SETTLE_US - 1) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_step_local(&r, true, UPD_SETTLE_US) == UPD_GUARD_MARK_VALID && r == UPD_BOOT_NOTHING);
+    assert(upd_guard_step_local(&r, true, UPD_WELCOME_WINDOW_US * 2) == UPD_GUARD_DONE);
+    /* a failed local check (display / touch / NVS / link_e2e) rolls back immediately */
+    r = upd_boot_rule(true, true);
+    assert(upd_guard_step_local(&r, false, 1000) == UPD_GUARD_ROLLBACK && r == UPD_BOOT_NOTHING);
+    assert(upd_guard_step_local(&r, true, UPD_SETTLE_US) == UPD_GUARD_DONE);
+    /* relay welcome before settle does not bypass settle */
+    r = upd_boot_rule(true, false);
     assert(upd_guard_step(&r, true, UPD_SETTLE_US - 1) == UPD_GUARD_WAIT && r == UPD_BOOT_AWAIT_SETTLE);
     assert(upd_guard_step(&r, false, UPD_SETTLE_US) == UPD_GUARD_MARK_VALID);
     assert(upd_guard_step(&r, true, UPD_SETTLE_US * 10) == UPD_GUARD_DONE);
+    /* not pending: nothing to do */
     r = UPD_BOOT_NOTHING;
+    assert(upd_guard_step_local(&r, false, 0) == UPD_GUARD_DONE);
     assert(upd_guard_step(&r, false, UPD_WELCOME_WINDOW_US * 10) == UPD_GUARD_DONE);
-    assert(upd_guard_step(&r, true, 0) == UPD_GUARD_DONE);
-    /* armed only when the installing image was itself linked */
-    assert(upd_should_arm(true) && !upd_should_arm(false));
-    /* the window fits inside the relay's 5 min after the accept */
-    assert(UPD_WELCOME_WINDOW_US < 300LL * 1000000);
+    /* E2E firmware never arms a relay-welcome gate */
+    assert(!upd_should_arm(true) && !upd_should_arm(false));
+}
+
+typedef struct {
+    bool mark_ret;
+    int mark_calls;
+    int rollback_calls;
+} guard_cb_ctx_t;
+
+static bool cb_mark_valid(void *v) {
+    guard_cb_ctx_t *c = (guard_cb_ctx_t *)v;
+    c->mark_calls++;
+    return c->mark_ret;
+}
+
+static void cb_rollback(void *v) {
+    guard_cb_ctx_t *c = (guard_cb_ctx_t *)v;
+    c->rollback_calls++;
+}
+
+static void test_guard_boot_state_machine(void) {
+    /* Startup ordering: zero-initialized state defaults image_valid to false before boot init runs. */
+    upd_guard_boot_t g;
+    memset(&g, 0, sizeof(g));
+    assert(!g.image_valid);
+
+    /* OTA get-state failure / unverified partition keeps image_valid false forever. */
+    upd_guard_boot_init(&g, UPD_OTA_UNVERIFIED, false, true);
+    assert(!g.image_valid && g.rule == UPD_BOOT_NOTHING);
+    guard_cb_ctx_t cb = { true, 0, 0 };
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US * 2, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_DONE);
+    assert(!g.image_valid && cb.mark_calls == 0 && cb.rollback_calls == 0);
+
+    /* Valid OTA state with failed local checks stays image_valid == false. */
+    upd_guard_boot_init(&g, UPD_OTA_VALID, false, false);
+    assert(!g.image_valid);
+    upd_guard_boot_init(&g, UPD_OTA_VALID, false, true);
+    assert(g.image_valid);
+
+    /* Pending verify: mark_valid flash API failure must NOT set image_valid true! */
+    cb = (guard_cb_ctx_t){ false, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(!g.image_valid && g.rule == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US - 1, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_WAIT);
+    assert(!g.image_valid && cb.mark_calls == 0);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_MARK_VALID);
+    assert(!g.image_valid && cb.mark_calls == 1 && cb.rollback_calls == 0);
+
+    /* Pending verify: failed local check invokes rollback and leaves image_valid false if rollback returns. */
+    cb = (guard_cb_ctx_t){ true, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(!g.image_valid);
+    assert(upd_guard_boot_eval(&g, false, 1000, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_ROLLBACK);
+    assert(!g.image_valid && cb.rollback_calls == 1 && cb.mark_calls == 0);
+
+    /* Pending verify: local_ok + settle + mark_valid success sets image_valid true. */
+    cb = (guard_cb_ctx_t){ true, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(!g.image_valid);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_MARK_VALID);
+    assert(g.image_valid && cb.mark_calls == 1 && cb.rollback_calls == 0);
 }
 
 int main(void) {
@@ -360,5 +409,6 @@ int main(void) {
     test_session();
     test_download();
     test_boot();
+    test_guard_boot_state_machine();
     puts("UPDATE PASS: args (https + baked repo + version + board, sha256 hex, size ≤ slot, job/timeout), confirm flow (version label ≤ 8 / version_too_long, update/later/timeout/cancelled → exact events), busy, console path (no events), progress ≤ 1 per 10 % and 1/s, download order (board tag, size, sha256 before set_boot; abort on every failure), mark-valid rule");
 }

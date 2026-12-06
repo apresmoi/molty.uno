@@ -22,21 +22,23 @@ void link_code_generate(char out[9], uint32_t (*random)(void *), void *ctx)
     out[8] = 0;
 }
 
-void link_id_generate(char out[LINK_ID_LEN + 1], uint32_t (*random)(void *), void *ctx)
+void link_id_from_hash(char out[LINK_ID_LEN + 1], const uint8_t hash[32])
 {
+    static const char hex[] = "0123456789abcdef";
     memcpy(out, "molty-", 6);
-    for (int i = 6; i < LINK_ID_LEN;) {
-        char c;
-        if (!link_code_char((uint8_t)random(ctx), &c)) continue;
-        out[i++] = c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+    for (int i = 0; i < 16; i++) {
+        out[6 + 2 * i] = hex[hash[i] >> 4];
+        out[7 + 2 * i] = hex[hash[i] & 15];
     }
     out[LINK_ID_LEN] = 0;
 }
 
 bool link_id_valid(const char *id)
 {
-    return id && strlen(id) == LINK_ID_LEN && !strncmp(id, "molty-", 6)
-        && strspn(id + 6, "abcdefghijklmnopqrstuvwxyz23456789") == 10;
+    if (!id || strncmp(id, "molty-", 6)) return false;
+    size_t len = strlen(id + 6);
+    return (len == 10 && strspn(id + 6, "abcdefghijklmnopqrstuvwxyz23456789") == len) ||
+           (len == 32 && strspn(id + 6, "0123456789abcdef") == len);
 }
 
 bool link_url_valid(const char *url)

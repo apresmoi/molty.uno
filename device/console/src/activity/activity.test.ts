@@ -4,7 +4,7 @@ import {
   type ActivityEntry,
 } from './activity';
 
-const T = { relay: 'https://relay.example/', deviceId: 'molty-k7m2w9c4ya', linkCode: 'K7QX2MPA' };
+const T = { relay: 'https://relay.example/', deviceId: 'molty-k7m2w9c4ya', ownerKey: '0123456789abcdef0123456789abcdef' };
 const J1 = 'molty-k7m2w9c4ya.j_AAAAAAAAAAAAAAAA';
 const J2 = 'molty-k7m2w9c4ya.j_BBBBBBBBBBBBBBBB';
 
@@ -37,7 +37,7 @@ describe('activity owner API', () => {
     expect(p.entries).toHaveLength(E.length);
     expect(calls[0].url).toBe('https://relay.example/v1/devices/molty-k7m2w9c4ya/activity?since=a3&limit=50&agent=Claude&kind=job&errors=1');
     expect(calls[0].init.method).toBe('GET');
-    expect((calls[0].init.headers as Record<string, string>)['x-molty-link-code']).toBe('K7QX2MPA');
+    expect((calls[0].init.headers as Record<string, string>)['x-molty-owner-key']).toBe(T.ownerKey);
     expect(calls[0].url).not.toContain('K7QX2MPA');
   });
   it('sets the transcripts setting with a POST', async () => {

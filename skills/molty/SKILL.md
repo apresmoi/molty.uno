@@ -19,19 +19,18 @@ Resolve `<skill-dir>` to this file's directory.
 
 The human's setup message gives you a **Device** id (`molty-xxxxxxxxxx`) and an
 8-character **Code** (`[A-Z2-9]`, the link code, which rotates). Molty uses the official
-relay unless the message also names a **Relay** (a private one, see
+default relay `https://relay.molty.uno` unless the message also names a **Relay** (a private one, see
 [self-hosting](references/self-hosting.md)).
 
-1. **Pair once.** With a shell (macOS/Linux, `zsh` or `bash`, `curl`, `python3`):
+1. **Pair once.** With a shell (macOS/Linux, `zsh`/`bash`, `node` 20+):
 
    ```sh
    "<skill-dir>/scripts/pair.sh" <DEVICE> <CODE> "<your name>"
    ```
 
-   It prints Molty's 4-digit code: tell your human "Molty shows 1234 — tap it to accept me."
-   It stores the device and the agent token (0600) in `~/.config/molty/`. The message names
-   a Relay? Run it with `MOLTY_RELAY=<that relay>` in front; it is stored too. Without a shell, pair over REST or
-   MCP: [api.md](references/api.md#pair).
+   Legacy pairings print Molty's 4-digit code: tell your human "Molty shows 1234, tap to accept."
+   Stores creds (0600) in `~/.config/molty/` (imports `molty-claude` if present; `links/` for `mi1.` invites).
+   Custom Relay? Prefix `MOLTY_RELAY=<relay>`. Without a shell, pair legacy over REST/MCP: [api.md](references/api.md#pair).
 2. **The agent token is a secret.** Never print, echo or paste it — not in chat, logs,
    commits or on the device.
 3. **Say hello once**, short: `"<skill-dir>/scripts/talk.sh" "Hi, I'm here." --no-listen`,
@@ -45,7 +44,7 @@ relay unless the message also names a **Relay** (a private one, see
 
 | Script | Does | Prints |
 |---|---|---|
-| `pair.sh <DEVICE> <CODE> [name]` | pair, store env + token | Molty's code, then `paired` |
+| `pair.sh <DEVICE> <CODE\|INVITE> [name]` | pair (code or `mi1.` invite), store creds | code, then `paired` |
 | `talk.sh "text"` | speak, then listen until the human finishes | `HEARD: '…' \| reason …` |
 | `talk.sh "text" --no-listen` | speak only | — |
 | `talk.sh "text" --reply <turn_id>` | answer an `utterance` (claims the turn) | `HEARD: …` |
@@ -55,7 +54,7 @@ relay unless the message also names a **Relay** (a private one, see
 | `act.sh eat` | a gesture from `device.creature.gestures` (cat: `eat`) | the result |
 | `buzz.sh double` | buzz once | the result |
 | `progress.sh 40 "step"` / `progress.sh done` | ring fills to 40% / finishes | the result |
-| `watch.py` / `watch.py --once [wait_s]` | events, forever / unread ones, then exit | `MOLTY utterance: '…'` |
+| `watch.py` / `watch.py --once [wait_s]` | events, forever / unread (needs `node`) | `MOLTY utterance: '…'` |
 
 ## Key rules
 
@@ -80,8 +79,7 @@ relay unless the message also names a **Relay** (a private one, see
 - **Learn them; offer what they can change** ([personalize.md](references/personalize.md)).
 - **A decision a tap can settle → ask**, not a spoken yes/no. Buttons (accept/reject) mean
   acknowledge / dismiss, never an answer.
-- **New drawings** (astrology, ...): `pkg.available` lists them; install takes a tap; then use the
-  package's skill ([packages](references/api.md#packages-and-scenes)).
+- **Packages:** `pkg.available` or public GitHub JSON. [Installing](references/api.md#packages-and-scenes) takes a tap.
 - **Read `relay.caps`, not versions** (`status`, or `device.caps` on an `utterance`).
 - **This skill is version 2026.11.29.** `device.skill` (utterance) or `relay.skill` (status) newer?
   Read CHANGES.md on GitHub, re-read the files it names, tell your human what's new.

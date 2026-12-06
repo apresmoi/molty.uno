@@ -4,63 +4,36 @@
 //   atlas.mjs place --name Berlin --lat 52.52 --lon 13.40 --tz Europe/Berlin | place --forget | place
 //   atlas.mjs open [<kind>] | show <object> [--where] | tonight [--see eye|binoculars] | find <words>
 //   atlas.mjs install | status          options: --at <ISO time>, --order fame|up, --dry-run
-// Reads the pairing the molty skill stored (~/.config/molty/env + token; MOLTY_CONFIG_DIR, MOLTY_RELAY, MOLTY_DEVICE
-// override); keeps the place next to it (atlas-place.json), a town rounded to 0.1 degree, never sent anywhere: Molty
+// Reads the pairing via the shared molty client (skills/molty/scripts/lib/client.mjs); keeps the
+// place next to it (atlas-place.json), a town rounded to 0.1 degree, never sent anywhere: Molty
 // gets directions, heights and times worked out from it. Installs the atlas package first when Molty lacks it (Molty asks
 // your human with one tap), sends every kind's objects (atlas.load), the screen (scene.play) and where to start
 // (atlas.show). Prints `SAY: <line>`, `FACTS: <json>` and, with no place kept, `ASK: <question>`. Never prints the token.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { configDir, createSkillSession, readPackageEntry } from '../../molty/scripts/lib/client.mjs';
 import * as sky from './sky.mjs';
 import { CAT, byId, glassName, list, load } from './wire.mjs';
 
 const PKG = 'atlas';
-const RAW = 'https://raw.githubusercontent.com/apresmoi/molty.uno/main/';
-const INDEX = process.env.MOLTY_PKG_INDEX ?? `${RAW}packages/index.json`;
-const DEFAULT_RELAY = 'https://molty-relay.alicenet.workers.dev'; // the molty skill's default relay (MOLTY_RELAY overrides)
 const VALUED = ['--name', '--lat', '--lon', '--tz', '--see', '--at', '--order', '--ttl'];
 const argv = process.argv.slice(2), flag = (k) => argv.includes(k), opt = (k, d) => { const i = argv.indexOf(k); return i < 0 ? d : argv[i + 1]; };
 const [what, ...words] = argv.filter((a, i) => !a.startsWith('--') && !VALUED.includes(argv[i - 1]));
 const dry = flag('--dry-run'), now = opt('--at') ? new Date(opt('--at')) : new Date();
-const DIR = process.env.MOLTY_CONFIG_DIR ?? join(homedir(), '.config/molty'), PLACE = join(DIR, 'atlas-place.json');
+const DIR = configDir(), PLACE = join(DIR, 'atlas-place.json');
 
 // ---- the place: with you only, a town, never finer than 0.1 degree (about 10 km) ----
 const place = existsSync(PLACE) ? JSON.parse(readFileSync(PLACE, 'utf8')) : null;
 const ASK = 'Where are you? A town is enough.';
 
-// ---- the relay (as molty-astro's astro.mjs) ----
-function config() {
-  const env = {};
-  if (existsSync(join(DIR, 'env'))) for (const l of readFileSync(join(DIR, 'env'), 'utf8').split('\n')) { const m = /^\s*(?:export\s+)?([A-Z_]+)=["']?([^"'\s]*)/.exec(l); if (m) env[m[1]] = m[2]; }
-  const relay = (process.env.MOLTY_RELAY ?? env.MOLTY_RELAY ?? DEFAULT_RELAY).replace(/\/$/, ''), device = process.env.MOLTY_DEVICE ?? env.MOLTY_DEVICE;
-  const token = existsSync(join(DIR, 'token')) ? readFileSync(join(DIR, 'token'), 'utf8').trim() : '';
-  if (!device || !token) throw new Error('not paired: pair with the molty skill first (scripts/pair.sh <DEVICE> <CODE>)');
-  return { relay, device, token };
-}
-const cfg = () => (cfg.v ??= config());
-async function rest(path, init = {}) {
-  const { relay, token } = cfg();
-  return (await fetch(relay + path, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'molty-atlas' } })).json();
-}
+// ---- the relay (shared guarded transport) ----
+const session = createSkillSession({ userAgent: 'molty-atlas' });
 /** One relay command; follows a pending job to its end. Returns the result or throws {code}. */
 async function send(name, args, wait = false) {
   if (dry) { console.log(JSON.stringify({ name, args })); return name === 'pkg.list' ? { packages: [] } : {}; }
-  let out = await rest(`/v1/devices/${cfg().device}/cmd`, { method: 'POST', body: JSON.stringify({ name, args, ...(wait ? { wait } : {}) }) });
-  for (let i = 0; i < 40 && out.ok && ['pending', 'queued', 'running'].includes(out.result?.status); i++) {
-    const job = await rest(`/v1/jobs/${out.result.job}?wait_s=8`);
-    out = job.status === 'done' ? { ok: true, result: job.result ?? {} } : job.status === 'failed' ? { ok: false, error: job.error, message: job.detail } : { ok: true, result: job };
-  }
-  if (!out.ok) throw Object.assign(new Error(`${name}: ${out.error}${out.message ? ` (${out.message})` : ''}`), { code: out.error });
-  return out.result;
+  return session.send(name, args, { wait });
 }
-async function entry() {
-  const index = /^https?:/.test(INDEX) ? await (await fetch(INDEX)).json() : JSON.parse(readFileSync(INDEX, 'utf8'));
-  const e = index[PKG];
-  if (!e) throw new Error(`no ${PKG} in ${INDEX}`);
-  const root = /^https?:/.test(INDEX) ? new URL('..', INDEX).href : RAW;
-  return { id: PKG, url: root + e.path, sha256: e.sha256, size: e.size, name: e.name, version: e.version };
-}
+const entry = () => readPackageEntry(PKG);
 async function install({ version, ...args }) {
   console.error(`Molty is asking your human to install ${args.name}: waiting for their tap (the question stays up 1 min)`);
   const r = await send('pkg.install', args, true);
@@ -68,7 +41,8 @@ async function install({ version, ...args }) {
   console.error(`installed ${r.installed ?? PKG} ${r.version ?? version}`);
 }
 async function ensure() {
-  const want = await entry(), have = (await send('pkg.list', {})).packages?.find((p) => p.id === PKG);
+  const have = (await send('pkg.list', {})).packages?.find((p) => p.id === PKG);
+  const want = await entry();
   if (have?.version !== want.version) await install(want);
 }
 
@@ -117,7 +91,7 @@ try {
     console.log(`SAY: ${p.name}, got it.`); process.exit(0);
   }
   if (what === 'find') { const o = find(words.join(' ')); console.log(`${o.id}\t${o.name}\t${o.kind}`); process.exit(0); }
-  if (what === 'install') { await install(await entry()); process.exit(0); }
+  if (what === 'install') { if (!dry) session.assertCommandSupported('pkg.install', {}); await install(await entry()); process.exit(0); }
   if (what === 'status') { const have = (await send('pkg.list', {})).packages?.find((p) => p.id === PKG); console.log(have ? `${PKG} ${have.version}` : `no ${PKG} on Molty`); process.exit(0); }
   if (what === 'open') {
     const k = words.length ? kindOf(words.join(' ')) : null;

@@ -1,5 +1,6 @@
 #include "link_pair.h"
 #include "link_client.h"
+#include "link_e2e.h"
 #include "link_identity.h"
 #include "link_protocol.h"
 #include "link_audio.h"
@@ -30,7 +31,7 @@ static int64_t s_deadline;
  * client's config lock. */
 static struct { unsigned seq; bool ok; char name[128], reason[16]; } s_last;
 
-bool link_pair_active(void) { return atomic_load(&s_active); }
+bool link_pair_active(void) { return atomic_load(&s_active) || link_e2e_pair_active(); }
 
 void link_pair_status(cJSON *j)
 {
@@ -60,7 +61,7 @@ void link_pair_status(cJSON *j)
  * answers nothing. */
 void link_pair_tap(float dx, float dy)
 {
-    if (!atomic_load(&s_active)) return;
+    if (!atomic_load(&s_active) && !link_e2e_pair_prompt_shown()) return;
     const unsigned seq = atomic_load(&s_pair_seq);
     if (!seq || mole_fluid_ask_shown() != seq) return;
     const int w = molty_display_width(), h = molty_display_height();
@@ -103,6 +104,44 @@ esp_err_t link_ui_show_pair(const char *agent_name, const char *code)
     return e;
 }
 
+esp_err_t link_ui_show_pair_private(const char *agent_name, bool switching_to_private)
+{
+    link_ask_cancel();
+    esp_err_t e = mole_creature_select("fluid");
+    if (e != ESP_OK) return e;
+    fluid_ask_q_t q;
+    memset(&q, 0, sizeof(q));
+    const char *who = agent_name && agent_name[0] ? agent_name : "an agent";
+    int len = (int)strlen(who);
+    if (len > FLUID_ASK_TITLE_MAX - 11) len = FLUID_ASK_TITLE_MAX - 11;
+    char title[64];
+    snprintf(title, sizeof(title), "pair with %.*s?", len, who);
+    strcpy(q.title, title);
+    strcpy(q.detail, switching_to_private ? "older agents go quiet" : "tap accept to pair");
+    q.n = 2;
+    strcpy(q.label[0], "accept"); strcpy(q.label[1], "reject");
+    q.rgb[0] = fluid_ask_color(-1, 0); q.rgb[1] = fluid_ask_color(-1, 1);
+    s_hit = fluid_ask_hit(&q);
+    unsigned seq = 0;
+    e = mole_fluid_ask_show(&q, &seq);
+    atomic_store(&s_pair_seq, e == ESP_OK ? seq : 0u);
+    if (e == ESP_OK) {
+        atomic_store(&s_tap, -1);
+        haptic_cue("double");
+        s_boot_released = !molty_button_pressed(MOLTY_BTN_ACCEPT);
+        s_power_released = !molty_button_pressed(MOLTY_BTN_REJECT);
+    }
+    return e;
+}
+
+void link_pair_ui_close(int pick)
+{
+    if (pick >= 0) mole_fluid_ask_pick(pick);
+    mole_fluid_ask_end();
+    atomic_store(&s_pair_seq, 0u);
+    atomic_store(&s_tap, -1);
+}
+
 static void result(const char *req, bool ok, const char *reason, const char *agent_name)
 {
     s_last.seq++; s_last.ok = ok;
@@ -130,15 +169,26 @@ static void end_pair(int answer)
     atomic_store(&s_pair_seq, 0u);
 }
 
-void link_pair_cancel(void) { end_pair(-1); }
+void link_pair_cancel(void)
+{
+    end_pair(-1);
+    link_e2e_pair_cancel();
+}
 
 void link_pair_request(const cJSON *args)
 {
+    if (cJSON_HasObjectItem(args, "m1")) {
+        link_e2e_pair_request(args);
+        return;
+    }
     cJSON *req = cJSON_GetObjectItemCaseSensitive(args, "req");
     cJSON *name = cJSON_GetObjectItemCaseSensitive(args, "agent_name");
     cJSON *code = cJSON_GetObjectItemCaseSensitive(args, "code");
     if (!cJSON_IsString(req) || !req->valuestring[0] || strlen(req->valuestring) >= sizeof(s_req)) return;
     const char *who = cJSON_IsString(name) && strlen(name->valuestring) < sizeof(s_name) ? name->valuestring : NULL;
+    if (link_e2e_is_private()) {
+        result(req->valuestring, false, "private_mode", who); return;
+    }
     /* a board with neither touch nor an accept button could never say yes */
     bool can_accept = molty_board_has(MOLTY_CAP_TOUCH) || molty_board_has(MOLTY_CAP_BTN_ACCEPT);
     if (!can_accept || link_pair_active() || link_audio_busy() || !cJSON_IsString(name) || strlen(name->valuestring) > 120 ||
@@ -161,7 +211,21 @@ void link_pair_request(const cJSON *args)
 
 void link_pair_tick(void)
 {
-    if (!link_pair_active()) return;
+    if (link_e2e_pair_prompt_shown()) {
+        bool boot = molty_button_pressed(MOLTY_BTN_ACCEPT);
+        if (!boot) s_boot_released = true;
+        const int tap = atomic_exchange(&s_tap, -1);
+        bool accept = tap == 0 || (boot && s_boot_released);
+        bool power = molty_button_pressed(MOLTY_BTN_REJECT);
+        if (!power) s_power_released = true;
+        bool reject = (power && s_power_released) || tap == 1;
+        if (accept || reject) {
+            if (tap >= 0) haptic_touch();
+            link_e2e_pair_decide(accept && !reject, "rejected");
+        }
+        return;
+    }
+    if (!atomic_load(&s_active)) return;
     bool boot = molty_button_pressed(MOLTY_BTN_ACCEPT);
     if (!boot) s_boot_released = true;
     const int tap = atomic_exchange(&s_tap, -1);

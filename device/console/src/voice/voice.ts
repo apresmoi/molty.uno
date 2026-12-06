@@ -1,6 +1,6 @@
 // The owner's voice box (docs/AGENT-LINK.md "Voice box"): the relay's owner API
 // GET|POST|DELETE <relay>/v1/devices/<id>/voice, authenticated with the device's CURRENT
-// link code (header X-Molty-Link-Code) — the console reads it from Molty over the LAN
+// owner key (header X-Molty-Owner-Key) from the local console
 // (GET /api/link), the same "on Molty's network = owner" model as every local setting.
 // Pure: the Voice card (ui/voice-card.ts) renders what these return.
 
@@ -75,7 +75,7 @@ export class VoiceApiError extends Error {
   constructor(public code: string, message?: string) { super(message || code); }
 }
 
-export interface VoiceTarget { relay: string; deviceId: string; linkCode: string }
+export interface VoiceTarget { relay: string; deviceId: string; ownerKey: string }
 
 async function call(t: VoiceTarget, method: 'GET' | 'POST' | 'DELETE', body: unknown, fetchImpl: typeof fetch, timeoutMs = 8000): Promise<VoiceStatus> {
   const ctl = new AbortController();
@@ -85,7 +85,7 @@ async function call(t: VoiceTarget, method: 'GET' | 'POST' | 'DELETE', body: unk
     try {
       res = await fetchImpl(`${t.relay.replace(/\/+$/, '')}/v1/devices/${encodeURIComponent(t.deviceId)}/voice`, {
         method,
-        headers: { 'x-molty-link-code': t.linkCode, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { 'x-molty-owner-key': t.ownerKey, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: ctl.signal,
         cache: 'no-store',
@@ -150,8 +150,8 @@ export function voiceLabel(path: string): string {
 }
 
 /** The pairing command for the box, filled with this Molty's relay, id and current code. */
-export function pairCommand(t: VoiceTarget): string {
-  return `molty-voice pair --relay ${t.relay} --device ${t.deviceId} --link-code ${t.linkCode}`;
+export function pairCommand(t: VoiceTarget, linkCode: string): string {
+  return `molty-voice pair --relay ${t.relay} --device ${t.deviceId} --link-code ${linkCode}`;
 }
 
 const ENGINE_NAME: Record<ReflexEngine, string> = { local: 'the voice box', jev: 'Jev', openai: 'OpenAI', keywords: 'keywords' };

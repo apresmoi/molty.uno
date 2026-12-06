@@ -1437,7 +1437,7 @@ esp_err_t http_server_start(void)
     cfg.max_open_sockets = 7;      // headroom for WS + concurrent tabs
     cfg.lru_purge_enable = true;
     cfg.server_port      = 80;
-    cfg.max_uri_handlers = 56;     // 51 routes today (52 with DIAG_RING); headroom so new routes always fit
+    cfg.max_uri_handlers = 64;     // 55 routes today (56 with DIAG_RING); headroom so new routes always fit
 
     httpd_handle_t server = NULL;
     ESP_RETURN_ON_ERROR(httpd_start(&server, &cfg), TAG, "httpd_start failed");

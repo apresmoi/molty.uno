@@ -25,8 +25,8 @@ const mockLog = async () => (await fetch(`${MOCK}/__mock/log`)).json();
 const mock = (path, c = {}) => fetch(`${MOCK}/__mock/${path}`, { method: 'POST', body: JSON.stringify(c) });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The relay's owner voice-box API (GET|POST|DELETE /v1/devices/<id>/voice, X-Molty-Link-Code), faked here.
-const VOICE_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, x-molty-link-code' };
+// The relay's owner voice-box API (GET|POST|DELETE /v1/devices/<id>/voice, X-Molty-Owner-Key), faked here.
+const VOICE_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, x-molty-owner-key' };
 const voiceRelay = {
   calls: [],
   state: { mode: 'auto', voice: null, cloud: 'workers-ai', serving: { tts: 'box', stt: 'box' },
@@ -36,9 +36,9 @@ const voiceRelay = {
   async route(r) {
     const req = r.request();
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: VOICE_CORS });
-    const code = req.headers()['x-molty-link-code'];
+    const code = req.headers()['x-molty-owner-key'];
     this.calls.push({ method: req.method(), code, body: req.postData() });
-    if (code !== 'K7QX2MPA') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
+    if (code !== '0123456789abcdef0123456789abcdef') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
     const st = this.state;
     if (req.method() === 'POST') { const b = JSON.parse(req.postData() || '{}'); if (b.mode) st.mode = b.mode; if (b.voice !== undefined) st.voice = b.voice;
       if (b.reflex) { st.reflex.mode = b.reflex; st.reflex.engine = b.reflex === 'off' ? null : b.reflex === 'openai' ? 'keywords' : b.reflex === 'auto' ? 'local' : b.reflex; st.reflex.fallback = b.reflex === 'openai' ? 'no_key' : undefined; }
@@ -50,7 +50,7 @@ const voiceRelay = {
   },
 };
 
-// The relay's owner activity API (GET|POST /v1/devices/<id>/activity, X-Molty-Link-Code), faked here:
+// The relay's owner activity API (GET|POST /v1/devices/<id>/activity, X-Molty-Owner-Key), faked here:
 // two agents, a done talk (timings + device lines), a failed talk (voice_box_offline), a disconnect, a pairing.
 const JA = 'molty-k7m2w9c4ya.j_Qm9vZ2llV29vZ2ll', JB = 'molty-k7m2w9c4ya.j_R3Jva2JvdEZhaWxz', JC = 'molty-k7m2w9c4ya.j_U2hha2VUdXJuVHJj';
 // A shake turn with its trace (docs/AGENT-LINK.md "Turn trace"): a hard shake (noise trimmed), a
@@ -99,19 +99,19 @@ const activityRelay = {
   async audio(r) {
     const req = r.request();
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: VOICE_CORS });
-    const code = req.headers()['x-molty-link-code'];
+    const code = req.headers()['x-molty-owner-key'];
     this.audioCalls.push({ url: req.url(), code });
-    if (code !== 'K7QX2MPA') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
+    if (code !== '0123456789abcdef0123456789abcdef') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
     const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(40)]);
     return r.fulfill({ status: 200, headers: VOICE_CORS, contentType: 'audio/wav', body: wav });
   },
   async route(r) {
     const req = r.request();
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: VOICE_CORS });
-    const code = req.headers()['x-molty-link-code'];
+    const code = req.headers()['x-molty-owner-key'];
     const u = new URL(req.url());
     this.calls.push({ method: req.method(), code, since: u.searchParams.get('since'), body: req.postData() });
-    if (code !== 'K7QX2MPA') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
+    if (code !== '0123456789abcdef0123456789abcdef') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
     if (req.method() === 'POST') {
       const b = JSON.parse(req.postData() || '{}');
       if (typeof b.transcripts === 'boolean') this.transcripts = b.transcripts;
@@ -126,7 +126,7 @@ const activityRelay = {
   },
 };
 
-// The relay's owner speech API (GET|DELETE /v1/devices/<id>/speech, X-Molty-Link-Code): a calibrated human.
+// The relay's owner speech API (GET|DELETE /v1/devices/<id>/speech, X-Molty-Owner-Key): a calibrated human.
 const speechRelay = {
   calls: [],
   stats: {
@@ -138,9 +138,9 @@ const speechRelay = {
   async route(r) {
     const req = r.request();
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: VOICE_CORS });
-    const code = req.headers()['x-molty-link-code'];
+    const code = req.headers()['x-molty-owner-key'];
     this.calls.push({ method: req.method(), code });
-    if (code !== 'K7QX2MPA') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
+    if (code !== '0123456789abcdef0123456789abcdef') return r.fulfill({ status: 401, headers: VOICE_CORS, contentType: 'application/json', body: '{"ok":false,"error":"unauthorized"}' });
     if (req.method() === 'DELETE') this.stats = { ...this.stats, turns: { sampled: 0, total: 0, needed: 8 }, words: { median: null, p25: null, p75: null }, seconds: { median: null, p25: null, p75: null }, wpm: null, pauses: { per_turn: null, max_ms: null }, policy: { ...this.stats.policy, source: 'defaults', every_words: 8, every_ms: 4000 }, drafts: { ...this.stats.drafts, made: 0, used: 0, misfires: 0, dropped: {}, use_rate: null, misfire_rate: null, threshold: 4 }, partials: 0, reacts: 0 };
     return r.fulfill({ status: 200, headers: VOICE_CORS, contentType: 'application/json', body: JSON.stringify({ ok: true, result: this.stats }) });
   },
@@ -150,7 +150,7 @@ const browser = await chromium.launch();
 async function newPage(tag, { offline = false, viewport = PHONE } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: MOCK });
-  if (offline) await ctx.route((u) => !u.href.startsWith(MOCK), (r) => r.abort('internetdisconnected'));
+  if (!REAL || offline) await ctx.route((u) => !u.href.startsWith(MOCK), (r) => r.abort('internetdisconnected'));
   // The status page asks the device's relay for the latest release: answer from the mock.
   await ctx.route('**/v1/releases/latest*', async (r) => r.fulfill({ response: await ctx.request.get(`${MOCK}/__mock/release?${new URL(r.request().url()).searchParams}`), headers: { 'access-control-allow-origin': '*' } }));
   await ctx.route('**/v1/devices/*/voice', (r) => voiceRelay.route(r));
@@ -237,10 +237,19 @@ const canvasStats = (page) => page.evaluate(() => {
   await wait(1000);
   await noOverflow(page, 'molty');
   await shot(page, '03-molty');
+  await mock('config', { relayConnected: false });
   await page.getByRole('button', { name: 'Choose Octopus' }).click();
 
   // Agent
   await page.waitForURL(/#\/setup\/agent/);
+  const hiddenInvitation = async () => {
+    const view = await page.locator('.msg pre').innerText() + await page.locator('.adv').textContent();
+    return !/molty-k7m2w9c4ya|K7QX2MPA|molty pair --relay/.test(view) &&
+      await page.locator('.msg > button').isDisabled() &&
+      await page.locator('.adv .copy button:disabled').count() === 2;
+  };
+  ok(await hiddenInvitation(), 'agent: offline first boot hides IDs and disables invitation copies');
+  await mock('config', { relayConnected: true });
   await page.locator('.msg pre', { hasText: 'molty-k7m2w9c4ya' }).waitFor();
   const msg = await page.locator('.msg pre').innerText();
   // The mock device reports a private relay: the message names it; the skill comes from GitHub.
@@ -265,7 +274,9 @@ const canvasStats = (page) => page.evaluate(() => {
   await page.getByRole('button', { name: 'Save' }).click();
   await page.locator('.adv-msg', { hasText: 'Saved' }).waitFor();
   ok((await mockLog()).some((l) => l.path === '/api/link' && JSON.parse(l.body).relay_url === 'wss://relay.example.org'), 'agent: relay POSTed as ws origin');
-  ok((await page.locator('.msg pre').innerText()).includes('\nRelay: https://relay.example.org\n'), 'agent: message follows the new relay');
+  ok(await hiddenInvitation(), 'agent: relay change hides IDs and disables invitation copies until welcome');
+  await page.locator('.msg pre', { hasText: 'Relay: https://relay.example.org' }).waitFor();
+  ok((await page.locator('.msg pre').innerText()).includes('\nRelay: https://relay.example.org\n'), 'agent: message follows the welcomed relay');
   await noOverflow(page, 'agent advanced');
   await shot(page, '05-agent-advanced');
 
@@ -365,10 +376,10 @@ const canvasStats = (page) => page.evaluate(() => {
   await shot(page, '11-settings-agent');
   await mock('decide', { ok: true });
   await page.goto(`${MOCK}/#/voice`);
-  // Voice card: the owner's voice box, through the relay with the link code from GET /api/link
+  // Voice card: the owner's voice box, through the relay with the owner key from GET /api/link
   const vc = page.locator('.voice.card');
   await vc.locator('p', { hasText: 'voice box ⠂ connected ⠂ listens + speaks' }).waitFor({ timeout: 5000 });
-  ok(voiceRelay.calls.every((c) => c.code === 'K7QX2MPA'), 'settings voice: relay calls carry the current link code');
+  ok(voiceRelay.calls.every((c) => c.code === '0123456789abcdef0123456789abcdef'), 'settings voice: relay calls carry the owner key');
   ok(await vc.getByText('last turn: transcript 0.31 s after you stop').isVisible(), 'settings voice: last latencies');
   const modes = vc.getByRole('group', { name: 'voice mode' });
   ok(await modes.getByRole('button', { name: 'auto' }).getAttribute('aria-pressed') === 'true', 'settings voice: mode auto by default');
@@ -447,7 +458,7 @@ const canvasStats = (page) => page.evaluate(() => {
   await page.goto(`${MOCK}/#/activity`);
   const turns = page.locator('.act-turn');
   await turns.first().waitFor({ timeout: 5000 });
-  ok(activityRelay.calls.every((c) => c.code === 'K7QX2MPA'), 'activity: relay calls carry the current link code');
+  ok(activityRelay.calls.every((c) => c.code === '0123456789abcdef0123456789abcdef'), 'activity: relay calls carry the owner key');
   ok(await turns.count() === 3, 'activity: three turns (one per job)');
   ok(await page.locator('.act-item', { hasText: 'molty disconnected ⠂ close 1006' }).count() === 1, 'activity: device disconnect with its close code');
   // the agent's name is the row's own column, the line says what happened (not the name twice)
@@ -476,7 +487,7 @@ const canvasStats = (page) => page.evaluate(() => {
   await shakeTurn.getByRole('button', { name: 'download audio (wav)' }).click();
   const file = await dl;
   ok(file.suggestedFilename() === 'molty-j_U2hha2VUdXJuVHJj.wav', 'audio: saved as molty-<job>.wav');
-  ok(activityRelay.audioCalls.length === 1 && activityRelay.audioCalls[0].code === 'K7QX2MPA' && activityRelay.audioCalls[0].url.endsWith(`/activity/audio/${encodeURIComponent(JC)}`) && !activityRelay.audioCalls[0].url.includes('K7QX2MPA'),
+  ok(activityRelay.audioCalls.length === 1 && activityRelay.audioCalls[0].code === '0123456789abcdef0123456789abcdef' && activityRelay.audioCalls[0].url.endsWith(`/activity/audio/${encodeURIComponent(JC)}`) && !activityRelay.audioCalls[0].url.includes('0123456789abcdef0123456789abcdef'),
     'audio: fetched with the link code header, not in the URL');
   const ka = page.getByRole('group', { name: 'keep audio for debugging' });
   ok(await ka.getByRole('button', { name: 'off' }).getAttribute('aria-pressed') === 'true', 'keep audio: off by default');
@@ -514,7 +525,7 @@ const canvasStats = (page) => page.evaluate(() => {
   // speech habits: the relay's calibration, read with the link code; "start over" resets it
   const habits = page.getByLabel('speech habits');
   await habits.waitFor();
-  ok(speechRelay.calls.every((c) => c.code === 'K7QX2MPA'), 'speech habits: relay calls carry the current link code');
+  ok(speechRelay.calls.every((c) => c.code === '0123456789abcdef0123456789abcdef'), 'speech habits: relay calls carry the owner key');
   ok(await habits.getByText('14 words, 4.6 s (usually 8–22 words)').isVisible(), 'speech habits: a typical turn');
   ok(await habits.getByText('tuned: every 5 words or 2 s, none in the first 3 s').isVisible(), 'speech habits: the partial policy');
   ok(await habits.getByText(/6 played of 10 drafted \(70 %\)/).isVisible(), 'speech habits: the draft record');

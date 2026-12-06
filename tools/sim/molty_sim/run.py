@@ -137,21 +137,21 @@ async def run(o: Options) -> Path:
                 extra = ["--opener"]
             procs.append(await stack.bridge(voice_cfg, out / "bridge.log", o.stt_url, o.tts_url, o.tuning + extra))
         for _ in range(50):
-            vs = await rest.voice_status(dev.link_code)
+            vs = await rest.voice_status(dev.owner_key)
             if (vs.get("box") or {}).get("connected") or o.cloud:
                 break
             await asyncio.sleep(0.2)
         else:
             raise RuntimeError(f"the voice box never showed as connected: {vs}")
         if o.cloud:
-            vs = await rest.voice_set(dev.link_code, mode="cloud")
+            vs = await rest.voice_set(dev.owner_key, mode="cloud")
         print(f"voice box connected (mode {vs.get('mode')}); bridge tuning: {' '.join(o.tuning) or 'defaults'}", flush=True)
         if o.first_words:
             for _ in range(50):  # the box offers first words once its model answered
-                if ((await rest.voice_status(dev.link_code)).get("first_words") or {}).get("available"):
+                if ((await rest.voice_status(dev.owner_key)).get("first_words") or {}).get("available"):
                     break
                 await asyncio.sleep(0.3)
-            fw_set = await rest.voice_set(dev.link_code, first_words="opener")
+            fw_set = await rest.voice_set(dev.owner_key, first_words="opener")
             print(f"first words: {fw_set.get('first_words')}", flush=True)
 
         if sc.shake:
@@ -227,7 +227,7 @@ async def shake_run(o: Options, out: Path, ts: str, dev: SimDevice, rest: Rest, 
         rows = await shake_conversation(dev, rest, pump, turns, clips, o.scenario.arms, o.agent_gap_ms, o.drafter)
     finally:
         await pump.stop()
-    speech = await rest.speech(dev.link_code)
+    speech = await rest.speech(dev.owner_key)
     summary = drafts_summary(rows)
     summary["calibration"] = speech
     meta = {"run": ts, "scenario": o.scenario.name, "relay": "local wrangler dev" if not o.relay else relay_http, "device": device_id,

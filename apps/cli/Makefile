@@ -12,6 +12,7 @@ build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/molty ./cmd/molty
 
 test:
+	@test -z "$$($(GOFMT) -l .)" || { echo "gofmt needed (make -C apps/cli fmt):"; $(GOFMT) -l .; exit 1; }
 	$(GO) build ./... && $(GO) vet ./... && $(GO) test ./...
 
 fmt:

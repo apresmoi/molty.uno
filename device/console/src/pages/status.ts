@@ -27,9 +27,9 @@ export function statusPage(root: HTMLElement, { api }: AppCtx) {
     const r = reg.status === 'fulfilled' ? (reg.value as CreatureRegistry) : null;
     const s = st.status === 'fulfilled' ? (st.value as FluidState) : null;
     const l = ln.status === 'fulfilled' ? (ln.value as LinkInfo) : null;
-    if (!voice && l?.device_id && l.link_code) {
+    if (!voice && l?.device_id && l.owner_key) {
       const c = linkContext(l);
-      voice = await getVoice({ relay: c.relay, deviceId: c.deviceId, linkCode: c.linkCode }).catch(() => null);
+      voice = await getVoice({ relay: c.relay, deviceId: c.deviceId, ownerKey: l.owner_key }).catch(() => null);
       if (!alive) return;
     }
     mount(msg, !i && info.status === 'rejected' ? note('err', errText(info.reason)) : null);

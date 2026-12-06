@@ -32,6 +32,16 @@ esp_err_t link_ask_cmd(const cJSON *args, cJSON **result);
 typedef void (*link_ask_done_t)(int index, const char *reason);
 esp_err_t link_ask_open(const char *job, const char *title, const char *detail, const char *const *labels, const int32_t *colors, int n,
                         unsigned timeout_ms, link_ask_done_t done);
+/* Private sealed ask (link_e2e): opens the question bound to (kid, rid) and emits a sealed answer. */
+esp_err_t link_ask_open_private(const uint8_t kid[8], const uint8_t rid[16],
+                                const char *job, const char *title,
+                                const char *const *labels, const int32_t *colors,
+                                int n, unsigned timeout_ms);
+/* Silently cancels a pending private ask owned by kid (serialized onto link_task; safe from any task). */
+void link_ask_cancel_for_kid(const uint8_t kid[8]);
+/* Queue a button or shake event captured during a private ask; link_ask_tick seals it on link_task. */
+bool link_ask_queue_button(bool accept);
+bool link_ask_queue_shake(double peak_g, int reversals, unsigned ms);
 /* The option a tap at (dx, dy) px from the screen's centre picks among hit's answers (fluid_ask_pick), -1 for none. */
 int link_ask_pick(const fluid_ask_hit_t *hit, float dx, float dy);
 /* Something else takes the screen: a pending question ends "cancelled" (link task). */

@@ -369,14 +369,18 @@ describe("say / listen jobs", () => {
 });
 
 describe("forget + link code updates", () => {
-  it("forget wipes key, tokens and link; a new key can then claim", async () => {
+  it("forget wipes tokens and link and acknowledges authenticated retries", async () => {
     const { room, token, sock, kv, host } = await paired();
     await room.socketMessage(sock, JSON.stringify({ t: "forget" }));
     expect(sock.last("forgotten")).toBeDefined();
     expect(sock.closed?.code).toBe(4410);
-    expect(kv.data.size).toBe(0);
-    const fresh = await connect(room, host, b64Encode(new Uint8Array(32).fill(3)));
-    expect(fresh.last("welcome")).toBeDefined();
+    expect(kv.data.size).toBe(1);
+    expect(await kv.get("device")).toMatchObject({ forgotten: true });
+    const retry = await connect(room, host);
+    expect(retry.closed?.code).toBe(4410);
+    expect(retry.last("welcome")).toBeUndefined();
+    const wrong = await connect(room, host, b64Encode(new Uint8Array(32).fill(3)));
+    expect(wrong.closed?.code).toBe(4401);
     expect(await room.command(token, "status", {})).toMatchObject({ ok: false, error: "unauthorized" });
   });
 

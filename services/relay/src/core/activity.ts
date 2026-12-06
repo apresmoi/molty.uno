@@ -25,6 +25,7 @@
 // link codes) are never written. An agent reads only its own entries, the device lines of
 // its own jobs and the device's connects / disconnects around them (`visible`).
 
+import { DEVICE_ID_PATTERN } from "./protocol.js";
 import type { JsonObject } from "./protocol.js";
 import { isRecord } from "./protocol.js";
 import type { Clock, KV } from "./store.js";
@@ -91,6 +92,34 @@ export type ActivityDraft = Omit<ActivityEntry, "id">;
 export interface Who {
   who: string;
   agent: string;
+  private?: boolean;
+}
+
+const VALIDATED_ACTIVITY_ARGS: unique symbol = Symbol("validated_activity_args");
+export type ActivityArgOrigin = "sealed" | "metadata" | "legacy";
+
+/**
+ * Typed, validated call arguments accepted by ActivityLog.call().
+ * Raw caller objects and unvalidated strings cannot satisfy this type.
+ */
+export interface ValidatedActivityArgs {
+  readonly [VALIDATED_ACTIVITY_ARGS]: true;
+  readonly origin: ActivityArgOrigin;
+  readonly fields: JsonObject;
+}
+
+export function sealedActivityArgs(sealedBytes: number, extra?: { timeout_s?: number }): ValidatedActivityArgs {
+  const fields: JsonObject = { sealed_bytes: sealedBytes };
+  if (extra?.timeout_s !== undefined) fields.timeout_s = extra.timeout_s;
+  return Object.freeze({ [VALIDATED_ACTIVITY_ARGS]: true as const, origin: "sealed" as const, fields });
+}
+
+export function metadataActivityArgs(fields: JsonObject): ValidatedActivityArgs {
+  return Object.freeze({ [VALIDATED_ACTIVITY_ARGS]: true as const, origin: "metadata" as const, fields });
+}
+
+export function legacyActivityArgs(fields: JsonObject): ValidatedActivityArgs {
+  return Object.freeze({ [VALIDATED_ACTIVITY_ARGS]: true as const, origin: "legacy" as const, fields });
 }
 
 export interface ActivityQuery {
@@ -137,9 +166,9 @@ const KEY = {
 /** Every activity key starts with this (onForget wipes the prefix). */
 export const ACTIVITY_PREFIX = "al:";
 
-const SECRET_KEY = /secret|token|key|auth|passw|cookie|signature|credential|link_code|^headers$|^code$/i;
+const SECRET_KEY = /secret|token|key|auth|passw|cookie|signature|credential|link_code|invite|sealed|^headers$|^code$/i;
 /** An agent token, or anything shaped like a bearer credential. */
-const SECRET_VALUE = /^(?:Bearer\s+\S+|molty-[a-z2-9]{10}\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{40,})$/;
+const SECRET_VALUE = new RegExp(`^(?:Bearer\\s+\\S+|mi1\\.[A-Za-z0-9_-]{43}|${DEVICE_ID_PATTERN}\\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{40,})$`);
 /** Transcript-bearing fields: of call args (say / talk / ask / show) and of job data. */
 const TRANSCRIPT_ARGS = ["text", "say", "opener"];
 const TRANSCRIPT_DATA = ["heard", "said", "text"];
@@ -153,7 +182,7 @@ const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ");
 const TRACE_HEX_KEYS = new Set(["lv", "pause"]);
 
 /** Credentials inside free text (a say, a heard line, a device log line): replaced in place. */
-const SECRET_IN_TEXT = /Bearer\s+[A-Za-z0-9._~+/=-]+|molty-[a-z2-9]{10}\.[A-Za-z0-9_-]{20,}/g;
+const SECRET_IN_TEXT = new RegExp(`Bearer\\s+[A-Za-z0-9._~+/=-]+|mi1\\.[A-Za-z0-9_-]{43}|${DEVICE_ID_PATTERN}\\.[A-Za-z0-9_-]{20,}`, "g");
 
 /**
  * THE sanitizer, applied to every entry at the single write path (append): any string under a
@@ -193,6 +222,12 @@ function sanitize(d: ActivityDraft): void {
  */
 export function summarizeArgs(op: string, args: unknown): JsonObject | undefined {
   if (!isRecord(args)) return undefined;
+  if (typeof args.sealed === "string") {
+    return {
+      sealed_bytes: args.sealed.length,
+      ...(typeof args.timeout_s === "number" && Number.isFinite(args.timeout_s) ? { timeout_s: args.timeout_s } : {}),
+    };
+  }
   if (op === "webhook") {
     const spec = isRecord(args.spec) ? args.spec : {};
     const out: JsonObject = { action: typeof args.action === "string" ? args.action : "get" };
@@ -322,6 +357,7 @@ export class ActivityLog {
   private readonly log: NonNullable<ActivityDeps["log"]>;
   /** Appends are serialized: concurrent requests must not race the head chunk. */
   private chain: Promise<void> = Promise.resolve();
+  private stopped = false;
   // soft intake caps (in memory: an eviction resets them, which is fine for a cap)
   private devLines = { start: 0, n: 0 };
   private devEvents = { start: 0, n: 0 };
@@ -339,7 +375,7 @@ export class ActivityLog {
   /** Appends entries (never throws: the log must not break what it observes). */
   record(drafts: ActivityDraft | ActivityDraft[]): Promise<void> {
     const list = Array.isArray(drafts) ? drafts : [drafts];
-    if (!list.length) return Promise.resolve();
+    if (this.stopped || !list.length) return Promise.resolve();
     const run = this.chain.then(() => this.append(list));
     this.chain = run.catch((e: unknown) => this.log("activity append failed", { device: this.deviceId, error: e instanceof Error ? e.message : String(e) }));
     return this.chain;
@@ -352,7 +388,7 @@ export class ActivityLog {
   }
 
   /** One authenticated agent call: `t0` its start, `out` its outcome (returned unchanged). */
-  async call<T extends { ok: boolean; error?: string; message?: string; result?: unknown; details?: JsonObject }>(by: Who, op: string, args: unknown, t0: number, out: T): Promise<T> {
+  async call<T extends { ok: boolean; error?: string; message?: string; result?: unknown; details?: JsonObject }>(by: Who, op: string, args: ValidatedActivityArgs | undefined, t0: number, out: T): Promise<T> {
     if (QUIET_OPS.has(op) && out.ok) return out;
     const result = out.ok && isRecord(out.result) ? out.result : undefined;
     // the job this call MADE (relay-generated: its result, or a failed talk/ask/update's details);
@@ -364,7 +400,19 @@ export class ActivityLog {
       // status: what the device reported about its link (rssi) and itself
       if (op === "status") for (const k of ["rssi", "uptime", "fps", "mood", "state", "fw"]) if (typeof result[k] === "number" || typeof result[k] === "string") data[k] = result[k] as string | number;
     }
-    const summary = summarizeArgs(op, args);
+    let validatedFields: JsonObject | undefined;
+    if (args && args[VALIDATED_ACTIVITY_ARGS] === true) {
+      // Private tokens may only persist sealed or metadata-validated fields, never legacy caller args.
+      if (!by.private || args.origin === "sealed" || args.origin === "metadata") {
+        if (op === "wait") {
+          const { job: _ignoredJob, ...rest } = args.fields;
+          validatedFields = rest;
+        } else {
+          validatedFields = args.fields;
+        }
+      }
+    }
+    const summary = validatedFields ? summarizeArgs(op, validatedFields) : undefined;
     await this.record({
       ts: t0,
       kind: "call",
@@ -375,7 +423,7 @@ export class ActivityLog {
       ...(summary && Object.keys(summary).length ? { args: summary } : {}),
       ok: out.ok,
       ...(!out.ok && out.error ? { error: out.error } : {}),
-      ...(!out.ok && out.message ? { message: clip(printable(out.message), 200) } : {}),
+      ...(!out.ok && !by.private && out.message ? { message: clip(printable(out.message), 200) } : {}),
       ms: Math.max(0, this.clock.now() - t0),
       ...(Object.keys(data).length ? { data } : {}),
     });
@@ -515,9 +563,10 @@ export class ActivityLog {
   /**
    * Resolves once every write queued so far has run. Forget awaits it before deleting the `al:`
    * prefix, so a write queued (or running) before the forget never lands after the wipe; the
-   * room's own generation (room.ts roomGen) keeps its delayed writes from being queued at all.
+   * room generation also tells in-flight jobs to discard their results.
    */
-  settle(): Promise<void> {
+  stop(): Promise<void> {
+    this.stopped = true;
     return this.chain;
   }
 
@@ -619,7 +668,7 @@ export function parseActivityQuery(p: { since?: unknown; limit?: unknown; agent?
     q.kind = list as string[];
   }
   if (p.job !== undefined && p.job !== null && p.job !== "") {
-    if (typeof p.job !== "string" || !/^molty-[a-z2-9]{10}\.j_[A-Za-z0-9_-]{1,32}$/.test(p.job)) return "job must be a job id";
+    if (typeof p.job !== "string" || !new RegExp(`^${DEVICE_ID_PATTERN}\\.j_[A-Za-z0-9_-]{1,32}$`).test(p.job)) return "job must be a job id";
     q.job = p.job;
   }
   if (p.errors !== undefined && p.errors !== null && p.errors !== "") {

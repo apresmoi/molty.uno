@@ -52,6 +52,7 @@ function device(room: DeviceRoom, sock: FakeSocket) {
 async function setup(opts: { caps?: string[]; timings?: Record<string, number>; hello?: Record<string, unknown> } = {}) {
   const sent: Array<{ url: string; body: string }> = [];
   const ctx = makeRoom({
+    webhooksEnabled: true,
     timings: { ...FAST, ...opts.timings },
     scheduler: { setAlarm: async () => {} },
     resolveHost: async () => ["93.184.216.34"],

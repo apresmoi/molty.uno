@@ -232,10 +232,12 @@ esp_err_t pkg_cmd_install(const cJSON *args, cJSON **out)
     if (len > FLUID_ASK_TITLE_MAX - 9) len = FLUID_ASK_TITLE_MAX - 9;   /* "install " + it + "?" */
     char title[64];
     snprintf(title, sizeof(title), "install %.*s?", len, name);
+    char detail[FLUID_ASK_DETAIL_MAX + 1];
+    pkg_install_detail(&r, detail, sizeof(detail));
     const char *labels[2] = { "install", "not now" };
     const int32_t colors[2] = { COLOR_YES, COLOR_NO };
     cJSON *j = cJSON_CreateObject();
-    esp_err_t err = j ? link_ask_open(r.job[0] ? r.job : r.id, title, "a new package for molty", labels, colors, 2, r.timeout_ms, on_answer) : ESP_ERR_NO_MEM;
+    esp_err_t err = j ? link_ask_open(r.job[0] ? r.job : r.id, title, detail, labels, colors, 2, r.timeout_ms, on_answer) : ESP_ERR_NO_MEM;
     if (err != ESP_OK) { atomic_store(&s_installing, false); cJSON_Delete(j); return err; }
     if (r.job[0]) cJSON_AddStringToObject(j, "job", r.job);
     cJSON_AddStringToObject(j, "id", r.id);

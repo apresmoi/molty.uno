@@ -2,10 +2,17 @@
 
 Every call goes to the relay Molty uses, written `$MOLTY_RELAY` here (the official relay
 unless your human runs their own, see [self-hosting.md](self-hosting.md)). `$MOLTY_DEVICE`
-is the device id (`molty-xxxxxxxxxx`). With the helpers' config:
+is the device id (`molty-xxxxxxxxxx`).
+
+> **Legacy links only:** The raw `curl` examples below apply only to non-private (legacy) links.
+> On private (E2E) links, never send `mi1.` invite secrets or plaintext content with raw `curl`;
+> use `scripts/molty.mjs` or the local `molty` CLI so every command is validated and sealed before
+> leaving the client.
+
+With the helpers' config:
 
 ```sh
-. ~/.config/molty/env; : "${MOLTY_RELAY:=https://molty-relay.alicenet.workers.dev}"
+. ~/.config/molty/env; : "${MOLTY_RELAY:=https://relay.molty.uno}"
 TOKEN=$(cat ~/.config/molty/token)   # never echo it
 ```
 
@@ -93,8 +100,8 @@ Success: `200 {"ok":true,"result":{…}}`. Unknown argument keys are rejected.
 | `imu` | — | ax/ay/az (g), gx/gy/gz (°/s), ms | one motion-sensor snapshot |
 | `diag` | `{"timeline"?: 0..180}` | diagnostics JSON | frame/CPU/heap/network health; timeline = seconds of 1 Hz rows |
 | `log` | `{"since"?: n, "max"?: 1024..32768}` | `{next, text}` | device log tail; pass `next` back as `since` |
-| `pkg.available` | none | `{ref, device, packages: [{id, name, version, kind, description, layouts?, skills?, install, installed?, update?}]}` | every package that exists, to offer your human ([packages](#packages-and-scenes)); works with Molty offline; `catalog_unavailable` when the repo's index can't be read |
-| `pkg.install` | `{"id", "url", "sha256", "size", "name"}` (an entry's `install` from `pkg.available`) | `{job}`; done → `{installed, version}` | Molty asks its human with one tap, downloads the file itself and checks its sha256 ([packages](#packages-and-scenes)); errors `declined` (said no, or no tap in time), `pkg_timeout`, `bad_url`, `too_big`, `hash_mismatch`, `bad_package`, `no_space`, `busy` |
+| `pkg.available` | none | `{ref, device, packages: [{id, name, version, kind, description, layouts?, skills?, install, installed?, update?}]}` | official catalog, to offer your human ([packages](#packages-and-scenes)); works with Molty offline; `catalog_unavailable` when the repo's index can't be read |
+| `pkg.install` | `{"id", "url", "sha256", "size", "name"}` | `{job}`; done → `{installed, version}` | Molty asks its human with one tap, downloads the file itself and checks its sha256 ([packages](#packages-and-scenes)); errors `declined` (said no, or no tap in time), `pkg_timeout`, `bad_url`, `too_big`, `hash_mismatch`, `bad_package`, `no_space`, `busy` |
 | `pkg.remove` | `{"id"}` | `{removed}` | `not_installed` if it is not there |
 | `pkg.list` | none | `{packages: [{id, name, version, kind, size}]}` | what this Molty has installed |
 | `scene.play` | `{"pkg", "layout", "params"?: {…}, "ttl_s"?: 1..600}` | none | replaces the screen with a package's layout, drawn from a few params (≤ 8192 bytes); back to the creature after `ttl_s` (default 60); `not_installed`, `no_layout`, `bad_params` |
@@ -444,8 +451,8 @@ Ignore fields you don't know.
 
 ## Packages and scenes
 
-A package is data only (shapes, images, layouts) that teaches Molty to draw something new; it
-lives in the repo (`packages/`, listed in `packages/index.json`) and Molty downloads it itself.
+A package is data only (shapes, images, layouts) that teaches Molty to draw something new.
+Molty downloads the JSON itself from a public GitHub repo.
 The commands need `pkg` / `scene` in `relay.caps` (`409 unsupported` otherwise); `pkg.available` needs neither.
 
 **Finding one.** `pkg.available` (MCP `molty_package {op: "available"}`) is the catalog: each entry's
@@ -454,8 +461,11 @@ The commands need `pkg` / `scene` in `relay.caps` (`409 unsupported` otherwise);
 `update: true` when a newer one exists. Creature packages (duck, cat, octopus) are built in: offer them
 only for an update, and switch with `creature.select`.
 
-**Installing.** Pass the entry's `install` object as is to `pkg.install` (`wait: true`). Tell your human
-first: Molty asks `INSTALL <NAME>?` and they tap `install` (`declined` = they tapped `not now` or didn't tap
+**Installing.** Pass a catalog entry's `install` object as is to `pkg.install` (`wait: true`).
+For another repo, use `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>.json`, with the JSON's
+`id` and `name`, its exact byte `size`, and the lowercase `sha256` of those bytes. A commit SHA keeps the ref fixed.
+Tell your human first. Molty asks `INSTALL <NAME>?`, shows the GitHub owner and repo for third-party packages,
+and they tap `install` (`declined` = they tapped `not now` or didn't tap
 in a minute; don't retry unasked). A ring then grows round the screen while Molty downloads the file and
 flashes when it is in. Installs are kept; never reinstall what is `installed` and current.
 

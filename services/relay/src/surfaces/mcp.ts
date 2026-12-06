@@ -1,3 +1,4 @@
+import { BodyTooLarge, readBody } from "./body.js";
 // Remote MCP surface: Streamable HTTP transport (spec 2025-03-26 .. 2025-11-25)
 // at POST /mcp, stateless, tools only, JSON responses (no SSE stream: every
 // tool answers within ~8 s, or ~24 s for the blocking talk/wait calls, so the
@@ -9,7 +10,7 @@
 // Uses only the Fetch API (Request/Response) -- no Cloudflare imports -- so a
 // Node host can serve it unchanged.
 
-import { type AgentApi, type FirmwareNotice, type Inbox, type JobView, type Outcome, type RelayBackend, bearer, tokenDevice } from "../core/api.js";
+import { type AgentApi, type FirmwareNotice, type Inbox, type JobView, type Outcome, type RelayBackend, bearer, jobDevice, tokenDevice } from "../core/api.js";
 import { BUILTIN_PHRASES, FILLER_DEFAULT_MS, PHRASE_LIMITS } from "../core/phrases.js";
 import { ACK_THINK_S, ACTIONS, GESTURE_INPUTS, COLORS, MAX_BUZZ_MS, MAX_BUZZ_SEGS, MAX_PROGRESS_STEP, DEFAULT_ASK_COLORS, DEFAULT_ASK_TIMEOUT_S, DEFAULT_LISTEN_MS, LISTEN_CEILING_MS, MAX_ASK_OPTIONS, MAX_ASK_TIMEOUT_S, MAX_ASK_TITLE, MAX_DRAFTS_PER_TURN, MAX_DRAFT_NEW_WORDS, MAX_LISTEN_MS, MAX_MOOD_HOLD_S, MAX_OPENER_WORDS, MAX_SCENE_PARAMS_BYTES, MAX_SCENE_TTL_S, MOODS, REACT_ACTIONS, REACT_MIN_GAP_MS, REACT_MOODS, TALK_BUDGET_MS, THINK_HOLD_S, VAD_LIMITS } from "../core/commands.js";
 import { NOTES_LIMITS } from "../core/notes.js";
@@ -20,7 +21,9 @@ const CUES_DOC = `The text may carry inline cues like [happy] or [nod] (a mood: 
 /** ms (listen) / listen_ms (talk): the window is a ceiling; leaving it out is the usual choice. */
 const LISTEN_MS_DOC = `Listen window ceiling in ms: 1..${MAX_LISTEN_MS}, or 0 = unlimited (ends only on end of speech / turn, no_speech, or a ${LISTEN_CEILING_MS / 60000} min safety ceiling, reason max). Omit it: the human's own setting applies (${DEFAULT_LISTEN_MS} ms out of the box). The listen ends early when they finish.`;
 import { AGENT_EVENT_TYPES, type AgentEvent, INBOX_LIMITS, eventsLine, seqOf } from "../core/events.js";
-import { DEVICE_ID_RE, isRecord, type JsonObject } from "../core/protocol.js";
+import { DEVICE_ID_RE, findMisplacedInvite, isRecord, type JsonObject } from "../core/protocol.js";
+import { inviteIdFromSecret } from "../core/crypto.js";
+import { MCP_TOOL_POLICY, classifyMcpTool, ownPolicyLookup, privateSurfaceRefusal } from "../core/private-policy.js";
 import { API_VERSION, RELAY_VERSION } from "../core/version.js";
 
 /** Where agents read the skill (the relay does not serve it). */
@@ -78,7 +81,10 @@ async function commandWait(api: AgentApi, t: string, name: "say" | "listen" | "p
   const start = Date.now();
   const out = await api.command(t, name, args);
   if (!out.ok || wait !== true) return out;
-  return jobOutcome(await api.job(t, out.result.job as string, Math.max(0, TALK_BUDGET_MS - (Date.now() - start))));
+  const job = out.result.job as string;
+  const waited = await api.job(t, job, Math.max(0, TALK_BUDGET_MS - (Date.now() - start)));
+  if (!waited.ok && (waited.error === "too_many_polls" || waited.error === "rate_limited")) return { ok: true, result: { job, status: "pending" } };
+  return jobOutcome(waited);
 }
 
 /** Shapes a job view like molty_wait: done -> result + {job, status}, failed -> error, else pending. */
@@ -173,13 +179,13 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "molty_package",
-    description: `Packages (cap pkg): data-only drawings a Molty keeps, e.g. the astrology package (docs/PACKAGES.md). op available -> {ref, device, packages:[{id, name, version, kind, description, layouts?, skills?, install, installed?, update?}]}: every package that exists (works offline; installed = the version on this Molty or null, when it is online), for offering one to your human; pass an entry's install object as is to op install. catalog_unavailable when the repo's index can't be read. op list -> {packages:[{id, name, version, kind, size}]} (installed only); op remove {id}; op install {id, url, sha256, size, name}: Molty asks its owner with one tap, downloads the file itself, checks its sha256 and stores it -> {installed, version}, or declined, bad_url, too_big, hash_mismatch, no_space, busy. install is a job: wait true blocks at most ${TALK_BUDGET_MS / 1000} s, then {job, status:"pending"} (molty_wait). An entry's skills (molty-astro) know how to play it: use them, not raw scene calls.`,
+    description: `Packages (cap pkg): data-only drawings a Molty keeps, e.g. the astrology package (docs/PACKAGES.md). op available -> {ref, device, packages:[{id, name, version, kind, description, layouts?, skills?, install, installed?, update?}]}: the official catalog (works offline; installed = the version on this Molty or null, when it is online), for offering one to your human; pass an entry's install object as is to op install. catalog_unavailable when the repo's index can't be read. op list -> {packages:[{id, name, version, kind, size}]} (installed only); op remove {id}; op install {id, url, sha256, size, name}: accepts raw JSON files from any public GitHub repository. Molty shows the source for third-party packages, asks its owner with one tap, downloads the file, checks its sha256 and stores it -> {installed, version}, or declined, bad_url, too_big, hash_mismatch, no_space, busy. install is a job: wait true blocks at most ${TALK_BUDGET_MS / 1000} s, then {job, status:"pending"} (molty_wait). An entry's skills (molty-astro) know how to play it: use them, not raw scene calls.`,
     inputSchema: obj(
       {
-        op: { type: "string", enum: ["available", "install", "remove", "list"], description: "available (what exists), install, remove or list (what is installed)." },
+        op: { type: "string", enum: ["available", "install", "remove", "list"], description: "available (official catalog), install, remove or list (what is installed)." },
         id: { type: "string", description: "Package id (a-z 0-9 -), for install and remove." },
-        url: { type: "string", description: "install: the package file's raw URL in the repo." },
-        sha256: { type: "string", description: "install: the file's sha256 (hex), from packages/index.json." },
+        url: { type: "string", description: "install: https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>.json in any public GitHub repository." },
+        sha256: { type: "string", description: "install: the exact file's SHA-256 (64 lowercase hex digits)." },
         size: { type: "integer", description: "install: the file's size in bytes." },
         name: { type: "string", description: "install: the name Molty shows in its question." },
         wait: { type: "boolean", description: "install: block until it is installed (bounded)." },
@@ -433,7 +439,13 @@ export const TOOLS: ToolDef[] = [
     async run(api, t, a): Promise<Outcome<JsonObject>> {
       const s = a.timeout_s === undefined ? 8 : (a.timeout_s as number);
       if (!Number.isInteger(s) || s < 0 || s > 8) return { ok: false, error: "invalid_args", message: "timeout_s must be 0..8" };
-      return jobOutcome(await api.job(t, a.job as string, s * 1000));
+      if (typeof a.job !== "string" || jobDevice(a.job) !== tokenDevice(t)) {
+        if (typeof api.tokenInfo === "function" && !(await api.tokenInfo(t))) {
+          return { ok: false, error: "unauthorized" };
+        }
+        return { ok: false, error: "not_found" };
+      }
+      return jobOutcome(await api.job(t, a.job, s * 1000));
     },
   },
   {
@@ -593,7 +605,53 @@ function toolResult(out: Outcome<JsonObject>) {
 export const firmwareLine = (n: FirmwareNotice): string =>
   `Molty firmware ${n.latest} is out (Molty runs ${n.current}). Mention it to your human once and ask before updating; molty_updates has the details.`;
 
-async function callTool(backend: RelayBackend, token: string | undefined, params: unknown) {
+async function isCallerPrivate(backend: RelayBackend, token: string | undefined): Promise<boolean> {
+  if (!token) return false;
+  // Discovery reveals no content and every content call is checked again by the room, so a
+  // malformed, unknown or revoked bearer gets the anonymous view: it must still find molty_pair
+  // to re-pair. Only a missing token-info provider fails closed.
+  const devId = tokenDevice(token);
+  if (!devId) return false;
+  const api = backend.device(devId);
+  if (typeof api.tokenInfo !== "function") return true;
+  const info = await api.tokenInfo(token);
+  if (!info) return false;
+  return info.private === true || info.role === "voice";
+}
+
+/** True unless the bearer is provably not a private token (malformed, unknown, revoked, or a legacy/voice token). */
+async function mayBePrivate(backend: RelayBackend, token: string): Promise<boolean> {
+  const devId = tokenDevice(token);
+  if (!devId) return false;
+  const api = backend.device(devId);
+  if (typeof api.tokenInfo !== "function") return true;
+  const info = await api.tokenInfo(token);
+  return info?.private === true;
+}
+
+function toolViewForCaller(t: ToolDef, privateCaller: boolean): { name: string; description: string; inputSchema: Schema } {
+  if (!privateCaller) {
+    return { name: t.name, description: t.description, inputSchema: t.inputSchema };
+  }
+  if (t.name === "molty_progress") {
+    const { step: _step, ...restProps } = t.inputSchema.properties;
+    return {
+      name: t.name,
+      description: t.description,
+      inputSchema: { ...t.inputSchema, properties: restProps },
+    };
+  }
+  if (t.name === "molty_scene") {
+    return {
+      name: t.name,
+      description: "Scenes (private link): op clear melts back to the creature.",
+      inputSchema: obj({ op: { type: "string", enum: ["clear"], description: "clear." } }, ["op"]),
+    };
+  }
+  return { name: t.name, description: t.description, inputSchema: t.inputSchema };
+}
+
+async function callTool(backend: RelayBackend, token: string | undefined, params: unknown, invite?: McpAdmission["invite"]) {
   if (!isRecord(params) || typeof params.name !== "string") return { error: [-32602, "Invalid tool parameters"] as const };
   const tool = TOOL_MAP.get(params.name);
   if (!tool) return { error: [-32602, `Unknown tool ${params.name}`] as const };
@@ -606,14 +664,49 @@ async function callTool(backend: RelayBackend, token: string | undefined, params
     if (!deviceId) return { result: toolResult({ ok: false, error: "unauthorized", message: "missing or malformed bearer agent_token; pair with molty_pair first" }) };
   } else {
     deviceId = args.device_id as string;
-    if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "device_id must look like molty-xxxxxxxxxx" }) };
+    if (!DEVICE_ID_RE.test(deviceId)) return { result: toolResult({ ok: false, error: "invalid_args", message: "invalid Molty device_id" }) };
+  }
+  const needsPrivateCheck = classifyMcpTool(tool.name, args) !== "metadata-only";
+  // A tool that needs no token (molty_pair) ignores a malformed, stale, revoked or voice bearer:
+  // an agent whose token was revoked still sends it and must be able to re-pair. Only a token
+  // that may be private (verified private, or unverifiable) is checked below.
+  const checkToken = tool.auth || !token || (await mayBePrivate(backend, token)) ? token : undefined;
+  let reusedApi: AgentApi | undefined;
+  if (needsPrivateCheck && checkToken) {
+    const tokDev = tokenDevice(checkToken);
+    if (!tokDev) {
+      return { result: toolResult({ ok: false, error: "unauthorized", message: "malformed bearer agent_token" }) };
+    }
+    const apiForCheck = tokDev === deviceId ? (reusedApi = backend.device(deviceId)) : backend.device(tokDev);
+    if (typeof apiForCheck.tokenInfo !== "function") {
+      return { result: toolResult({ ok: false, error: "private_mode", message: `${tool.name} requires token privacy verification` }) };
+    }
+    const info = await apiForCheck.tokenInfo(checkToken);
+    if (!info) {
+      return { result: toolResult({ ok: false, error: "unauthorized", message: "unverified or revoked bearer token" }) };
+    }
+    if (info.role === "voice") {
+      return { result: toolResult({ ok: false, error: "forbidden", message: "this is a voice box token: it only opens the voice socket (GET /v1/voice), never agent calls" }) };
+    }
+    const refusal = privateSurfaceRefusal(classifyMcpTool(tool.name, args), {
+      privateToken: info.private === true,
+      boardPrivate: info.boardPrivate === true,
+      e2eMode: info.e2eMode ?? "optional",
+      boardHasE2eCap: info.boardHasE2eCap,
+    });
+    if (refusal) {
+      return { result: toolResult({ ok: false, error: refusal, message: `${tool.name} is disabled on private links` }) };
+    }
+  }
+  if (!tool.auth && args.pair_id === undefined && invite && !(await invite(deviceId))) {
+    return { result: toolResult({ ok: false, error: "rate_limited" }) };
   }
   try {
     // Ride-along events were already marked read by the backend: whatever a
     // tool does to reshape the outcome (molty_wait builds new ones), the
     // inbox it received must reach the caller.
     // Same for the firmware notice.
-    const { api, taken, fwNotices } = capturingInbox(backend.device(deviceId));
+    const { api, taken, fwNotices } = capturingInbox(reusedApi ?? backend.device(deviceId));
     let out = await tool.run(api, token ?? "", args);
     if (taken.length && !out.inbox) out = { ...out, inbox: mergeInbox(taken) };
     if (fwNotices.length && !out.fw_notice) out = { ...out, fw_notice: fwNotices[fwNotices.length - 1] };
@@ -652,6 +745,7 @@ function capturingInbox(api: AgentApi): { api: AgentApi; taken: Inbox[]; fwNotic
       react: (t, r) => keep(api.react(t, r)),
       notes: (t, r) => keep(api.notes(t, r)),
       phrases: (t, r) => keep(api.phrases(t, r)),
+      ...(api.tokenInfo ? { tokenInfo: (t) => api.tokenInfo!(t) } : {}),
     },
   };
 }
@@ -660,7 +754,7 @@ function mergeInbox(list: Inbox[]): Inbox {
   return { events: list.flatMap((i) => i.events), more: list.some((i) => i.more), now: Math.max(...list.map((i) => i.now)) };
 }
 
-async function handleOne(msg: unknown, backend: RelayBackend, token: string | undefined): Promise<object | undefined> {
+async function handleOne(msg: unknown, backend: RelayBackend, token: string | undefined, invite?: McpAdmission["invite"]): Promise<object | undefined> {
   if (!isRecord(msg)) return rpcError(null, -32600, "Invalid Request");
   const m = msg as RpcMessage;
   const isRequest = "id" in m && m.id !== null && m.id !== undefined;
@@ -680,10 +774,26 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
     }
     case "ping":
       return rpcResult(m.id, {});
-    case "tools/list":
-      return rpcResult(m.id, { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+    case "tools/list": {
+      const privateCaller = await isCallerPrivate(backend, token);
+      const listed = privateCaller
+        ? TOOLS.filter((t) => ownPolicyLookup(MCP_TOOL_POLICY, t.name) === "metadata-only")
+        : TOOLS;
+      return rpcResult(m.id, { tools: listed.map((t) => toolViewForCaller(t, privateCaller)) });
+    }
     case "tools/call": {
-      const out = await callTool(backend, token, m.params);
+      const leaked = findMisplacedInvite(m.params);
+      if (leaked) {
+        const invId = await inviteIdFromSecret(leaked);
+        const argsObj = isRecord(m.params) && isRecord(m.params.arguments) ? m.params.arguments : undefined;
+        const devId = tokenDevice(token) ?? (argsObj && typeof argsObj.device_id === "string" && DEVICE_ID_RE.test(argsObj.device_id) ? argsObj.device_id : undefined);
+        if (devId && invId) await backend.device(devId).burnInvite?.(invId);
+        return rpcResult(m.id, {
+          content: [{ type: "text", text: "error (bad_invite): never send an Invite secret to hosted MCP" }],
+          isError: true,
+        });
+      }
+      const out = await callTool(backend, token, m.params, invite);
       return "error" in out && out.error ? rpcError(m.id, out.error[0], out.error[1]) : rpcResult(m.id, out.result);
     }
     default:
@@ -694,7 +804,12 @@ async function handleOne(msg: unknown, backend: RelayBackend, token: string | un
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...extra } });
 
-export async function handleMcp(request: Request, backend: RelayBackend): Promise<Response> {
+interface McpAdmission {
+  call?: () => Promise<boolean>;
+  invite?: (id: string) => Promise<boolean>;
+}
+
+export async function handleMcp(request: Request, backend: RelayBackend, admission: McpAdmission = {}): Promise<Response> {
   if (request.method === "GET" || request.method === "DELETE") {
     // No server-initiated SSE stream and no sessions in this stateless server.
     return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST" } });
@@ -702,21 +817,35 @@ export async function handleMcp(request: Request, backend: RelayBackend): Promis
   if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST" } });
   const version = request.headers.get("mcp-protocol-version");
   if (version && !SUPPORTED_VERSIONS.includes(version)) return json(rpcError(null, -32600, `Unsupported MCP-Protocol-Version ${version}`), 400);
-  const text = await request.text();
-  if (text.length > MAX_BODY) return json(rpcError(null, -32600, "Request too large"), 413);
+  const limited = () => json(rpcError(null, -32000, "Rate limited"), 429);
+  if (admission.call && !(await admission.call())) return limited();
   let body: unknown;
   try {
-    body = JSON.parse(text);
-  } catch {
+    body = JSON.parse(await readBody(request, MAX_BODY));
+  } catch (e) {
+    if (e instanceof BodyTooLarge) return json(rpcError(null, -32600, "Request too large"), 413);
     return json(rpcError(null, -32700, "Parse error"), 400);
   }
   const token = bearer(request.headers.get("authorization"));
-  if (Array.isArray(body)) {
-    // Batches were allowed in 2025-03-26 (removed later); accept for older clients.
-    if (body.length === 0) return json(rpcError(null, -32600, "Invalid Request"), 400);
-    const replies = (await Promise.all(body.map((m) => handleOne(m, backend, token)))).filter(Boolean);
+  const batch = Array.isArray(body);
+  const messages = batch ? body as unknown[] : [body];
+  if (messages.length > 8) return json(rpcError(null, -32600, "Batch too large"), 413);
+  if (batch && ((version && version !== "2025-03-26") || messages.length === 0 ||
+    messages.filter((m) => isRecord(m) && m.method === "tools/list").length > 1)) {
+    return json(rpcError(null, -32600, "Invalid batch"), 400);
+  }
+  for (let i = 1; i < messages.length; i++) {
+    if (admission.call && !(await admission.call())) return limited();
+  }
+  if (batch) {
+    const replies: object[] = [];
+    for (let i = 0; i < messages.length; i += 2) {
+      for (const reply of await Promise.all(messages.slice(i, i + 2).map((m) => handleOne(m, backend, token, admission.invite)))) {
+        if (reply) replies.push(reply);
+      }
+    }
     return replies.length ? json(replies) : new Response(null, { status: 202 });
   }
-  const reply = await handleOne(body, backend, token);
+  const reply = await handleOne(body, backend, token, admission.invite);
   return reply ? json(reply) : new Response(null, { status: 202 });
 }

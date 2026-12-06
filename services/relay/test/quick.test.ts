@@ -1,3 +1,4 @@
+import { OWNER } from "./helpers.js";
 // Quick phrases and the auto filler (core/phrases.ts, docs/AGENT-LINK.md "Quick phrases"):
 // agent-owned phrases with pre-synthesised, cached audio; `quick {id}` plays one with no TTS
 // call; a say / talk right after it queues behind it (no audio_busy, synthesis overlapped);
@@ -49,6 +50,7 @@ type Ev = { at: number; kind: "cmd" | "frame" | "done" | "refused" | "listen_end
 function device(room: DeviceRoom, sock: FakeSocket, dev: Dev) {
   const log: Ev[] = [];
   let busy: string | undefined;
+  let pairing = 0;
   const origText = sock.sendText.bind(sock);
   const origBin = sock.sendBinary.bind(sock);
   const reply = (id: string, res: object) => setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "res", id, ...res })), 1);
@@ -56,7 +58,7 @@ function device(room: DeviceRoom, sock: FakeSocket, dev: Dev) {
     origText(t);
     const f = JSON.parse(t);
     if (f.t === "pair.request") {
-      setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: LINK })), 2);
+      setTimeout(() => void room.socketMessage(sock, JSON.stringify({ t: "pair.result", req: f.req, ok: true, link_code: `NEWC${2 + pairing++}345` })), 2);
       return;
     }
     if (f.t !== "cmd") return;
@@ -115,7 +117,8 @@ async function setup(dev: Dev = {}, opts: { ttsDelayMs?: number; sttDelayMs?: nu
   const sock = await connect(ctx.room, ctx.host, undefined, LINK, { caps: CAPS });
   const d = device(ctx.room, sock, dev);
   const pairAgent = async (name: string) => {
-    const out = await ctx.room.pair({ device_id: DEVICE, link_code: LINK, agent_name: name });
+    const code = (await ctx.kv.get<{ code: string }>("link"))!.code;
+    const out = await ctx.room.pair({ device_id: DEVICE, link_code: code, agent_name: name });
     if (!out.ok || out.result.status !== "approved") throw new Error(JSON.stringify(out));
     await flush();
     return out.result.agent_token;
@@ -324,12 +327,12 @@ describe("auto filler", () => {
     expect(ans.ok).toBe(true);
     expect(w.dev.says().map((s) => s.text).at(-1)).toBe("Sunny all day.");
     // the owner's activity log shows Molty's own filler, attributed to no agent
-    const log = (await w.room.ownerActivity(LINK, { action: "get", query: { kind: "job" } })) as any;
+    const log = (await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "job" } })) as any;
     const entry = log.result.entries.find((e: any) => e.op === "quick");
     expect(entry).toMatchObject({ job: filler.job, ok: true, data: { filler: true, turn: talk.result.job } });
     expect(entry.agent).toBeUndefined();
     // ...and in that turn's trace: Molty's filler, when it was heard after the human stopped
-    const trace = (await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: talk.result.job } })) as any;
+    const trace = (await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: talk.result.job } })) as any;
     expect(trace.result.entries.find((e: any) => e.ev === "filler")).toMatchObject({ job: talk.result.job, data: { job: filler.job, phrase: expect.any(String), first_audio_ms: expect.any(Number) } });
     expect(trace.result.entries.find((e: any) => e.ev === "filler").data.first_audio_ms).toBeGreaterThanOrEqual(1450);
   }, 10000);
@@ -477,8 +480,8 @@ describe("auto filler", () => {
     expect(await w.room.talk(other, { say: "Me!", listen: false })).toMatchObject({ ok: false, error: "turn_claimed" });
     // the quick is the agent's reply in the turn trace (op quick)
     await w.room.job(w.token, q.result.job, 2000);
-    await until(async () => ((await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.some((e: any) => e.ev === "reply"));
-    const tr = (await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: turn } })) as any;
+    await until(async () => ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.some((e: any) => e.ev === "reply"));
+    const tr = (await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: turn } })) as any;
     expect(tr.result.entries.find((e: any) => e.ev === "reply")).toMatchObject({ agent: "grokbot", data: { op: "quick", job: q.result.job } });
     expect(await w.room.talk(w.token, { say: "Here it is.", listen: false })).toMatchObject({ ok: true, result: { status: "done" } });
   });
@@ -486,8 +489,8 @@ describe("auto filler", () => {
 
 describe("whose fillers, and which one", () => {
   const fillerOf = async (w: Awaited<ReturnType<typeof setup>>, turn: string) => {
-    await until(async () => ((await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.some((e: any) => e.ev === "filler"), 4000);
-    return ((await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.find((e: any) => e.ev === "filler")?.data;
+    await until(async () => ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.some((e: any) => e.ev === "filler"), 4000);
+    return ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.find((e: any) => e.ev === "filler")?.data;
   };
 
   it("builtins:false — that agent neither sees nor plays the built-ins; others still do", async () => {
@@ -562,7 +565,7 @@ describe("whose fillers, and which one", () => {
         return Response.json({ model: "jev-1.14.0", answers: { reaction: { type: "choice", choice: "none", confidence: 0.9 }, category: { type: "choice", choice: "hard", confidence: 0.9 } }, usage: { input_tokens: 300 } });
       },
     });
-    expect(((await w.room.voiceSettings(LINK, { action: "set", reflex: "jev" } as any)) as any).ok).toBe(true);
+    expect(((await w.room.voiceSettings(OWNER, { action: "set", reflex: "jev" } as any)) as any).ok).toBe(true);
     const t = (await w.room.talk(w.token, { say: "Hi." })) as any;
     expect(await fillerOf(w, t.result.job)).toMatchObject({ phrase: "let_me_think", category: "hard", classifier: "jev" });
     expect(calls.filter((u) => u.includes("typesafe"))).toHaveLength(1);
@@ -586,8 +589,8 @@ describe("whose fillers, and which one", () => {
 
 describe("a fast filler (400..1500 ms): the delay is counted from the listen's end, nothing adds to it", () => {
   const traceOf = async (w: Awaited<ReturnType<typeof setup>>, turn: string) => {
-    await until(async () => ((await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.some((e: any) => e.ev === "filler"), 3000);
-    return ((await w.room.ownerActivity(LINK, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.find((e: any) => e.ev === "filler")?.data;
+    await until(async () => ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.some((e: any) => e.ev === "filler"), 3000);
+    return ((await w.room.ownerActivity(OWNER, { action: "get", query: { kind: "trace", job: turn } })) as any).result.entries.find((e: any) => e.ev === "filler")?.data;
   };
   const slowClassifier: UtteranceClassifier = { name: "slow", classify: () => new Promise((r) => setTimeout(() => r("hard"), 3000)) };
 

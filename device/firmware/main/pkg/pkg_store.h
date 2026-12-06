@@ -8,8 +8,8 @@
  * it against a temporary directory and a fake download.
  *
  *   request   pkg.install {id, url, sha256, size, name, job?, timeout_ms?}. The url must start
- *             with PKG_URL_PREFIX (the only host the firmware names), use only [A-Za-z0-9._/-]
- *             after it, no "..", and end in ".json". Refusals: "invalid_args", "bad_url",
+ *             with PKG_URL_PREFIX followed by owner/repo/ref/path.json, use only [A-Za-z0-9._/-]
+ *             after it, and have no empty or dot segments or "..". Refusals: "invalid_args", "bad_url",
  *             "too_big" (size > PKG_FILE_MAX).
  *   install   pkg_fetch then pkg_store_put: download (verified TLS on the device) at most `size` bytes, check
  *             the SHA-256 and the exact size ("too_big" / "hash_mismatch"), parse it strictly
@@ -32,8 +32,7 @@
 extern "C" {
 #endif
 
-/* The one place a host is named: packages come from the project repo, nowhere else. */
-#define PKG_URL_PREFIX   "https://raw.githubusercontent.com/apresmoi/molty.uno/"
+#define PKG_URL_PREFIX   "https://raw.githubusercontent.com/"
 #define PKG_URL_MAX      384
 #define PKG_QUOTA        (1024 * 1024)  /* bytes of packages, all together                 */
 #define PKG_INSTALLED_MAX 32
@@ -59,6 +58,8 @@ typedef struct {
 /* NULL: *r filled; else the refusal code (static). */
 const char *pkg_req_parse(const cJSON *args, pkg_req_t *r);
 bool pkg_url_ok(const char *url);
+/* The install question's detail line. Call with a parsed request and room for both names and ellipses. */
+void pkg_install_detail(const pkg_req_t *r, char *out, size_t cap);
 
 /* The download (esp_http_client + mbedtls on the device, fakes on the host). */
 typedef struct {

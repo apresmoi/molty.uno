@@ -6,7 +6,7 @@ export IDF_PATH
 
 .PHONY: help all test console console-test console-e2e firmware firmware-all firmware-test \
         firmware-size relay relay-test cli cli-test creatures creatures-test packages display-test molty-test hygiene version \
-        waitlist-export waitlist-delete sim sim-test sim-env voice-test web-molty web-molty-test alive-rig alive-rig-test
+        waitlist-export waitlist-delete sim sim-test sim-env voice-test web-molty web-molty-test alive-rig alive-rig-test e2e-fixture e2e-diff-test
 
 help:
 	@echo "build:"
@@ -33,6 +33,7 @@ help:
 	@echo "  make web-molty-test * the website's Molty draws the same pixels as a native build of the firmware sources,"
 	@echo "                      and is built from the sources as they are now (no emscripten needed)"
 	@echo "  make alive-rig-test * the alive rig's numbers on made-up input (tools/alive-rig)"
+	@echo "  make e2e-diff-test  * Node vs Go vs C differential fuzzer over E2E wire messages and conformance cases"
 	@echo "  make test           the * tests above. Not run: console-e2e, sim, sim-test, voice-test, alive-rig, firmware-size, hygiene"
 	@echo "  make console-e2e    headless walk-through against the mock device (after 'make console')"
 	@echo "  make sim-test       simulated-Molty harness unit tests (tools/sim)"
@@ -43,6 +44,7 @@ help:
 	@echo "checks:"
 	@echo "  make firmware-size  app image vs its OTA slot (after 'make firmware'; fails > 90%)"
 	@echo "  make hygiene        no secrets/local paths committed, licences present, versions agree"
+	@echo "  make e2e-fixture    reproduce tools/e2e-fixture/noise-nnpsk0.json and vectors.json offline and verify byte for byte"
 	@echo "  make version        print the product version (VERSION; bump: node tools/scripts/version.mjs bump)"
 	@echo "waitlist (the relay's D1 database on YOUR Cloudflare account; services/relay/README.md):"
 	@echo "  make waitlist-export             every signup -> waitlist.csv (gitignored)"
@@ -50,7 +52,7 @@ help:
 
 all: console firmware cli
 
-test: firmware-test relay-test cli-test console-test creatures-test display-test molty-test web-molty-test alive-rig-test
+test: firmware-test relay-test cli-test console-test creatures-test display-test molty-test web-molty-test alive-rig-test e2e-diff-test
 
 console:
 	cd device/console && pnpm install --frozen-lockfile && pnpm run build
@@ -141,6 +143,22 @@ alive-rig-test:
 
 hygiene:
 	tools/scripts/hygiene.sh
+
+# Deterministic differential fuzzer comparing Node (seal.mjs), Go (internal/seal), and C (link_seal).
+e2e-diff-test:
+	node tools/e2e-fixture/diff-test.mjs
+
+# Reproduce the committed Noise NNpsk0 fixture offline against the Go module cache
+# (run `cd tools/e2e-fixture/gen && go mod download` once beforehand if uncached),
+# plus the reference vectors and Python stdlib derivation check.
+e2e-fixture:
+	@tmp_fx=$$(mktemp) && tmp_vec=$$(mktemp) && trap 'rm -f "$$tmp_fx" "$$tmp_vec"' EXIT && \
+	  (cd tools/e2e-fixture/gen && GOPROXY=off GOFLAGS=-mod=readonly go run . -out "$$tmp_fx") && \
+	  cmp -s "$$tmp_fx" tools/e2e-fixture/noise-nnpsk0.json && \
+	  node tools/e2e-fixture/gen-vectors.mjs --out "$$tmp_vec" && \
+	  cmp -s "$$tmp_vec" tools/e2e-fixture/vectors.json && \
+	  python3 tools/e2e-fixture/verify_vectors.py && \
+	  echo "e2e-fixture: ok"
 
 version:
 	@node tools/scripts/version.mjs

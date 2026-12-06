@@ -2,7 +2,7 @@
 
 The cloud relay for Molty's agent link (spec: [`docs/AGENT-LINK.md`](../../docs/AGENT-LINK.md)).
 Molty dials **out** over WSS. Agents reach it over remote MCP or REST, and the
-relay does TTS/STT. No laptop is in the loop.
+relay handles pairing and commands. The public relay is text only. Self-hosters can enable TTS/STT.
 
 ```
 Molty ──WSS /v1/device──▶ Worker ──▶ Durable Object "MoltyDevice" (one per device_id)
@@ -83,7 +83,7 @@ SQLite. To swap the voice provider, implement `VoiceProvider` and add one case t
 | Topic | Implemented as |
 |---|---|
 | Bad first frame (not `hello`, malformed) | close **4400**. Wrong id or key: **4401**. Replaced by a newer device connection: **4409**. After `forget`: **4410**. |
-| Hello timeout | 10 s. At most 4 unauthenticated sockets are kept waiting. |
+| Hello timeout | 10 s, including silent sockets. At most 4 unauthenticated sockets wait per room. |
 | Link-code updates | `hello.link_code`, `{"t":"link_code","link_code":"…"}`, `evt link_code {link_code}`, or `pair.result.link_code`. The used code dies on approval even before a new one arrives. |
 | Pair result | `{"t":"pair.result","req","ok", "reason"?:"timeout", "link_code"?}`. `reason:"timeout"` maps to the agent error `timeout`; any other rejection maps to `rejected`. |
 | Console "forget link" | Device sends `{"t":"forget"}` on its authenticated socket. The relay wipes the key hash, tokens, link code and jobs, replies `{"t":"forgotten"}`, and closes 4410. The next hello claims afresh (TOFU). |
@@ -92,8 +92,8 @@ SQLite. To swap the voice provider, implement `VoiceProvider` and add one case t
 | `talk` | One job: say (if any), wait for `say.done` (≤ playback end + 2.5 s), listen. The call blocks ≤ 24 s (`TALK_BUDGET_MS`), else `{job, status:"pending"}`. |
 | Automatic moods | On a listen end frame with speech: `mood thinking hold_s:15` (fire-and-forget), again after STT, or `idle` if the transcript is empty. |
 | `state` | Empty args read the state. `{state:{…}}` or flat fields patch it. The device always receives the patch **flat**, like the body of `/api/creature/state`. |
-| Concurrency | One audio job (say or listen) per device; otherwise `audio_busy`. One pending pairing per device; otherwise `pair_busy`. |
-| Device events | `evt` `shake`/`tap`/`button` with the documented shapes go to the agent inbox; everything else (`say.done`, `link_code`, unknown names, bad shapes) stays internal (still listed under `relay.events` in `status`). |
+| Concurrency | Four in-flight device commands and four jobs per room. Two concurrent waits per credential, 16 per room. One pending invitation and eight paired agents per room. Forget link revokes all agents when the relay acknowledges it. |
+| Device events | `evt` `shake`/`tap`/`button` with the documented shapes go to the agent inbox; `status.relay.events` also exposes only approved public event types and fields. |
 | Timeouts | Device command 6 s, which is under the Go CLI's 8 s budget and the common 10 s tool-call cap of agent runtimes. TTS 20 s per segment, STT 30 s. Blocking talk / `wait:true` 24 s. Pairing window 120 s. Jobs kept 15 min. |
 | STT model | `whisper-large-v3-turbo` (default, multilingual). `STT_MODEL=@cf/deepgram/nova-3` switches to Deepgram Nova-3 (`{audio:{body, contentType}}`); not yet measured against whisper on the real device: compare `timings.stt` after deploy. |
 
@@ -163,16 +163,40 @@ pnpm test
 pnpm e2e
 (cd ../../apps/cli && make build) && node tools/e2e.mjs --go-cli ../../apps/cli/bin/molty
 pnpm dev
-node tools/fake-device.mjs --relay ws://127.0.0.1:8787 --id molty-k7m2w9c4ya --key-file /tmp/molty.key --link-file /tmp/molty.link
+node tools/fake-device.mjs --relay ws://127.0.0.1:8787 --key-file /tmp/molty.key --link-file /tmp/molty.link
 ```
 
 1. Use pnpm. `npm install` currently crashes in arborist on vitest 5's optional peers.
-2. `pnpm e2e` covers:
-   - **Phase 1** (`VOICE_PROVIDER=none`): the fake device pairs. The scripted agent then calls all 10 MCP tools and every REST command, including say/listen through `molty_wait` and `GET /v1/jobs`. A device with the wrong key gets 4401.
-   - **Phase 2**: a restart on the same local storage with `VOICE_PROVIDER=workers-ai`. The token survives and `say` fails cleanly.
+2. `pnpm e2e` drives MCP and REST through a fake device, checks text-only operation and
+   wrong-key refusal, and verifies that the token and pinned key survive a restart.
 3. The Go CLI runs with `HOME` pointed at a temp dir, so `~/.config` is never touched.
 4. `pnpm dev` serves http://127.0.0.1:8787 with `VOICE_PROVIDER=none`. Workers AI only runs remotely: `wrangler dev --local` starts, but `AI.run` throws "Binding AI needs to be run remotely".
 5. Run the fake device alongside `pnpm dev`. It prints its link code, auto-accepts pairing and answers commands.
+
+## Public relay settings
+
+Both hostnames route to the same Worker and device namespace. Unpinned socket upgrades
+share 10 attempts per minute per IP. A durable shared counter caps new claims at three
+per IP and 100 total per hour. REST and MCP allow 60 requests per minute per credential,
+or per IP for anonymous calls. Credentialed traffic also has a 600-request ceiling per
+IP and device. After authentication, each device has separate 600-request budgets for
+its agents and its owner. Each legacy MCP batch member counts. Invitations have their
+own budgets of 30 per IP and five
+per IP and device per minute. Cloudflare applies these rate bindings per location.
+
+Devices with a stored pin reconnect independently of the enrollment budgets and must
+present the pinned key. With `REQUIRE_BOUND_DEVICE_ID=true`, first enrollment checks
+that the device ID contains the first 32 hex characters of SHA-256 of the supplied key.
+Use current firmware for initial public enrollment. Existing legacy pins remain valid.
+
+When a blocking wait has no slot, an accepted pairing or job returns its pickup ID with
+a pending status. Use that ID to check the same request or job.
+
+`VOICE_PROVIDER=none` forces the relay into text-only mode for all rooms. It shows the text
+of `say` and `talk`, refuses `listen` and voice sockets, and discards binary audio. It neither
+starts shake recording nor exposes or retains debug audio. The public config has no Workers AI binding.
+Webhook delivery is disabled on the public relay, including old subscriptions and queued
+deliveries. Pull events over REST or MCP continue to work.
 
 ## Deploy your own relay
 
@@ -187,20 +211,24 @@ npx wrangler secret put OPENAI_API_KEY
 npx wrangler tail molty-relay
 ```
 
-1. This creates a Worker named `molty-relay` (DO class `MoltyDevice`, migration `v1`) on your Cloudflare account. Point devices at it with the console's relay setting (or build the firmware with your URL as `CONFIG_MOLTY_DEFAULT_RELAY`, see docs/AGENT-LINK.md).
+1. Remove the public `routes` entry or replace it with a domain you control. This creates a Worker named `molty-relay` (DO class `MoltyDevice`, migration `v1`) on your Cloudflare account. Point devices at it with the console's relay setting (or build the firmware with your URL as `CONFIG_MOLTY_DEFAULT_RELAY`, see docs/AGENT-LINK.md).
 2. Firmware updates read the GitHub Releases of `RELEASES_REPO` (`wrangler.jsonc` var). Optional
    secret `GITHUB_TOKEN` raises GitHub's rate limit (`npx wrangler secret put GITHUB_TOKEN`); see
    docs/AGENT-LINK.md "Firmware updates".
-3. The `OPENAI_API_KEY` secret is optional. Set it to use `--var VOICE_PROVIDER:openai` (or `VOICE_PROVIDER` `openai` under `vars` in `wrangler.jsonc`), and for the reflex's `openai` engine.
+3. For Workers AI voice, add `"ai": { "binding": "AI" }` at the top level and set
+   `vars.VOICE_PROVIDER` to `"workers-ai"`. The defaults use Aura 2 for TTS and Whisper large v3
+   turbo for STT. Set `TTS_MODEL`, `STT_MODEL` and `TTS_VOICE` to override them.
+   For OpenAI-compatible voice use `"openai"` and the `OPENAI_API_KEY` secret, or use
+   `"box-only"` for a self-hosted voice box without a cloud fallback.
    Molty's reflex (docs/AGENT-LINK.md "Reflex"; owner setting, off by default) brings your own keys:
    `npx wrangler secret put TYPESAFE_API_KEY` for the `jev` engine (TypeSafe System One), the same
    `OPENAI_API_KEY` for `openai` (OpenAI Decisions). Neither is needed for `local` (the voice box) or
    `keywords`; a chosen engine without its key answers with the keywords. Keys are never logged.
 4. Smoke-test after deploy:
    - Pair a fake device against `wss://molty-relay.<subdomain>.workers.dev`.
-   - Call `molty_say` to confirm real Aura TTS. This is the first point where the `@cf/deepgram/aura-2-en` linear16/wav output path is exercised for real.
+   - With Workers AI enabled, call `molty_say` to confirm real Aura TTS. This is the first point where the `@cf/deepgram/aura-2-en` linear16/wav output path is exercised for real.
    - Wait more than 30 s idle, then send a command to confirm hibernation survival. `wrangler dev` never evicts, so only a deployed Worker can prove it.
-   - Events: shake the device (or send `{"t":"evt","name":"tap","data":{"x":0.5,"y":0.5}}` from the fake device), then `GET /v1/devices/<id>/events`. Register a webhook at a request bin you control and check the delivery and its `Molty-Signature` (first real exercise of the DoH resolver and the DO alarm).
+   - Events: shake the device (or send `{"t":"evt","name":"tap","data":{"x":0.5,"y":0.5}}` from the fake device), then `GET /v1/devices/<id>/events`. A private relay operator can opt into legacy webhooks with `WEBHOOKS_ENABLED=true`. Keep that flag off on public relays until receivers can be verified.
 
 ## Waitlist
 
@@ -211,9 +239,9 @@ The website's "want one built?" form (molty.uno/build) posts to `POST /waitlist`
 | Accepts | JSON `{email, website, source}` (the page's script) or a form-encoded POST (no JavaScript: answered with a 303 back to `<origin><return>?waitlist=ok#waitlist-ok`) |
 | Answers | `{ok:true}` for a new address, a known one (idempotent) and a filled honeypot (`website`) alike; `400 bad_email`, `429 rate_limited` (+ `Retry-After`), `403 forbidden_origin` / `human_check_failed`, `415`, `503 unavailable` |
 | CORS | `https://molty.uno`, `https://www.molty.uno`, `http://localhost:*`, `http://127.0.0.1:*`; another Origin is refused |
-| Rate limit | 5 requests per IP per hour, counted in D1 under `sha256(IP)`; past windows are deleted |
+| Rate limit | Five POSTs per minute per IP before Turnstile or D1. D1 allows five validated signups per IP per hour using a hashed IP. An hourly job deletes expired windows. |
 | Stored | `email` (trimmed, lower-cased, unique), `created_at`, `source`. No IP, no user agent |
-| Human check | Cloudflare Turnstile, only when the `TURNSTILE_SECRET` secret is set (then set `TURNSTILE_SITE_KEY` in `apps/website/src/config/site.mjs` too; signing up then needs JavaScript) |
+| Human check | Without `TURNSTILE_SECRET`, signups use the IP and hourly limits. With the secret, every signup must pass Turnstile for the hostname in `TURNSTILE_HOSTNAME`. |
 
 Set it up once, on the account the relay is deployed to (nothing in the repo does this):
 
@@ -223,9 +251,7 @@ pnpm install --frozen-lockfile
 npx wrangler whoami
 npx wrangler d1 create molty-waitlist
 npx wrangler d1 migrations apply molty-waitlist --remote
-npx wrangler secret put TURNSTILE_SECRET
 pnpm run deploy
-curl -s -X POST https://<relay>/waitlist -H 'content-type: application/json' -d '{"email":"you@example.org","source":"test"}'
 make -C ../.. waitlist-export
 ```
 
@@ -234,7 +260,10 @@ make -C ../.. waitlist-export
    (`d1_databases`). Until then a deploy fails, because the placeholder database does not exist.
 3. Applies `migrations/` (the `waitlist` and `waitlist_rate` tables). New migrations later:
    the same command.
-4. Optional. Skip it and no human check runs.
+4. For a waitlist without Turnstile, leave `TURNSTILE_SECRET` and `PUBLIC_TURNSTILE_SITE_KEY` unset.
+   To enable Turnstile, set the Pages workflow variable `PUBLIC_TURNSTILE_SITE_KEY` for the widget, and set
+   `WAITLIST_TURNSTILE_REQUIRED=true` to make the Pages build require the key. After the site serves the
+   widget, set its matching `TURNSTILE_SECRET` on the relay. The hostname check uses `TURNSTILE_HOSTNAME`.
 5. The website's `WAITLIST_URL` (`apps/website/src/config/site.mjs`) must point at this relay's
    `/waitlist`.
 6. Smoke test; then delete the test row: `make waitlist-delete EMAIL=you@example.org`.

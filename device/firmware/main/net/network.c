@@ -14,6 +14,7 @@
  *   HTTP:  GET /api/status, GET /api/scan, POST /api/set_creds, POST /api/forget.
  */
 #include "network.h"
+#include "link_rand.h"
 #include "net_clock.h"
 #include "http.h"
 #include "wifi_retry.h"
@@ -717,6 +718,7 @@ esp_err_t net_wifi_init(void)
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "set STA mode");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "esp_wifi_start");
+    link_rand_set_wifi_started(true);
     // Modem sleep (the IDF default, WIFI_PS_MIN_MODEM) parks the radio between
     // DTIM beacons: every inbound packet waits for the AP's next beacon. Measured
     // 2026-10-25: LAN ping 72 ms avg / 186 ms max with it, 14 ms avg without.

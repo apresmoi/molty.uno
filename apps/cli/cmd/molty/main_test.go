@@ -179,29 +179,31 @@ func TestCLIRelayPairAndSavedSelection(t *testing.T) {
 	for _, key := range []string{"MOLTY_RELAY", "MOLTY_DEVICE", "MOLTY_TOKEN"} {
 		t.Setenv(key, "")
 	}
+	const cliDev = "molty-k7m2q9xa4c"
+	const cliTok = cliDev + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	var commands int
 	server := testdevice.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/pair" {
 			var args map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&args)
-			if args["link_code"] != "ABCDEFG2" || args["agent_name"] != "CLI" || args["device_id"] != "molty-cli" {
+			if args["link_code"] != "ABCDEFG2" || args["agent_name"] != "CLI" || args["device_id"] != cliDev {
 				t.Error(args)
 			}
-			fmt.Fprint(w, `{"agent_token":"cli-token","device_id":"molty-cli"}`)
+			fmt.Fprintf(w, `{"agent_token":%q,"device_id":%q}`, cliTok, cliDev)
 			return
 		}
 		commands++
-		if r.URL.Path != "/v1/devices/molty-cli/cmd" || r.Header.Get("Authorization") != "Bearer cli-token" {
+		if r.URL.Path != "/v1/devices/"+cliDev+"/cmd" || r.Header.Get("Authorization") != "Bearer "+cliTok {
 			t.Errorf("%s %s", r.URL, r.Header.Get("Authorization"))
 		}
 		fmt.Fprint(w, `{"ok":true,"fw":"relay-test"}`)
 	}))
 	defer server.Close()
 	var out, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"pair", "--relay", server.URL, "--device", "molty-cli", "--code", "ABCDEFG2", "--name", "CLI", "--json"}, nil, &out, &stderr); code != 0 {
+	if code := run(context.Background(), []string{"pair", "--relay", server.URL, "--device", cliDev, "--code", "ABCDEFG2", "--name", "CLI", "--json"}, nil, &out, &stderr); code != 0 {
 		t.Fatalf("%d %s %s", code, &out, &stderr)
 	}
-	if strings.Contains(out.String(), "cli-token") {
+	if strings.Contains(out.String(), cliTok) {
 		t.Fatal("token printed")
 	}
 	stat, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".config/molty/link.json"))
@@ -219,6 +221,8 @@ func TestCLIRelayEventsExec(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("needs sh")
 	}
+	const goodTok = "molty-k7m2q9xa4c.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	const badTok = "molty-k7m2q9xa4c.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
 	calls := 0
 	server := testdevice.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -227,7 +231,7 @@ func TestCLIRelayEventsExec(t *testing.T) {
 			return
 		}
 		switch r.Header.Get("Authorization") {
-		case "Bearer good":
+		case "Bearer " + goodTok:
 			fmt.Fprint(w, `{"ok":true,"events":[{"id":"e1","type":"shake","ts":1,"data":{"peak_g":2}},{"id":"e2","type":"tap","ts":2,"data":{"x":0,"y":1}}],"next":"e2"}`)
 		default:
 			w.WriteHeader(401)
@@ -239,7 +243,7 @@ func TestCLIRelayEventsExec(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("MOLTY_RELAY", server.URL)
 	t.Setenv("MOLTY_DEVICE", "molty-k7m2q9xa4c")
-	t.Setenv("MOLTY_TOKEN", "good")
+	t.Setenv("MOLTY_TOKEN", goodTok)
 	log := filepath.Join(dir, "events.log")
 	var out, stderr bytes.Buffer
 	cmd := `printf '%s ' "$MOLTY_EVENT_TYPE" >> ` + log + `; cat >> ` + log + `; [ "$MOLTY_EVENT_ID" != e2 ]`
@@ -262,7 +266,7 @@ func TestCLIRelayEventsExec(t *testing.T) {
 		t.Fatalf("stderr %q", stderr.String())
 	}
 	// A rejected token ends the stream with exit 1 (no reconnect loop).
-	t.Setenv("MOLTY_TOKEN", "revoked")
+	t.Setenv("MOLTY_TOKEN", badTok)
 	out.Reset()
 	stderr.Reset()
 	before := calls

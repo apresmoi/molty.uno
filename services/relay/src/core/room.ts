@@ -39,13 +39,14 @@
 
 import {
   type AgentApi,
+  type AgentOwnerRequest,
   type EventsRequest,
-  type FirmwareNotice,
   type JobView,
   type Outcome,
   type OwnerApi,
   type PairRequest,
   type PairResult,
+  type TokenInfo,
   TERMINAL,
   VOICE_MODES,
   type VoiceMode,
@@ -60,15 +61,22 @@ import { FIRST_WORDS_MODES, type FirstWordsMode, type LineState, OPENER, lineCut
 import { PcmFeed, estimateSpeechMs, speechWords, splitSpeech, synthesize } from "./speech.js";
 import { DRAFT_DROPPED_EVENT, DRAFT_USED_EVENT, type DropReason, PARTIAL_EVENT, PartialChunker, PauseTracker, judgeDraft, words } from "./partials.js";
 import { CALIBRATION, type DraftOutcome, type SpeechStats, addOutcome, addTurn, emptyStats, markMisfire, policyFor, speechSummary } from "./calibration.js";
-import { NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from "./notes.js";
-import { b64Decode, b64urlEncode, randomBytes, randomDigits, safeEqual, sha256Hex } from "./crypto.js";
+import { NOTE_KEY_RE, NOTES_PREFIX, type NotesRequest, notesKey, notesOp } from "./notes.js";
+import { b64Decode, b64urlEncode, randomBytes, safeEqual, sha256Hex } from "./crypto.js";
 import {
+  B64URL_RE,
   CLOSE_FORGOTTEN,
   CLOSE_PROTOCOL,
   CLOSE_REPLACED,
   CLOSE_UNAUTHORIZED,
+  DEVICE_ID_PATTERN,
+  type E2EMode,
+  INVITE_ID_RE,
+  KID_RE,
+  OWNER_KEY_RE,
   LINK_CODE_RE,
   MAX_LISTEN_BYTES,
+  MAX_SEALED_B64,
   PONG_TEXT,
   SAMPLE_RATE,
   type DecodedAudio,
@@ -77,38 +85,45 @@ import {
   isRecord,
   parseHello,
   parseTextFrame,
+  BOUND_DEVICE_ID_HEX,
   type JsonObject,
 } from "./protocol.js";
 import { type Clock, type KV, sleep } from "./store.js";
-import { type AgentEvent, CREATURE_EVENT, DND_EVENT, DEFAULT_WEBHOOK_EVENTS, type DeviceCreature, INBOX_LIMITS, SAMPLE_EVENTS, SCENE_EVENT, UTTERANCE_EVENT, agentEventData, creatureData, eventId, webhookWants } from "./events.js";
+import { CREATURE_EVENT, DND_EVENT, type DeviceCreature, INBOX_LIMITS, SCENE_EVENT, UTTERANCE_EVENT, agentEventData, creatureData, eventId } from "./events.js";
 import { type Play, SCREEN, type Screen, deviceSaid, held, played, queued, reconnected, sceneChanged, sceneContext, tapped } from "./screen.js";
 import { LISTEN_ADOPT_FEATURE, LOCAL_LISTEN_RE, type TurnClaim, type TurnRecord, claimTurn, turnTimings, utteranceData } from "./turns.js";
-import { API_VERSION, FEATURES, compareVersions } from "./version.js";
-import type { ReleaseSource } from "./releases.js";
-import { PackageCatalog } from "./catalog.js";
-import { SkillVersion } from "./skill-version.js";
-import { type DeviceFacts, CONSOLE_HINT, firmwareBlock, howToUpdate, installable, tooOld, updateActions } from "./updates.js";
+import { API_VERSION, FEATURES } from "./version.js";
 import {
-  type DeliveryError,
-  type GuardResult,
-  type RenderedRequest,
-  type Resolver,
-  WEBHOOK_LIMITS,
-  WebhookFailure,
-  categorize,
-  type WebhookRecord,
-  guardWebhookUrl,
-  newWebhookSecret,
-  parseWebhookSpec,
-  redactRendered,
-  redactUrl,
-  redactWebhook,
-  renderRequest,
-  signatureHeader,
-} from "./webhook.js";
-import type { SttStream, VoiceProvider } from "../voice/types.js";
-import { ACTIVITY_LIMITS, ACTIVITY_PREFIX, ActivityLog, type Who, jobDraft, parseActivityQuery } from "./activity.js";
-import { BOX_OFFLINE, type FrontSpeech, RemoteVoiceProvider } from "../voice/remote.js";
+  REST_ROUTE_POLICY,
+  type SurfaceClass,
+  classifyAsk,
+  classifyCommand,
+  classifyUpdate,
+  isPrivateTokenRecord,
+  privateSurfaceRefusal,
+  validatePrivateMetadataCommand,
+  validateSealedAsk,
+  validateSealedCommand,
+} from "./private-policy.js";
+import type { ReleaseSource } from "./releases.js";
+import { githubMetadata, type GithubMetadata } from "./github.js";
+import { Pairing } from "./pairing.js";
+import { firmwareBlock, tooOld } from "./updates.js";
+import { redactWebhook } from "./webhook.js";
+import type { VoiceProvider } from "../voice/types.js";
+import {
+  ACTIVITY_LIMITS,
+  ACTIVITY_PREFIX,
+  ActivityLog,
+  type ValidatedActivityArgs,
+  type Who,
+  jobDraft,
+  legacyActivityArgs,
+  metadataActivityArgs,
+  parseActivityQuery,
+  sealedActivityArgs,
+} from "./activity.js";
+import { BOX_OFFLINE, RemoteVoiceProvider } from "../voice/remote.js";
 import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, voiced, absorbedOr, frontFollow, SAY_TEXT_CAP } from "./front.js";
 import {
   type AgentPhrases,
@@ -129,484 +144,62 @@ import {
 } from "./phrases.js";
 import { ListenTrace, SeqOrder, TRACE_LIMITS, capTrace, turnEndTiming } from "./trace.js";
 import { AUDIO_KEEP, AUDIO_PREFIX, AudioKeep, wav } from "./audio-keep.js";
-import { DEFAULT_LIVELINESS, EngineBench, LIVELINESS, type Liveliness, REFLEX, REFLEX_MODES, REFLEX_SHOW, REFLEX_SOFT, type ReflexEngine, isLiveliness, type ReflexMode, type ReflexPick, ReflexSession, UTTERANCE_CATEGORIES, type UtteranceCategory, categoryOf, keywordCategory, parseBoxReflex, resolveEngine } from "./reflex.js";
+import { DEFAULT_LIVELINESS, EngineBench, LIVELINESS, REFLEX, REFLEX_MODES, REFLEX_SHOW, REFLEX_SOFT, type ReflexEngine, isLiveliness, type ReflexMode, type ReflexPick, ReflexSession, UTTERANCE_CATEGORIES, type UtteranceCategory, categoryOf, keywordCategory, parseBoxReflex, resolveEngine } from "./reflex.js";
 
-export interface SocketMeta {
-  /** hello: device not yet authenticated; live: the device; voice: a voice box (authenticated at upgrade). */
-  stage: "hello" | "live" | "voice";
-  opened: number;
-  fw?: string;
-  caps?: string[];
-  board?: string;
-  since?: number;
-  /** voice: the box token's hash (revocation closes the socket). */
-  tok?: string;
-  /** voice: what the box offers, set by its voice.hello (absent = not greeted yet: not used). */
-  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean; front?: boolean; stall?: boolean };
-  /**
-   * voice: replaced / revoked / unpaired. Set BEFORE the socket is closed, in its own
-   * serialized metadata (survives hibernation): the host may keep listing a closing socket
-   * (Cloudflare's getWebSockets() includes CLOSING ones), and it must never be picked again.
-   */
-  retired?: boolean;
-}
-
-export interface DeviceSocket {
-  sendText(text: string): void;
-  sendBinary(bytes: Uint8Array): void;
-  close(code: number, reason: string): void;
-  getMeta(): SocketMeta | undefined;
-  setMeta(meta: SocketMeta): void;
-  same(other: DeviceSocket): boolean;
-}
-
-export interface SocketHost {
-  sockets(): DeviceSocket[];
-}
-
-import { DEFAULT_TIMINGS, type RoomTimings } from "./timings.js";
 import { CodedError, errorCode, withTimeout } from "./errors.js";
-import { TalkerCards } from "./cards.js";
-export { DEFAULT_TIMINGS, type RoomTimings };
+import {
+  DEFAULT_TIMINGS,
+  FIRST_FRAME_HOLD_MS,
+  FIRST_FRAME_MIN_SAMPLES,
+  HUSHED,
+  JOB_WAIT_CAP_MS,
+  K,
+  NO_RELEASES,
+  PUBLIC_STATUS_EVENTS,
+  RELAY_LEAD,
+  SAY_CANCEL_CAP,
+  SAY_CUES_CAP,
+  SAY_CUES_PER_FRAME,
+  SAY_CUE_WORDS,
+  SAY_MARKS_CAP,
+  TRACE_TAIL_MS,
+  VOICE_OFF,
+  concat,
+  fail,
+  listenPcm,
+  type AskAnswer,
+  type BoxInfo,
+  type BoxStats,
+  type DevInfo,
+  type DeviceRecord,
+  type DeviceSocket,
+  type FillWatch,
+  type HeldDraft,
+  type JobKind,
+  type JobRecord,
+  type JobTrace,
+  type LeadPlay,
+  type ListenBuffer,
+  type ListenResult,
+  type OpenTurn,
+  type OpenerPlay,
+  type PendingAsk,
+  type PendingCmd,
+  type Prepared,
+  type RoomDeps,
+  type RoomTimings,
+  type SocketHost,
+  type SocketMeta,
+  type SpeakResult,
+  type TokenRecord,
+  type UpdateRecord,
+  type VoiceCfg,
+  type VoicePick,
+} from "./room-types.js";
+import { RoomEventBus } from "./room-events.js";
+import { RoomUpdates } from "./room-updates.js";
 
-/** Firmware cap: say {cues:true} and frames with "w" word cues (the text follows the voice). */
-const SAY_CUES_CAP = "say_cues";
-/** Firmware cap: `cmd say_cancel {job}` drops a say the relay gave up on. */
-const SAY_CANCEL_CAP = "say_cancel";
-/** Firmware cap (with say_cues): say {marks:[[word, name]...]} fires each [mood]/[action] cue of the text at its word's cue. */
-const SAY_MARKS_CAP = "say_marks";
-/** Word cues one frame header carries (each ≤ 17 B: the header stays under 512 B). */
-const SAY_CUES_PER_FRAME = 20;
-/** Words of one say the device can cue (firmware LINK_CUE_WORDS): later words go uncued. */
-const SAY_CUE_WORDS = 512;
-/** say: a first frame shorter than a full chunk waits at most this long for more audio... */
-const FIRST_FRAME_HOLD_MS = 100;
-/**
- * ...or until it holds this much (160 ms). The device plays from its first frame; the voice
- * box (Kyutai) delivers 80 ms of audio every ~25 ms (3.2x real time, measured on the 4090,
- * also with the lookahead segment running), so 160 ms in hand leaves ~130 ms of slack for
- * the network where a full 320 ms chunk cost ~75 ms of waiting.
- */
-const FIRST_FRAME_MIN_SAMPLES = 2560;
-
-/** Room-side cap on one job wait; surfaces apply their own (molty_wait / GET /v1/jobs: 8 s). */
-const JOB_WAIT_CAP_MS = 25000;
-
-export interface RoomDeps {
-  deviceId: string;
-  kv: KV;
-  clock: Clock;
-  voice: VoiceProvider;
-  host: SocketHost;
-  timings?: Partial<RoomTimings>;
-  log?: (msg: string, data?: Record<string, unknown>) => void;
-  /** Host alarm: run `room.alarm()` at (or soon after) `at`. Replaces any earlier schedule. Without it webhooks are not delivered. */
-  scheduler?: { setAlarm(at: number): Promise<void> };
-  /** Outbound fetch for webhooks (default: global fetch). */
-  fetch?: (req: Request) => Promise<Response>;
-  /** Resolves a webhook host to its addresses for the SSRF guard; absent = literal checks only. */
-  resolveHost?: Resolver;
-  /** Latest firmware release (core/releases.ts); absent = always "unavailable". */
-  releases?: ReleaseSource;
-  /** The branch or tag whose packages/index.json is the catalog (pkg.available, core/catalog.ts); default main. */
-  packagesRef?: string;
-  /** The reflex's model engines (core/reflex.ts): Worker secrets TYPESAFE_API_KEY / OPENAI_API_KEY. Never logged. */
-  reflexKeys?: { jev?: string; openai?: string };
-  /**
-   * Classifies the human's utterance for the auto filler (question / request / hard / other: core/phrases.ts
-   * UtteranceClassifier). Default: Molty's reflex (fillerCategory: the owner's engine, keywords when off). Tests override it.
-   */
-  classifier?: UtteranceClassifier;
-  /** Is there a voice in this listen's audio (core/voiced.ts hasVoice)? Tests whose clips are not voices override it. */
-  voiced?: (pcm: Int16Array) => boolean;
-}
-
-interface DeviceRecord {
-  key_hash: string;
-  claimed_at: number;
-}
-interface TokenRecord {
-  agent_name: string;
-  created: number;
-  /** "voice": a voice box (opens only the voice socket). Absent = an agent (every record before roles). */
-  role?: "voice";
-  webhook?: WebhookRecord;
-  /**
-   * Webhook configuration revision: +1 on every successful set and delete, so
-   * "never configured" and "deleted" differ. Registrations compare it inside
-   * one KV.update (atomic read-check-write). Revocation deletes the record.
-   */
-  wh_rev?: number;
-  /** Legacy (skill versions, removed): may still sit on tokens minted before; ignored. */
-  skill_seen?: number;
-  /** Newest firmware release this agent was told about (fw_notice / molty_updates). */
-  fw_seen?: string;
-}
-
-/** The last hello's identity, kept for while the device is offline. */
-interface DevInfo {
-  fw: string | null;
-  board: string | null;
-  caps: string[] | null;
-  at: number;
-}
-
-/** The one molty_update in flight (storage-driven: survives eviction and the device's reboot). */
-interface UpdateRecord {
-  job: string;
-  from: string;
-  to: string;
-  /** confirm (on-screen question) | accepted | downloading | flashing | rebooting */
-  phase: string;
-  deadline: number;
-  /** false: the `cmd update` ack never came (delivery unknown); tracked through the confirmation deadline anyway. */
-  acked?: boolean;
-}
-
-type WebhookWrite = "ok" | "gone" | "conflict";
-interface Delivery {
-  tok: string;
-  seq: number;
-  attempt: number;
-  due: number;
-}
-interface RateRecord {
-  start: number;
-  n: number;
-  dropped: number;
-}
-interface PairRecord {
-  id: string;
-  req: string;
-  code: string;
-  agent_name: string;
-  /** A voice box pairing (absent = agent). */
-  role?: "voice";
-  created: number;
-  expires: number;
-  status: "pending" | "approved" | "rejected" | "timeout";
-  token?: string;
-}
-interface JobRecord extends JobView {
-  created: number;
-  updated: number;
-  /** The agent that started it (activity log attribution; never in a JobView). */
-  by?: Who;
-}
-
-interface PendingCmd {
-  resolve(res: Outcome<JsonObject>): void;
-  timer: unknown;
-}
-
-interface ListenBuffer {
-  job: string;
-  chunks: Uint8Array[];
-  bytes: number;
-  ended: boolean;
-  wake?: () => void;
-  firstAt?: number;
-  endAt?: number;
-  /** Device end-of-speech verdict from the end frame (absent on older firmware). */
-  reason?: string;
-  speech_ms?: number;
-  /** The automatic `thinking` mood was sent at end of speech. */
-  thinking?: boolean;
-  /** The device acknowledges this listen's end itself (cap `ack`; from the listen's ack): with
-   *  it the relay sends no automatic `thinking`, and `idle` on an empty transcript only when the
-   *  device put thinking up (not "off"). Absent: older firmware, the relay's moods as before. */
-  deviceAck?: (typeof ACK_MODES)[number];
-  /** `screenRev` when this listen began: automatic moods apply only while it is unchanged. */
-  screenRev: number;
-  /** Streaming STT (voice box): every chunk is pushed here as it arrives. */
-  stream?: SttStream;
-  /** When the STT backend called the end of the human's turn (the listen ended there). */
-  turnEndAt?: number;
-  /** Semantic end of turn is THE end: the device's VAD was turned off for this listen (voice box + listen_stop). */
-  semantic?: boolean;
-  /** A button held to talk: only its release (or the window) ends it, never an end of turn. */
-  hold?: boolean;
-  /** The streaming STT failed while the listen was open. */
-  boxFailed?: boolean;
-  /** The device's socket closed (or was replaced) before its end frame. */
-  lost?: boolean;
-  /** The socket went and the device may come back (cap `resume`): gives the listen up after resumeWindowMs. */
-  holdTimer?: unknown;
-  /** Moves the listen's backstop: its frames arrive late after a drop. */
-  extend?: () => void;
-  /** The device ended the listen with reason "error": its capture failed. */
-  captureFailed?: boolean;
-  /** The relay's voice check on the audio, once the listen is over (heardVoice). */
-  voiced?: boolean;
-  /** The auto filler delay for this turn (core/phrases.ts fillerMs of the listen's ack). */
-  fillerMs?: number;
-  /** The turn trace being gathered (core/trace.ts). */
-  trace: ListenTrace;
-  /** Where the box's end of turn spent its time (turnEndTiming). */
-  turnEnd?: JsonObject;
-  /** Frames in seq order (the device resends what failed; core/trace.ts SeqOrder). */
-  order: SeqOrder<DecodedAudio>;
-  /** Gives a seq gap up after TRACE_LIMITS.gapMs. */
-  gapTimer?: unknown;
-  /** The device's own end frame arrived (its `tr` summary is in the trace). */
-  devEnd?: boolean;
-  /** The relay ended the listen (the box's turn end / no_speech / failure): the device's end frame comes after. */
-  relayEnded?: boolean;
-  /** DeviceRoom.roomGen when it began: a forget since then voids its delayed writes. */
-  roomGen: number;
-  /** The box's word arrivals (its stt.partial): the human's pauses, for the calibration. */
-  pauses: PauseTracker;
-  /** Molty's own reactions to what the human says (core/reflex.ts), when the owner turned it on. */
-  reflex?: ReflexSession;
-  /** Voice front (core/front.ts): a front listen, the person speaking, ended for a queued answer. */
-  front?: boolean;
-  speaking?: boolean;
-  yielded?: boolean;
-}
-
-/** A finished listen's trace, until its job's activity entry is written (finishJob). */
-interface JobTrace {
-  trace: ListenTrace;
-  audio: boolean;
-  /** Resolves once the device's end frame came (or TRACE_TAIL_MS passed): absent = it already had. */
-  tail?: Promise<void>;
-}
-
-/**
- * After a listen ended without the device's end frame (the box's turn end: the device stops
- * within ~100 ms), its frames still count for the trace — header diagnostics only, never audio
- * — for at most this long; the job's activity entry waits for it (the agent's result does not).
- */
-const TRACE_TAIL_MS = 3000;
-
-/** Owner voice settings (KV `voicecfg`). */
-interface VoiceCfg {
-  mode: VoiceMode;
-  /** Default voice for the box when the agent gives none. */
-  voice?: string;
-  /** Molty's reflex (core/reflex.ts): which engine classifies what the human says (absent = off). */
-  reflex?: ReflexMode;
-  /** Reflex compare mode: every available engine runs on each chunk (trace), only `reflex` fires. */
-  reflex_compare?: boolean;
-  /** How lively the reflex is (core/reflex.ts REFLEX_LIVELINESS; absent = DEFAULT_LIVELINESS). */
-  liveliness?: Liveliness;
-  /** First words (core/opener.ts): the box's small model starts the reply (absent = off: the filler). */
-  first_words?: FirstWordsMode;
-  /** The voice front (core/front.ts), absent = off. */
-  front?: "on";
-}
-/** The connected box's voice.hello (KV `vbox`). */
-interface BoxInfo {
-  name: string;
-  version: string;
-  voices: string[];
-  stt: boolean;
-  tts: boolean;
-  /** It runs the reflex classifier (stt.reflex). */
-  reflex?: boolean;
-  front?: boolean;
-  engine?: string;
-  since: number;
-}
-/** The box's last measured latencies (KV `vstat`). */
-interface BoxStats {
-  stt_ms?: number;
-  stt_at?: number;
-  tts_first_audio_ms?: number;
-  tts_at?: number;
-}
-/** Which provider serves one say / listen. */
-type VoicePick = { ok: true; provider: VoiceProvider; name: string; mode: VoiceMode; box: boolean; cfg: VoiceCfg } | { ok: false; error: string; message: string };
-
-type JobKind = "say" | "listen" | "talk" | "ask" | "update" | "quick" | "pkg";
-
-/** How an ask ended: a tap (index + label) or no answer (reason). */
-type AskAnswer = { index: number; label: string; reason?: undefined } | { index: null; label: null; reason: "timeout" | "cancelled" | "offline" };
-interface PendingAsk {
-  options: string[];
-  resolve(a: AskAnswer): void;
-}
-type SpeakResult = { ok: true; start: number; ms: number; timings: JsonObject; said?: string } | { ok: false; error: string };
-type ListenResult = (
-  | { ok: true; opener?: string; start: number; text: string; reason: string; speech_ms?: number; duration_ms: number; peak: number; rms: number; timings: JsonObject; ack?: string; pauses: PauseTracker; endAt: number; fillerMs: number; front?: boolean; yielded?: boolean }
-  | { ok: false; error: string }
-) & { trace?: ListenTrace; audio?: boolean };
-
-/** Speech whose synthesis already started (a draft's opener, a queued follow-up, a quick phrase): speak() plays it. */
-interface Prepared {
-  pick: Extract<VoicePick, { ok: true }>;
-  feed: PcmFeed;
-  at: number;
-  /** The whole audio came from the phrase cache (core/phrases.ts): no TTS at all. */
-  cached?: boolean;
-  /** ...synthesised just now on a cache miss (then cached). */
-  fresh?: boolean;
-  /** Said by the voice front (core/front.ts). */
-  front?: FrontSpeech;
-}
-
-/** The relay itself, as the owner of a lead-in (Molty's own filler): anyone's answer may follow it. */
-const RELAY_LEAD = "relay";
-
-/**
- * The short lead-in playing now — a draft's opener, a quick phrase, or Molty's own filler — and who
- * owns it: that agent's next say / talk / quick (anyone's, behind the relay's filler) queues behind it
- * (startJob `after`) and starts the moment it ends. One mechanism for all three.
- */
-interface LeadPlay {
-  job: string;
-  /** An agent's token hash, or RELAY_LEAD. */
-  hash: string;
-  /** The job queued behind it. */
-  follow?: string;
-}
-
-/** The auto filler armed for one human turn (in flight: a timer). */
-interface FillWatch {
-  turn: string;
-  timer: unknown;
-  /** agentSeq when armed: anything an agent does after that stands the filler down. */
-  seq: number;
-  ack?: string;
-  /** When the human stopped (relay clock). */
-  endAt: number;
-  /** The utterance's category for a context-picked filler (classified when armed, in parallel with the delay). */
-  category: Promise<{ category: UtteranceCategory; by: string }>;
-  /** The classifier's verdict once in (fireFiller never waits for it: not in yet → the keywords). */
-  settled?: { category: UtteranceCategory; by: string };
-  /** The utterance (the keywords fallback when the classifier is not in by the filler's moment). */
-  text: string;
-  /** The filler pool, looked up when armed (in parallel with the delay). */
-  pool: Promise<{ pool: readonly Phrase[]; source: "agent" | "builtin"; owner?: string } | undefined>;
-}
-
-/** One agent's held draft for the open turn (core/partials.ts). */
-interface HeldDraft {
-  hash: string;
-  by: Who;
-  based_on: number;
-  basedText: string;
-  opener: string;
-  max_new_words: number;
-  voice?: string;
-  prepared: Prepared;
-  at: number;
-  /** Drafts this agent made this turn (replacements included). */
-  n: number;
-}
-
-/**
- * The open human turn: a shake's adopted listen, from its adoption until its utterance (or its
- * end without one). While it is open agents may only draft and react (human_speaking otherwise).
- */
-interface OpenTurn {
-  id: string;
-  startAt: number;
-  chunker: PartialChunker;
-  timer?: unknown;
-  drafts: Map<string, HeldDraft>;
-  /** An agent reacted during this turn: the reflex yields to it for the rest of the turn. */
-  agentReacted?: boolean;
-  /** What woke Molty: "shake" or the gesture bound to talk (the utterance's `input`). */
-  input: string;
-}
-
-/** The opener being spoken for a turn, and who owns it (their follow-up queues behind it). */
-interface OpenerPlay {
-  job: string;
-  turn: string;
-  hash: string;
-  /** The draft outcome's time in the stats (a misfire turns that `used` around). */
-  usedAt: number;
-  /** When the opener's job ended. */
-  endedAt?: number;
-  /** Its owner's follow-up queued behind it (startJob `after`). */
-  follow?: string;
-  /** A misfire was counted for it already. */
-  counted?: boolean;
-}
-
-/** Everything a listen recorded, as one PCM16 clip. */
-function listenPcm(buf: ListenBuffer): Int16Array {
-  const all = new Uint8Array(buf.bytes);
-  let o = 0;
-  for (const c of buf.chunks) {
-    all.set(c, o);
-    o += c.byteLength;
-  }
-  return bytesToPcm16(all);
-}
-
-function concat(a: Int16Array, b: Int16Array): Int16Array {
-  if (a.length === 0) return b;
-  const out = new Int16Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-
-const K = {
-  device: "device",
-  link: "link",
-  pairCurrent: "paircur",
-  token: (hash: string) => `tok:${hash}`,
-  pair: (id: string) => `pair:${id}`,
-  job: (id: string) => `job:${id}`,
-  evSeq: "evseq",
-  evRate: "evrate",
-  ev: (seq: number) => `ev:${String(seq).padStart(12, "0")}`,
-  cur: (hash: string) => `cur:${hash}`,
-  whq: (hash: string, seq: number) => `whq:${hash}:${String(seq).padStart(12, "0")}`,
-  /** Legacy keys (skill versions, removed): only cleared on reset. */
-  skillEv: "skillev",
-  origin: "origin",
-  devinfo: "devinfo",
-  upd: "upd",
-  voiceCfg: "voicecfg",
-  vbox: "vbox",
-  vstat: "vstat",
-  /** The latest human turn (shake to talk, core/turns.ts). */
-  turn: "turn",
-  /** An agent's quick phrases (core/phrases.ts). */
-  phrases: (hash: string) => `phr:${hash}`,
-  /** The token hash of the agent that last answered a human turn (whose fillers Molty uses). */
-  lastAnswerer: "fillby",
-  /** How this Molty's human talks: the calibration record (core/calibration.ts). */
-  speech: "speech",
-  /** The creature on its screen, as the device last reported it (events.ts creatureData). */
-  creature: "creature",
-  /** Do not disturb, as the device last reported it (its `dnd` event). */
-  dnd: "dnd",
-  /** The scene on its screen, as the relay follows it (core/screen.ts). */
-  screen: "screen",
-};
-
-/** Device-facing name of a voice box pairing (the console shows it next to the code). */
-const voiceLabel = (name: string) => (/^voice box\b/i.test(name) ? name : `voice box · ${name}`);
-
-
-
-const fail = (error: string, message?: string, details?: JsonObject): { ok: false; error: string; message?: string; details?: JsonObject } => ({
-  ok: false,
-  error,
-  ...(message === undefined ? {} : { message }),
-  ...(details ? { details } : {}),
-});
-
-/**
- * Commands refused while the human is talking (an open shake turn, `human_speaking`): they make a
- * sound or take the screen. (talk / ask likewise; `state` only when it patches.) Agents draft and react instead.
- */
-const VOICE_OFF = "voice_off";
-const HUSHED: readonly string[] = ["say", "quick", "listen", "mood", "show", "act"];
-
-/** An event as agents see it: the internal recipient (`to`) never leaves the relay. */
-const publicEvent = ({ to: _to, ...ev }: AgentEvent): AgentEvent => ev;
-
-/** Update phases a device reports between accept and its reboot. */
-const UPDATE_PHASES = ["accepted", "downloading", "flashing", "rebooting"];
-
-const NO_RELEASES: ReleaseSource = { latest: async () => ({ release: null, state: "unavailable", checked_at: null }) };
+export { DEFAULT_TIMINGS, type RoomTimings, type SocketMeta, type DeviceSocket, type SocketHost, type RoomDeps };
 
 export class DeviceRoom implements AgentApi, OwnerApi {
   readonly deviceId: string;
@@ -620,9 +213,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly fetcher: NonNullable<RoomDeps["fetch"]>;
   private readonly resolveHost: RoomDeps["resolveHost"];
   private readonly releases: ReleaseSource;
-  private readonly catalog: PackageCatalog;
-  private readonly skillVersion: SkillVersion;
-  private readonly cards: TalkerCards;
+  private readonly github: GithubMetadata;
   /** An override of the filler's classifier (RoomDeps.classifier); absent = Molty's reflex (fillerCategory). */
   private readonly classifier: UtteranceClassifier | undefined;
   private readonly voiced: (pcm: Int16Array) => boolean;
@@ -644,8 +235,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly sayWake = new Map<string, () => void>();
   /** Asks shown (or being shown) on the device, by job: the device's `answer` resolves them. */
   private readonly pendingAsks = new Map<string, PendingAsk>();
-  /** pkg.install jobs waiting for the device's `pkg` event: job -> {package id, settle}. */
-  private readonly pendingPkgs = new Map<string, { id: string; settle(o: Outcome<JsonObject>): void }>();
+  /** Sealed asks in flight, by job: routed only to the owning kid/token hash. */
+  private readonly pendingSealedAsks = new Map<string, { kid: string; ownerHash: string; resolve(a: { sealed?: string; reason?: string }): void }>();
   private listenBuf: ListenBuffer | undefined;
   private audioJob: string | undefined;
   /**
@@ -657,11 +248,21 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private screenRev = 0;
   /** Explicit `mood` / `ask` commands sent but not yet answered: no automatic mood may overtake one on the wire. */
   private screenInFlight = 0;
+  private readonly textOnly: boolean;
+  private readonly webhooksEnabled: boolean;
+  private readonly e2eMode: E2EMode;
+  private readonly requireBoundId: boolean;
+  private readonly admitDevice: RoomDeps["admitDevice"];
+  private linkAnnouncement?: { sock: DeviceSocket; code: string; pending: boolean };
+  private readonly enroll: RoomDeps["enroll"];
+  private helloTimer?: unknown;
+  private pendingHellos = 0;
+  private helloChain = Promise.resolve();
+  private readonly pairing: Pairing;
   private readonly lastEvents = new Map<string, { data: unknown; at: number }>();
   private readonly inboxWaiters = new Map<string, Set<() => void>>();
   /** Outstanding long-polls per token hash (admission control). */
   private readonly polls = new Map<string, number>();
-  private evChain: Promise<void> = Promise.resolve();
   private cmdSeq = 0;
   /** The owner's kept listen audio (core/audio-keep.ts). */
   private readonly audioKeep: AudioKeep;
@@ -680,7 +281,6 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly uncollected = new Set<string>();
   /** The fallback has claimed these words; its `delivered_as` marker lands when the promise does. */
   private readonly delivering = new Map<string, Promise<void>>();
-  private updTimer: unknown;
   /** The human is talking (an adopted shake listen): agents may only draft and react. */
   private openTurn: OpenTurn | undefined;
   /** A queued job waiting for the audio lock of `after` (the owner's follow-up behind its opener). */
@@ -720,12 +320,20 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly synthing = new Map<string, Promise<PhraseAudio | undefined>>();
   private readonly phraseCache: PhraseCache;
   private readonly ft: FrontTalk;
+  private readonly updatesCtl: RoomUpdates;
+  private readonly eventBus: RoomEventBus;
 
   constructor(deps: RoomDeps) {
     this.deviceId = deps.deviceId;
     this.kv = deps.kv;
     this.clock = deps.clock;
     this.voice = deps.voice;
+    this.textOnly = deps.voice.name === "none";
+    this.webhooksEnabled = deps.webhooksEnabled === true;
+    this.e2eMode = deps.e2eMode ?? "optional";
+    this.enroll = deps.enroll;
+    this.requireBoundId = deps.requireBoundId ?? false;
+    this.admitDevice = deps.admitDevice;
     this.host = deps.host;
     this.t = { ...DEFAULT_TIMINGS, ...deps.timings };
     this.log = deps.log ?? (() => {});
@@ -733,10 +341,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.fetcher = deps.fetch ?? ((req) => globalThis.fetch(req));
     this.resolveHost = deps.resolveHost;
     this.releases = deps.releases ?? NO_RELEASES;
-    this.catalog = new PackageCatalog(this.fetcher, this.clock, deps.packagesRef);
-    this.skillVersion = new SkillVersion(this.fetcher, this.clock, this.catalog.ref);
-    this.cards = new TalkerCards(this.fetcher, this.clock, this.catalog.ref);
-    this.reflexKeys = { ...(deps.reflexKeys?.jev ? { jev: deps.reflexKeys.jev } : {}), ...(deps.reflexKeys?.openai ? { openai: deps.reflexKeys.openai } : {}) };
+    this.github = deps.github ?? githubMetadata(this.fetcher, this.clock, deps.packagesRef);
+    this.reflexKeys = this.textOnly ? {} : { ...(deps.reflexKeys?.jev ? { jev: deps.reflexKeys.jev } : {}), ...(deps.reflexKeys?.openai ? { openai: deps.reflexKeys.openai } : {}) };
     this.classifier = deps.classifier;
     this.voiced = deps.voiced ?? ((pcm) => hasVoice(pcm));
     this.box = new RemoteVoiceProvider(() => this.boxSocket(), this.clock);
@@ -772,7 +378,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       },
       cards: async (skills) => {
         const a = await this.available(); // the skills that play the packages on this Molty, then the agent's
-        return this.cards.text([...(a.ok ? (a.result.packages as JsonObject[]) : []).filter((e) => e.installed).flatMap((e) => (e.skills as string[]) ?? []), ...skills]);
+        return this.github.cards([...(a.ok ? (a.result.packages as JsonObject[]) : []).filter((e) => e.installed).flatMap((e) => (e.skills as string[]) ?? []), ...skills]);
       },
       jobStatus: async (job) => (await this.kv.get<JobRecord>(K.job(job)))?.status,
       doneJob: async (kind, by, result) => {
@@ -796,60 +402,307 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.box.onFrontShow = (f) => void this.ft.show(f);
     this.activity = new ActivityLog({ deviceId: this.deviceId, kv: this.kv, clock: this.clock, log: this.log });
     this.audioKeep = new AudioKeep(this.kv, this.clock);
+    this.pairing = new Pairing({
+      deviceId: this.deviceId,
+      kv: this.kv,
+      clock: this.clock,
+      windowMs: this.t.pairWindowMs,
+      textOnly: this.textOnly,
+      e2eMode: this.e2eMode,
+      deviceState: () => {
+        const meta = this.liveSocket()?.getMeta();
+        return { mode: meta?.mode, hasE2e: !!meta?.caps?.includes("e2e") };
+      },
+      prompt: () => {
+        const sock = this.liveSocket();
+        if (!sock) return undefined;
+        return (frame) => {
+          const meta = sock.getMeta()!;
+          if (meta.retired) throw new Error("device offline");
+          sock.setMeta({ ...meta, pairRequest: frame.req });
+          sock.sendText(JSON.stringify(frame));
+        };
+      },
+      sendConfirm: () => {
+        const sock = this.liveSocket();
+        if (!sock) return undefined;
+        return (frame) => {
+          const meta = sock.getMeta()!;
+          if (meta.retired) throw new Error("device offline");
+          sock.sendText(JSON.stringify(frame));
+        };
+      },
+      record: (draft) => this.activity.record(draft),
+      wait: (id, ms) => this.waitOn(this.pairWaiters, id, ms),
+      notify: (id) => this.notify(this.pairWaiters, id),
+      withPoll: (id, ms, run) => this.withPoll(id, ms, run),
+      schedule: () => this.scheduleAlarm(),
+      unpairBox: () => this.unpairBoxes("replaced by a newly paired voice box"),
+      expireBox: (hash) => this.closeBoxes((m) => m.tok === hash, CLOSE_UNAUTHORIZED, "pairing expired"),
+    });
     this.phraseCache = new PhraseCache(this.kv, () => this.clock.now());
+    this.updatesCtl = new RoomUpdates({
+      kv: this.kv,
+      clock: this.clock,
+      t: this.t,
+      releases: this.releases,
+      github: this.github,
+      activity: this.activity,
+      liveSocket: () => this.liveSocket(),
+      agentAuth: (token) => this.agentAuth(token),
+      who: (a) => this.who(a),
+      ride: (a, out) => this.ride(a, out),
+      sendCmd: (name, args, timeoutMs) => this.sendCmd(name, args, timeoutMs),
+      startJob: (kind, args, audio, by) => this.startJob(kind, args, audio, by),
+      runJob: (jobId, waitMs) => this.runJob(jobId, waitMs),
+      setJob: (id, patch) => this.setJob(id, patch),
+      finishJob: (id, patch) => this.finishJob(id, patch),
+      notifyJob: (id) => this.notify(this.jobWaiters, id),
+      enterScreenInFlight: () => {
+        this.screenInFlight++;
+      },
+      leaveScreenInFlight: () => {
+        this.screenInFlight--;
+      },
+      bumpScreenRev: () => {
+        this.screenRev++;
+      },
+    });
+    this.eventBus = new RoomEventBus({
+      deviceId: this.deviceId,
+      kv: this.kv,
+      clock: this.clock,
+      log: this.log,
+      scheduler: this.scheduler,
+      fetcher: this.fetcher,
+      resolveHost: this.resolveHost,
+      webhooksEnabled: this.webhooksEnabled,
+      activity: this.activity,
+      pairing: this.pairing,
+      audioKeep: this.audioKeep,
+      notifyInbox: () => this.notify(this.inboxWaiters, "inbox"),
+      waitInbox: (ms, signal) => this.waitOn(this.inboxWaiters, "inbox", ms, signal),
+      withPoll: (key, waitMs, run) => this.withPoll(key, waitMs, run),
+      agentAuth: (token) => this.agentAuth(token),
+      ride: (a, out) => this.ride(a, out),
+      withFwNotice: (a, out) => this.withFwNotice(a, out),
+    });
   }
 
   // =====================================================================
   // Device socket side
   // =====================================================================
 
-  socketOpen(sock: DeviceSocket): void {
+  socketOpen(sock: DeviceSocket, ipHash?: string): void {
     const now = this.clock.now();
-    sock.setMeta({ stage: "hello", opened: now });
+    sock.setMeta({ stage: "hello", opened: now, ...(ipHash ? { ipHash } : {}) });
     // Bound unauthenticated sockets: drop stale ones and keep at most 4 waiting.
     const waiting = this.host
       .sockets()
-      .filter((s) => !s.same(sock) && s.getMeta()?.stage !== "live" && s.getMeta()?.stage !== "voice")
+      .filter((s) => !s.same(sock) && s.getMeta()?.stage === "hello" && !s.getMeta()?.retired)
       .sort((a, b) => (a.getMeta()?.opened ?? 0) - (b.getMeta()?.opened ?? 0));
     for (const [i, s] of waiting.entries()) {
       const stale = now - (s.getMeta()?.opened ?? 0) > this.t.helloTimeoutMs;
-      if (stale || waiting.length - i > 3) s.close(CLOSE_PROTOCOL, "hello timeout");
+      if (stale || waiting.length - i > 3) this.expireHello(s);
     }
+    this.armHelloDeadline();
+  }
+
+  private expireHello(sock: DeviceSocket) {
+    const meta = sock.getMeta();
+    if (!meta || meta.retired) return;
+    sock.setMeta({ ...meta, retired: true });
+    sock.close(CLOSE_PROTOCOL, "hello timeout");
+  }
+
+  private armHelloDeadline() {
+    this.clock.clearTimeout(this.helloTimer);
+    const now = this.clock.now();
+    let next = Infinity;
+    for (const sock of this.host.sockets()) {
+      const meta = sock.getMeta();
+      if (meta?.stage !== "hello" || meta.retired) continue;
+      const at = meta.opened + this.t.helloTimeoutMs;
+      if (at <= now) this.expireHello(sock);
+      else next = Math.min(next, at);
+    }
+    // A short in-memory timer keeps the object awake without writing to storage.
+    if (next !== Infinity) this.helloTimer = this.clock.setTimeout(() => this.armHelloDeadline(), next - now);
   }
 
   async socketMessage(sock: DeviceSocket, data: string | Uint8Array): Promise<void> {
     const meta = sock.getMeta();
     if (!meta) return sock.close(CLOSE_PROTOCOL, "unknown socket");
-    if (meta.stage === "voice") return this.voiceMessage(sock, meta, data);
+    if (meta.retired) return;
+    if (meta.stage === "voice") {
+      if (this.textOnly) return sock.close(CLOSE_UNAUTHORIZED, VOICE_OFF);
+      return this.voiceMessage(sock, meta, data);
+    }
     if (meta.stage === "hello") {
-      if (this.clock.now() - meta.opened > this.t.helloTimeoutMs) return sock.close(CLOSE_PROTOCOL, "hello timeout");
+      if (meta.authenticating) return;
+      if (this.pendingHellos >= 4 || this.clock.now() - meta.opened >= this.t.helloTimeoutMs) return this.expireHello(sock);
       const frame = typeof data === "string" ? parseTextFrame(data) : undefined;
       if (!frame || frame.t !== "hello") return sock.close(CLOSE_PROTOCOL, "first frame must be hello");
-      return this.onHello(sock, frame);
+      sock.setMeta({ ...meta, authenticating: true });
+      this.pendingHellos++;
+      const work = this.helloChain.then(() => this.onHello(sock, frame));
+      this.helloChain = work.catch(() => {});
+      try {
+        await work;
+      } finally {
+        this.pendingHellos--;
+        this.armHelloDeadline();
+      }
+      return;
     }
-    if (typeof data !== "string") return this.onAudio(data);
+    if (typeof data !== "string") {
+      if (meta.mode === "private") return;
+      if (!this.textOnly) return this.onAudio(data);
+      return;
+    }
     const frame = parseTextFrame(data);
     if (!frame) return;
+    // Replies consume an existing command or prompt. A forget retires its socket
+    // immediately. Link rotations coalesce while a storage write is pending.
+    switch (frame.t) {
+      case "res":
+        return this.onRes(frame);
+      case "pair.offer":
+        if (!meta.pairRequest || frame.req !== meta.pairRequest) return;
+        return this.pairing.offer(frame);
+      case "pair.result":
+        if (!meta.pairRequest || frame.req !== meta.pairRequest) return;
+        sock.setMeta({ ...meta, pairRequest: undefined, ...(frame.ok === true && frame.mode === "private" ? { mode: "private" as const } : {}) });
+        if (frame.ok === true && frame.mode === "private") {
+          const prevInfo = await this.kv.get<DevInfo>(K.devinfo);
+          if (prevInfo) await this.kv.put<DevInfo>(K.devinfo, { ...prevInfo, mode: "private" });
+        }
+        return this.pairing.decide(frame);
+      case "link_code":
+        return this.announceLink(sock, frame.link_code);
+      case "invite_id":
+        return this.announceInvite(sock, frame.invite_id);
+      case "slot.revoke":
+        return this.revokeByKid(frame.kid);
+      case "forget": {
+        sock.setMeta({ ...meta, retired: true });
+        const work = this.helloChain.then(() => this.pairing.exclusive(() => this.onForget(sock)));
+        this.helloChain = work.catch(() => sock.close(1011, "retry revocation"));
+        return this.helloChain;
+      }
+    }
+    if (frame.t === "evt" && typeof frame.sealed === "string") {
+      return this.onSealedEvt(frame);
+    }
+    if (frame.t === "evt" && isRecord(frame.data)) {
+      if (frame.name === "link_code") return this.announceLink(sock, frame.data.link_code);
+      if (this.isPendingTerminalJobEvent(frame.name, frame.data)) return this.onEvt(frame);
+      if (frame.name === "update" && (await this.isPendingUpdateEvent(frame.data))) {
+        if (sock.getMeta()?.retired) return;
+        return this.onEvt(frame);
+      }
+    }
+    if (this.textOnly) {
+      const cur = sock.getMeta();
+      if (!cur || cur.retired) return;
+      const now = this.clock.now();
+      const last = cur.frames ?? { at: now, left: 40 };
+      const left = Math.min(40, last.left + Math.max(0, now - last.at) / 50);
+      if (left < 1) return;
+      sock.setMeta({ ...cur, frames: { at: now, left: left - 1 } });
+    }
     switch (frame.t) {
       case "ping":
         sock.sendText(PONG_TEXT);
         return;
       case "pong":
         return;
-      case "res":
-        return this.onRes(frame);
       case "evt":
         return this.onEvt(frame);
-      case "pair.result":
-        return this.onPairResult(frame);
-      case "link_code":
-        return this.onLinkCode(frame.link_code);
-      case "forget":
-        return this.onForget(sock);
       case "log":
+        if (sock.getMeta()?.mode === "private") return;
         return this.activity.deviceLog(frame);
       default:
         return;
+    }
+  }
+
+  /** Matches an in-flight job's terminal device event so a full frame budget never drops it. */
+  private isPendingTerminalJobEvent(name: unknown, data: Record<string, unknown>): boolean {
+    if (name === "answer") {
+      const clean = agentEventData("answer", data);
+      if (!clean) return false;
+      const p = this.pendingAsks.get(clean.job as string);
+      if (!p) return false;
+      if (clean.index === null) return true;
+      const index = clean.index as number;
+      return index < p.options.length && (clean.label === null || clean.label === p.options[index]);
+    }
+    if (name === "pkg") return this.updatesCtl.isPendingPkgTerminal(data);
+    return false;
+  }
+
+  /** Matches an in-flight update's forward phase transition or terminal outcome from stored state. */
+  private isPendingUpdateEvent(data: Record<string, unknown>): Promise<boolean> {
+    return this.updatesCtl.isPendingUpdateEvent(data);
+  }
+
+  private takeLinkCodeBudget(sock: DeviceSocket): boolean {
+    if (!this.textOnly) return true;
+    const meta = sock.getMeta();
+    if (!meta || meta.retired) return false;
+    const now = this.clock.now();
+    const last = meta.linkCodes ?? { at: now, left: 4 };
+    const left = Math.min(4, last.left + Math.max(0, now - last.at) / 15_000);
+    if (left < 1) return false;
+    sock.setMeta({ ...meta, linkCodes: { at: now, left: left - 1 } });
+    return true;
+  }
+
+  private async announceLink(sock: DeviceSocket, code: unknown) {
+    if (typeof code !== "string" || !LINK_CODE_RE.test(code)) return;
+    const queued = this.linkAnnouncement;
+    if (queued?.sock.same(sock)) {
+      queued.code = code;
+      queued.pending = true;
+      return;
+    }
+    const latest = { sock, code, pending: true };
+    this.linkAnnouncement = latest;
+    try {
+      while (latest.pending && this.linkAnnouncement === latest && !sock.getMeta()?.retired) {
+        latest.pending = false;
+        if (!this.takeLinkCodeBudget(sock)) break;
+        await this.pairing.announce(latest.code);
+      }
+    } finally {
+      if (this.linkAnnouncement === latest) this.linkAnnouncement = undefined;
+    }
+  }
+
+  private async announceInvite(sock: DeviceSocket, inviteId: unknown) {
+    if (typeof inviteId !== "string" || !INVITE_ID_RE.test(inviteId)) return;
+    if (!this.takeLinkCodeBudget(sock)) return;
+    await this.pairing.announceInvite(inviteId);
+  }
+
+  private async revokeByKid(kid: unknown) {
+    if (typeof kid !== "string" || !KID_RE.test(kid)) return;
+    const tokens = await this.kv.list<TokenRecord>("tok:");
+    for (const [key, rec] of tokens) {
+      if (rec.kid === kid) {
+        await this.revokeToken({ rec, hash: key.slice(4) });
+      }
+    }
+  }
+
+  async burnInvite(inviteId: string): Promise<void> {
+    if (!INVITE_ID_RE.test(inviteId)) return;
+    await this.pairing.burnInvite(inviteId);
+    const sock = this.liveSocket();
+    if (sock) {
+      try { sock.sendText(JSON.stringify({ t: "pair.burn", invite_id: inviteId })); }
+      catch { /* socket closed */ }
     }
   }
 
@@ -866,7 +719,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (sock.getMeta()?.box) void this.rewarmPhrases(); // auto mode: the cloud's voice speaks now
       return;
     }
-    if (sock.getMeta()?.stage !== "live") return;
+    if (stage !== "live" || sock.getMeta()?.retired) return;
     // The runtime may still list the closing socket; anything else live is a replacement.
     if (this.liveSocket(sock)) return;
     void this.ft.end("device_offline");
@@ -874,7 +727,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private liveSocket(except?: DeviceSocket): DeviceSocket | undefined {
-    return this.host.sockets().find((s) => (!except || !s.same(except)) && s.getMeta()?.stage === "live");
+    return this.host.sockets().find((s) => (!except || !s.same(except)) && s.getMeta()?.stage === "live" && !s.getMeta()?.retired);
   }
 
   private dropInFlight(error: string, resumable = false) {
@@ -894,6 +747,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     for (const [job, p] of this.pendingAsks) {
       this.pendingAsks.delete(job);
       p.resolve({ index: null, label: null, reason: "offline" });
+    }
+    for (const [job, p] of this.pendingSealedAsks) {
+      this.pendingSealedAsks.delete(job);
+      p.resolve({ reason: "offline" });
     }
   }
 
@@ -950,37 +807,62 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async onHello(sock: DeviceSocket, frame: Record<string, unknown>) {
+    if (sock.getMeta()?.retired) return;
     const hello = parseHello(frame);
     if (!hello) return sock.close(CLOSE_PROTOCOL, "malformed hello");
     if (hello.id !== this.deviceId) return sock.close(CLOSE_UNAUTHORIZED, "device id mismatch");
     const key = b64Decode(hello.key);
     if (!key || key.byteLength < 16 || key.byteLength > 64) return sock.close(CLOSE_UNAUTHORIZED, "bad device key");
     const hash = await sha256Hex(key);
+    const ownerHash = hello.owner_key && await sha256Hex(hello.owner_key);
     const record = await this.kv.get<DeviceRecord>(K.device);
+    if (record && !safeEqual(record.key_hash, hash)) return sock.close(CLOSE_UNAUTHORIZED, "device key mismatch");
+    if (sock.getMeta()?.retired) return;
+    if (record?.forgotten) return sock.close(CLOSE_FORGOTTEN, "forgotten");
     if (!record) {
-      await this.kv.put<DeviceRecord>(K.device, { key_hash: hash, claimed_at: this.clock.now() });
-      this.log("device claimed (tofu)", { device: this.deviceId });
-    } else if (!safeEqual(record.key_hash, hash)) {
-      void this.activity.device("refused", { code: CLOSE_UNAUTHORIZED, reason: "device key mismatch" });
-      return sock.close(CLOSE_UNAUTHORIZED, "device key mismatch");
+      const bound = this.deviceId.length === "molty-".length + BOUND_DEVICE_ID_HEX;
+      if (!bound && this.requireBoundId) return sock.close(4403, "key-bound device id required");
+      if (bound && this.deviceId !== `molty-${hash.slice(0, BOUND_DEVICE_ID_HEX)}`) {
+        return sock.close(CLOSE_UNAUTHORIZED, "device id does not match key");
+      }
     }
+    if (!record && this.enroll && !(await this.enroll(sock.getMeta()?.ipHash ?? "unknown"))) {
+      return sock.close(4429, "device enrollment paused");
+    }
+    if (sock.getMeta()?.retired) return;
+    const { owner_hash: _, ...pinned } = record ?? { key_hash: hash, claimed_at: this.clock.now() };
+    if (!record || record.owner_hash !== ownerHash) {
+      await this.kv.put<DeviceRecord>(K.device, { ...pinned, room_id: this.deviceId, ...(ownerHash ? { owner_hash: ownerHash } : {}) });
+    }
+    if (!record) this.log("device claimed", { device: this.deviceId });
     const previous = this.liveSocket(sock);
-    sock.setMeta({ stage: "live", opened: sock.getMeta()?.opened ?? this.clock.now(), fw: hello.fw, caps: hello.caps, board: hello.board, since: this.clock.now() });
+    sock.setMeta({ stage: "live", opened: sock.getMeta()?.opened ?? this.clock.now(), fw: hello.fw, caps: hello.caps, board: hello.board, ...(hello.mode ? { mode: hello.mode } : {}), since: this.clock.now() });
     if (previous) {
       const resumable = !!previous.getMeta()?.caps?.includes(RESUME_CAP);
+      previous.setMeta({ ...previous.getMeta()!, retired: true });
       previous.close(CLOSE_REPLACED, "replaced by a newer connection");
       this.dropInFlight("device_offline", resumable);
     }
-    const resume = this.settleResume(frame.resume);
-    if (hello.link_code) await this.kv.put(K.link, { code: hello.link_code, at: this.clock.now() });
+    const isPrivate = hello.mode === "private";
+    const resume = this.textOnly || isPrivate ? undefined : this.settleResume(frame.resume);
+    if (hello.link_code && !isPrivate) await this.pairing.announce(hello.link_code);
+    if (hello.invite_id) await this.pairing.announceInvite(hello.invite_id);
     await this.screenTo(reconnected); // what the device said while away is lost
-    await this.kv.put<DevInfo>(K.devinfo, { fw: hello.fw ?? null, board: hello.board ?? null, caps: hello.caps ?? null, at: this.clock.now() });
+    await this.kv.put<DevInfo>(K.devinfo, { fw: hello.fw ?? null, board: hello.board ?? null, caps: hello.caps ?? null, mode: hello.mode ?? null, at: this.clock.now() });
     // features: what this relay does for the device (listen_adopt: shake to talk, core/turns.ts);
     // now: the relay's clock (the device's time sync for log uploads); log: uploads welcome (core/activity.ts)
-    sock.sendText(JSON.stringify({ t: "welcome", features: [LISTEN_ADOPT_FEATURE, RESUME_FEATURE], ...(resume ? { resume } : {}), now: this.clock.now(), log: { max_lines: ACTIVITY_LIMITS.deviceLinesAdvertised } }));
+    sock.sendText(JSON.stringify({
+      t: "welcome",
+      features: this.textOnly || isPrivate ? [] : [LISTEN_ADOPT_FEATURE, RESUME_FEATURE],
+      ...(resume ? { resume } : {}),
+      now: this.clock.now(),
+      ...(isPrivate ? {} : { log: { max_lines: ACTIVITY_LIMITS.deviceLinesAdvertised } }),
+    }));
     await this.activity.device("connect", { fw: hello.fw ?? null, board: hello.board ?? null, ...(typeof frame.rssi === "number" ? { rssi: frame.rssi } : {}) });
     // Back from an update's reboot (or a reconnect during one): settle it by the version it runs.
     await this.settleUpdate(hello.fw ?? null);
+    await this.pairing.purge();
+    await this.scheduleAlarm();
   }
 
   private onRes(frame: Record<string, unknown>) {
@@ -990,22 +872,63 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.pendingCmds.delete(frame.id);
     this.clock.clearTimeout(pending.timer);
     if (frame.ok === true) {
+      if (typeof frame.sealed === "string") {
+        pending.resolve({
+          ok: true,
+          result: {
+            sealed: frame.sealed,
+            ...(frame.pending === true ? { pending: true } : {}),
+          },
+        });
+        return;
+      }
       pending.resolve({ ok: true, result: isRecord(frame.result) ? (frame.result as JsonObject) : {} });
     } else {
-      pending.resolve(fail(typeof frame.error === "string" && frame.error ? frame.error : "device_error"));
+      const err = typeof frame.error === "string" && frame.error ? frame.error : "device_error";
+      const sc = typeof frame.sc === "string" && B64URL_RE.test(frame.sc) && frame.sc.length === 22 ? frame.sc : undefined;
+      pending.resolve(fail(err, undefined, sc ? { sc } : undefined));
     }
+  }
+
+  private async onSealedEvt(frame: Record<string, unknown>) {
+    if (typeof frame.name !== "string" || frame.name.length === 0 || frame.name.length > 64) return;
+    if (typeof frame.sealed !== "string" || frame.sealed.length === 0 || frame.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(frame.sealed)) return;
+    if (typeof frame.kid !== "string" || !KID_RE.test(frame.kid)) return;
+    const job = typeof frame.job === "string" && frame.job.length > 0 && frame.job.length <= 128 ? frame.job : undefined;
+    // Resolve matching pending sealed ask (if any), verifying kid matches.
+    if (frame.name === "answer" && job) {
+      const p = this.pendingSealedAsks.get(job);
+      if (p && p.kid === frame.kid) {
+        this.pendingSealedAsks.delete(job);
+        p.resolve({ sealed: frame.sealed });
+      }
+    }
+    // Deliver ONLY to the token(s) matching kid, never to any other slot.
+    let targetHash: string | undefined;
+    for (const [key, tok] of await this.kv.list<TokenRecord>("tok:")) {
+      if (!tok.role && tok.kid === frame.kid) {
+        targetHash = key.slice(4);
+        break;
+      }
+    }
+    if (!targetHash) return;
+    const data: JsonObject = { sealed: frame.sealed, ...(job ? { job } : {}) };
+    await this.appendEvent(frame.name, data, true, targetHash);
+    await this.activity.device(frame.name, { sealed_bytes: frame.sealed.length });
   }
 
   private async onEvt(frame: Record<string, unknown>) {
     if (typeof frame.name !== "string" || frame.name.length > 64) return;
     const data = isRecord(frame.data) ? frame.data : {};
-    this.lastEvents.set(frame.name, { data, at: this.clock.now() });
-    if (this.lastEvents.size > 32) this.lastEvents.delete(this.lastEvents.keys().next().value!);
+    // Only public device events, and only the fields allowed in the inbox.
+    if (PUBLIC_STATUS_EVENTS.has(frame.name)) {
+      const clean = agentEventData(frame.name, data);
+      if (clean) this.lastEvents.set(frame.name, { data: clean, at: this.clock.now() });
+    }
     if (frame.name === "say.done" && typeof data.job === "string") {
       this.sayDone.get(data.job)?.();
       this.sayWake.get(data.job)?.(); // it may be late: the wait for a replacement socket ends here too
     }
-    if (frame.name === "link_code") await this.onLinkCode(data.link_code);
     if (frame.name === "answer") return this.onAnswer(data); // its inbox event is appended when the ask job ends
     if (frame.name === "update") return this.onUpdateEvent(data); // relay-internal: drives the molty_update job
     if (frame.name === "pkg") return this.onPkgEvent(data); // relay-internal: ends the pkg.install job
@@ -1076,7 +999,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * version, and the scene the human was looking at when they began to speak (`since`), with the spot they last touched.
    */
   private async withDevice(data: JsonObject, since: number): Promise<JsonObject> {
-    const c = await this.kv.get<DeviceCreature>(K.creature), skill = this.skillVersion.peek();
+    const c = await this.kv.get<DeviceCreature>(K.creature), skill = (await this.github.skill());
     if (c) (data.device as JsonObject).creature = c as JsonObject;
     if (skill) (data.device as JsonObject).skill = skill;
     const scene = sceneContext(await this.kv.get<Screen>(K.screen), since);
@@ -1112,26 +1035,35 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     return this.screenTo((s) => held(s, from, to));
   }
 
-  private async onLinkCode(code: unknown) {
-    if (typeof code === "string" && LINK_CODE_RE.test(code)) await this.kv.put(K.link, { code, at: this.clock.now() });
-  }
-
   private async onForget(sock: DeviceSocket) {
     // before any await: nothing in flight may write the forgotten device's activity or audio back
+    for (const other of this.host.sockets()) {
+      if (other.same(sock) || other.getMeta()?.stage !== "live") continue;
+      other.setMeta({ ...other.getMeta()!, retired: true });
+      other.close(CLOSE_REPLACED, "device being forgotten");
+    }
     this.roomGen++;
     this.audioKeep.generation++;
     this.jobTraces.clear(); // (a trace tail ends with dropInFlight below: its entry is then void)
-    await this.activity.settle(); // activity writes queued before the forget land BEFORE the wipe, never after
+    await this.activity.stop(); // finish queued writes before wiping storage
+    const record = await this.kv.get<DeviceRecord>(K.device);
+    if (!record) return;
+    const { owner_hash: _, ...pin } = record;
+    const keys = ["room_id", K.link, K.invite, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin,
+      K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.dnd, K.screen];
     for (const prefix of ["tok:", "pair:", "job:", "ev:", "cur:", "whq:", NOTES_PREFIX, ACTIVITY_PREFIX, AUDIO_PREFIX, ...PHRASE_PREFIXES]) {
-      for (const key of (await this.kv.list(prefix)).keys()) await this.kv.delete(key);
+      keys.push(...(await this.kv.list(prefix)).keys());
     }
-    for (const key of [K.device, K.link, K.pairCurrent, K.evSeq, K.evRate, K.skillEv, K.origin, K.devinfo, K.upd, K.voiceCfg, K.vbox, K.vstat, K.turn, K.speech, K.lastAnswerer, K.creature, K.screen]) await this.kv.delete(key);
+    await this.kv.write({ [K.device]: { ...pin, forgotten: true } }, keys);
+    this.updatesCtl.resetGate();
+    for (const id of this.pairWaiters.keys()) this.notify(this.pairWaiters, id);
     // Its token is gone with the rest: so is the voice box.
     this.closeBoxes(() => true, CLOSE_UNAUTHORIZED, "device forgotten");
     this.log("device forgotten", { device: this.deviceId });
-    sock.sendText(JSON.stringify({ t: "forgotten" }));
-    sock.close(CLOSE_FORGOTTEN, "forgotten");
     this.dropInFlight("device_offline");
+    try { sock.sendText(JSON.stringify({ t: "forgotten" })); }
+    catch { /* a retry with the pinned key gets the same close code */ }
+    sock.close(CLOSE_FORGOTTEN, "forgotten");
   }
 
   // =====================================================================
@@ -1139,8 +1071,13 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // =====================================================================
 
   private sendCmd(name: string, args: JsonObject, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
+    return this.sendRawCmd({ name, args }, timeoutMs);
+  }
+
+  private sendRawCmd(payload: Record<string, unknown>, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
     const sock = this.liveSocket();
     if (!sock) return Promise.resolve(fail("device_offline"));
+    if (this.pendingCmds.size >= 4) return Promise.resolve(fail("rate_limited", "Molty already has four commands in flight"));
     const id = `c${++this.cmdSeq}${b64urlEncode(randomBytes(3))}`;
     return new Promise((resolve) => {
       const timer = this.clock.setTimeout(() => {
@@ -1149,7 +1086,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       }, timeoutMs);
       this.pendingCmds.set(id, { resolve, timer });
       try {
-        sock.sendText(JSON.stringify({ t: "cmd", id, name, args }));
+        sock.sendText(JSON.stringify({ t: "cmd", id, ...payload }));
       } catch {
         this.clock.clearTimeout(timer);
         this.pendingCmds.delete(id);
@@ -1166,7 +1103,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (typeof token !== "string" || !token.startsWith(`${this.deviceId}.`)) return undefined;
     const hash = await sha256Hex(token);
     const rec = await this.kv.get<TokenRecord>(K.token(hash));
-    return rec ? { rec, hash } : undefined;
+    if (!rec) return undefined;
+    if (!rec.claimed && await this.pairing.uncollected(token)) return undefined;
+    return { rec, hash };
   }
 
   /** An AGENT token: every agent surface (commands, jobs, inbox, webhooks, updates) goes through here. */
@@ -1179,21 +1118,78 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   /** Activity attribution of an authenticated token. */
   private who(a: { rec: TokenRecord; hash: string }): Who {
-    return { who: a.hash.slice(0, 16), agent: a.rec.agent_name };
+    return { who: a.hash.slice(0, 16), agent: a.rec.agent_name, ...(isPrivateTokenRecord(a.rec) ? { private: true } : {}) };
+  }
+
+  /** Returns whether the caller token is a private (kid) token without logging or side effects. */
+  async tokenInfo(token: string): Promise<TokenInfo | undefined> {
+    const a = await this.auth(token);
+    if (!a) return undefined;
+    const m = this.liveSocket()?.getMeta();
+    return {
+      private: isPrivateTokenRecord(a.rec),
+      ...(a.rec.kid ? { kid: a.rec.kid } : {}),
+      ...(a.rec.role ? { role: a.rec.role } : {}),
+      boardPrivate: m?.mode === "private",
+      e2eMode: this.e2eMode,
+      boardHasE2eCap: m?.caps?.includes("e2e"),
+    };
+  }
+
+  private policyRefusal(agent: TokenRecord, surfaceClass: SurfaceClass, meta?: SocketMeta): ReturnType<typeof fail> | undefined {
+    const m = meta ?? this.liveSocket()?.getMeta();
+    const err = privateSurfaceRefusal(surfaceClass, {
+      privateToken: isPrivateTokenRecord(agent),
+      boardPrivate: m?.mode === "private",
+      e2eMode: this.e2eMode,
+      boardHasE2eCap: m?.caps?.includes("e2e"),
+    });
+    return err ? fail(err) : undefined;
   }
 
   /** Runs one agent call and records it in the activity log (agent tokens only; resolved first: a call may revoke it). */
-  private async logged<T extends Outcome<any>>(token: string, op: string, args: unknown, run: () => Promise<T>): Promise<T> {
+  private async logged<T extends Outcome<any>>(
+    token: string,
+    op: string,
+    validatedArgs: ValidatedActivityArgs | undefined,
+    run: (setLoggedArgs: (args: ValidatedActivityArgs | undefined) => void) => Promise<T>,
+    surfaceClass: SurfaceClass,
+  ): Promise<T> {
     const t0 = this.clock.now();
     const a = await this.auth(token);
-    const out = await run();
-    return a && a.rec.role !== "voice" ? this.activity.call(this.who(a), op, args, t0, out) : out;
+    if (!a || a.rec.role) return run(() => {});
+    // Refuse private-token plaintext surfaces BEFORE any rate-limit write, logging, or storage.
+    const refused = this.policyRefusal(a.rec, surfaceClass);
+    if (refused) return refused as T;
+    if (this.admitDevice && !(await this.admitDevice("agent"))) return fail("rate_limited") as T;
+    if (op !== "wait" && op !== "events" && op !== "notes") {
+      const admitted = await this.kv.update<TokenRecord, boolean>(K.token(a.hash), (cur) => {
+        if (!cur) return { result: false };
+        const last = cur.calls;
+        const calls = !last || t0 - last.start >= 60000 ? { start: t0, count: 0 } : last;
+        if (calls.count >= 60) return { result: false };
+        return { next: { ...cur, claimed: true, calls: { ...calls, count: calls.count + 1 } }, result: true };
+      });
+      if (!admitted) return fail("rate_limited", "at most 60 commands per agent per minute") as T;
+    }
+    let loggedArgs: ValidatedActivityArgs | undefined = validatedArgs;
+    const setLoggedArgs = (next: ValidatedActivityArgs | undefined) => {
+      loggedArgs = next;
+    };
+    const waits = op === "talk" || op === "ask" || op === "update";
+    const out = waits ? await this.withPoll(a.hash, this.t.talkBudgetMs, () => run(setLoggedArgs)) as T : await run(setLoggedArgs);
+    if (!out.ok && out.error === "too_many_polls") return out;
+    return this.activity.call(this.who(a), op, loggedArgs, t0, out);
   }
 
   /** Revokes the calling token, agent or voice box (a box's socket closes with it). */
   async revoke(token: string): Promise<Outcome> {
     const a = await this.auth(token);
     if (!a) return fail("unauthorized");
+    return this.revokeToken(a);
+  }
+
+  private async revokeToken(a: { rec: TokenRecord; hash: string }): Promise<Outcome> {
     await this.activity.record({ ts: this.clock.now(), kind: "pair", ev: "revoked", ...this.who(a), ...(a.rec.role === "voice" ? { data: { role: "voice" } } : {}) });
     await this.kv.delete(K.token(a.hash));
     await this.kv.delete(K.cur(a.hash));
@@ -1212,23 +1208,64 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   async command(token: string, name: string, args: unknown): Promise<Outcome> {
     // the op is a known command name or "unknown_command": a caller-chosen string is never logged as an op
-    const op = typeof name === "string" && (COMMANDS as readonly string[]).includes(name) ? name : "unknown_command";
-    return this.logged(token, op, args, () => this.commandNow(token, name, args));
+    const op =
+      typeof name === "string" && ((COMMANDS as readonly string[]).includes(name) || name === "sc.get" || name === "unpair" || name === "ask")
+        ? name
+        : "unknown_command";
+    const sealed = validateSealedCommand(name, args);
+    const meta = sealed ? undefined : validatePrivateMetadataCommand(name, args);
+    const surfaceClass: SurfaceClass = sealed ? "sealed" : meta ? "metadata-only" : "plaintext-content";
+    const validatedArgs: ValidatedActivityArgs | undefined = sealed
+      ? sealedActivityArgs(sealed.sealed.length)
+      : meta
+        ? metadataActivityArgs(meta)
+        : undefined;
+    return this.logged(token, op, validatedArgs, (setLoggedArgs) => this.commandNow(token, name, args, setLoggedArgs), surfaceClass);
   }
 
-  private async commandNow(token: string, name: string, args: unknown): Promise<Outcome> {
+  private async commandNow(token: string, name: string, args: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
-    return this.ride(a, await this.runCommand(a.rec, name, args, a.hash, this.who(a)));
+    return this.ride(a, await this.runCommand(a.rec, name, args, a.hash, this.who(a), setLoggedArgs));
   }
 
-  private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who): Promise<Outcome> {
+  private async runCommand(agent: TokenRecord, name: string, args: unknown, hash = "", by?: Who, setLoggedArgs?: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
+    if (isRecord(args) && typeof args.sealed === "string") {
+      if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
+      if (Object.keys(args).some((k) => k !== "sealed")) {
+        return fail("invalid_args", "sealed command accepts only sealed");
+      }
+      if (typeof name !== "string" || name.length === 0 || name.length > 64 || !/^[\x21-\x7e]+$/.test(name)) {
+        return fail("invalid_args", "invalid command name");
+      }
+      if (args.sealed.length === 0 || args.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(args.sealed)) {
+        return fail("bad_seal", "invalid sealed blob");
+      }
+      if (!this.liveSocket()) return fail("device_offline");
+      return this.sendRawCmd({ name, sealed: args.sealed });
+    }
+    if (name === "sc.get") {
+      if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
+      if (!isRecord(args) || Object.keys(args).length !== 2 || typeof args.kid !== "string" || !KID_RE.test(args.kid) ||
+          typeof args.q !== "string" || args.q.length !== 22 || !B64URL_RE.test(args.q)) {
+        return fail("invalid_args", "sc.get requires {kid, q}");
+      }
+      if (!this.liveSocket()) return fail("device_offline");
+      return this.sendCmd("sc.get", { kid: args.kid, q: args.q });
+    }
+    const blocked = this.policyRefusal(agent, classifyCommand(name, args), this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let cmd;
     try {
       cmd = validateCommand(name, name === "say" && isRecord(args) ? await this.continued(args as JsonObject, "text", hash) : args);
     } catch (e) {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
+    }
+    if (setLoggedArgs) {
+      const wrappedState = cmd.name === "state" && isRecord(args) && Object.keys(args).length === 1 && Object.hasOwn(args, "state");
+      const metaValidated = validatePrivateMetadataCommand(cmd.name, cmd.args);
+      setLoggedArgs(metaValidated ? metadataActivityArgs(metaValidated) : legacyActivityArgs(wrappedState ? { state: cmd.args } : cmd.args));
     }
     const late = cmd.name === "say" ? await this.ft.lateAnswer("say", hash, by, cmd.in_reply_to, cmd.args.text as string, cmd.args.exact === true, isWorking(cmd.args.marks as SayMarks | undefined)) : undefined;
     if (late?.result.job) return late;
@@ -1306,7 +1343,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // A device that lists its caps and leaves say/listen out has no speaker/mic
       // (device/firmware/boards/): refuse before spending a TTS call. No caps = older firmware.
       const caps = live.getMeta()?.caps;
-      if (caps && !caps.includes(cmd.name)) {
+      if (caps && !caps.includes(cmd.name) && !this.textOnly) {
         return fail("unsupported", `this device has no ${cmd.name === "say" ? "speaker" : "microphone"}`);
       }
       if (cmd.name === "listen") {
@@ -1372,11 +1409,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
           // the scene on screen, as on an utterance's device.scene (null: none is up, as far as the relay can tell)
           scene: sceneContext(await this.kv.get<Screen>(K.screen), this.clock.now()) ?? null,
           // the skill's newest version (skills/molty/CHANGES.md); null until GitHub has answered once
-          skill: this.skillVersion.peek() ?? null,
+          skill: (await this.github.skill()) ?? null,
           // do not disturb: speak, listen, ask or buzz only in reply to an utterance (null: the firmware does not say)
           dnd: meta?.caps?.includes(DND_CAP) ? ((await this.kv.get<boolean>(K.dnd)) ?? false) : null,
           events,
-          webhook: agent.webhook ? (redactWebhook(agent.webhook) as JsonObject) : null,
+          webhook: this.webhooksEnabled && agent.webhook ? (redactWebhook(agent.webhook) as JsonObject) : null,
           firmware: firmware as unknown as JsonObject,
         },
       },
@@ -1385,120 +1422,19 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   // ---------------- pairing ----------------
 
-  async pair(req: PairRequest): Promise<Outcome<PairResult>> {
-    const waitMs = Math.max(0, Math.min(req.wait_ms ?? this.t.pairWindowMs, this.t.pairWindowMs));
-    if (req.pair_id !== undefined) {
-      if (typeof req.pair_id !== "string" || !/^p_[A-Za-z0-9_-]{22}$/.test(req.pair_id)) return fail("invalid_args", "bad pair_id");
-      const rec = await this.kv.get<PairRecord>(K.pair(req.pair_id));
-      if (!rec) return fail("not_found", "unknown or already-claimed pair_id");
-      return this.awaitPair(rec.id, waitMs);
-    }
-    const name = req.agent_name;
-    if (typeof name !== "string" || name.trim().length === 0 || name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
-      return fail("invalid_args", "agent_name must be 1..64 printable characters");
-    }
-    if (req.role !== undefined && req.role !== "agent" && req.role !== "voice") return fail("invalid_args", 'role must be "agent" or "voice"');
-    const voice = req.role === "voice";
-    if (typeof req.link_code !== "string" || !LINK_CODE_RE.test(req.link_code)) return fail("bad_link_code");
-    const sock = this.liveSocket();
-    if (!sock) return fail("device_offline");
-    const link = await this.kv.get<{ code: string }>(K.link);
-    if (!link || !safeEqual(link.code, req.link_code)) return fail("bad_link_code");
-    const now = this.clock.now();
-    const currentId = await this.kv.get<string>(K.pairCurrent);
-    if (currentId) {
-      const current = await this.kv.get<PairRecord>(K.pair(currentId));
-      if (current && current.status === "pending" && current.expires > now) return fail("pair_busy");
-    }
-    const rec: PairRecord = {
-      id: `p_${b64urlEncode(randomBytes(16))}`,
-      req: b64urlEncode(randomBytes(6)),
-      code: randomDigits(4),
-      agent_name: name.trim(),
-      ...(voice ? { role: "voice" as const } : {}),
-      created: now,
-      expires: now + this.t.pairWindowMs,
-      status: "pending",
-    };
-    await this.kv.put(K.pair(rec.id), rec);
-    await this.kv.put(K.pairCurrent, rec.id);
-    // The device (and its console) show this name next to the code: a voice box says so.
-    const shown = voice ? voiceLabel(rec.agent_name) : rec.agent_name;
-    sock.sendText(JSON.stringify({ t: "pair.request", req: rec.req, agent_name: shown, code: rec.code }));
-    return this.awaitPair(rec.id, waitMs);
-  }
-
-  private async awaitPair(id: string, waitMs: number): Promise<Outcome<PairResult>> {
-    const deadline = this.clock.now() + waitMs;
-    for (;;) {
-      const rec = await this.kv.get<PairRecord>(K.pair(id));
-      if (!rec) return fail("not_found", "unknown or already-claimed pair_id");
-      const now = this.clock.now();
-      if (rec.status === "pending" && now >= rec.expires) rec.status = "timeout";
-      if (rec.status === "approved" && rec.token) {
-        await this.kv.delete(K.pair(id)); // the token is handed out exactly once
-        const result: PairResult = { status: "approved", agent_token: rec.token, device_id: this.deviceId, agent_name: rec.agent_name, code: rec.code, api_version: API_VERSION };
-        if (rec.role === "voice") result.role = "voice";
-        return { ok: true, result };
-      }
-      if (rec.status !== "pending") {
-        await this.kv.delete(K.pair(id));
-        if ((await this.kv.get<string>(K.pairCurrent)) === id) await this.kv.delete(K.pairCurrent);
-        return fail(rec.status === "rejected" ? "rejected" : "timeout");
-      }
-      const remaining = Math.min(deadline, rec.expires) - now;
-      if (remaining <= 0) {
-        return { ok: true, result: { status: "pending", pair_id: rec.id, code: rec.code, expires_in_s: Math.ceil((rec.expires - now) / 1000) } };
-      }
-      await this.waitOn(this.pairWaiters, id, remaining);
-    }
-  }
-
-  private async onPairResult(frame: Record<string, unknown>) {
-    const id = await this.kv.get<string>(K.pairCurrent);
-    if (!id) return;
-    const rec = await this.kv.get<PairRecord>(K.pair(id));
-    if (!rec || rec.status !== "pending" || typeof frame.req !== "string" || !safeEqual(rec.req, frame.req)) return;
-    if (this.clock.now() >= rec.expires) {
-      rec.status = "timeout";
-    } else if (frame.ok === true) {
-      const token = `${this.deviceId}.${b64urlEncode(randomBytes(32))}`;
-      const hash = await sha256Hex(token);
-      if (rec.role === "voice") {
-        // One voice box per device: the new one replaces any earlier box (token and socket).
-        await this.unpairBoxes("replaced by a newly paired voice box");
-        await this.kv.put<TokenRecord>(K.token(hash), { agent_name: rec.agent_name, created: this.clock.now(), role: "voice" });
-      } else {
-        await this.kv.put<TokenRecord>(K.token(hash), { agent_name: rec.agent_name, created: this.clock.now() });
-        // A new agent starts at the head: it hears what happens from now on.
-        await this.kv.put(K.cur(hash), (await this.kv.get<number>(K.evSeq)) ?? 0);
-      }
-      rec.status = "approved";
-      rec.token = token;
-    } else {
-      rec.status = frame.reason === "timeout" ? "timeout" : "rejected";
-    }
-    await this.kv.put(K.pair(id), rec);
-    await this.kv.delete(K.pairCurrent);
-    await this.activity.record({
-      ts: this.clock.now(),
-      kind: "pair",
-      ev: rec.status,
-      agent: rec.agent_name,
-      ...(rec.token ? { who: (await sha256Hex(rec.token)).slice(0, 16) } : {}),
-      ...(rec.role === "voice" ? { data: { role: "voice" } } : {}),
-    });
-    // The device rotates its link code after a pairing; the old one is dead
-    // until the device reports the new one (here, in hello, or link_code).
-    if (rec.status === "approved") await this.kv.delete(K.link);
-    if (typeof frame.link_code === "string") await this.onLinkCode(frame.link_code);
-    this.notify(this.pairWaiters, id);
+  pair(req: PairRequest): Promise<Outcome<PairResult>> {
+    return this.pairing.pair(req);
   }
 
   // ---------------- jobs ----------------
 
   async job(token: string, jobId: string, waitMs: number): Promise<Outcome<JobView>> {
-    return this.logged(token, "wait", { job: jobId, wait_ms: waitMs }, () => this.jobNow(token, jobId, waitMs));
+    const a = await this.agentAuth(token);
+    if ("ok" in a) return a;
+    const m = typeof jobId === "string" ? new RegExp(`^(${DEVICE_ID_PATTERN})\\.j_[A-Za-z0-9_-]{1,32}$`).exec(jobId) : null;
+    if (!m || m[1] !== this.deviceId) return fail("not_found");
+    const safeWaitMs = typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, Math.min(Math.floor(waitMs), 60_000)) : 0;
+    return this.logged(token, "wait", metadataActivityArgs({ wait_ms: safeWaitMs }), () => this.jobNow(token, jobId, safeWaitMs), REST_ROUTE_POLICY["GET /v1/jobs/:job"]);
   }
 
   private async jobNow(token: string, jobId: string, waitMs: number): Promise<Outcome<JobView>> {
@@ -1511,7 +1447,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const rec = await this.kv.get<JobRecord>(K.job(jobId));
       if (rec?.by && rec.by.who !== this.who(a).who) return fail("not_found");
     }
-    let out = await this.runJob(jobId, waitMs);
+    let out = await this.withPoll(a.hash, waitMs, () => this.runJob(jobId, waitMs));
     // A failed job is an error to every surface: nothing rides along on it.
     if (out.ok && out.result.status === "failed") return out;
     if (out.ok && out.result.status === "done" && (await this.collect(jobId))) out = await this.runJob(jobId, 0);
@@ -1519,13 +1455,15 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async talk(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "talk", req, () => this.talkNow(token, req));
+    return this.logged(token, "talk", undefined, (setLoggedArgs) => this.talkNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/talk"]);
   }
 
-  private async talkNow(token: string, req: unknown): Promise<Outcome> {
+  private async talkNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/talk"], this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args: TalkArgs;
     try {
       args = validateTalk(isRecord(req) ? await this.continued(req as JsonObject, "say", a.hash) : req);
@@ -1533,6 +1471,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const late = await this.ft.lateAnswer("talk", a.hash, this.who(a), args.in_reply_to, args.say, args.exact === true, isWorking(args.marks));
     let job = (late?.result.job as string) ?? "";
     if (!job) {
@@ -1541,9 +1480,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const live = this.liveSocket();
       if (!live) return fail("device_offline");
       const caps = live.getMeta()?.caps;
-      if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker");
-      if (caps && args.listen && !caps.includes("listen")) return fail("unsupported", "this device has no microphone");
-      if (args.listen) {
+      if (!this.textOnly && caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker");
+      if (!this.textOnly && caps && args.listen && !caps.includes("listen")) return fail("unsupported", "this device has no microphone");
+      if (!this.textOnly && args.listen) {
         const w = this.listenWindow(args.listen_ms);
         if (!w.ok) return w;
       }
@@ -1569,19 +1508,67 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (out.ok && out.result.status === "done" && (await this.collect(job))) out = await this.runJob(job, 0);
     if (!out.ok) return out;
     const v = out.result;
-    if (v.status === "failed") return fail(v.error ?? "failed", `${kind} job ${job} failed`, { job });
+    if (v.status === "failed") {
+      let extraDetails: JsonObject = { job };
+      if (typeof v.detail === "string" && v.detail.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(v.detail);
+          if (isRecord(parsed)) extraDetails = { ...parsed, job };
+        } catch { /* ignore */ }
+      }
+      return fail(v.error ?? "failed", `${kind} job ${job} failed`, extraDetails);
+    }
     if (v.status === "done") return this.ride(a, { ok: true, result: { ...extra, ...(v.result ?? {}), job, status: "done" } });
-    return this.ride(a, { ok: true, result: { job, status: "pending", state: v.status, hint, ...extra } });
+    return this.ride(a, { ok: true, result: { job, status: "pending", state: v.status, hint, ...(typeof v.result?.ack === "string" ? { ack: v.result.ack } : {}), ...extra } });
   }
 
   async ask(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "ask", req, () => this.askNow(token, req));
+    const sealed = validateSealedAsk(req);
+    const surfaceClass: SurfaceClass = sealed ? "sealed" : "plaintext-content";
+    const validatedArgs: ValidatedActivityArgs | undefined = sealed
+      ? sealedActivityArgs(sealed.sealed.length, sealed.timeout_s !== undefined ? { timeout_s: sealed.timeout_s } : undefined)
+      : undefined;
+    return this.logged(token, "ask", validatedArgs, (setLoggedArgs) => this.askNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async askNow(token: string, req: unknown): Promise<Outcome> {
+  private async askNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const t0 = this.clock.now();
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    if (isRecord(req) && typeof req.sealed === "string") {
+      if (this.e2eMode === "off") return fail("unsupported", "E2E is disabled on this relay");
+      const keys = Object.keys(req);
+      if (keys.some((k) => k !== "sealed" && k !== "timeout_s")) return fail("invalid_args", "sealed ask accepts only sealed and optional timeout_s");
+      if (req.sealed.length === 0 || req.sealed.length > MAX_SEALED_B64 || !B64URL_RE.test(req.sealed)) {
+        return fail("bad_seal", "invalid sealed blob");
+      }
+      let timeoutS = 60;
+      if (req.timeout_s !== undefined) {
+        if (typeof req.timeout_s !== "number" || !Number.isInteger(req.timeout_s) || req.timeout_s < 1 || req.timeout_s > 120) {
+          return fail("invalid_args", "timeout_s must be an integer 1..120");
+        }
+        timeoutS = req.timeout_s;
+      }
+      if (!this.liveSocket()) return fail("device_offline");
+      const evStart = (await this.kv.get<number>(K.evSeq)) ?? 0;
+      const started = await this.startJob(
+        "ask",
+        { __sealed: true, sealed: req.sealed, timeout_s: timeoutS, owner_hash: a.hash, kid: a.rec.kid ?? "" },
+        false,
+        this.who(a),
+      );
+      if (!started.ok) return started;
+      return this.jobAnswer(
+        a,
+        "ask",
+        started.result.job as string,
+        t0,
+        "still waiting for the tap: call GET /v1/jobs/<job>?wait_s=8 until it is done",
+        { events_since: eventId(evStart) },
+      );
+    }
+    const blocked = this.policyRefusal(a.rec, classifyAsk(req), this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args: AskArgs;
     try {
       args = validateAsk(req);
@@ -1589,6 +1576,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const hush = this.humanSpeaking() ?? (await this.disturbs(args.in_reply_to));
     if (hush) return hush;
     const live = this.liveSocket();
@@ -1602,7 +1590,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (old) return old;
       if (caps) return fail("unsupported", "this device has no touch screen for answers: use molty_talk instead");
     }
-    if (caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker: ask without say, or show the question first");
+    if (!this.textOnly && caps && args.say !== undefined && !caps.includes("say")) return fail("unsupported", "this device has no speaker: ask without say, or show the question first");
     // Firmware before the question screen with a title (no ASK_TITLE_CAP) shows 8 characters a label and no title: a
     // longer label would be refused there, so say so here; a title is left out (the spoken question carries it).
     if (!caps?.includes(ASK_TITLE_CAP)) {
@@ -1622,249 +1610,39 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // ---------------- updates ----------------
 
   async updates(token: string): Promise<Outcome> {
-    return this.logged(token, "updates", undefined, () => this.updatesNow(token));
-  }
-
-  private async updatesNow(token: string): Promise<Outcome> {
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    const fw = firmwareBlock(await this.facts(), await this.releases.latest("wait"));
-    // Reporting the firmware release counts as telling it (atomically, never resurrecting a revoked token).
-    if (fw.update_available && fw.latest) {
-      const latest = fw.latest;
-      await this.kv.update<TokenRecord, void>(K.token(a.hash), (cur) =>
-        cur && !(cur.fw_seen && (compareVersions(cur.fw_seen, latest) ?? -1) >= 0) ? { next: { ...cur, fw_seen: latest }, result: undefined } : { result: undefined },
-      );
-    }
-    const result = { api_version: API_VERSION, firmware: fw, actions: updateActions(fw) };
-    // Re-read the token so the ride-along does not repeat what this result already says.
-    const rec = (await this.kv.get<TokenRecord>(K.token(a.hash))) ?? a.rec;
-    return this.ride({ rec, hash: a.hash }, { ok: true, result: result as unknown as JsonObject });
+    return this.logged(token, "updates", undefined, () => this.updatesCtl.updatesNow(token), REST_ROUTE_POLICY["GET /v1/devices/:id/updates"]);
   }
 
   async update(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "update", req, () => this.updateNow(token, req));
+    return this.logged(token, "update", undefined, () => this.updatesCtl.updateNow(token, req), classifyUpdate(req));
   }
 
-  private async updateNow(token: string, req: unknown): Promise<Outcome> {
-    const t0 = this.clock.now();
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    // No arguments: what gets installed is decided here, from the configured repo's latest release.
-    if (req !== undefined && req !== null && !(isRecord(req) && Object.keys(req).length === 0)) {
-      return fail("invalid_args", "molty_update takes no arguments: it installs the latest official release");
-    }
-    const live = this.liveSocket();
-    if (!live) return fail("device_offline");
-    const d = await this.facts();
-    const lookup = await this.releases.latest("wait");
-    const fw = firmwareBlock(d, lookup);
-    if (!fw.can_self_update) {
-      return fail("unsupported", `this firmware (${d.fw ?? "unknown"}) can't update itself (no \`update\` in its caps)`, {
-        current: d.fw,
-        latest: fw.latest,
-        how: `tell your human to ${CONSOLE_HINT}, which shows the latest firmware and installs it`,
-      });
-    }
-    const busy = await this.kv.get<UpdateRecord>(K.upd);
-    if (busy) {
-      const v = await this.runJob(busy.job, 0);
-      if (v.ok && !TERMINAL.includes(v.result.status)) return this.ride(a, { ok: true, result: this.pendingUpdate(v.result) });
-    }
-    if (lookup.state === "unavailable") return fail("release_unavailable", "couldn't reach the release list just now; try again in a minute");
-    if (fw.status === "unknown") return fail("unknown_version", `Molty runs ${d.fw ?? "an unknown firmware"}, which can't be compared with releases: update it by hand (${CONSOLE_HINT})`);
-    if (fw.status === "current" || fw.status === "no_release") {
-      return this.ride(a, { ok: true, result: { status: "up_to_date", current: fw.current, latest: fw.latest } });
-    }
-    if (fw.status === "no_build_for_board") return fail("no_build", `release ${fw.latest} has no firmware image for this board (${fw.board})`);
-    const asset = installable(lookup.release, d.board);
-    if (!asset) return fail("no_checksum", `release ${fw.latest} publishes no sha256 for this board's image, so Molty can't verify it: update by hand (${CONSOLE_HINT})`);
-    const args: JsonObject = { version: fw.latest!, url: asset.url, sha256: asset.sha256!, size: asset.size, from: d.fw! };
-    const started = await this.startJob("update", args, false, this.who(a));
-    if (!started.ok) return started;
-    const job = started.result.job as string;
-    const out = await this.runJob(job, Math.max(0, this.t.talkBudgetMs - (this.clock.now() - t0)));
-    if (!out.ok) return out;
-    const v = out.result;
-    if (v.status === "failed") return fail(v.error ?? "failed", typeof v.detail === "string" ? v.detail : `update job ${job} failed`, { job });
-    if (v.status === "done") return this.ride(a, { ok: true, result: { ...(v.result ?? {}), job, status: "done" } });
-    return this.ride(a, { ok: true, result: this.pendingUpdate(v) });
+  private runPkgInstall(id: string, args: JsonObject) {
+    return this.updatesCtl.runPkgInstall(id, args);
   }
 
-  private pendingUpdate(v: JobView): JsonObject {
-    return {
-      job: v.job,
-      status: "pending",
-      state: v.status,
-      phase: (v.phase as string | undefined) ?? "confirm",
-      hint:
-        v.phase === "confirm" || v.phase === undefined
-          ? "Molty is asking your human on its screen: call molty_wait {job} (REST: GET /v1/jobs/<job>?wait_s=8) until it is done"
-          : "Molty is updating and will restart (about a minute): keep calling molty_wait {job} until it is done",
-    };
+  private available(): Promise<Outcome> {
+    return this.updatesCtl.available();
   }
 
-  /**
-   * pkg.install (docs/PACKAGES.md): the device asks its owner and answers the cmd at once ({job, id},
-   * or a refusal); the outcome comes later as its `pkg` event. The bytes never pass through here.
-   */
-  private async runPkgInstall(id: string, args: JsonObject) {
-    await this.setJob(id, { status: "running", phase: "confirm" });
-    let settle!: (o: Outcome<JsonObject>) => void;
-    let ended: Outcome<JsonObject> | undefined;
-    const done = new Promise<Outcome<JsonObject>>((resolve) => (settle = (o) => resolve((ended ??= o))));
-    // registered before the cmd goes out: the event may overtake the cmd's `res`
-    this.pendingPkgs.set(id, { id: args.id as string, settle });
-    const timer = this.clock.setTimeout(() => settle(fail("pkg_timeout", "Molty did not report the install in time: nobody tapped its question, or the download stalled; pkg.list shows whether it landed")), this.t.pkgInstallMs);
-    try {
-      const res = await this.sendCmd("pkg.install", { ...args, job: id, timeout_ms: this.t.pkgConfirmMs });
-      // a refusal comes in the res; a lost ack (device_timeout) may still be followed by the event
-      if (!res.ok && res.error !== "device_timeout") settle(res);
-      const out = await done;
-      await this.finishJob(id, out.ok ? { status: "done", result: out.result } : { status: "failed", error: out.error, ...(out.message ? { detail: out.message } : {}) });
-    } finally {
-      this.clock.clearTimeout(timer);
-      this.pendingPkgs.delete(id);
-    }
+  private onPkgEvent(data: Record<string, unknown>) {
+    return this.updatesCtl.onPkgEvent(data);
   }
 
-  /**
-   * pkg.available: the repo's catalog (needs no device), each entry marked with what this Molty has when
-   * it is online with packages: `installed` (its version or null) and `update` (the catalog's is newer).
-   */
-  private async available(): Promise<Outcome> {
-    const cat = await this.catalog.entries();
-    if (!cat.ok) return cat;
-    const live = this.liveSocket();
-    const device = !live ? "offline" : live.getMeta()?.caps?.includes(PKG_CAP) ? "online" : "unsupported";
-    const list = device === "online" ? await this.sendCmd("pkg.list", {}) : undefined;
-    const have = new Map<string, string>();
-    if (list?.ok && Array.isArray(list.result.packages)) for (const p of list.result.packages) if (isRecord(p) && typeof p.id === "string") have.set(p.id, String(p.version ?? ""));
-    const packages = cat.result.packages.map((e) => {
-      if (!list?.ok) return e;
-      const v = have.get(e.id);
-      return { ...e, installed: v ?? null, ...(v !== undefined && (compareVersions(e.version, v) ?? 0) > 0 ? { update: true } : {}) };
-    });
-    return { ok: true, result: { ref: cat.result.ref, device: list && !list.ok ? "unknown" : device, packages } };
+  private runUpdate(id: string, args: JsonObject) {
+    return this.updatesCtl.runUpdate(id, args);
   }
 
-  /** Device `pkg {job?, id, state: installed|declined|failed, version?, reason?, error?}`: ends its pkg.install job, once. */
-  private async onPkgEvent(data: Record<string, unknown>) {
-    const short = (v: unknown) => (typeof v === "string" && /^[\x20-\x7e]{1,64}$/.test(v) ? v : undefined);
-    const job = typeof data.job === "string" ? data.job : [...this.pendingPkgs].find(([, p]) => p.id === data.id)?.[0];
-    const p = job ? this.pendingPkgs.get(job) : undefined;
-    if (!p || data.id !== p.id) return;
-    const reason = short(data.reason), error = short(data.error), version = short(data.version);
-    if (data.state === "installed") p.settle({ ok: true, result: { installed: p.id, ...(version ? { version } : {}) } });
-    else if (data.state === "declined") p.settle(fail("declined", reason === "timeout" ? "nobody tapped Molty's install question in time" : reason === "cancelled" ? "Molty's install question was cancelled" : "your human said no on Molty"));
-    else if (data.state === "failed") p.settle(fail(error && /^[a-z0-9_]+$/.test(error) ? error : "install_failed", `Molty could not install ${p.id}${error ? ` (${error})` : ""}`));
-    else return;
-    await this.activity.device("pkg", { job: job!, id: p.id, state: data.state as string, ...(reason ? { reason } : {}), ...(error ? { error } : {}), ...(version ? { version } : {}) });
+  private checkUpdateDeadline(): Promise<void> {
+    return this.updatesCtl.checkUpdateDeadline();
   }
 
-  /** Sends `cmd update` and arms the deadline; the rest is driven by device events and the next hello. */
-  private async runUpdate(id: string, args: JsonObject) {
-    const now = this.clock.now();
-    await this.setJob(id, { status: "running", phase: "confirm" });
-    await this.kv.put<UpdateRecord>(K.upd, { job: id, from: args.from as string, to: args.version as string, phase: "confirm", deadline: now + this.t.updateConfirmMs + this.t.askGraceMs });
-    this.armUpdateTimer(this.t.updateConfirmMs + this.t.askGraceMs);
-    const { from: _from, ...wire } = args;
-    // The confirmation takes the screen like an ask: no automatic mood (an older listen's) may cancel it.
-    this.screenInFlight++;
-    let res: Outcome<JsonObject>;
-    try {
-      res = await this.sendCmd("update", { job: id, ...wire, timeout_ms: this.t.updateConfirmMs });
-    } finally {
-      this.screenInFlight--;
-    }
-    // Device events already in for this job (accepted / downloading, or a settled decline / failure)
-    // prove the cmd landed: a lost ack must not discard them (the device keeps installing).
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    const evidenced = !u || u.job !== id || u.phase !== "confirm";
-    if (res.ok || res.error === "device_timeout" || evidenced) this.screenRev++;
-    if (res.ok || evidenced) return;
-    // A missing ack is "delivery unknown", not a refusal: the question may well be on screen and
-    // the human can still tap it. Keep tracking through the confirmation deadline (already armed);
-    // a later `accepted` / progress event, a decline, or the next hello settles it, else update_timeout.
-    if (res.error === "device_timeout") {
-      await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === id && cur.phase === "confirm" ? { next: { ...cur, acked: false }, result: undefined } : { result: undefined }));
-      return;
-    }
-    await this.endUpdate(id, { status: "failed", error: res.error });
+  private onUpdateEvent(data: Record<string, unknown>) {
+    return this.updatesCtl.onUpdateEvent(data);
   }
 
-  private armUpdateTimer(ms: number) {
-    if (this.updTimer !== undefined) this.clock.clearTimeout(this.updTimer);
-    this.updTimer = this.clock.setTimeout(() => {
-      this.updTimer = undefined;
-      void this.checkUpdateDeadline();
-    }, Math.max(0, ms));
-  }
-
-  /** Fails the update job once its deadline passed (also checked lazily, after an eviction). */
-  private async checkUpdateDeadline(): Promise<void> {
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    if (!u) return;
-    // A timer may fire a little before the clock reaches the deadline: re-arm for the rest
-    // instead of returning, or the update would never time out (the caller waits its whole budget).
-    if (this.clock.now() < u.deadline) return this.armUpdateTimer(u.deadline - this.clock.now());
-    const detail =
-      u.phase === "confirm"
-        ? u.acked === false
-          ? "Molty never confirmed it showed the update question, and nobody answered it"
-          : "nobody answered Molty's update question"
-        : `Molty did not come back on firmware ${u.to} in time (last step: ${u.phase})`;
-    await this.endUpdate(u.job, { status: "failed", error: "update_timeout", detail });
-  }
-
-  private async endUpdate(job: string, patch: Partial<JobRecord> & { status: "done" | "failed" }) {
-    await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === job ? { next: null, result: undefined } : { result: undefined }));
-    if (this.updTimer !== undefined) {
-      this.clock.clearTimeout(this.updTimer);
-      this.updTimer = undefined;
-    }
-    await this.finishJob(job, patch);
-  }
-
-  /** Device `update {job, state, reason?, error?}` for the update in flight. */
-  private async onUpdateEvent(data: Record<string, unknown>) {
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    if (!u || data.job !== u.job || typeof data.state !== "string") return;
-    const state = data.state;
-    const short = (v: unknown) => (typeof v === "string" ? v.replace(/[^\x20-\x7e]/g, "").slice(0, 80) : undefined);
-    if (state === "declined") {
-      const reason = data.reason === "timeout" || data.reason === "cancelled" ? data.reason : undefined;
-      return this.endUpdate(u.job, { status: "done", result: { outcome: "declined", ...(reason ? { reason } : {}), current: u.from, latest: u.to } });
-    }
-    if (state === "failed") {
-      const err = short(data.error);
-      return this.endUpdate(u.job, { status: "failed", error: "update_failed", detail: `Molty could not install ${u.to}${err ? `: ${err}` : ""}; it still runs ${u.from}` });
-    }
-    if (!UPDATE_PHASES.includes(state)) return;
-    // From the accept on, the device has updateMs to come back on the new firmware.
-    const deadline = u.phase === "confirm" ? this.clock.now() + this.t.updateMs : u.deadline;
-    if (u.phase === "confirm") this.armUpdateTimer(this.t.updateMs);
-    await this.kv.put<UpdateRecord>(K.upd, { ...u, phase: state, deadline });
-    await this.setJob(u.job, { phase: state });
-    this.notify(this.jobWaiters, u.job);
-  }
-
-  /**
-   * On every hello: the new firmware = done. The old one after `rebooting` = the new
-   * image did not stick (rolled back). Any other phase: a reconnect mid-download, keep
-   * waiting for the deadline.
-   */
-  private async settleUpdate(fw: string | null) {
-    const u = await this.kv.get<UpdateRecord>(K.upd);
-    if (!u) return;
-    if (fw !== null && compareVersions(fw, u.to) === 0) {
-      return this.endUpdate(u.job, { status: "done", result: { outcome: "updated", from: u.from, to: u.to } });
-    }
-    if (u.phase === "rebooting") {
-      return this.endUpdate(u.job, { status: "failed", error: "rolled_back", detail: `Molty restarted but came back on ${fw ?? "an unknown firmware"}, not ${u.to}: the update did not stick` });
-    }
-    if (this.clock.now() >= u.deadline) return this.checkUpdateDeadline();
-    this.armUpdateTimer(u.deadline - this.clock.now());
+  private settleUpdate(fw: string | null) {
+    return this.updatesCtl.settleUpdate(fw);
   }
 
   private async runJob(jobId: string, waitMs: number): Promise<Outcome<JobView>> {
@@ -1915,6 +1693,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     admit?: (id: string) => Promise<Outcome<JsonObject>>,
     opts: { takeover?: string; after?: string; prepared?: Prepared; lead?: string } = {},
   ): Promise<Outcome> {
+    if (this.textOnly && (kind === "listen" || kind === "quick")) return fail(VOICE_OFF);
+    if (this.tasks.size >= 4) return fail("rate_limited", "Molty already has four jobs in flight");
     const id = this.jobId();
     let ready: Promise<void> | undefined;
     if (audio && this.audioJob) {
@@ -1934,6 +1714,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // the running job's id is not disclosed: it may be another agent's
       else return fail("audio_busy", "another say / listen / talk is still running on Molty");
     } else if (audio) this.takeLock(id, opts.lead);
+    this.tasks.add(id);
     if (admit) {
       let ok: Outcome<JsonObject>;
       try {
@@ -1942,6 +1723,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         ok = fail(errorCode(e));
       }
       if (!ok.ok) {
+        this.tasks.delete(id);
         this.dropHandoff(id);
         this.releaseAudio(id);
         return ok;
@@ -1951,8 +1733,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     // anything an agent starts (a draft's opener too) means it is answering: Molty's own filler stands down
     if (by) this.agentSeq++;
     const now = this.clock.now();
-    this.tasks.add(id);
-    await this.kv.put<JobRecord>(K.job(id), { job: id, kind, status: "queued", created: now, updated: now, ...(by ? { by } : {}) });
+    try {
+      await this.kv.put<JobRecord>(K.job(id), { job: id, kind, status: "queued", created: now, updated: now, ...(by ? { by } : {}) });
+    } catch (e) {
+      this.tasks.delete(id);
+      this.dropHandoff(id);
+      this.releaseAudio(id);
+      throw e;
+    }
     if (opts.takeover === undefined) void this.purgeJobs(now); // an opener's path stays short: the next job purges
     const run =
       kind === "say"
@@ -1960,7 +1748,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         : kind === "listen"
           ? this.runListen(id, args, now)
           : kind === "ask"
-            ? this.runAsk(id, args as unknown as AskArgs, now)
+            ? args.__sealed === true
+              ? this.runSealedAsk(id, args.sealed as string, args.timeout_s as number, args.owner_hash as string, args.kid as string)
+              : this.runAsk(id, args as unknown as AskArgs, now)
             : kind === "update"
               ? this.runUpdate(id, args)
               : kind === "quick"
@@ -2268,6 +2058,44 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * job: a tap, or answer:null with reason timeout / cancelled (any later command
    * replaced it on the device) / offline. Each end is also one `answer` inbox event.
    */
+  private async runSealedAsk(id: string, sealed: string, timeoutS: number, ownerHash: string, kid: string) {
+    await this.setJob(id, { status: "running" });
+    let settle!: (a: { sealed?: string; reason?: string }) => void;
+    let ended: { sealed?: string; reason?: string } | undefined;
+    const answered = new Promise<{ sealed?: string; reason?: string }>((resolve) => (settle = (a) => resolve((ended ??= a))));
+    this.pendingSealedAsks.set(id, { kid, ownerHash, resolve: settle });
+    let ack: string | undefined;
+    try {
+      const res = await this.sendRawCmd({ name: "ask", sealed, job: id });
+      if (!res.ok) {
+        if (!ended) {
+          if (res.error !== "device_offline" && res.error !== "device_timeout") {
+            return this.finishJob(id, { status: "failed", error: res.error, ...(res.details ? { detail: JSON.stringify(res.details) } : {}) });
+          }
+          if (res.error === "device_offline") settle({ reason: "offline" });
+        }
+      } else if (typeof res.result.sealed === "string") {
+        if (res.result.pending !== true) {
+          // Device returned a terminal sealed result (e.g. replay / invalid_args / busy) without opening a prompt.
+          return this.finishJob(id, { status: "done", result: { sealed: res.result.sealed } });
+        }
+        ack = res.result.sealed;
+        await this.setJob(id, { result: { ack } });
+      }
+      const timer = this.clock.setTimeout(() => settle({ reason: "timeout" }), timeoutS * 1000 + this.t.askGraceMs);
+      const ans = await answered;
+      this.clock.clearTimeout(timer);
+      const out: JsonObject = {
+        ...(ack ? { ack } : {}),
+        ...(ans.sealed ? { sealed: ans.sealed } : {}),
+        ...(ans.reason ? { reason: ans.reason } : {}),
+      };
+      await this.finishJob(id, { status: "done", result: out });
+    } finally {
+      this.pendingSealedAsks.delete(id);
+    }
+  }
+
   private async runAsk(id: string, args: AskArgs, created: number) {
     await this.setJob(id, { status: "running" });
     const ms: JsonObject = {};
@@ -2857,7 +2685,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         const gen = this.audioKeep.generation;
         const cfg = await this.activity.settings();
         if (cfg.keep_audio && cfg.transcripts) audio = await this.audioKeep.store(buf.job, buf.chunks, gen);
-        if (audio) await this.scheduleDeliveries(); // the alarm also expires kept audio
+        if (audio) await this.scheduleAlarm(); // the alarm also expires kept audio
       } catch (e) {
         this.log("keep audio failed", { device: this.deviceId, error: errorCode(e) });
       }
@@ -3193,7 +3021,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const clean = agentEventData("shake", data);
     if (!clean) return;
     await this.noteMisfire();
-    if (typeof data.listen === "string" && LOCAL_LISTEN_RE.test(data.listen)) {
+    if (!this.textOnly && typeof data.listen === "string" && LOCAL_LISTEN_RE.test(data.listen)) {
       // the adopted listen's turn trace starts with its shake (record() takes it by the local id)
       this.shakes.set(data.listen, { at: this.clock.now(), data: { peak_g: clean.peak_g ?? null, rev: clean.reversals ?? null, ms: clean.ms ?? null } });
       while (this.shakes.size > 4) this.shakes.delete(this.shakes.keys().next().value!);
@@ -3517,7 +3345,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // =====================================================================
 
   async draft(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "draft", req, () => this.draftNow(token, req));
+    return this.logged(token, "draft", undefined, (setLoggedArgs) => this.draftNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/draft"]);
   }
 
   /**
@@ -3525,9 +3353,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * now, while the human still talks. One draft per agent per turn (a new one replaces it), at most
    * MAX_DRAFTS_PER_TURN made. Settled in endTurn.
    */
-  private async draftNow(token: string, req: unknown): Promise<Outcome> {
+  private async draftNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/draft"], this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args;
     try {
       args = validateDraft(req);
@@ -3535,6 +3365,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const turn = this.openTurn;
     if (!turn || turn.id !== args.turn_id || !this.turnLive(turn)) return this.turnClosed(args.turn_id);
     const caps = this.liveSocket()?.getMeta()?.caps;
@@ -3577,7 +3408,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async react(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "react", req, () => this.reactNow(token, req));
+    return this.logged(token, "react", undefined, (setLoggedArgs) => this.reactNow(token, req, setLoggedArgs), REST_ROUTE_POLICY["POST /v1/devices/:id/react"]);
   }
 
   /**
@@ -3585,9 +3416,11 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * `mood {react:true}` never counts as an explicit mood, so the turn's acknowledgement stays),
    * back to listening after reactShowMs, at most one per REACT_MIN_GAP_MS per Molty.
    */
-  private async reactNow(token: string, req: unknown): Promise<Outcome> {
+  private async reactNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/react"], this.liveSocket()?.getMeta());
+    if (blocked) return blocked;
     let args;
     try {
       args = validateReact(req);
@@ -3595,6 +3428,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(legacyActivityArgs(args as unknown as JsonObject));
     const turn = this.openTurn;
     if (!turn || turn.id !== args.turn_id || !this.turnLive(turn)) return this.turnClosed(args.turn_id);
     // a mood needs firmware that shows it without counting it (cap react); a gesture is the device's
@@ -3676,12 +3510,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** Something owns Molty's screen besides the listen: a question, a pairing code, an update. */
   private async ownerScreen(): Promise<boolean> {
     if (this.pendingAsks.size) return true;
-    const now = this.clock.now();
-    const pid = await this.kv.get<string>(K.pairCurrent);
-    if (pid) {
-      const p = await this.kv.get<PairRecord>(K.pair(pid));
-      if (p && p.status === "pending" && p.expires > now) return true;
-    }
+    if (await this.pairing.pending()) return true;
     return !!(await this.kv.get<UpdateRecord>(K.upd));
   }
 
@@ -3729,21 +3558,25 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   async notes(token: string, req: NotesRequest): Promise<Outcome> {
-    // the log keeps the op and the key, never the value (notes are private to their agent)
-    const summary: JsonObject = { action: String(req.action) };
-    if ("key" in req && typeof req.key === "string") summary.key = req.key;
-    return this.logged(token, "notes", summary, async () => {
+    // the log keeps only the validated op and key, never the value (notes are private to their agent)
+    const surfaceClass = REST_ROUTE_POLICY["PUT /v1/notes"];
+    return this.logged(token, "notes", undefined, async (setLoggedArgs) => {
       const a = await this.agentAuth(token);
       if ("ok" in a) return a;
+      const blocked = this.policyRefusal(a.rec, surfaceClass);
+      if (blocked) return blocked;
       if (!isRecord(req) || !["list", "get", "put", "delete"].includes(req.action as string)) return fail("invalid_args", "action must be list, get, put or delete");
+      const summary: JsonObject = { action: req.action as string };
+      if ("key" in req && typeof req.key === "string" && NOTE_KEY_RE.test(req.key)) summary.key = req.key;
+      setLoggedArgs(legacyActivityArgs(summary));
       const out = await notesOp(this.kv, a.hash, req, this.clock.now());
       return out.ok ? this.ride(a, out) : fail(out.error, out.message);
-    });
+    }, surfaceClass);
   }
 
-  /** Owner: how this Molty's human talks, the partial policy and the draft record (link-code auth). */
-  async speechStats(linkCode: string, req: { action: "get" | "reset" }): Promise<Outcome> {
-    const denied = await this.ownerAuth(linkCode);
+  /** Owner: how this Molty's human talks, the partial policy and the draft record (owner-key auth). */
+  async speechStats(ownerKey: string, req: { action: "get" | "reset" }): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied;
     if (req.action === "reset") {
       await this.speechChain;
@@ -3760,6 +3593,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   /** The voice socket's upgrade: a VOICE token of this device, nothing else. */
   async voiceAuth(token: string): Promise<Outcome<{ hash: string }>> {
+    if (this.textOnly) return fail(VOICE_OFF);
     const a = await this.auth(token);
     if (!a) return fail("unauthorized", "unknown or revoked voice box token: pair the box again (molty-voice pair)");
     if (a.rec.role !== "voice") return fail("forbidden", 'this is an agent token: the voice socket takes a voice box token (pair with role "voice")');
@@ -3881,6 +3715,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async voiceCfg(): Promise<VoiceCfg> {
+    if (this.textOnly) return { mode: "off" };
     return (await this.kv.get<VoiceCfg>(K.voiceCfg)) ?? { mode: "auto" };
   }
 
@@ -3893,10 +3728,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const cfg = await this.voiceCfg();
     if (cfg.mode === "off") return { ok: false, error: VOICE_OFF, message: "voice is off: Molty is text only" };
     const cloud: VoicePick = { ok: true, provider: this.voice, name: this.voice.name, mode: cfg.mode, box: false, cfg };
-    if (cfg.mode === "cloud") return cloud;
+    if (cfg.mode === "cloud") return this.voice.name === "box-only" ? { ok: false, error: BOX_OFFLINE, message: "no cloud voice is configured" } : cloud;
     const s = this.boxSocket();
     if (s?.getMeta()?.box?.[kind]) return { ok: true, provider: this.box, name: this.box.name, mode: cfg.mode, box: true, cfg };
-    if (cfg.mode === "box") {
+    if (cfg.mode === "box" || this.voice.name === "box-only") {
       return { ok: false, error: BOX_OFFLINE, message: s ? `the voice box offers no ${kind.toUpperCase()}` : "no voice box is connected (voice_mode is box)" };
     }
     return cloud;
@@ -3915,18 +3750,41 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     await this.kv.update<BoxStats, void>(K.vstat, (cur) => ({ next: { ...cur, ...patch }, result: undefined }));
   }
 
-  /** Owner calls: the device's CURRENT link code (the console reads it from Molty over the LAN). */
-  private async ownerAuth(linkCode: string): Promise<Outcome | undefined> {
-    const link = await this.kv.get<{ code: string }>(K.link);
-    if (typeof linkCode !== "string" || !LINK_CODE_RE.test(linkCode) || !link || !safeEqual(link.code, linkCode)) {
-      return fail("unauthorized", "wrong or expired link code (it rotates every 15 min: read it from Molty's console)");
+  /** The board sends its separate owner key only over its authenticated socket. */
+  private async ownerAuth(ownerKey: string): Promise<Outcome | undefined> {
+    const device = await this.kv.get<DeviceRecord>(K.device);
+    if (!OWNER_KEY_RE.test(ownerKey) || !device?.owner_hash || !safeEqual(device.owner_hash, await sha256Hex(ownerKey))) {
+      return fail("unauthorized", "read the owner key from Molty's local console");
     }
+    if (this.admitDevice && !(await this.admitDevice("owner"))) return fail("rate_limited");
     return undefined;
   }
 
-  /** Owner (console) voice settings, authenticated by the device's current link code. */
-  async voiceSettings(linkCode: string, req: VoiceOwnerRequest): Promise<Outcome> {
-    const denied = await this.ownerAuth(linkCode);
+  async agents(ownerKey: string, req: AgentOwnerRequest): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
+    if (denied) return denied;
+    if (req.action === "list") {
+      const agents = [...await this.kv.list<TokenRecord>("tok:")]
+        .filter(([, token]) => !token.role)
+        .map(([key, token]) => ({
+          id: key.slice(4),
+          name: token.agent_name,
+          created: token.created,
+          ...(token.kid ? { kid: token.kid } : {}),
+          ...(token.private ? { private: true } : {}),
+        }));
+      return { ok: true, result: { agents } };
+    }
+    return this.pairing.exclusive(async () => {
+      const rec = await this.kv.get<TokenRecord>(K.token(req.id));
+      if (!rec || rec.role) return fail("not_found");
+      return this.revokeToken({ rec, hash: req.id });
+    });
+  }
+
+  /** Owner (console) voice settings. */
+  async voiceSettings(ownerKey: string, req: VoiceOwnerRequest): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied;
     if (req.action === "unpair") {
       const n = await this.unpairBoxes("voice box unpaired by the owner");
@@ -3934,6 +3792,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       return { ok: true, result: { unpaired: n, ...(await this.voiceView()) } };
     }
     if (req.action === "set") {
+      if (this.textOnly) return fail(VOICE_OFF);
       const cfg = await this.voiceCfg();
       if (req.mode !== undefined) {
         if (!VOICE_MODES.includes(req.mode as VoiceMode)) return fail("invalid_args", `mode must be one of ${VOICE_MODES.join(", ")}`);
@@ -3984,11 +3843,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   // ---------------- activity log (core/activity.ts) ----------------
 
-  /** Owner: the whole merged timeline, or set "log transcripts" (link-code auth, like voiceSettings). */
-  async ownerActivity(linkCode: string, req: ActivityOwnerRequest): Promise<Outcome> {
-    const denied = await this.ownerAuth(linkCode);
+  /** Owner: the whole merged timeline, or set "log transcripts" (owner-key auth, like voiceSettings). */
+  async ownerActivity(ownerKey: string, req: ActivityOwnerRequest): Promise<Outcome> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied;
     if (req.action === "set") {
+      if (this.textOnly && req.keep_audio === true) return fail(VOICE_OFF);
       if (req.transcripts === undefined && req.keep_audio === undefined) return fail("invalid_args", "give transcripts and/or keep_audio (true or false)");
       if (req.transcripts !== undefined && typeof req.transcripts !== "boolean") return fail("invalid_args", "transcripts must be true or false");
       if (req.keep_audio !== undefined && typeof req.keep_audio !== "boolean") return fail("invalid_args", "keep_audio must be true or false");
@@ -4012,17 +3872,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       result: {
         ...page,
         transcripts: cfg.transcripts,
-        keep_audio: !!cfg.keep_audio,
-        audio: { turns: AUDIO_KEEP.turns, max_s: AUDIO_KEEP.maxMs / 1000, max_age_h: AUDIO_KEEP.maxAgeMs / 3600000 },
+        keep_audio: !this.textOnly && !!cfg.keep_audio,
+        audio: { turns: this.textOnly ? 0 : AUDIO_KEEP.turns, max_s: AUDIO_KEEP.maxMs / 1000, max_age_h: AUDIO_KEEP.maxAgeMs / 3600000 },
         limits: { max_age_h: ACTIVITY_LIMITS.maxAgeMs / 3600000, max_entries: ACTIVITY_LIMITS.chunkEntries * ACTIVITY_LIMITS.maxChunks },
       } as unknown as JsonObject,
     };
   }
 
-  /** Owner: one kept listen's audio as WAV (link-code auth; agents never reach this). */
-  async ownerAudio(linkCode: string, job: string): Promise<Outcome<{ wav: Uint8Array }>> {
-    const denied = await this.ownerAuth(linkCode);
+  /** Owner: one kept listen's audio as WAV (owner-key auth; agents never reach this). */
+  async ownerAudio(ownerKey: string, job: string): Promise<Outcome<{ wav: Uint8Array }>> {
+    const denied = await this.ownerAuth(ownerKey);
     if (denied) return denied as Outcome<{ wav: Uint8Array }>;
+    if (this.textOnly) return fail(VOICE_OFF);
     if (typeof job !== "string" || !job.startsWith(`${this.deviceId}.j_`)) return fail("not_found");
     const pcm = await this.audioKeep.get(job);
     if (!pcm) return fail("not_found", "no audio kept for this turn (keep audio is off, or it expired after 24 h)");
@@ -4033,6 +3894,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   async activityLog(token: string, req: unknown): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    if (this.admitDevice && !(await this.admitDevice("agent"))) return fail("rate_limited");
     const { agent: _agent, ...params } = isRecord(req) ? req : {};
     const q = parseActivityQuery(params);
     if (typeof q === "string") return fail("invalid_args", q);
@@ -4101,357 +3963,71 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * rate-limited. `to`: one agent's token hash — only that agent reads it and only its webhook gets it.
    */
   private appendEvent(type: string, data: JsonObject, relay = false, to?: string): Promise<void> {
-    const run = this.evChain.then(() => this.doAppend(type, data, relay, to));
-    this.evChain = run.catch(() => {});
-    return run;
-  }
-
-  private async doAppend(type: string, data: JsonObject, relay: boolean, to?: string) {
-    const now = this.clock.now();
-    if (!relay) {
-      const rate = (await this.kv.get<RateRecord>(K.evRate)) ?? { start: now, n: 0, dropped: 0 };
-      if (now - rate.start >= 60000) Object.assign(rate, { start: now, n: 0 });
-      if (rate.n >= INBOX_LIMITS.perMinute) {
-        rate.dropped++;
-        await this.kv.put(K.evRate, rate);
-        return;
-      }
-      rate.n++;
-      await this.kv.put(K.evRate, rate);
-    }
-    const seq = ((await this.kv.get<number>(K.evSeq)) ?? 0) + 1;
-    await this.kv.put(K.evSeq, seq);
-    const ev: AgentEvent = { id: eventId(seq), type, ts: now, data, ...(to ? { to } : {}) };
-    await this.kv.put(K.ev(seq), ev);
-    for (const [key, old] of await this.kv.list<AgentEvent>("ev:")) {
-      const oldSeq = Number(key.slice(3));
-      if (oldSeq <= seq - INBOX_LIMITS.keep || now - old.ts > INBOX_LIMITS.maxAgeMs) await this.kv.delete(key);
-    }
-    this.notify(this.inboxWaiters, "inbox");
-    let queued = false;
-    for (const [key, tok] of await this.kv.list<TokenRecord>("tok:")) {
-      const hash = key.slice(4);
-      if (!tok.webhook || tok.webhook.disabled || !webhookWants(tok.webhook.events, type) || (to && to !== hash)) continue;
-      await this.kv.put<Delivery>(K.whq(hash, seq), { tok: hash, seq, attempt: 0, due: now });
-      queued = true;
-    }
-    if (queued) await this.scheduleDeliveries();
-  }
-
-  /** Unread events after `since` (default: the agent's cursor), oldest first, at most `limit`. */
-  private async readInbox(hash: string, since: number | undefined, limit: number) {
-    const head = (await this.kv.get<number>(K.evSeq)) ?? 0;
-    let cursor = await this.kv.get<number>(K.cur(hash));
-    if (cursor === undefined) {
-      cursor = head; // tokens minted before the inbox existed start at the head
-      await this.kv.put(K.cur(hash), cursor);
-    }
-    const from = Math.min(since ?? cursor, head);
-    if (from >= head) return { events: [] as AgentEvent[], next: from, more: false, cursor };
-    const now = this.clock.now();
-    const unread = [...(await this.kv.list<AgentEvent>("ev:")).entries()]
-      .map(([key, ev]) => ({ seq: Number(key.slice(3)), ev }))
-      .filter((e) => e.seq > from && now - e.ev.ts <= INBOX_LIMITS.maxAgeMs && (!e.ev.to || e.ev.to === hash));
-    const page = unread.slice(0, limit);
-    return { events: page.map((e) => publicEvent(e.ev)), next: page.length ? page[page.length - 1].seq : from, more: unread.length > page.length, cursor };
-  }
-
-  private async advance(hash: string, cursor: number, next: number) {
-    if (next > cursor) await this.kv.put(K.cur(hash), next);
-  }
-
-  /**
-   * Ride-along: attach this agent's unread events to a SUCCESSFUL outcome and
-   * mark them read. Errors carry nothing and move nothing: clients often drop
-   * error bodies, and a read cursor must only move when the events were
-   * actually handed over. Surfaces must keep `inbox` through any reshaping.
-   */
-  private async withInbox<T>(hash: string, out: Outcome<T>): Promise<Outcome<T>> {
-    if (!out.ok) return out;
-    const r = await this.readInbox(hash, undefined, INBOX_LIMITS.piggyback);
-    if (r.events.length === 0) return out;
-    await this.advance(hash, r.cursor, r.next);
-    return { ...out, inbox: { events: r.events, more: r.more, now: this.clock.now() } };
+    return this.eventBus.appendEvent(type, data, relay, to);
   }
 
   /** Everything that rides along on a successful authenticated outcome: unread events, then the firmware notice. */
   private async ride<T>(a: { rec: TokenRecord; hash: string }, out: Outcome<T>): Promise<Outcome<T>> {
     if (!out.ok) return out;
-    return this.withFwNotice(a, await this.withInbox(a.hash, out));
+    return this.withFwNotice(a, await this.eventBus.withInbox(a.hash, out));
   }
 
-  /** What the relay knows about the device: the live socket's hello, else the last one stored. */
-  private async facts(): Promise<DeviceFacts> {
-    const meta = this.liveSocket()?.getMeta();
-    if (meta) return { fw: meta.fw ?? null, board: meta.board ?? null, caps: meta.caps ?? null, online: true };
-    const d = await this.kv.get<DevInfo>(K.devinfo);
-    return { fw: d?.fw ?? null, board: d?.board ?? null, caps: d?.caps ?? null, online: false };
+  private facts() {
+    return this.updatesCtl.facts();
   }
 
-  /**
-   * One-time "newer firmware released" notice, same rules as the events ride-along (success
-   * only, marked seen atomically on the current token record), once per token per
-   * release. Never waits on GitHub: it uses whatever release answer is cached.
-   */
-  private async withFwNotice<T>(a: { rec: TokenRecord; hash: string }, out: Outcome<T>): Promise<Outcome<T>> {
-    if (!out.ok) return out;
-    const fw = firmwareBlock(await this.facts(), await this.releases.latest("cached"));
-    if (!fw.update_available || !fw.latest || !fw.current || !fw.board) return out;
-    const latest = fw.latest;
-    if (a.rec.fw_seen && (compareVersions(a.rec.fw_seen, latest) ?? -1) >= 0) return out;
-    const won = await this.kv.update<TokenRecord, boolean>(K.token(a.hash), (cur) => {
-      if (!cur || (cur.fw_seen && (compareVersions(cur.fw_seen, latest) ?? -1) >= 0)) return { result: false };
-      return { next: { ...cur, fw_seen: latest }, result: true };
-    });
-    if (!won) return out;
-    const fw_notice: FirmwareNotice = { current: fw.current, latest, board: fw.board, notes_url: fw.notes_url ?? "", can_self_update: fw.can_self_update, how: howToUpdate(fw, latest) };
-    return { ...out, fw_notice };
+  private withFwNotice<T>(a: { rec: TokenRecord; hash: string }, out: Outcome<T>): Promise<Outcome<T>> {
+    return this.updatesCtl.withFwNotice(a, out);
   }
 
   async events(token: string, req: EventsRequest): Promise<Outcome> {
-    return this.logged(token, "events", { since: req.since ?? null, wait_ms: req.wait_ms }, () => this.eventsNow(token, req));
+    const safeSince = typeof req?.since === "number" && Number.isInteger(req.since) && req.since >= 0 ? req.since : null;
+    const safeWaitMs = typeof req?.wait_ms === "number" && Number.isFinite(req.wait_ms) ? Math.max(0, Math.min(Math.floor(req.wait_ms), INBOX_LIMITS.restWaitS * 1000)) : 0;
+    return this.logged(token, "events", metadataActivityArgs({ since: safeSince, wait_ms: safeWaitMs }), () => this.eventBus.eventsNow(token, req), REST_ROUTE_POLICY["GET /v1/devices/:id/events"]);
   }
 
-  private async eventsNow(token: string, req: EventsRequest): Promise<Outcome> {
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    if (req.since !== undefined && (!Number.isInteger(req.since) || req.since < 0)) return fail("invalid_args", "since must be an event id like e42");
-    const waitMs = Math.max(0, Math.min(req.wait_ms, INBOX_LIMITS.restWaitS * 1000));
-    // Admission: bounded concurrent long-polls per token and per device.
-    let admitted = false;
-    if (waitMs > 0) {
-      const mine = this.polls.get(a.hash) ?? 0;
-      let total = 0;
-      for (const n of this.polls.values()) total += n;
-      if (mine >= INBOX_LIMITS.pollsPerToken || total >= INBOX_LIMITS.pollsPerDevice) {
-        return fail("too_many_polls", `at most ${INBOX_LIMITS.pollsPerToken} concurrent waits per agent and ${INBOX_LIMITS.pollsPerDevice} per device; wait for one to return`);
-      }
-      this.polls.set(a.hash, mine + 1);
-      admitted = true;
+  private async withPoll<T>(key: string, waitMs: number, run: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
+    if (!(waitMs > 0)) return run();
+    const mine = this.polls.get(key) ?? 0;
+    let total = 0;
+    for (const n of this.polls.values()) total += n;
+    if (mine >= INBOX_LIMITS.pollsPerToken || total >= INBOX_LIMITS.pollsPerDevice) {
+      return fail("too_many_polls", `at most ${INBOX_LIMITS.pollsPerToken} concurrent waits per credential and ${INBOX_LIMITS.pollsPerDevice} per device`);
     }
+    this.polls.set(key, mine + 1);
     try {
-      const deadline = this.clock.now() + waitMs;
-      for (;;) {
-        const r = await this.readInbox(a.hash, req.since, INBOX_LIMITS.page);
-        const remaining = deadline - this.clock.now();
-        if (r.events.length > 0 || remaining <= 0 || req.signal?.aborted) {
-          if (req.signal?.aborted) return fail("cancelled"); // nobody is listening: hand over nothing
-          await this.advance(a.hash, r.cursor, r.next);
-          return this.withFwNotice(a, { ok: true, result: { events: r.events as unknown as JsonObject[], next: eventId(r.next), more: r.more } });
-        }
-        await this.waitOn(this.inboxWaiters, "inbox", remaining, req.signal);
-      }
+      return await run();
     } finally {
-      if (admitted) {
-        const n = (this.polls.get(a.hash) ?? 1) - 1;
-        if (n > 0) this.polls.set(a.hash, n);
-        else this.polls.delete(a.hash);
-      }
+      const active = (this.polls.get(key) ?? 1) - 1;
+      if (active) this.polls.set(key, active);
+      else this.polls.delete(key);
     }
   }
 
   // ---------------- agent events: webhooks ----------------
 
   async webhook(token: string, req: WebhookRequest): Promise<Outcome> {
-    return this.logged(token, "webhook", req, () => this.webhookNow(token, req));
+    const surfaceClass = REST_ROUTE_POLICY["PUT /v1/webhook"];
+    const a = await this.auth(token);
+    if (a && !a.rec.role) {
+      const blocked = this.policyRefusal(a.rec, surfaceClass);
+      if (blocked) return blocked;
+    }
+    if (!this.webhooksEnabled) return fail("forbidden", "webhook delivery is disabled on this relay");
+    return this.logged(token, "webhook", undefined, (setLoggedArgs) => this.eventBus.webhookNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async webhookNow(token: string, req: WebhookRequest): Promise<Outcome> {
-    const a = await this.agentAuth(token);
-    if ("ok" in a) return a;
-    const key = K.token(a.hash);
-    if (req.action === "get") {
-      return this.ride(a, { ok: true, result: { webhook: a.rec.webhook ? (redactWebhook(a.rec.webhook) as JsonObject) : null } });
-    }
-    if (req.action === "delete") {
-      const had = await this.kv.update<TokenRecord, boolean | undefined>(key, (cur) => {
-        if (!cur) return { result: undefined };
-        const { webhook, ...rest } = cur;
-        return { next: { ...rest, wh_rev: (cur.wh_rev ?? 0) + 1 }, result: !!webhook };
-      });
-      if (had === undefined) return fail("unauthorized");
-      await this.dropDeliveries(a.hash);
-      return this.ride(a, { ok: true, result: { removed: had } });
-    }
-    const parsed = parseWebhookSpec(req.spec);
-    if (!parsed.ok) return fail("invalid_args", parsed.message);
-    // Revision this registration was based on; compared atomically when writing.
-    const revision = a.rec.wh_rev ?? 0;
-    // Dry run against every event type the webhook will receive, to URLs that pass the guard.
-    const types = parsed.value.events ?? DEFAULT_WEBHOOK_EVENTS;
-    const rendered: RenderedRequest[] = [];
-    for (const type of types) {
-      try {
-        rendered.push(renderRequest(parsed.value, this.deviceId, SAMPLE_EVENTS[type]));
-      } catch (e) {
-        return fail("invalid_args", `for a ${type} event: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    // One deadline over the whole validation; each host resolved once.
-    const resolve = this.resolveHost;
-    const cache = new Map<string, Promise<string[]>>();
-    const cached: Resolver | undefined = resolve && ((host, signal) => {
-      if (!cache.has(host)) cache.set(host, resolve(host, signal));
-      return cache.get(host)!;
-    });
-    const refused = await this.withDeadline(async (signal): Promise<GuardResult | undefined> => {
-      for (const url of new Set(rendered.map((r) => r.url))) {
-        const g = await guardWebhookUrl(url, cached, signal);
-        if (!g.ok) return g;
-      }
-      return undefined;
-    }).catch((): GuardResult => ({ ok: false, message: "url host did not resolve in time", category: "timeout" }));
-    if (refused && !refused.ok) return fail("invalid_args", refused.message);
-    // Atomic compare-and-write on the revision: a revoke (record gone), another
-    // registration or a delete since `revision` was read makes this one lose.
-    const secret = newWebhookSecret();
-    const webhook: WebhookRecord = { ...parsed.value, secret, created: this.clock.now(), fails: 0 };
-    const outcome = await this.kv.update<TokenRecord, WebhookWrite>(key, (cur) => {
-      if (!cur) return { result: "gone" };
-      if ((cur.wh_rev ?? 0) !== revision) return { result: "conflict" };
-      return { next: { ...cur, webhook, wh_rev: revision + 1 }, result: "ok" };
-    });
-    if (outcome === "gone") return fail("unauthorized");
-    if (outcome === "conflict") return fail("conflict", "the webhook changed while this registration was being validated; read it and retry");
-    await this.dropDeliveries(a.hash);
-    return this.ride(a, {
-      ok: true,
-      result: {
-        webhook: redactWebhook(webhook) as JsonObject,
-        secret,
-        secret_note: "Shown once. Verify Molty-Signature: t=<unix ms>,v2=hex(hmac_sha256(secret, t + '\\n' + METHOD + '\\n' + path?query + '\\n' + body)).",
-        dry_run: redactRendered(rendered[0]) as unknown as JsonObject,
-      },
-    });
+  private dropDeliveries(hash: string) {
+    return this.eventBus.dropDeliveries(hash);
   }
 
-  private async dropDeliveries(hash: string) {
-    for (const key of (await this.kv.list(`whq:${hash}:`)).keys()) await this.kv.delete(key);
+  private scheduleAlarm() {
+    return this.eventBus.scheduleAlarm();
   }
 
-  private async scheduleDeliveries() {
-    if (!this.scheduler) return;
-    let next = Infinity;
-    for (const d of (await this.kv.list<Delivery>("whq:")).values()) next = Math.min(next, d.due);
-    // kept debug audio expires on the same alarm (core/audio-keep.ts)
-    next = Math.min(next, (await this.audioKeep.nextExpiry()) ?? Infinity);
-    if (next !== Infinity) await this.scheduler.setAlarm(Math.max(next, this.clock.now()));
-  }
-
-  /** Host alarm handler: delivers due webhook requests, then reschedules. */
-  async alarm(): Promise<void> {
-    await this.audioKeep.purge();
-    const now = this.clock.now();
-    const byToken = new Map<string, Array<[string, Delivery]>>();
-    for (const [key, d] of await this.kv.list<Delivery>("whq:")) {
-      if (d.due > now) continue;
-      const list = byToken.get(d.tok) ?? [];
-      if (list.length < 10) list.push([key, d]);
-      byToken.set(d.tok, list);
-    }
-    // One agent's deliveries in order (they share a failure counter); agents in parallel.
-    await Promise.all([...byToken.values()].map(async (list) => {
-      for (const [key, d] of list) await this.deliver(key, d);
-    }));
-    await this.scheduleDeliveries();
-  }
-
-  /**
-   * One delivery attempt. Webhook acks are separate from the read cursor: a
-   * delivered event stays readable by pull/ride-along (the inbox is the source
-   * of truth; agents dedupe by id), so an event that exhausts its retries is
-   * never lost to the agent.
-   */
-  private async deliver(key: string, d: Delivery) {
-    const tokKey = K.token(d.tok);
-    const before = await this.kv.get<TokenRecord>(tokKey);
-    const stored = await this.kv.get<AgentEvent>(K.ev(d.seq));
-    if (!before?.webhook || before.webhook.disabled || !stored || !webhookWants(before.webhook.events, stored.type) || (stored.to && stored.to !== d.tok)) return this.kv.delete(key);
-    const ev = publicEvent(stored);
-    const hook = before.webhook;
-    let error: DeliveryError | undefined;
-    let status: number | null = null;
-    const tSend = this.clock.now();
-    try {
-      // One deadline over DNS, signing and the request itself.
-      await this.withDeadline(async (signal) => {
-        let r;
-        try {
-          r = renderRequest(hook, this.deviceId, ev);
-        } catch {
-          throw new WebhookFailure("render_failed");
-        }
-        const guard = await guardWebhookUrl(r.url, this.resolveHost, signal);
-        if (!guard.ok) throw new WebhookFailure(guard.category);
-        const headers = { ...r.headers, "molty-signature": await signatureHeader(hook.secret, r.method, r.url, r.body, this.clock.now()) };
-        const res = await this.fetcher(new Request(r.url, { method: r.method, headers, body: r.method === "GET" ? undefined : r.body, redirect: "manual", signal }));
-        try {
-          await res.body?.cancel();
-        } catch {
-          /* ignore */
-        }
-        status = res.status;
-        if (res.status < 200 || res.status > 299) throw new WebhookFailure(`http_${res.status}`);
-      });
-    } catch (e) {
-      error = categorize(e);
-    }
-    // Delivery stats are written atomically onto the CURRENT record, and only if
-    // it still holds this webhook: never resurrect or overwrite a newer config.
-    const now = this.clock.now();
-    // an utterance's delivery is part of its turn's trace (core/trace.ts): status, latency, attempt
-    if (ev.type === UTTERANCE_EVENT && typeof ev.data.turn_id === "string") {
-      await this.activity.record({
-        ts: now,
-        kind: "trace",
-        ev: "webhook",
-        job: ev.data.turn_id,
-        agent: before.agent_name,
-        who: d.tok.slice(0, 16),
-        ok: !error,
-        data: { status, ms: now - tSend, attempt: d.attempt + 1, after_ms: now - ev.ts, ...(error ? { error } : {}) },
-      });
-    }
-    const w = await this.kv.update<TokenRecord, WebhookRecord | undefined>(tokKey, (cur) => {
-      if (!cur?.webhook || cur.webhook.secret !== hook.secret) return { result: undefined };
-      const next = { ...cur.webhook };
-      if (!error) {
-        next.fails = 0;
-        next.last_ok = now;
-        delete next.last_error;
-      } else {
-        next.fails++;
-        next.last_error = error;
-        if (next.fails >= WEBHOOK_LIMITS.maxFails) next.disabled = `disabled after ${next.fails} consecutive failed deliveries; register it again to re-enable`;
-      }
-      return { next: { ...cur, webhook: next }, result: next };
-    });
-    if (!w || !error) return this.kv.delete(key); // removed/replaced meanwhile, or delivered
-    this.log("webhook delivery failed", { device: this.deviceId, url: redactUrl(w.url), error, fails: w.fails });
-    if (w.disabled) await this.dropDeliveries(d.tok);
-    else if (d.attempt < WEBHOOK_LIMITS.retryMs.length) await this.kv.put<Delivery>(key, { ...d, attempt: d.attempt + 1, due: now + WEBHOOK_LIMITS.retryMs[d.attempt] });
-    else await this.kv.delete(key);
-  }
-
-  /** Runs `fn` under one deadline: on expiry its signal aborts and the call fails as `timeout`. */
-  private withDeadline<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const ctl = new AbortController();
-    return new Promise<T>((resolve, reject) => {
-      const timer = this.clock.setTimeout(() => {
-        ctl.abort();
-        reject(new WebhookFailure("timeout"));
-      }, WEBHOOK_LIMITS.timeoutMs);
-      fn(ctl.signal).then(
-        (v) => {
-          this.clock.clearTimeout(timer);
-          resolve(v);
-        },
-        (e: unknown) => {
-          this.clock.clearTimeout(timer);
-          reject(e);
-        },
-      );
-    });
+  /** One alarm handles pairing expiry, kept audio and enabled webhook deliveries. */
+  alarm(): Promise<void> {
+    return this.eventBus.alarm();
   }
 
   // =====================================================================
@@ -4459,12 +4035,15 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // =====================================================================
 
   async phrases(token: string, req: unknown): Promise<Outcome> {
-    return this.logged(token, "phrases", req, () => this.phrasesNow(token, req));
+    const surfaceClass = REST_ROUTE_POLICY["POST /v1/devices/:id/phrases"];
+    return this.logged(token, "phrases", undefined, (setLoggedArgs) => this.phrasesNow(token, req, setLoggedArgs), surfaceClass);
   }
 
-  private async phrasesNow(token: string, req: unknown): Promise<Outcome> {
+  private async phrasesNow(token: string, req: unknown, setLoggedArgs: (a: ValidatedActivityArgs | undefined) => void): Promise<Outcome> {
     const a = await this.agentAuth(token);
     if ("ok" in a) return a;
+    const blocked = this.policyRefusal(a.rec, REST_ROUTE_POLICY["POST /v1/devices/:id/phrases"]);
+    if (blocked) return blocked;
     let r;
     try {
       r = validatePhrasesRequest(req);
@@ -4472,6 +4051,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (e instanceof CommandError) return fail(e.code, e.message);
       throw e;
     }
+    setLoggedArgs(legacyActivityArgs(r as unknown as JsonObject));
     const key = K.phrases(a.hash);
     if (r.action === "set") {
       const add = r.phrases;

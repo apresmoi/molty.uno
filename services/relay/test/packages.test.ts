@@ -14,6 +14,7 @@ const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, pkgConfirmMs: 500, pkgInsta
 const CAPS = ["say", "listen", "pkg", "scene"];
 const SHA = "7d618cba219c6e97b7706c43a352ee6b4a6253ab84ad61c954a4c9ae0dbf8be2";
 const INSTALL = { id: "astrology", url: "https://raw.githubusercontent.com/apresmoi/molty.uno/main/packages/astrology/astrology.json", sha256: SHA, size: 75232, name: "Astrology" };
+const THIRD_PARTY = { ...INSTALL, url: "https://raw.githubusercontent.com/sample-owner/sample.repo/main/skills/astro/build/astrology.json" };
 const PLAY = { pkg: "astrology", layout: "tonight", params: { moon_lit: 0.499, moon_side: -1, sign: "leo" } };
 
 type Opts = { caps?: string[]; installMs?: number; refuse?: string; outcome?: object | null; installed?: object[] } & Pick<RoomDeps, "fetch" | "clock" | "packagesRef">;
@@ -71,6 +72,15 @@ const mcp = async (b: RelayBackend, token: string, name: string, args: unknown) 
 describe("package and scene commands: validation", () => {
   it("pkg.install: id, https url, sha256, size <= 256 KB, a printable name; forwarded as given", () => {
     expect(validateCommand("pkg.install", INSTALL)).toEqual({ name: "pkg.install", args: INSTALL, job: true });
+    expect(validateCommand("pkg.install", THIRD_PARTY)).toEqual({ name: "pkg.install", args: THIRD_PARTY, job: true });
+    const raw = "https://raw.githubusercontent.com/";
+    for (const path of [
+      "/repo/main/shapes.json", "owner//main/shapes.json", "owner/repo//shapes.json", "owner/repo/shapes.json",
+      "owner/repo/main/dir//shapes.json", "owner/repo/main/../shapes.json", "owner/repo/main/./shapes.json",
+      "owner/repo/main/file#.json", "owner/repo/main/file?.json", "owner/repo/main/%66ile.json",
+      "owner/repo/main/file.json\n", "owner/repo/main/", "owner/repo/main/file.txt",
+      "owner/repo/main/" + "a".repeat(383) + ".json",
+    ]) expect(code(() => validateCommand("pkg.install", { ...INSTALL, url: raw + path })), path).toBe("invalid_args");
     for (const bad of [
       { ...INSTALL, id: "Astro" },
       { ...INSTALL, id: "a".repeat(33) },
@@ -145,11 +155,11 @@ describe("package and scene commands: forwarding", () => {
   it("pkg.install: the device acks at once (job, timeout_ms added), the job ends on its pkg event, past a plain command's timeout", async () => {
     // the owner taps after 600 ms, twice the plain command timeout
     const w = await setup({ installMs: 600 });
-    const r = await cmd(w, "pkg.install", INSTALL, true);
+    const r = await cmd(w, "pkg.install", THIRD_PARTY, true);
     expect(r.status).toBe(200);
     expect(r.body.result).toMatchObject({ status: "done", installed: "astrology", version: "1.0.0" });
     const [sent] = w.dev.sent("pkg.install");
-    expect(sent).toEqual({ ...INSTALL, job: r.body.result.job, timeout_ms: 500 });
+    expect(sent).toEqual({ ...THIRD_PARTY, job: r.body.result.job, timeout_ms: 500 });
     // without wait: the job id at once, its end from GET /v1/jobs
     const j = await cmd(w, "pkg.install", INSTALL);
     expect(j.body.result.job).toMatch(/\.j_/);

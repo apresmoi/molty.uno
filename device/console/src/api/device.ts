@@ -188,8 +188,6 @@ export class DeviceApi {
   setRelay(relay_url: string) { return this.post<LinkInfo>('/api/link', { relay_url }, undefined, true); }
 }
 
-/** Device ids are random (molty-[a-z2-9]{10}) and only GET /api/link knows them. */
-
 /** ws(s)://host ⇄ http(s)://host: the device dials the ws form, agents call the http form. */
 export const relayHttp = (url: string) => url.trim().replace(/\/+$/, '').replace(/^ws(s?):\/\//, 'http$1://');
 export const relayWs = (url: string) => url.trim().replace(/\/+$/, '').replace(/^http(s?):\/\//, 'ws$1://');

@@ -34,10 +34,11 @@ static void test_codes(void)
 
 static void test_identity_and_urls(void)
 {
-    unsigned random = 24;
+    uint8_t hash[32] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
     char id[LINK_ID_LEN + 1];
-    link_id_generate(id, counter_random, &random);
-    assert(!strcmp(id, "molty-yz23456789") && link_id_valid(id));
+    link_id_from_hash(id, hash);
+    assert(!strcmp(id, "molty-0123456789abcdef0000000000000000") && link_id_valid(id));
+    assert(link_id_valid("molty-yz23456789"));
     assert(!link_id_valid("molty-a1b2c3"));
     assert(!link_id_valid("molty-abcdefgh01"));
     assert(!link_id_valid("molty-ABCDEFGHIJ"));
@@ -581,6 +582,6 @@ int main(void)
 {
     test_codes(); test_moods(); test_frames(); test_cues(); test_marks(); test_identity_and_urls(); test_control_frames();
     test_mood_args(); test_listen_args(); test_listen_window(); test_ack(); test_event_frames(); test_restore(); test_ask_args(); test_trace_frames();
-    puts("LINK HOST PASS: audio/control/event frames, random IDs, code alphabet, URLs, close retry policy, moods + hold_s, listen args + window, turn ack rules, say cues + marks, act, restore, ask args + answer frames, turn-trace frames (ct lv cl rt wq, end tr, size bound, level byte)");
+    puts("LINK HOST PASS: audio/control/event frames, key-bound IDs, code alphabet, URLs, close retry policy, moods + hold_s, listen args + window, turn ack rules, say cues + marks, act, restore, ask args + answer frames, turn-trace frames (ct lv cl rt wq, end tr, size bound, level byte)");
     return 0;
 }

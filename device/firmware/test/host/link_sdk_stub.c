@@ -1,6 +1,8 @@
 #include "link_sdk_stub.h"
 #include <assert.h>
+#include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -8,7 +10,8 @@
 int64_t sdk_now;
 void (*sdk_wait)(void);
 unsigned sdk_random, sdk_commits, sdk_erases;
-char sdk_id[64], sdk_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
+char sdk_forget[2];
+char sdk_id[64], sdk_owner_key[33], sdk_url[384], sdk_bound_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
 const char *sdk_saved_state = "{\"state\":\"blob\"}";
 uint8_t sdk_key[32];
 size_t sdk_key_len, sdk_written;
@@ -31,16 +34,25 @@ esp_err_t nvs_get_blob(nvs_handle_t n, const char *key, void *out, size_t *len) 
 esp_err_t nvs_set_blob(nvs_handle_t n, const char *key, const void *data, size_t len) {
     (void)n; assert(!strcmp(key,"device_key") && len==32); memcpy(sdk_key,data,len); sdk_key_len=len; return ESP_OK;
 }
+static char *nvs_string(const char *key)
+{
+    if (!strcmp(key, "device_id")) return sdk_id;
+    if (!strcmp(key, "owner_key")) return sdk_owner_key;
+    if (!strcmp(key, "link_forget")) return sdk_forget;
+    if (!strcmp(key, "bound_url")) return sdk_bound_url;
+    assert(!strcmp(key, "link_url"));
+    return sdk_url;
+}
 esp_err_t nvs_get_str(nvs_handle_t n, const char *key, char *out, size_t *len) {
-    (void)n; const char *value=!strcmp(key,"device_id") ? sdk_id : sdk_url;
+    (void)n; const char *value=nvs_string(key);
     if (!value[0]) return ESP_ERR_NVS_NOT_FOUND;
     size_t size=strlen(value)+1; if (*len<size) return ESP_ERR_INVALID_SIZE;
     memcpy(out,value,size); *len=size; return ESP_OK;
 }
 esp_err_t nvs_set_str(nvs_handle_t n, const char *key, const char *value) {
-    (void)n; strcpy(!strcmp(key,"device_id") ? sdk_id : sdk_url,value); return ESP_OK;
+    (void)n; strcpy(nvs_string(key),value); return ESP_OK;
 }
-esp_err_t nvs_erase_all(nvs_handle_t n) { (void)n; sdk_erases++; sdk_id[0]=sdk_url[0]=0; sdk_key_len=0; return ESP_OK; }
+esp_err_t nvs_erase_all(nvs_handle_t n) { (void)n; sdk_erases++; sdk_id[0]=sdk_owner_key[0]=sdk_url[0]=sdk_bound_url[0]=sdk_forget[0]=0; sdk_key_len=0; return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t n) { (void)n; sdk_commits++; return ESP_OK; }
 uint32_t esp_random(void) { return sdk_random++; }
 void esp_fill_random(void *p, size_t n) { for (size_t i=0;i<n;i++) ((uint8_t *)p)[i]=esp_random(); }
@@ -52,11 +64,30 @@ int mbedtls_base64_encode(unsigned char *out, size_t cap, size_t *len, const uns
 }
 const char *esp_err_to_name(esp_err_t e) { (void)e; return "mock_error"; }
 int sdk_locks; bool sdk_state_locked;
+static atomic_int sdk_locks_atomic;
 void (*sdk_on_lock)(void), (*sdk_on_unlock)(void);
-SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) { assert(s); (void)t; sdk_locks++; if (sdk_on_lock) sdk_on_lock(); return pdTRUE; }
-int xSemaphoreGive(SemaphoreHandle_t s) { assert(s && sdk_locks>0); if (sdk_on_unlock) sdk_on_unlock(); sdk_locks--; return pdTRUE; }
-void vSemaphoreDelete(SemaphoreHandle_t s) { (void)s; }
+SemaphoreHandle_t xSemaphoreCreateMutex(void) {
+    pthread_mutex_t *m = calloc(1, sizeof(*m));
+    assert(m && pthread_mutex_init(m, NULL) == 0);
+    return m;
+}
+int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) {
+    assert(s); (void)t;
+    assert(pthread_mutex_lock((pthread_mutex_t *)s) == 0);
+    sdk_locks = atomic_fetch_add(&sdk_locks_atomic, 1) + 1;
+    if (sdk_on_lock) sdk_on_lock();
+    return pdTRUE;
+}
+int xSemaphoreGive(SemaphoreHandle_t s) {
+    assert(s && atomic_load(&sdk_locks_atomic) > 0);
+    if (sdk_on_unlock) sdk_on_unlock();
+    sdk_locks = atomic_fetch_sub(&sdk_locks_atomic, 1) - 1;
+    assert(pthread_mutex_unlock((pthread_mutex_t *)s) == 0);
+    return pdTRUE;
+}
+void vSemaphoreDelete(SemaphoreHandle_t s) {
+    if (s) { pthread_mutex_destroy((pthread_mutex_t *)s); free(s); }
+}
 struct sdk_queue { size_t count, cap, item; unsigned char data[]; };
 QueueHandle_t xQueueCreate(unsigned n, size_t item) {
     QueueHandle_t q=calloc(1,sizeof(*q)+n*item); assert(q); q->cap=n; q->item=item; return q;
@@ -174,9 +205,54 @@ bool esp_netif_is_netif_up(esp_netif_t *net) { (void)net; return true; }
 esp_err_t esp_netif_get_ip_info(esp_netif_t *net, esp_netif_ip_info_t *ip) { (void)net; ip->ip.addr=1; return ESP_OK; }
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) { ap->rssi=-40; return ESP_OK; }
 void esp_log_level_set(const char *tag, int level) { (void)tag; (void)level; }
+void esp_restart(void) { abort(); }
+
+/* Default legacy-mode link_e2e stubs for existing legacy host tests. */
+#include "link_e2e.h"
+bool sdk_e2e_private = false;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)1; }
+bool link_e2e_is_private(void) { return sdk_e2e_private; }
+link_e2e_mode_t link_e2e_mode(void) { return sdk_e2e_private ? LINK_E2E_MODE_PRIVATE : LINK_E2E_MODE_LEGACY; }
+bool link_e2e_storage_ok(void) { return true; }
+bool link_e2e_uncertain(void) { return false; }
+uint32_t link_e2e_display_gen(void) { return 0; }
+size_t link_e2e_slot_count(void) { return 0; }
+bool link_e2e_slot_exists(const uint8_t kid[LINK_SEAL_KID_BYTES]) { (void)kid; return true; }
+const char *link_e2e_invite_id(void) { return ""; }
+esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops) { (void)had_existing_link; (void)ops; return ESP_OK; }
+void link_e2e_deinit(void) {}
+void link_e2e_tick(void) {}
+esp_err_t link_e2e_invite_rotate(void) { return ESP_OK; }
+void link_e2e_invite_reveal_grant(void) {}
+esp_err_t link_e2e_invite_get(char out_invite[LINK_NOISE_INVITE_STR_LEN + 1], char out_id[17], int *out_expires_in_s) {
+    (void)out_invite; (void)out_id; (void)out_expires_in_s; return ESP_ERR_INVALID_STATE;
+}
+void link_e2e_invite_burn(const char *invite_id_hex) { (void)invite_id_hex; }
+bool link_e2e_pair_active(void) { return false; }
+bool link_e2e_pair_prompt_shown(void) { return false; }
+void link_e2e_pair_request(const cJSON *frame) { (void)frame; }
+void link_e2e_pair_confirm(const cJSON *frame) { (void)frame; }
+void link_e2e_pair_decide(bool accept, const char *reason) { (void)accept; (void)reason; }
+void link_e2e_pair_cancel(void) {}
+bool link_e2e_handle_cmd(const cJSON *frame) { (void)frame; return false; }
+void link_e2e_emit_ask_answer(const uint8_t kid[8], const uint8_t rid[16], const char *relay_job, int index, const char *label, const char *reason) {
+    (void)kid; (void)rid; (void)relay_job; (void)index; (void)label; (void)reason;
+}
+void link_e2e_emit_sealed_event(const uint8_t kid[8], const uint8_t rid[16], const char *event_name, const cJSON *data) {
+    (void)kid; (void)rid; (void)event_name; (void)data;
+}
+esp_err_t link_e2e_revoke_kid(const char *kid_hex) { (void)kid_hex; return ESP_ERR_NOT_FOUND; }
+esp_err_t link_e2e_forget_local(void) { return ESP_OK; }
+esp_err_t link_e2e_set_legacy(void) { return ESP_OK; }
+void link_e2e_status_json(cJSON *j) { (void)j; }
+size_t link_e2e_workspace_bytes(void) { return 0; }
+esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *value) { (void)req; (void)field; (void)value; return ESP_OK; }
 esp_err_t httpd_resp_set_type(httpd_req_t *req,const char *type) { (void)req; (void)type; return ESP_OK; }
 esp_err_t httpd_resp_set_status(httpd_req_t *req,const char *status) { (void)req; (void)status; return ESP_OK; }
 esp_err_t httpd_resp_sendstr(httpd_req_t *req,const char *body) { (void)req; cJSON_Delete(sdk_sent); sdk_sent=cJSON_Parse(body); return ESP_OK; }
 esp_err_t httpd_resp_send_err(httpd_req_t *req,int code,const char *body) { (void)req;(void)code;(void)body; return ESP_FAIL; }
-int httpd_req_recv(httpd_req_t *req,char *out,size_t n) { (void)req;(void)out;(void)n; return -1; }
+int httpd_req_recv(httpd_req_t *req,char *out,size_t n) {
+    if (!req->body) return -1;
+    memcpy(out, req->body, n); req->body += n; return (int)n;
+}
 esp_err_t httpd_register_uri_handler(httpd_handle_t h,const httpd_uri_t *uri) { (void)h;(void)uri; return ESP_OK; }

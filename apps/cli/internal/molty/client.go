@@ -13,19 +13,23 @@ import (
 	"time"
 
 	"github.com/molty/cli/internal/device"
+	"github.com/molty/cli/internal/seal"
 )
 
 type Result = map[string]any
 
 type Config struct {
-	Device     string
-	Relay      string
-	Token      string
-	Transport  Transport
-	HTTPClient *http.Client
-	Mapper     MoodMapper
-	TTS        TTS
-	STT        STT
+	Device      string
+	Relay       string
+	Token       string
+	Kid         string
+	PrivateLink *seal.Link
+	SkipPin     bool
+	Transport   Transport
+	HTTPClient  *http.Client
+	Mapper      MoodMapper
+	TTS         TTS
+	STT         STT
 	// Warn receives non-fatal notices (relay events reconnects); nil = silent.
 	Warn io.Writer
 }

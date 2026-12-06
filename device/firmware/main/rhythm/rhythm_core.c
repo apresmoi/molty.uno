@@ -174,6 +174,21 @@ const char *rhythm_stop(void) {
     return NULL;
 }
 
+void rhythm_clear_library(void) {
+    rhythm_lock();
+    if (s_p) {
+        rhy_stop(s_p);
+        memset(s_p->lib, 0, sizeof(s_p->lib));
+        s_p->nlib = 0;
+        s_p->cur = 0;
+    }
+    memset(s_regions, 0, sizeof(s_regions));
+    s_nregions = 0;
+    s_nev = 0;
+    s_yielded = false;
+    rhythm_unlock();
+}
+
 uint64_t rhythm_heard_seen(void) { return rhythm_heard((int32_t)((int64_t)s_ahead_us + (int64_t)s_sync_ms * 1000)); }
 
 bool rhythm_now(rhy_view_t *v, rhy_pattern_t *pt) {

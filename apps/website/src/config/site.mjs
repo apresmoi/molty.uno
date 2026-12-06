@@ -14,7 +14,6 @@ export const repoFile = (path) => `${REPO_URL}/blob/${REPO_BRANCH}/${path}`;
 export const CONTACT_EMAIL = 'hello@molty.uno';
 /** The waitlist form posts here: POST /waitlist on the project's relay (services/relay/README.md
  *  "Waitlist"). Same host as the agent link's default relay (docs/AGENT-LINK.md). */
-export const WAITLIST_URL = 'https://molty-relay.alicenet.workers.dev/waitlist';
-/** Cloudflare Turnstile site key for the waitlist, or '' for none. Set it together with the
- *  relay's TURNSTILE_SECRET; with it set, signing up needs JavaScript. */
-export const TURNSTILE_SITE_KEY = '';
+export const WAITLIST_URL = 'https://relay.molty.uno/waitlist';
+/** Public site key for the same Turnstile widget as the relay's secret. */
+export const TURNSTILE_SITE_KEY = import.meta.env?.PUBLIC_TURNSTILE_SITE_KEY ?? '';

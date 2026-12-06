@@ -1,9 +1,9 @@
 // Surface-neutral agent API. Surfaces (REST, MCP, later OpenClaw node) speak
 // only this; hosts (Durable Object, Node) implement RelayBackend.
 
+import { DEVICE_ID_PATTERN, type E2EMode, type JsonObject } from "./protocol.js";
 import type { AgentEvent } from "./events.js";
 import type { NotesRequest } from "./notes.js";
-import type { JsonObject } from "./protocol.js";
 
 export type { NotesRequest };
 
@@ -33,6 +33,19 @@ export type ErrorCode =
   | "unknown_version"
   | "forbidden"
   | "voice_box_offline"
+  | "private_mode"
+  | "e2e_required"
+  | "bad_seal"
+  | "replay"
+  | "stale_session"
+  | "busy"
+  | "not_owner"
+  | "unknown_key"
+  | "bad_invite"
+  | "invite_used"
+  | "invite_expired"
+  | "slots_full"
+  | "downgrade"
   | "internal"
   | (string & {}); // device-reported codes pass through verbatim
 
@@ -92,8 +105,11 @@ export interface JobView {
 export interface PairRequest {
   device_id: string;
   link_code?: string;
+  invite_id?: string;
+  m1?: string;
+  confirm?: string;
   agent_name?: string;
-  /** Resume waiting on an earlier request that returned `pending`. */
+  /** Resume waiting on an earlier request that returned `pending` or `offered`. */
   pair_id?: string;
   /** How long to hold the call open (ms). Capped at the pairing window. */
   wait_ms?: number;
@@ -106,8 +122,19 @@ export interface PairRequest {
 }
 
 export type PairResult =
-  | { status: "approved"; agent_token: string; device_id: string; agent_name: string; code: string; api_version: number; role?: "voice" }
-  | { status: "pending"; pair_id: string; code: string; expires_in_s: number };
+  | { status: "approved"; agent_token: string; device_id: string; agent_name: string; code?: string; kid?: string; receipt?: string; api_version: number; role?: "voice" }
+  | { status: "offered"; pair_id: string; m2: string; expires_in_s: number }
+  | { status: "pending"; pair_id: string; code?: string; expires_in_s: number };
+
+/** Side-effect-free view of an authenticated token for central surface enforcement. */
+export interface TokenInfo {
+  private: boolean;
+  kid?: string;
+  role?: "voice";
+  boardPrivate?: boolean;
+  e2eMode?: E2EMode;
+  boardHasE2eCap?: boolean;
+}
 
 export interface AgentApi {
   pair(req: PairRequest): Promise<Outcome<PairResult>>;
@@ -169,6 +196,10 @@ export interface AgentApi {
    * ids}` (raw; validated here). Always answers the list: `{phrases, builtins, limits, voice}`.
    */
   phrases(token: string, req: unknown): Promise<Outcome>;
+  /** Burns a misplaced invite on the device without logging or storing the invite secret. */
+  burnInvite?(inviteId: string): Promise<void>;
+  /** Returns whether the caller token is a private (kid) token, without logging or side effects. */
+  tokenInfo?(token: string): Promise<TokenInfo | undefined>;
 }
 
 /** off: text only. Molty shows what agents say and never listens. */
@@ -183,21 +214,24 @@ export type VoiceOwnerRequest = { action: "get" } | { action: "set"; mode?: unkn
 
 /**
  * The device owner's calls (the setup console). Authenticated by the device's CURRENT
- * link code: the console reads it from the device over the LAN (GET /api/link), the
+ * owner key: the console reads it from the device over the LAN (GET /api/link), the
  * same "on Molty's network = owner" model as every local device setting.
  */
+export type AgentOwnerRequest = { action: "list" } | { action: "remove"; id: string };
+
 export interface OwnerApi {
+  agents(ownerKey: string, req: AgentOwnerRequest): Promise<Outcome>;
   /** get / set: `{mode, voice, cloud, box:{paired, name, connected, …}}`; unpair: `{unpaired: n}`. */
-  voiceSettings(linkCode: string, req: VoiceOwnerRequest): Promise<Outcome>;
+  voiceSettings(ownerKey: string, req: VoiceOwnerRequest): Promise<Outcome>;
   /** `{entries, next, more, transcripts, limits}` (core/activity.ts); set: changes "log transcripts" first. */
-  ownerActivity(linkCode: string, req: ActivityOwnerRequest): Promise<Outcome>;
+  ownerActivity(ownerKey: string, req: ActivityOwnerRequest): Promise<Outcome>;
   /**
    * One kept listen's audio (core/audio-keep.ts) as a WAV file: `{wav}` bytes. The owner only
-   * (link code); agents have no route to it. not_found when never kept or expired.
+   * (owner key); agents have no route to it. not_found when never kept or expired.
    */
-  ownerAudio(linkCode: string, job: string): Promise<Outcome<{ wav: Uint8Array }>>;
+  ownerAudio(ownerKey: string, job: string): Promise<Outcome<{ wav: Uint8Array }>>;
   /** How this Molty's human talks and what the relay derived from it (core/calibration.ts); reset: start over. */
-  speechStats(linkCode: string, req: { action: "get" | "reset" }): Promise<Outcome>;
+  speechStats(ownerKey: string, req: { action: "get" | "reset" }): Promise<Outcome>;
 }
 
 export interface RelayBackend {
@@ -208,14 +242,14 @@ export interface RelayBackend {
 /** `agent_token` = `<device_id>.<base64url(32 random bytes)>`; the prefix is a public routing hint. */
 export function tokenDevice(token: string | undefined): string | undefined {
   if (!token) return undefined;
-  const m = /^(molty-[a-z2-9]{10})\.[A-Za-z0-9_-]{43}$/.exec(token);
+  const m = new RegExp(`^(${DEVICE_ID_PATTERN})\\.[A-Za-z0-9_-]{43}$`).exec(token);
   return m?.[1];
 }
 
 /** job id = `<device_id>.j_<random>` so it routes without a lookup. */
 export function jobDevice(job: string | undefined): string | undefined {
   if (!job) return undefined;
-  const m = /^(molty-[a-z2-9]{10})\.j_[A-Za-z0-9_-]{8,32}$/.exec(job);
+  const m = new RegExp(`^(${DEVICE_ID_PATTERN})\\.j_[A-Za-z0-9_-]{8,32}$`).exec(job);
   return m?.[1];
 }
 
