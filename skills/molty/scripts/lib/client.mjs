@@ -160,7 +160,9 @@ export function canonicalizeRelayUrl(raw) {
     }
     let parsedV6;
     try {
-      parsedV6 = new URL(`http://[${inner}]`);
+      parsedV6 = new URL("http://example.org");
+      parsedV6.hostname = `[${inner}]`;
+      if (parsedV6.hostname === "example.org") throw new Error("bad ipv6");
     } catch {
       throw new ClientError("invalid_args", `invalid relay URL ${JSON.stringify(raw)}`);
     }
