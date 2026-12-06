@@ -63,10 +63,22 @@ int main(void)
     assert(link_identity_init()==ESP_OK && link_id_valid(link_identity_id()));
     assert(memcmp(key,sdk_key,32));
     strcpy(sdk_id,"molty-yz23456789");
+    sdk_bound_url[0]=0;
     memcpy(key,sdk_key,32);
     assert(link_identity_init()==ESP_OK && !strcmp(link_identity_id(), "molty-yz23456789"));
-    assert(link_identity_bind_id()==ESP_OK && !memcmp(key,sdk_key,32));
-    assert(strlen(sdk_id)==LINK_ID_LEN && !strcmp(link_identity_id(), sdk_id));
+    assert(link_identity_bind_id("wss://other.example")==ESP_OK && !memcmp(key,sdk_key,32));
+    assert(strlen(link_identity_id())==LINK_ID_LEN && !strcmp(sdk_id, "molty-yz23456789"));
+    assert(!strcmp(sdk_bound_url, "wss://other.example"));
+    assert(link_identity_bind_id("wss://other.example")==ESP_ERR_INVALID_STATE);
+    /* Reboot on the bound relay keeps using the key-derived ID. */
+    assert(link_identity_init()==ESP_OK);
+    link_identity_select_relay("wss://other.example");
+    assert(strlen(link_identity_id())==LINK_ID_LEN);
+    hello=link_identity_hello(); assert(hello && !strcmp(cJSON_GetObjectItem(hello,"id")->valuestring, link_identity_id())); cJSON_Delete(hello);
+    /* Switching back to the original relay restores the preserved legacy ID. */
+    link_identity_select_relay("wss://relay.molty.uno");
+    assert(!strcmp(link_identity_id(), "molty-yz23456789"));
+    hello=link_identity_hello(); assert(hello && !strcmp(cJSON_GetObjectItem(hello,"id")->valuestring, "molty-yz23456789")); cJSON_Delete(hello);
     strcpy(sdk_id,"molty-a1b2c3");
     assert(link_identity_init()==ESP_ERR_INVALID_SIZE);
     puts("LINK IDENTITY PASS: persisted ID/key, reboot, rotation, forget and legacy migration");

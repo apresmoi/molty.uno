@@ -142,6 +142,7 @@ export interface SocketMeta {
   ipHash?: string;
   pairRequest?: string;
   frames?: { at: number; left: number };
+  linkCodes?: { at: number; left: number };
   fw?: string;
   caps?: string[];
   board?: string;
@@ -690,6 +691,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** The fallback has claimed these words; its `delivered_as` marker lands when the promise does. */
   private readonly delivering = new Map<string, Promise<void>>();
   private updTimer: unknown;
+  private activeUpdateJob: string | undefined;
   /** The human is talking (an adopted shake listen): agents may only draft and react. */
   private openTurn: OpenTurn | undefined;
   /** A queued job waiting for the audio lock of `after` (the owner's follow-up behind its opener). */
@@ -925,8 +927,12 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         return this.helloChain;
       }
     }
-    if (frame.t === "evt" && frame.name === "link_code" && isRecord(frame.data)) {
-      return this.announceLink(sock, frame.data.link_code);
+    if (frame.t === "evt" && isRecord(frame.data)) {
+      if (frame.name === "link_code") return this.announceLink(sock, frame.data.link_code);
+      if (this.isPendingTerminalJobEvent(frame.name, frame.data)) {
+        if (frame.name === "update") this.activeUpdateJob = undefined;
+        return this.onEvt(frame);
+      }
     }
     if (this.textOnly) {
       const now = this.clock.now();
@@ -950,6 +956,42 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     }
   }
 
+  /** Matches an in-flight job's terminal device event so a full frame budget never drops it. */
+  private isPendingTerminalJobEvent(name: unknown, data: Record<string, unknown>): boolean {
+    if (name === "answer") {
+      const clean = agentEventData("answer", data);
+      if (!clean) return false;
+      const p = this.pendingAsks.get(clean.job as string);
+      if (!p) return false;
+      if (clean.index === null) return true;
+      const index = clean.index as number;
+      return index < p.options.length && (clean.label === null || clean.label === p.options[index]);
+    }
+    if (name === "pkg") {
+      if (data.state !== "installed" && data.state !== "declined" && data.state !== "failed") return false;
+      const job = typeof data.job === "string" ? data.job : [...this.pendingPkgs].find(([, p]) => p.id === data.id)?.[0];
+      const p = job ? this.pendingPkgs.get(job) : undefined;
+      return !!p && data.id === p.id;
+    }
+    if (name === "update") {
+      return (data.state === "declined" || data.state === "failed") &&
+        typeof data.job === "string" && data.job === this.activeUpdateJob;
+    }
+    return false;
+  }
+
+  private takeLinkCodeBudget(sock: DeviceSocket): boolean {
+    if (!this.textOnly) return true;
+    const meta = sock.getMeta();
+    if (!meta || meta.retired) return false;
+    const now = this.clock.now();
+    const last = meta.linkCodes ?? { at: now, left: 4 };
+    const left = Math.min(4, last.left + Math.max(0, now - last.at) / 15_000);
+    if (left < 1) return false;
+    sock.setMeta({ ...meta, linkCodes: { at: now, left: left - 1 } });
+    return true;
+  }
+
   private async announceLink(sock: DeviceSocket, code: unknown) {
     if (typeof code !== "string" || !LINK_CODE_RE.test(code)) return;
     const queued = this.linkAnnouncement;
@@ -963,6 +1005,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     try {
       while (latest.pending && this.linkAnnouncement === latest && !sock.getMeta()?.retired) {
         latest.pending = false;
+        if (!this.takeLinkCodeBudget(sock)) break;
         await this.pairing.announce(latest.code);
       }
     } finally {
@@ -1814,10 +1857,16 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const p = job ? this.pendingPkgs.get(job) : undefined;
     if (!p || data.id !== p.id) return;
     const reason = short(data.reason), error = short(data.error), version = short(data.version);
-    if (data.state === "installed") p.settle({ ok: true, result: { installed: p.id, ...(version ? { version } : {}) } });
-    else if (data.state === "declined") p.settle(fail("declined", reason === "timeout" ? "nobody tapped Molty's install question in time" : reason === "cancelled" ? "Molty's install question was cancelled" : "your human said no on Molty"));
-    else if (data.state === "failed") p.settle(fail(error && /^[a-z0-9_]+$/.test(error) ? error : "install_failed", `Molty could not install ${p.id}${error ? ` (${error})` : ""}`));
-    else return;
+    if (data.state === "installed") {
+      this.pendingPkgs.delete(job!);
+      p.settle({ ok: true, result: { installed: p.id, ...(version ? { version } : {}) } });
+    } else if (data.state === "declined") {
+      this.pendingPkgs.delete(job!);
+      p.settle(fail("declined", reason === "timeout" ? "nobody tapped Molty's install question in time" : reason === "cancelled" ? "Molty's install question was cancelled" : "your human said no on Molty"));
+    } else if (data.state === "failed") {
+      this.pendingPkgs.delete(job!);
+      p.settle(fail(error && /^[a-z0-9_]+$/.test(error) ? error : "install_failed", `Molty could not install ${p.id}${error ? ` (${error})` : ""}`));
+    } else return;
     await this.activity.device("pkg", { job: job!, id: p.id, state: data.state as string, ...(reason ? { reason } : {}), ...(error ? { error } : {}), ...(version ? { version } : {}) });
   }
 
@@ -1825,6 +1874,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async runUpdate(id: string, args: JsonObject) {
     const now = this.clock.now();
     await this.setJob(id, { status: "running", phase: "confirm" });
+    this.activeUpdateJob = id;
     await this.kv.put<UpdateRecord>(K.upd, { job: id, from: args.from as string, to: args.version as string, phase: "confirm", deadline: now + this.t.updateConfirmMs + this.t.askGraceMs });
     this.armUpdateTimer(this.t.updateConfirmMs + this.t.askGraceMs);
     const { from: _from, ...wire } = args;
@@ -1877,6 +1927,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   }
 
   private async endUpdate(job: string, patch: Partial<JobRecord> & { status: "done" | "failed" }) {
+    if (this.activeUpdateJob === job) this.activeUpdateJob = undefined;
     await this.kv.update<UpdateRecord, void>(K.upd, (cur) => (cur && cur.job === job ? { next: null, result: undefined } : { result: undefined }));
     if (this.updTimer !== undefined) {
       this.clock.clearTimeout(this.updTimer);
@@ -1916,6 +1967,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private async settleUpdate(fw: string | null) {
     const u = await this.kv.get<UpdateRecord>(K.upd);
     if (!u) return;
+    this.activeUpdateJob = u.job;
     if (fw !== null && compareVersions(fw, u.to) === 0) {
       return this.endUpdate(u.job, { status: "done", result: { outcome: "updated", from: u.from, to: u.to } });
     }

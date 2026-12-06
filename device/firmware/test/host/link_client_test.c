@@ -109,7 +109,9 @@ int esp_websocket_client_send_text(esp_websocket_client_handle_t ws,const char *
 }
 int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p,int n,unsigned ticks) { (void)ws;(void)p;assert(ticks>=10000);return n; }
 esp_err_t link_identity_init(void) { return ESP_OK; }
-esp_err_t link_identity_bind_id(void) { return ESP_ERR_INVALID_STATE; }
+static char selected_relay[128];
+void link_identity_select_relay(const char *relay_url) { snprintf(selected_relay, sizeof(selected_relay), "%s", relay_url ? relay_url : ""); }
+esp_err_t link_identity_bind_id(const char *relay_url) { (void)relay_url; return ESP_ERR_INVALID_STATE; }
 const char *link_identity_id(void) { return "molty-abcdefghij"; }
 const char *link_identity_code(void) { return test_code; }
 const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
@@ -175,6 +177,7 @@ static void tick(void) {
             text_event("{\"t\":\"welcome\"}"); /* still the old socket */
         } else if (stage && link_client_connected()) {
             assert(starts==2);
+            assert(!strcmp(selected_relay, "ws://relay.example:8787"));
             httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
             assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring, link_identity_id()));
             assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"relay_url")->valuestring, "ws://relay.example:8787"));
@@ -225,7 +228,7 @@ static void run(unsigned which,unsigned code) {
     strcpy(s_url,"ws://192.168.1.2:8787"); strcpy(test_code,"ABCDEFGH");
     atomic_store(&s_auth,false); atomic_store(&s_connected,false); atomic_store(&s_lost,false);
     strcpy(sdk_forget, which==3 ? "1" : "");
-    atomic_store(&s_forget, which==3); atomic_store(&s_reconnect,false); atomic_store(&s_close_code,0);
+    atomic_store(&s_forget, which==3); atomic_store(&s_forget_force, false); atomic_store(&s_reconnect,false); atomic_store(&s_close_code,0);
     s_confirmed=false;
     httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
     assert(!cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring[0]);

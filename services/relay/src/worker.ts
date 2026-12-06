@@ -26,6 +26,7 @@ interface WorkerEnv extends Env {
   /** optional Workers Rate Limiting binding for the public GET /v1/releases/latest (per client IP) */
   RELEASES_RATE?: RateLimit;
   ROOM_RATE?: RateLimit;
+  SOCKET_RATE?: RateLimit;
   INVITE_IP_RATE?: RateLimit;
   INVITE_DEVICE_RATE?: RateLimit;
   WAITLIST_RATE?: RateLimit;
@@ -101,8 +102,10 @@ export default {
     const roomBudget = async () => {
       if (!device) return allowed(env.ROOM_RATE, `ip:${ip}`);
       const caller = await sha256Hex(agentDevice ? token! : owner);
-      return await allowed(env.ROOM_DEVICE_RATE, `${ip}|${device}`) && await allowed(env.ROOM_RATE, `credential:${caller}`);
+      return await allowed(env.ROOM_DEVICE_RATE, `ip:${ip}`) && await allowed(env.ROOM_RATE, `credential:${caller}`);
     };
+    const socketBudget = async (id: string) =>
+      await allowed(env.SOCKET_RATE, `${ip}|${id}`) && await allowed(env.ROOM_RATE, `socket:${ip}`);
     const invite = async (id: string) => await allowed(env.INVITE_IP_RATE) && await allowed(env.INVITE_DEVICE_RATE, `${ip}|${id}`);
     if (url.pathname === WAITLIST_PATH) {
       if (!env.WAITLIST) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
@@ -117,6 +120,7 @@ export default {
       const id = url.searchParams.get("id") ?? "";
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket upgrade", { status: 426 });
       if (!DEVICE_ID_RE.test(id)) return new Response("bad device id", { status: 400 });
+      if (!(await socketBudget(id))) return limited();
       return env.DEVICE.get(env.DEVICE.idFromName(id)).fetch(request);
     }
     if (url.pathname === "/v1/voice") {
@@ -128,7 +132,7 @@ export default {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket upgrade", { status: 426 });
       if (!DEVICE_ID_RE.test(id)) return new Response("bad device id", { status: 400 });
       if (tokenDevice(bearer(request.headers.get("authorization"))) !== id) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-      if (!(await allowed(env.SOCKET_RATE))) return limited();
+      if (!(await socketBudget(id))) return limited();
       return env.DEVICE.get(env.DEVICE.idFromName(id)).fetch(request);
     }
     if (SKILL_PATHS.includes(url.pathname)) return handleSkill(request);

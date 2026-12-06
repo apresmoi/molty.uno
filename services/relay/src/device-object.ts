@@ -26,7 +26,6 @@ export interface Env extends VoiceEnv, ReleaseEnv {
   WEBHOOKS_ENABLED?: string;
   REQUIRE_BOUND_DEVICE_ID?: string;
   ROOM_DEVICE_RATE?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
-  SOCKET_RATE?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
   /** Dev only (never set in production): the repo's raw files from here instead of GitHub (the sim serves its worktree). */
   RAW_MIRROR?: string;
 }
@@ -181,14 +180,7 @@ export class MoltyDevice extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     if (new URL(request.url).pathname === "/v1/voice") return this.voiceUpgrade(request);
     const id = new URL(request.url).searchParams.get("id") ?? "";
-    const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-    // Existing pins do not compete with enrollment traffic or neighboring boards.
-    // The following hello still has to authenticate against the stored key.
-    if (this.env.SOCKET_RATE && !(await this.ctx.storage.get("device")) &&
-      !(await this.env.SOCKET_RATE.limit({ key: ip })).success) {
-      return Response.json({ ok: false, error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
-    }
-    const ipHash = await sha256Hex(ip);
+    const ipHash = await sha256Hex(request.headers.get("cf-connecting-ip") ?? "unknown");
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);

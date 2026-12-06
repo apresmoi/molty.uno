@@ -47,7 +47,7 @@ static QueueHandle_t s_rxq;
 static bool s_confirmed;
 static unsigned s_relay_generation;
 static unsigned s_session_generation;
-static atomic_bool s_reconnect, s_forget, s_lost, s_auth, s_connected, s_via_usb;
+static atomic_bool s_reconnect, s_forget, s_forget_force, s_lost, s_auth, s_connected, s_via_usb;
 static atomic_uint s_close_code;
 static bool s_ready;
 /* Owned exclusively by the websocket callback; freed only after stop joins it. */
@@ -373,15 +373,17 @@ static void link_task(void *arg)
         int64_t now = esp_timer_get_time();
         bool reset = atomic_exchange(&s_reconnect, false);
         const bool forgetting = atomic_load(&s_forget);
-        if (forgetting && hello_sent && atomic_load(&s_close_code) == LINK_CLOSE_FORGOTTEN) {
+        if (forgetting && (atomic_load(&s_forget_force) || (hello_sent && atomic_load(&s_close_code) == LINK_CLOSE_FORGOTTEN))) {
             if (session) disconnect("forget");
             session = false; via_usb = false;
             xSemaphoreTake(s_config, portMAX_DELAY);
             esp_err_t e = link_identity_forget();
             if (e == ESP_OK) {
                 strcpy(s_url, LINK_DEFAULT_URL);
+                link_identity_select_relay(s_url);
                 s_confirmed = false;
                 s_relay_generation++;
+                atomic_store(&s_forget_force, false);
                 atomic_store(&s_forget, false);
             }
             xSemaphoreGive(s_config);
@@ -441,7 +443,7 @@ static void link_task(void *arg)
             session = false; via_usb = false; forget_deadline = 0;
             if (hello_sent && atomic_load(&s_close_code) == LINK_CLOSE_BOUND_ID_REQUIRED) {
                 xSemaphoreTake(s_config, portMAX_DELAY);
-                if (s_session_generation == s_relay_generation && !s_confirmed && link_identity_bind_id() == ESP_OK) {
+                if (s_session_generation == s_relay_generation && !s_confirmed && link_identity_bind_id(s_url) == ESP_OK) {
                     s_relay_generation++;
                 }
                 xSemaphoreGive(s_config);
@@ -591,6 +593,7 @@ static esp_err_t http_set(httpd_req_t *r)
     if (e == ESP_OK) {
         if (strcmp(s_url, url->valuestring)) {
             strcpy(s_url, url->valuestring);
+            link_identity_select_relay(s_url);
             s_confirmed = false;
         }
         s_relay_generation++;
@@ -605,6 +608,19 @@ static esp_err_t http_set(httpd_req_t *r)
 static esp_err_t http_forget(httpd_req_t *r)
 {
     if (!s_ready) return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "link unavailable");
+    bool force = false;
+    if (r->content_len > 0 && r->content_len < 64) {
+        char body[64]; int got = 0;
+        while (got < r->content_len) {
+            int n = httpd_req_recv(r, body + got, r->content_len - got);
+            if (n <= 0) return ESP_FAIL;
+            got += n;
+        }
+        body[got] = 0;
+        cJSON *j = cJSON_ParseWithOpts(body, NULL, true);
+        force = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "force"));
+        cJSON_Delete(j);
+    }
     xSemaphoreTake(s_config, portMAX_DELAY);
     nvs_handle_t n;
     esp_err_t e = nvs_open("agent_link", NVS_READWRITE, &n);
@@ -613,7 +629,11 @@ static esp_err_t http_forget(httpd_req_t *r)
         if (e == ESP_OK) e = nvs_commit(n);
         nvs_close(n);
     }
-    if (e == ESP_OK) atomic_store(&s_forget, true);
+    if (e == ESP_OK) {
+        if (force) atomic_store(&s_forget_force, true);
+        atomic_store(&s_forget, true);
+        if (force) atomic_store(&s_reconnect, true);
+    }
     xSemaphoreGive(s_config);
     if (e != ESP_OK) return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "NVS write failed");
     httpd_resp_set_type(r, "application/json");
@@ -654,7 +674,9 @@ esp_err_t link_client_init(void)
     if (e != ESP_OK && e != ESP_ERR_NVS_NOT_FOUND) return e;
     if (forget != ESP_OK && forget != ESP_ERR_NVS_NOT_FOUND) return forget;
     atomic_store(&s_forget, forget == ESP_OK);
+    atomic_store(&s_forget_force, false);
     if (!link_url_valid(s_url)) return ESP_ERR_INVALID_ARG;
+    link_identity_select_relay(s_url);
     e = link_pair_init(); if (e != ESP_OK) return e;
     e = link_audio_init(); if (e != ESP_OK) return e;
     link_cmd_init();
