@@ -57,5 +57,8 @@ node --test packages/tools/format.test.mjs >/dev/null || { bad "packages/tools/f
 node --test packages/tools/display/display.test.mjs >/dev/null || { bad "packages/tools/display/display.test.mjs failed"; }
 node --test packages/tools/creature/creature.test.mjs >/dev/null || { bad "packages/tools/creature/creature.test.mjs failed"; }
 
+# 7. Workflows parse and pass shellcheck (CI runs the same in its own step).
+if command -v actionlint >/dev/null; then actionlint || bad "actionlint failed"; fi
+
 if [[ $fail -ne 0 ]]; then echo "hygiene: FAILED"; exit 1; fi
 echo "hygiene: ok"

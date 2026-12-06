@@ -141,6 +141,10 @@ jobs:
       - name: Repository hygiene
         run: tools/scripts/hygiene.sh
 
+      # Every workflow parses and passes shellcheck (a YAML slip once broke npm-publish.yml).
+      - name: Lint workflows
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7
+
   console:
     name: console (typecheck, unit tests, build)
     needs: changes
