@@ -345,6 +345,12 @@
       "expect": { "accept": false, "error": "bad_seal" }
     },
     {
+      "id": "cmd_status_null_args_fail",
+      "role": "private_command",
+      "input": { "name": "status", "args": null },
+      "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
       "id": "cmd_unpair_ok",
       "role": "private_command",
       "input": { "name": "unpair", "args": {} },
@@ -1256,6 +1262,30 @@
       "role": "sc_verify",
       "input": { "delta_ms": 0, "tamper_tag": true },
       "expect": { "accept": false, "error": "bad_seal" }
+    },
+    {
+      "id": "sc_verify_reply_extra_unsafe_number",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "reply_json": "{\"sc\":\"__SC__\",\"t\":\"__T__\",\"extra\":9007199254740992}" },
+      "expect": { "accept": false, "error": "bad_seal", "original_accepts": true }
+    },
+    {
+      "id": "sc_verify_reply_uppercase_keys",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "reply_json": "{\"SC\":\"__SC__\",\"T\":\"__T__\"}" },
+      "expect": { "accept": false, "error": "bad_seal", "original_accepts": true }
+    },
+    {
+      "id": "sc_verify_reply_extra_key",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "reply_json": "{\"sc\":\"__SC__\",\"t\":\"__T__\",\"extra\":1}" },
+      "expect": { "accept": false, "error": "bad_seal", "original_accepts": true }
+    },
+    {
+      "id": "sc_verify_reply_duplicate_key",
+      "role": "sc_verify",
+      "input": { "delta_ms": 0, "reply_json": "{\"sc\":\"__SC__\",\"sc\":\"__SC__\",\"t\":\"__T__\"}" },
+      "expect": { "accept": false, "error": "bad_seal", "original_accepts": true }
     },
     {
       "id": "cues_capital_dotted_i_no_mark",

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -28,42 +29,33 @@ import (
 )
 
 const (
-	BlobVersion  byte = 0x01
-	NotesVersion byte = 0x01
-	NotesKey          = "sealed"
+	BlobVersion        byte  = 0x01
+	NotesVersion       byte  = 0x01
+	NotesKey                 = "sealed"
+	DirA2D             byte  = 0x01
+	DirD2A             byte  = 0x02
+	KindRequest        byte  = 0x01
+	KindAck            byte  = 0x02
+	KindResult         byte  = 0x03
+	KindEvent          byte  = 0x04
+	KindFinal          byte  = 0x05
+	PadBlock                 = 64
+	BlobHeaderBytes          = 42
+	GCMTagBytes              = 16
+	BlobOverhead             = BlobHeaderBytes + GCMTagBytes // 58
+	MaxSealedPlaintext       = 33792                         // 528 * 64
+	MaxSealedBlob            = MaxSealedPlaintext + BlobOverhead
+	NotesHeaderBytes         = 17
+	NotesOverhead            = NotesHeaderBytes + GCMTagBytes // 33
+	MaxNotesPlaintext        = 6080                           // 95 * 64
+	MaxNotesRecord           = MaxNotesPlaintext + NotesOverhead
+	MaxSafeJSONInt     int64 = 9007199254740991 // 2^53 - 1
+	MaxJSONDepth             = 64
+	SCQueryTimeout           = 10 * time.Second
+	SCFreshWindow            = 4 * time.Minute
+	ReplaySetMax             = 128
+	invitePrefix             = "mi1."
 
-	DirA2D byte = 0x01
-	DirD2A byte = 0x02
-
-	KindRequest byte = 0x01
-	KindAck     byte = 0x02
-	KindResult  byte = 0x03
-	KindEvent   byte = 0x04
-	KindFinal   byte = 0x05
-
-	PadBlock           = 64
-	BlobHeaderBytes    = 42
-	GCMTagBytes        = 16
-	BlobOverhead       = BlobHeaderBytes + GCMTagBytes // 58
-	MaxSealedPlaintext = 33792                         // 528 * 64
-	MaxSealedBlob      = MaxSealedPlaintext + BlobOverhead
-
-	NotesHeaderBytes  = 17
-	NotesOverhead     = NotesHeaderBytes + GCMTagBytes // 33
-	MaxNotesPlaintext = 6080                           // 95 * 64
-	MaxNotesRecord    = MaxNotesPlaintext + NotesOverhead
-
-	MaxSafeJSONInt int64 = 9007199254740991 // 2^53 - 1
-	MaxJSONDepth         = 64
-
-	SCQueryTimeout = 10 * time.Second
-	SCFreshWindow  = 4 * time.Minute
-	ReplaySetMax   = 128
-
-	invitePrefix = "mi1."
-)
-
-const (
 	CodeBadInvite      = "bad_invite"
 	CodeNotConfirmed   = "not_confirmed"
 	CodeBadSeal        = "bad_seal"
@@ -99,8 +91,7 @@ var (
 )
 
 type Error struct {
-	Code string
-	Msg  string
+	Code, Msg string
 }
 
 func (e *Error) Error() string {
@@ -139,12 +130,6 @@ func B64URLDecode(s, code string) ([]byte, error) {
 	if s == "" {
 		return nil, newErr(code, "empty base64url")
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return nil, newErr(code, "invalid base64url character")
-		}
-	}
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || base64.RawURLEncoding.EncodeToString(raw) != s {
 		return nil, newErr(code, "invalid or non-canonical base64url")
@@ -165,10 +150,8 @@ func decodeFixedB64(s string, n int, code string) ([]byte, error) {
 
 func randBytes(n int) ([]byte, error) {
 	b := make([]byte, n)
-	if _, err := io.ReadFull(rand.Reader, b); err != nil {
-		return nil, err
-	}
-	return b, nil
+	_, err := io.ReadFull(rand.Reader, b)
+	return b, err
 }
 
 func pickRand(opt []byte, n int, code string) ([]byte, error) {
@@ -181,46 +164,99 @@ func pickRand(opt []byte, n int, code string) ([]byte, error) {
 	return randBytes(n)
 }
 
-func validateASCII(s, field, code string) ([]byte, error) {
-	if len(s) == 0 || len(s) > 255 {
-		return nil, newErr(code, "invalid "+field)
+func checkByteRange(s string, minLen, maxLen int, lo, hi byte, code, msg string) error {
+	if len(s) < minLen || len(s) > maxLen {
+		return newErr(code, msg)
 	}
 	for i := 0; i < len(s); i++ {
-		if s[i] == 0 || s[i] > 0x7f {
-			return nil, newErr(code, field+" must be non-NUL ASCII")
-		}
-	}
-	return []byte(s), nil
-}
-
-func validateAgentName(name string) error {
-	if len(name) < 1 || len(name) > 32 {
-		return newErr(CodeBadInvite, "agent name must be 1..32 printable ASCII characters")
-	}
-	for i := 0; i < len(name); i++ {
-		if name[i] < 0x20 || name[i] > 0x7e {
-			return newErr(CodeBadInvite, "agent name must be printable ASCII")
+		if s[i] < lo || s[i] > hi {
+			return newErr(code, msg)
 		}
 	}
 	return nil
 }
 
-func parseLink(link Link, code string) (devBytes, kidBytes, rootBytes []byte, err error) {
-	devBytes, err = validateASCII(link.DeviceID, "device_id", code)
-	if err != nil {
-		return nil, nil, nil, err
+func validateASCII(s, field, code string) ([]byte, error) {
+	if err := checkByteRange(s, 1, 255, 0x01, 0x7f, code, "invalid "+field); err != nil {
+		return nil, err
 	}
-	if len(link.Kid) != 16 {
-		return nil, nil, nil, newErr(code, "invalid kid")
+	return []byte(s), nil
+}
+
+func validateAgentName(name string) error {
+	return checkByteRange(name, 1, 32, 0x20, 0x7e, CodeBadInvite, "agent name must be 1..32 printable ASCII characters")
+}
+
+func unmarshalWith[T any](dst *T, data []byte, fn func([]byte) (T, error)) error {
+	var zero T
+	*dst = zero
+	v, err := fn(data)
+	if err == nil {
+		*dst = v
 	}
-	for i := 0; i < 16; i++ {
-		if c := link.Kid[i]; !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return nil, nil, nil, newErr(code, "kid must be 16 lowercase hex chars")
+	return err
+}
+
+func zeroizeAll(bufs ...[]byte) {
+	for _, b := range bufs {
+		Zeroize(b)
+	}
+}
+
+func requireExactStringKeys(obj map[string]any, code string, keys ...string) error {
+	if len(obj) != len(keys) {
+		return newErr(code, "unexpected JSON keys")
+	}
+	for _, k := range keys {
+		if _, ok := obj[k].(string); !ok {
+			return newErr(code, "missing or invalid "+k)
 		}
 	}
+	return nil
+}
+
+func DecodeLink(raw []byte) (Link, error) {
+	obj, err := parseJSONObject(raw, CodeBadSeal)
+	if err != nil {
+		return Link{}, err
+	}
+	var l Link
+	strFields := map[string]*string{
+		"relay": &l.Relay, "device_id": &l.DeviceID, "kid": &l.Kid,
+		"root": &l.Root, "name": &l.Name, "paired_at": &l.PairedAt,
+	}
+	for k, v := range obj {
+		if k == "v" {
+			n, ok := asInt64InRange(v, 1, 1)
+			if !ok {
+				return Link{}, newErr(CodeBadSeal, "invalid link version")
+			}
+			l.V = int(n)
+		} else if dst := strFields[k]; dst != nil {
+			s, ok := v.(string)
+			if !ok {
+				return Link{}, newErr(CodeBadSeal, "invalid link field "+k)
+			}
+			*dst = s
+		} else {
+			return Link{}, newErr(CodeBadSeal, "unexpected link key "+k)
+		}
+	}
+	if _, _, _, err := parseLink(l, CodeBadSeal); err != nil {
+		return Link{}, err
+	}
+	return l, nil
+}
+
+func (l *Link) UnmarshalJSON(data []byte) error { return unmarshalWith(l, data, DecodeLink) }
+
+func parseLink(link Link, code string) (devBytes, kidBytes, rootBytes []byte, err error) {
+	if devBytes, err = validateASCII(link.DeviceID, "device_id", code); err != nil {
+		return nil, nil, nil, err
+	}
 	kidBytes, err = hex.DecodeString(link.Kid)
-	if err != nil || len(kidBytes) != 8 {
-		return nil, nil, nil, newErr(code, "invalid kid")
+	if err != nil || len(kidBytes) != 8 || hex.EncodeToString(kidBytes) != link.Kid {
+		return nil, nil, nil, newErr(code, "kid must be 16 lowercase hex chars")
 	}
 	rootBytes, err = decodeFixedB64(link.Root, 32, code)
 	return devBytes, kidBytes, rootBytes, err
@@ -230,31 +266,23 @@ func parseLink(link Link, code string) (devBytes, kidBytes, rootBytes []byte, er
 
 const hexDigits = "0123456789abcdef"
 
+var (
+	jsonEncEsc = map[byte]byte{'"': '"', '\\': '\\', '\b': 'b', '\f': 'f', '\n': 'n', '\r': 'r', '\t': 't'}
+	jsonDecEsc = map[byte]byte{'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+)
+
 func appendCanonicalString(dst []byte, s string) ([]byte, error) {
 	if !utf8.ValidString(s) {
 		return nil, newErr(CodeBadSeal, "invalid UTF-8 in JSON string")
 	}
 	dst = append(dst, '"')
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '"', '\\':
-			dst = append(dst, '\\', c)
-		case '\b':
-			dst = append(dst, '\\', 'b')
-		case '\f':
-			dst = append(dst, '\\', 'f')
-		case '\n':
-			dst = append(dst, '\\', 'n')
-		case '\r':
-			dst = append(dst, '\\', 'r')
-		case '\t':
-			dst = append(dst, '\\', 't')
-		default:
-			if c < 0x20 {
-				dst = append(dst, '\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0x0f])
-			} else {
-				dst = append(dst, c)
-			}
+		if c := s[i]; jsonEncEsc[c] != 0 {
+			dst = append(dst, '\\', jsonEncEsc[c])
+		} else if c < 0x20 {
+			dst = append(dst, '\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0x0f])
+		} else {
+			dst = append(dst, c)
 		}
 	}
 	return append(dst, '"'), nil
@@ -296,28 +324,31 @@ func appendCanonicalFloat(dst []byte, f float64) ([]byte, error) {
 	return strconv.AppendInt(append(dst, 'e', '-'), int64(-exp), 10), nil
 }
 
+func scanDigits(raw []byte, i int) int {
+	for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
+		i++
+	}
+	return i
+}
+
 func scanJSONNumber(raw []byte, i int) (int, bool) {
 	n := len(raw)
 	if i < n && raw[i] == '-' {
 		i++
 	}
-	if i >= n {
+	if i >= n || raw[i] < '0' || raw[i] > '9' {
 		return i, false
 	}
 	if raw[i] == '0' {
 		i++
-	} else if raw[i] >= '1' && raw[i] <= '9' {
-		for i++; i < n && raw[i] >= '0' && raw[i] <= '9'; i++ {
-		}
 	} else {
-		return i, false
+		i = scanDigits(raw, i+1)
 	}
 	if i < n && raw[i] == '.' {
-		i++
-		if i >= n || raw[i] < '0' || raw[i] > '9' {
-			return i, false
-		}
-		for ; i < n && raw[i] >= '0' && raw[i] <= '9'; i++ {
+		if next := scanDigits(raw, i+1); next == i+1 {
+			return next, false
+		} else {
+			i = next
 		}
 	}
 	if i < n && (raw[i] == 'e' || raw[i] == 'E') {
@@ -325,10 +356,10 @@ func scanJSONNumber(raw []byte, i int) (int, bool) {
 		if i < n && (raw[i] == '+' || raw[i] == '-') {
 			i++
 		}
-		if i >= n || raw[i] < '0' || raw[i] > '9' {
-			return i, false
-		}
-		for ; i < n && raw[i] >= '0' && raw[i] <= '9'; i++ {
+		if next := scanDigits(raw, i); next == i {
+			return next, false
+		} else {
+			i = next
 		}
 	}
 	return i, true
@@ -346,7 +377,7 @@ func parseJSONNumber(numStr, code string) (float64, error) {
 		return float64(n), nil
 	}
 	f, err := strconv.ParseFloat(numStr, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) > float64(MaxSafeJSONInt) {
+	if (err != nil && !(errors.Is(err, strconv.ErrRange) && f == 0)) || math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) > float64(MaxSafeJSONInt) {
 		return 0, newErr(code, "JSON number out of safe range")
 	}
 	if f == 0 {
@@ -367,6 +398,14 @@ func appendCanonicalJSONBytes(dst, raw []byte, depth int, seen map[visitKey]stru
 		return nil, err
 	}
 	return appendCanonicalValue(dst, decoded, depth, seen)
+}
+
+func enterCycle(seen map[visitKey]struct{}, key visitKey) (func(), error) {
+	if _, dup := seen[key]; dup {
+		return nil, newErr(CodeBadSeal, "cyclic JSON value")
+	}
+	seen[key] = struct{}{}
+	return func() { delete(seen, key) }, nil
 }
 
 func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct{}) ([]byte, error) {
@@ -391,7 +430,6 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 		}
 		return appendCanonicalJSONBytes(dst, raw, depth, seen)
 	}
-
 	switch rv.Kind() {
 	case reflect.Bool:
 		return strconv.AppendBool(dst, rv.Bool()), nil
@@ -412,12 +450,11 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 	case reflect.Float32, reflect.Float64:
 		return appendCanonicalFloat(dst, rv.Float())
 	case reflect.Pointer:
-		key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
-		if _, dup := seen[key]; dup {
-			return nil, newErr(CodeBadSeal, "cyclic JSON pointer")
+		leave, err := enterCycle(seen, visitKey{typ: rv.Type(), ptr: rv.Pointer()})
+		if err != nil {
+			return nil, err
 		}
-		seen[key] = struct{}{}
-		defer delete(seen, key)
+		defer leave()
 		return appendCanonicalValue(dst, rv.Elem().Interface(), depth, seen)
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
@@ -427,12 +464,11 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
 		}
 		if rv.Kind() == reflect.Slice && rv.Len() > 0 {
-			key := visitKey{typ: rv.Type(), ptr: rv.Pointer(), length: rv.Len()}
-			if _, dup := seen[key]; dup {
-				return nil, newErr(CodeBadSeal, "cyclic JSON slice")
+			leave, err := enterCycle(seen, visitKey{typ: rv.Type(), ptr: rv.Pointer(), length: rv.Len()})
+			if err != nil {
+				return nil, err
 			}
-			seen[key] = struct{}{}
-			defer delete(seen, key)
+			defer leave()
 		}
 		dst = append(dst, '[')
 		for i := 0; i < rv.Len(); i++ {
@@ -455,12 +491,11 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 		if depth+1 > MaxJSONDepth {
 			return nil, newErr(CodeBadSeal, "JSON nesting too deep")
 		}
-		key := visitKey{typ: rv.Type(), ptr: rv.Pointer()}
-		if _, dup := seen[key]; dup {
-			return nil, newErr(CodeBadSeal, "cyclic JSON map")
+		leave, err := enterCycle(seen, visitKey{typ: rv.Type(), ptr: rv.Pointer()})
+		if err != nil {
+			return nil, err
 		}
-		seen[key] = struct{}{}
-		defer delete(seen, key)
+		defer leave()
 		keys := make([]string, 0, rv.Len())
 		for _, k := range rv.MapKeys() {
 			keys = append(keys, k.String())
@@ -471,7 +506,6 @@ func appendCanonicalValue(dst []byte, v any, depth int, seen map[visitKey]struct
 			if i > 0 {
 				dst = append(dst, ',')
 			}
-			var err error
 			if dst, err = appendCanonicalString(dst, k); err != nil {
 				return nil, err
 			}
@@ -505,13 +539,8 @@ type strictJSONParser struct {
 }
 
 func (p *strictJSONParser) skipWs() {
-	for p.pos < len(p.raw) {
-		switch p.raw[p.pos] {
-		case ' ', '\t', '\n', '\r':
-			p.pos++
-		default:
-			return
-		}
+	for p.pos < len(p.raw) && (p.raw[p.pos] == ' ' || p.raw[p.pos] == '\t' || p.raw[p.pos] == '\n' || p.raw[p.pos] == '\r') {
+		p.pos++
 	}
 }
 
@@ -519,23 +548,12 @@ func (p *strictJSONParser) readHex4() (rune, error) {
 	if p.pos+4 > len(p.raw) {
 		return 0, newErr(p.code, "truncated unicode escape")
 	}
-	var v rune
-	for i := 0; i < 4; i++ {
-		c := p.raw[p.pos]
-		p.pos++
-		v <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			v |= rune(c - '0')
-		case c >= 'A' && c <= 'F':
-			v |= rune(c - 'A' + 10)
-		case c >= 'a' && c <= 'f':
-			v |= rune(c - 'a' + 10)
-		default:
-			return 0, newErr(p.code, "invalid unicode escape")
-		}
+	var buf [2]byte
+	if _, err := hex.Decode(buf[:], p.raw[p.pos:p.pos+4]); err != nil {
+		return 0, newErr(p.code, "invalid unicode escape")
 	}
-	return v, nil
+	p.pos += 4
+	return rune(buf[0])<<8 | rune(buf[1]), nil
 }
 
 func (p *strictJSONParser) parseString() (string, error) {
@@ -552,55 +570,44 @@ func (p *strictJSONParser) parseString() (string, error) {
 		if c < 0x20 {
 			return "", newErr(p.code, "unescaped control character in JSON string")
 		}
-		if c == '\\' {
-			b.Write(p.raw[start:p.pos])
+		if c != '\\' {
 			p.pos++
-			if p.pos >= len(p.raw) {
-				return "", newErr(p.code, "truncated JSON escape")
-			}
-			esc := p.raw[p.pos]
-			p.pos++
-			switch esc {
-			case '"', '\\', '/':
-				b.WriteByte(esc)
-			case 'b':
-				b.WriteByte('\b')
-			case 'f':
-				b.WriteByte('\f')
-			case 'n':
-				b.WriteByte('\n')
-			case 'r':
-				b.WriteByte('\r')
-			case 't':
-				b.WriteByte('\t')
-			case 'u':
-				u, err := p.readHex4()
-				if err != nil {
-					return "", err
-				}
-				if u >= 0xDC00 && u <= 0xDFFF {
-					return "", newErr(p.code, "lone low surrogate in JSON")
-				}
-				if u >= 0xD800 && u <= 0xDBFF {
-					if p.pos+2 > len(p.raw) || p.raw[p.pos] != '\\' || p.raw[p.pos+1] != 'u' {
-						return "", newErr(p.code, "lone high surrogate in JSON")
-					}
-					p.pos += 2
-					lo, err := p.readHex4()
-					if err != nil || lo < 0xDC00 || lo > 0xDFFF {
-						return "", newErr(p.code, "lone high surrogate in JSON")
-					}
-					b.WriteRune(utf16.DecodeRune(u, lo))
-				} else {
-					b.WriteRune(u)
-				}
-			default:
-				return "", newErr(p.code, "invalid JSON escape")
-			}
-			start = p.pos
 			continue
 		}
+		b.Write(p.raw[start:p.pos])
 		p.pos++
+		if p.pos >= len(p.raw) {
+			return "", newErr(p.code, "truncated JSON escape")
+		}
+		esc := p.raw[p.pos]
+		p.pos++
+		if rep, ok := jsonDecEsc[esc]; ok {
+			b.WriteByte(rep)
+		} else if esc == 'u' {
+			u, err := p.readHex4()
+			if err != nil {
+				return "", err
+			}
+			if u >= 0xDC00 && u <= 0xDFFF {
+				return "", newErr(p.code, "lone low surrogate in JSON")
+			}
+			if u >= 0xD800 && u <= 0xDBFF {
+				if p.pos+2 > len(p.raw) || p.raw[p.pos] != '\\' || p.raw[p.pos+1] != 'u' {
+					return "", newErr(p.code, "lone high surrogate in JSON")
+				}
+				p.pos += 2
+				lo, err := p.readHex4()
+				if err != nil || lo < 0xDC00 || lo > 0xDFFF {
+					return "", newErr(p.code, "lone high surrogate in JSON")
+				}
+				b.WriteRune(utf16.DecodeRune(u, lo))
+			} else {
+				b.WriteRune(u)
+			}
+		} else {
+			return "", newErr(p.code, "invalid JSON escape")
+		}
+		start = p.pos
 	}
 	return "", newErr(p.code, "unterminated JSON string")
 }
@@ -613,6 +620,22 @@ func (p *strictJSONParser) parseNumber() (float64, error) {
 	start := p.pos
 	p.pos = end
 	return parseJSONNumber(string(p.raw[start:end]), p.code)
+}
+
+func (p *strictJSONParser) nextDelim(closeByte byte) (bool, error) {
+	p.skipWs()
+	if p.pos >= len(p.raw) {
+		return false, newErr(p.code, "unterminated JSON container")
+	}
+	sep := p.raw[p.pos]
+	p.pos++
+	if sep == closeByte {
+		return true, nil
+	}
+	if sep != ',' {
+		return false, newErr(p.code, "expected ',' or closing delimiter")
+	}
+	return false, nil
 }
 
 func (p *strictJSONParser) parseValue(depth int) (any, error) {
@@ -654,17 +677,8 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 				return nil, err
 			}
 			obj[k] = v
-			p.skipWs()
-			if p.pos >= len(p.raw) {
-				return nil, newErr(p.code, "unterminated JSON object")
-			}
-			sep := p.raw[p.pos]
-			p.pos++
-			if sep == '}' {
-				return obj, nil
-			}
-			if sep != ',' {
-				return nil, newErr(p.code, "expected ',' or '}' in JSON object")
+			if done, err := p.nextDelim('}'); err != nil || done {
+				return obj, err
 			}
 		}
 	case c == '[':
@@ -684,17 +698,8 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 				return nil, err
 			}
 			arr = append(arr, v)
-			p.skipWs()
-			if p.pos >= len(p.raw) {
-				return nil, newErr(p.code, "unterminated JSON array")
-			}
-			sep := p.raw[p.pos]
-			p.pos++
-			if sep == ']' {
-				return arr, nil
-			}
-			if sep != ',' {
-				return nil, newErr(p.code, "expected ',' or ']' in JSON array")
+			if done, err := p.nextDelim(']'); err != nil || done {
+				return arr, err
 			}
 		}
 	case c == '"':
@@ -716,11 +721,8 @@ func (p *strictJSONParser) parseValue(depth int) (any, error) {
 }
 
 func decodeStrictJSONValueDepth(raw []byte, startDepth int, code string) (any, error) {
-	if len(raw) >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
-		return nil, newErr(code, "UTF-8 BOM not allowed in JSON")
-	}
-	if !utf8.Valid(raw) {
-		return nil, newErr(code, "invalid UTF-8 in JSON")
+	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) || !utf8.Valid(raw) {
+		return nil, newErr(code, "invalid UTF-8 or BOM in JSON")
 	}
 	p := strictJSONParser{raw: raw, code: code}
 	v, err := p.parseValue(startDepth)
@@ -736,6 +738,10 @@ func decodeStrictJSONValueDepth(raw []byte, startDepth int, code string) (any, e
 
 func decodeStrictJSONValue(raw []byte, code string) (any, error) {
 	return decodeStrictJSONValueDepth(raw, 0, code)
+}
+func DecodeStrictJSON(raw []byte) (any, error) { return decodeStrictJSONValue(raw, CodeBadSeal) }
+func DecodeStrictJSONObject(raw []byte) (map[string]any, error) {
+	return parseJSONObject(raw, CodeBadSeal)
 }
 
 func parseJSONObject(raw []byte, code string) (map[string]any, error) {
@@ -842,6 +848,17 @@ func pairStartWithKey(invite, deviceID, name string, ephemeralPriv []byte) (*Pai
 	return &PairState{stage: "started", deviceID: deviceID, name: name, inviteID: invHex, hs: hs}, B64URLEncode(m1Bytes), invHex, nil
 }
 
+func decodeExactSingle(raw []byte, code, key string) (string, error) {
+	obj, err := parseJSONObject(raw, code)
+	if err != nil {
+		return "", err
+	}
+	if err := requireExactStringKeys(obj, code, key); err != nil {
+		return "", err
+	}
+	return obj[key].(string), nil
+}
+
 func PairStart(invite, deviceID, name string) (*PairState, string, string, error) {
 	return pairStartWithKey(invite, deviceID, name, nil)
 }
@@ -862,16 +879,11 @@ func pairOfferWithCRID(state *PairState, m2B64 string, cridOpt []byte) (*PairSta
 	if err != nil {
 		return nil, "", "", err
 	}
-	defer Zeroize(res.K1)
-	defer Zeroize(res.K2)
+	defer zeroizeAll(res.K1, res.K2)
 
-	parsed, err := parseJSONObject(res.Payload, CodeBadInvite)
+	scStr, err := decodeExactSingle(res.Payload, CodeBadInvite, "sc")
 	if err != nil {
 		return nil, "", "", err
-	}
-	scStr, ok := parsed["sc"].(string)
-	if !ok {
-		return nil, "", "", newErr(CodeBadInvite, "m2 missing sc")
 	}
 	scBytes, err := decodeFixedB64(scStr, 16, CodeBadInvite)
 	if err != nil {
@@ -881,14 +893,12 @@ func pairOfferWithCRID(state *PairState, m2B64 string, cridOpt []byte) (*PairSta
 	if err != nil {
 		return nil, "", "", err
 	}
-	Zeroize(derived.KSc)
-	Zeroize(derived.KNotes)
+	zeroizeAll(derived.KSc, derived.KNotes)
 	defer Zeroize(derived.KConf)
 
 	crid, err := pickRand(cridOpt, 16, CodeBadInvite)
 	if err != nil {
-		Zeroize(derived.Root)
-		Zeroize(derived.KRcpt)
+		zeroizeAll(derived.Root, derived.KRcpt)
 		return nil, "", "", err
 	}
 	confBuf := append(append(make([]byte, 0, 48), crid...), confirmTag(derived.KConf, res.H, crid)...)
@@ -930,10 +940,7 @@ func PairFinish(state *PairState, receiptB64 string, opts ...PairFinishOpts) (Li
 		V: 1, Relay: opt.Relay, DeviceID: state.deviceID, Kid: state.kidHex,
 		Root: B64URLEncode(state.root), Name: state.name, PairedAt: opt.PairedAt,
 	}
-	Zeroize(state.kRcpt)
-	Zeroize(state.h)
-	Zeroize(state.crid)
-	Zeroize(state.root)
+	zeroizeAll(state.kRcpt, state.h, state.crid, state.root)
 	state.stage = "finished"
 	return link, nil
 }
@@ -961,13 +968,9 @@ func responderAcceptWithKey(invite, deviceID, m1B64 string, sc, ephemeralPriv []
 	if err != nil {
 		return nil, "", "", err
 	}
-	parsed, err := parseJSONObject(p1, CodeBadInvite)
+	agentName, err := decodeExactSingle(p1, CodeBadInvite, "name")
 	if err != nil {
 		return nil, "", "", err
-	}
-	agentName, ok := parsed["name"].(string)
-	if !ok {
-		return nil, "", "", newErr(CodeBadInvite, "m1 missing name")
 	}
 	if err := validateAgentName(agentName); err != nil {
 		return nil, "", "", err
@@ -980,15 +983,13 @@ func responderAcceptWithKey(invite, deviceID, m1B64 string, sc, ephemeralPriv []
 	if err != nil {
 		return nil, "", "", err
 	}
-	defer Zeroize(res.K1)
-	defer Zeroize(res.K2)
+	defer zeroizeAll(res.K1, res.K2)
 
 	derived, err := DeriveRootAndSubkeys(res.H, res.K1, res.K2)
 	if err != nil {
 		return nil, "", "", err
 	}
-	Zeroize(derived.KSc)
-	Zeroize(derived.KNotes)
+	zeroizeAll(derived.KSc, derived.KNotes)
 	return &ResponderState{
 		stage: "offered", deviceID: deviceID, name: agentName, h: res.H,
 		kid: derived.Kid, kidHex: derived.KidHex, root: derived.Root, kConf: derived.KConf, kRcpt: derived.KRcpt,
@@ -1029,9 +1030,7 @@ func ResponderReceipt(state *ResponderState, approved bool) (string, error) {
 		decision = 0x01
 	}
 	out := append([]byte{decision}, receiptTag(state.kRcpt, state.h, state.crid, decision, state.kid)...)
-	Zeroize(state.kRcpt)
-	Zeroize(state.h)
-	Zeroize(state.crid)
+	zeroizeAll(state.kRcpt, state.h, state.crid)
 	if !approved {
 		Zeroize(state.root)
 	}
@@ -1050,6 +1049,63 @@ type SCQueryMsg struct {
 type SCReplyMsg struct {
 	SC string `json:"sc"`
 	T  string `json:"t"`
+}
+
+func (q SCQueryMsg) MarshalJSON() ([]byte, error) {
+	return CanonicalJSON(map[string]any{"kid": q.Kid, "q": q.Q})
+}
+func (r SCReplyMsg) MarshalJSON() ([]byte, error) {
+	return CanonicalJSON(map[string]any{"sc": r.SC, "t": r.T})
+}
+
+func decodeExactPair(raw []byte, k1, k2 string) (string, string, error) {
+	obj, err := parseJSONObject(raw, CodeBadSeal)
+	if err != nil {
+		return "", "", err
+	}
+	if err := requireExactStringKeys(obj, CodeBadSeal, k1, k2); err != nil {
+		return "", "", err
+	}
+	return obj[k1].(string), obj[k2].(string), nil
+}
+
+func DecodeSCQuery(raw []byte) (SCQueryMsg, error) {
+	kid, q, err := decodeExactPair(raw, "kid", "q")
+	return SCQueryMsg{Kid: kid, Q: q}, err
+}
+func (q *SCQueryMsg) UnmarshalJSON(data []byte) error { return unmarshalWith(q, data, DecodeSCQuery) }
+
+func DecodeSCReply(raw []byte) (SCReplyMsg, error) {
+	sc, t, err := decodeExactPair(raw, "sc", "t")
+	return SCReplyMsg{SC: sc, T: t}, err
+}
+func (r *SCReplyMsg) UnmarshalJSON(data []byte) error { return unmarshalWith(r, data, DecodeSCReply) }
+
+func decodeSCReplyAny(reply any) (SCReplyMsg, error) {
+	switch v := reply.(type) {
+	case SCReplyMsg:
+		return v, nil
+	case *SCReplyMsg:
+		if v == nil {
+			return SCReplyMsg{}, newErr(CodeBadSeal, "nil sc.get reply")
+		}
+		return *v, nil
+	case []byte:
+		return DecodeSCReply(v)
+	case json.RawMessage:
+		return DecodeSCReply(v)
+	case map[string]any:
+		plain, err := normalizeJSONObject(v)
+		if err != nil {
+			return SCReplyMsg{}, err
+		}
+		if err := requireExactStringKeys(plain, CodeBadSeal, "sc", "t"); err != nil {
+			return SCReplyMsg{}, err
+		}
+		return SCReplyMsg{SC: plain["sc"].(string), T: plain["t"].(string)}, nil
+	default:
+		return SCReplyMsg{}, newErr(CodeBadSeal, "invalid sc.get reply")
+	}
 }
 
 func scMac(rootBytes, devBytes, kidBytes, qBytes, scBytes []byte) []byte {
@@ -1087,26 +1143,27 @@ func SCAnswer(link Link, qB64 string, sc []byte) (SCReplyMsg, error) {
 	return SCReplyMsg{SC: B64URLEncode(sc), T: B64URLEncode(t)}, nil
 }
 
-func SCVerify(link Link, query SCQueryMsg, reply SCReplyMsg, nowOpt ...time.Time) (string, error) {
+func SCVerify(link Link, query SCQueryMsg, reply any, nowOpt ...time.Time) (string, error) {
 	devBytes, kidBytes, rootBytes, err := parseLink(link, CodeBadSeal)
 	if err != nil {
 		return "", err
 	}
-	if query.At.IsZero() {
-		return "", newErr(CodeBadSeal, "sc.get query missing timestamp")
-	}
-	if query.Kid != "" && query.Kid != link.Kid {
-		return "", newErr(CodeBadSeal, "sc.get query kid mismatch")
+	if query.At.IsZero() || query.Kid != link.Kid {
+		return "", newErr(CodeBadSeal, "invalid sc.get query")
 	}
 	qBytes, err := decodeFixedB64(query.Q, 16, CodeBadSeal)
 	if err != nil {
 		return "", err
 	}
-	scBytes, err := decodeFixedB64(reply.SC, 16, CodeBadSeal)
+	rep, err := decodeSCReplyAny(reply)
 	if err != nil {
 		return "", err
 	}
-	tBytes, err := decodeFixedB64(reply.T, 16, CodeBadSeal)
+	scBytes, err := decodeFixedB64(rep.SC, 16, CodeBadSeal)
+	if err != nil {
+		return "", err
+	}
+	tBytes, err := decodeFixedB64(rep.T, 16, CodeBadSeal)
 	if err != nil {
 		return "", err
 	}
@@ -1130,11 +1187,8 @@ func SCVerify(link Link, query SCQueryMsg, reply SCReplyMsg, nowOpt ...time.Time
 }
 
 func SCIsFresh(verifiedAt, now time.Time) bool {
-	if verifiedAt.IsZero() || now.IsZero() {
-		return false
-	}
 	age := now.Sub(verifiedAt)
-	return age >= 0 && age < SCFreshWindow
+	return !verifiedAt.IsZero() && !now.IsZero() && age >= 0 && age < SCFreshWindow
 }
 
 // ---- Sealed blobs & notes ----
@@ -1163,10 +1217,8 @@ func unpadPlaintext(padded []byte, maxPadded int) (map[string]any, error) {
 	if end == 0 || len(padded)-end >= PadBlock {
 		return nil, newErr(CodeBadSeal, "invalid zero padding")
 	}
-	for i := 0; i < end; i++ {
-		if padded[i] == 0x00 {
-			return nil, newErr(CodeBadSeal, "embedded NUL byte in plaintext")
-		}
+	if bytes.IndexByte(padded[:end], 0x00) >= 0 {
+		return nil, newErr(CodeBadSeal, "embedded NUL byte in plaintext")
 	}
 	return parseJSONObject(padded[:end], CodeBadSeal)
 }
@@ -1192,13 +1244,8 @@ func BuildBlobHeader(kindByte byte, kid, sc, n []byte) []byte {
 
 func BuildBlobAD(dirByte byte, devBytes, nameBytes, bindBytes, header []byte) []byte {
 	out := make([]byte, 0, 10+len(devBytes)+len(nameBytes)+16+BlobHeaderBytes)
-	out = append(out, "molty/1"...)
-	out = append(out, dirByte, byte(len(devBytes)))
-	out = append(out, devBytes...)
-	out = append(out, byte(len(nameBytes)))
-	out = append(out, nameBytes...)
-	out = append(out, bindBytes...)
-	return append(out, header...)
+	out = append(append(append(out, "molty/1"...), dirByte, byte(len(devBytes))), devBytes...)
+	return append(append(append(append(out, byte(len(nameBytes))), nameBytes...), bindBytes...), header...)
 }
 
 func BuildNotesAD(devBytes, kidBytes []byte) []byte {
@@ -1206,6 +1253,14 @@ func BuildNotesAD(devBytes, kidBytes []byte) []byte {
 	out = append(out, "molty/1 notes"...)
 	out = append(out, byte(len(devBytes)))
 	return append(append(out, devBytes...), kidBytes...)
+}
+
+func canonicalPadded(v any, maxPadded int) ([]byte, error) {
+	raw, err := CanonicalJSON(v)
+	if err != nil {
+		return nil, err
+	}
+	return padPlaintext(raw, maxPadded)
 }
 
 func sealWithDir(link Link, scB64 string, dirByte, kindByte byte, name string, bind []byte, payload any, nOpt []byte) (string, error) {
@@ -1221,11 +1276,7 @@ func sealWithDir(link Link, scB64 string, dirByte, kindByte byte, name string, b
 	if err != nil {
 		return "", err
 	}
-	jsonBytes, err := CanonicalJSON(payload)
-	if err != nil {
-		return "", err
-	}
-	padded, err := padPlaintext(jsonBytes, MaxSealedPlaintext)
+	padded, err := canonicalPadded(payload, MaxSealedPlaintext)
 	if err != nil {
 		return "", err
 	}
@@ -1244,18 +1295,15 @@ func sealWithDir(link Link, scB64 string, dirByte, kindByte byte, name string, b
 }
 
 type Opened struct {
-	Kind     string
+	Kind, SC string
 	KindByte byte
-	SC       string
 	Data     map[string]any
 }
 
 type OpenedRequest struct {
-	Kind     string
-	KindByte byte
-	SC       string
-	RID      string
-	Args     map[string]any
+	Kind, SC, RID string
+	KindByte      byte
+	Args          map[string]any
 }
 
 func openWithDir(link Link, expectedDir byte, name, blobB64 string, bind []byte) (Opened, error) {
@@ -1276,11 +1324,8 @@ func openWithDir(link Link, expectedDir byte, name, blobB64 string, bind []byte)
 	}
 	header := raw[:BlobHeaderBytes]
 	kindByte := header[1]
-	if header[0] != BlobVersion {
-		return Opened{}, newErr(CodeBadSeal, "unsupported blob version")
-	}
-	if (expectedDir == DirA2D && kindByte != KindRequest) || (expectedDir != DirA2D && (kindByte < KindAck || kindByte > KindFinal)) {
-		return Opened{}, newErr(CodeBadSeal, "invalid blob kind")
+	if header[0] != BlobVersion || (expectedDir == DirA2D && kindByte != KindRequest) || (expectedDir != DirA2D && (kindByte < KindAck || kindByte > KindFinal)) {
+		return Opened{}, newErr(CodeBadSeal, "unsupported blob version or kind")
 	}
 	if subtle.ConstantTimeCompare(header[2:10], kidBytes) != 1 {
 		return Opened{}, newErr(CodeBadSeal, "kid mismatch")
@@ -1301,7 +1346,7 @@ func openWithDir(link Link, expectedDir byte, name, blobB64 string, bind []byte)
 
 func sealWithRandom(link Link, scB64, name string, args map[string]any, ridOpt, nOpt []byte) (string, string, error) {
 	if args == nil {
-		args = map[string]any{}
+		return "", "", newErr(CodeBadSeal, "args must be an object")
 	}
 	ridBytes, err := pickRand(ridOpt, 16, CodeBadSeal)
 	if err != nil {
@@ -1336,16 +1381,13 @@ func OpenRequest(link Link, name, blobB64 string) (OpenedRequest, error) {
 	if err != nil {
 		return OpenedRequest{}, err
 	}
-	ridStr, ok := opened.Data["rid"].(string)
-	if !ok {
-		return OpenedRequest{}, newErr(CodeBadSeal, "request missing rid")
+	ridStr, ok1 := opened.Data["rid"].(string)
+	args, ok2 := opened.Data["args"].(map[string]any)
+	if len(opened.Data) != 2 || !ok1 || !ok2 || args == nil {
+		return OpenedRequest{}, newErr(CodeBadSeal, "invalid request plaintext")
 	}
 	if _, err := decodeFixedB64(ridStr, 16, CodeBadSeal); err != nil {
 		return OpenedRequest{}, err
-	}
-	args, ok := opened.Data["args"].(map[string]any)
-	if !ok {
-		return OpenedRequest{}, newErr(CodeBadSeal, "request missing args")
 	}
 	return OpenedRequest{Kind: opened.Kind, KindByte: opened.KindByte, SC: opened.SC, RID: ridStr, Args: args}, nil
 }
@@ -1377,11 +1419,7 @@ func notesSealWithRandom(link Link, doc map[string]any, nOpt []byte) (string, er
 	if doc == nil {
 		return "", newErr(CodeBadSeal, "notes doc must be non-nil")
 	}
-	jsonBytes, err := CanonicalJSON(doc)
-	if err != nil {
-		return "", err
-	}
-	padded, err := padPlaintext(jsonBytes, MaxNotesPlaintext)
+	padded, err := canonicalPadded(doc, MaxNotesPlaintext)
 	if err != nil {
 		return "", err
 	}
@@ -1493,23 +1531,15 @@ func loadCommandSchema() *compiledSchema {
 		}
 		if rule.fieldNames == nil {
 			merged := make(map[string]fieldRule, len(rule.Fields)+8)
-			for k, v := range raw.Shared[rule.Extends] {
-				merged[k] = v
-			}
-			for k, v := range rule.Fields {
-				merged[k] = v
-			}
+			maps.Copy(merged, raw.Shared[rule.Extends])
+			maps.Copy(merged, rule.Fields)
 			for _, k := range rule.Required {
 				r := merged[k]
 				r.Required = true
 				merged[k] = r
 			}
 			rule.Fields = merged
-			rule.fieldNames = make([]string, 0, len(merged))
-			for k := range merged {
-				rule.fieldNames = append(rule.fieldNames, k)
-			}
-			slices.Sort(rule.fieldNames)
+			rule.fieldNames = slices.Sorted(maps.Keys(merged))
 		}
 		s.commands[name] = rule
 	}
@@ -1525,11 +1555,8 @@ type PrivateCommandOpts struct {
 	ResolveLayout func(pkg, layout string) (map[string]any, bool)
 }
 
-func normalizeJSONObject(m map[string]any, nilAsEmpty bool) (map[string]any, error) {
+func normalizeJSONObject(m map[string]any) (map[string]any, error) {
 	if m == nil {
-		if nilAsEmpty {
-			return map[string]any{}, nil
-		}
 		return nil, newErr(CodeBadSeal, "JSON must be an object")
 	}
 	raw, err := CanonicalJSON(m)
@@ -1550,7 +1577,7 @@ func layoutHasAtlasItemPlain(layout map[string]any) bool {
 }
 
 func LayoutHasAtlasItem(layout map[string]any) bool {
-	plain, err := normalizeJSONObject(layout, false)
+	plain, err := normalizeJSONObject(layout)
 	return err == nil && layoutHasAtlasItemPlain(plain)
 }
 
@@ -1718,12 +1745,7 @@ func checkRuleOK(val any, rule fieldRule, allArgs map[string]any) bool {
 		}
 		return true
 	case "anyOf":
-		for _, br := range rule.AnyOf {
-			if checkRuleOK(val, br, allArgs) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(rule.AnyOf, func(br fieldRule) bool { return checkRuleOK(val, br, allArgs) })
 	default:
 		return false
 	}
@@ -1744,7 +1766,7 @@ func preparePrivateCommand(name string, args map[string]any, opts ...PrivateComm
 	if !ok {
 		return nil, nil, newErr(CodePrivateMode, "command not allowed in private mode")
 	}
-	snapshot, err := normalizeJSONObject(args, true)
+	snapshot, err := normalizeJSONObject(args)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1791,17 +1813,15 @@ func preparePrivateCommand(name string, args map[string]any, opts ...PrivateComm
 		}
 		pkgName, _ := snapshot["pkg"].(string)
 		layoutName, _ := snapshot["layout"].(string)
+		resolved := opt.Layout
+		if resolved == nil && opt.ResolveLayout != nil {
+			resolved, _ = opt.ResolveLayout(pkgName, layoutName)
+		}
 		if pkgName == "atlas" && layoutName == "atlas" {
 			return nil, nil, newErr(CodePrivateMode, "atlas layouts are not allowed in private mode")
 		}
-		resolved := opt.Layout
-		if resolved == nil && opt.ResolveLayout != nil {
-			if l, ok := opt.ResolveLayout(pkgName, layoutName); ok {
-				resolved = l
-			}
-		}
 		if resolved != nil {
-			plainLayout, err := normalizeJSONObject(resolved, false)
+			plainLayout, err := normalizeJSONObject(resolved)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1822,9 +1842,11 @@ func preparePrivateCommand(name string, args map[string]any, opts ...PrivateComm
 			}
 		}
 		if rule.MaxJSONBytes != nil {
-			if b, err := CanonicalJSON(val); err != nil {
+			b, err := CanonicalJSON(val)
+			if err != nil {
 				return nil, nil, err
-			} else if len(b) > *rule.MaxJSONBytes {
+			}
+			if len(b) > *rule.MaxJSONBytes {
 				return nil, nil, newErr(CodeTooLarge, name+"."+k+" exceeds byte limit")
 			}
 		}
@@ -1857,11 +1879,7 @@ func isValidAnswerPayload(data map[string]any, optionLabels []string) bool {
 			return false
 		}
 		if lVal, hasL := data["label"]; hasL {
-			ls, ok := lVal.(string)
-			if !ok {
-				return false
-			}
-			if len(optionLabels) > 0 && ls != optionLabels[int(idx)] {
+			if ls, ok := lVal.(string); !ok || (len(optionLabels) > 0 && ls != optionLabels[int(idx)]) {
 				return false
 			}
 		}
@@ -1891,7 +1909,7 @@ func isTerminalReplyWithOptions(op, kind, replyName string, data map[string]any,
 }
 
 func IsTerminalReply(op, kind, replyName string, data map[string]any) bool {
-	plain, err := normalizeJSONObject(data, false)
+	plain, err := normalizeJSONObject(data)
 	return err == nil && isTerminalReplyWithOptions(op, kind, replyName, plain, nil)
 }
 
@@ -1906,7 +1924,7 @@ func IsSubscriptionEnd(kind, replyName string, data ...map[string]any) bool {
 	if len(data) == 0 {
 		return true
 	}
-	plain, err := normalizeJSONObject(data[0], false)
+	plain, err := normalizeJSONObject(data[0])
 	if err != nil {
 		return false
 	}
@@ -1918,11 +1936,25 @@ type sessionSet struct {
 	sc   string
 	rids map[string]struct{}
 }
-
 type ReplayWindow struct {
 	mu      sync.Mutex
 	current sessionSet
 	prev    *sessionSet
+}
+type SeqTracker struct {
+	mu      sync.Mutex
+	highest map[string]int64
+}
+type Subscription struct {
+	mu    sync.Mutex
+	link  Link
+	rid   string
+	seq   *SeqTracker
+	ended bool
+}
+type SubscriptionOutcome struct {
+	Accepted, Duplicate, Ended bool
+	Opened                     Opened
 }
 
 func NewReplayWindow(initialSC string) (*ReplayWindow, error) {
@@ -1945,8 +1977,7 @@ func (w *ReplayWindow) Roll(newSC string) error {
 		return newErr(CodeBadSeal, "cannot roll back to previous session")
 	}
 	prev := w.current
-	w.prev = &prev
-	w.current = sessionSet{sc: newSC, rids: make(map[string]struct{})}
+	w.prev, w.current = &prev, sessionSet{sc: newSC, rids: make(map[string]struct{})}
 	return nil
 }
 
@@ -1967,24 +1998,14 @@ func (w *ReplayWindow) CheckAndReserve(sc, rid string) error {
 	} else {
 		return newErr(CodeStaleSession, "unknown session challenge")
 	}
-	if _, dup := w.current.rids[rid]; dup {
+	if _, dup := w.current.rids[rid]; dup || (w.prev != nil && func() bool { _, d := w.prev.rids[rid]; return d }()) {
 		return newErr(CodeReplay, "duplicate request id")
-	}
-	if w.prev != nil {
-		if _, dup := w.prev.rids[rid]; dup {
-			return newErr(CodeReplay, "duplicate request id")
-		}
 	}
 	if len(target.rids) >= ReplaySetMax {
 		return newErr(CodeBusy, "replay set full")
 	}
 	target.rids[rid] = struct{}{}
 	return nil
-}
-
-type SeqTracker struct {
-	mu      sync.Mutex
-	highest map[string]int64
 }
 
 func NewSeqTracker() *SeqTracker { return &SeqTracker{highest: make(map[string]int64)} }
@@ -2005,24 +2026,7 @@ func (s *SeqTracker) Accept(sc string, seq int64) error {
 	return nil
 }
 
-func (s *SeqTracker) Highest(sc string) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.highest[sc]
-}
-
-type Subscription struct {
-	mu    sync.Mutex
-	link  Link
-	rid   string
-	seq   *SeqTracker
-	ended bool
-}
-
-type SubscriptionOutcome struct {
-	Accepted, Duplicate, Ended bool
-	Opened                     Opened
-}
+func (s *SeqTracker) Highest(sc string) int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.highest[sc] }
 
 func NewSubscription(link Link, rid string, seq *SeqTracker) (*Subscription, error) {
 	if _, err := decodeFixedB64(rid, 16, CodeBadSeal); err != nil {
@@ -2034,10 +2038,14 @@ func NewSubscription(link Link, rid string, seq *SeqTracker) (*Subscription, err
 	return &Subscription{link: link, rid: rid, seq: seq}, nil
 }
 
-func (s *Subscription) Ended() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ended
+func (s *Subscription) Ended() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.ended }
+
+func (s *Subscription) acceptSeq(sc string, raw any) error {
+	seqVal, ok := asInt64InRange(raw, 1, MaxSafeJSONInt)
+	if !ok {
+		return newErr(CodeBadSeal, "invalid event seq")
+	}
+	return s.seq.Accept(sc, seqVal)
 }
 
 func (s *Subscription) AcceptEvent(eventName, blob string) (SubscriptionOutcome, error) {
@@ -2051,11 +2059,7 @@ func (s *Subscription) AcceptEvent(eventName, blob string) (SubscriptionOutcome,
 		return SubscriptionOutcome{Duplicate: true, Ended: true, Opened: opened}, nil
 	}
 	if opened.Kind == "event" {
-		seqVal, ok := asInt64InRange(opened.Data["seq"], 1, MaxSafeJSONInt)
-		if !ok {
-			return SubscriptionOutcome{}, newErr(CodeBadSeal, "invalid event seq")
-		}
-		if err := s.seq.Accept(opened.SC, seqVal); err != nil {
+		if err := s.acceptSeq(opened.SC, opened.Data["seq"]); err != nil {
 			return SubscriptionOutcome{}, err
 		}
 		return SubscriptionOutcome{Accepted: true, Opened: opened}, nil
@@ -2065,11 +2069,7 @@ func (s *Subscription) AcceptEvent(eventName, blob string) (SubscriptionOutcome,
 			return SubscriptionOutcome{}, newErr(CodeBadSeal, "invalid subscription end state")
 		}
 		if rawSeq, has := opened.Data["seq"]; has {
-			seqVal, ok := asInt64InRange(rawSeq, 1, MaxSafeJSONInt)
-			if !ok {
-				return SubscriptionOutcome{}, newErr(CodeBadSeal, "invalid event seq")
-			}
-			if err := s.seq.Accept(opened.SC, seqVal); err != nil {
+			if err := s.acceptSeq(opened.SC, rawSeq); err != nil {
 				return SubscriptionOutcome{}, err
 			}
 		}
@@ -2080,17 +2080,12 @@ func (s *Subscription) AcceptEvent(eventName, blob string) (SubscriptionOutcome,
 }
 
 type PendingRequest struct {
-	mu         sync.Mutex
-	Link       Link
-	Name       string
-	Args       map[string]any
-	Mutation   bool
-	SC         string
-	SCVerified time.Time
-	RID        string
-	Blob       string
-	Sent       bool
-	Done       bool
+	mu                   sync.Mutex
+	Link                 Link
+	Name, SC, RID, Blob  string
+	Args                 map[string]any
+	Mutation, Sent, Done bool
+	SCVerified           time.Time
 
 	link                 Link
 	name, sc, rid, blob  string
@@ -2110,7 +2105,7 @@ func NewPendingRequest(link Link, sc string, scVerifiedAt time.Time, name string
 	if err != nil {
 		return nil, err
 	}
-	publicCopy, err := normalizeJSONObject(snapshot, true)
+	publicCopy, err := normalizeJSONObject(snapshot)
 	if err != nil {
 		return nil, err
 	}

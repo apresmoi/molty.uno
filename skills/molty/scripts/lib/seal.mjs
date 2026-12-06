@@ -20,18 +20,9 @@ export const KIND_EVENT = 0x04;
 export const KIND_FINAL = 0x05;
 
 export const KIND_NAMES = Object.freeze({
-  [KIND_REQUEST]: "request",
-  [KIND_ACK]: "ack",
-  [KIND_RESULT]: "result",
-  [KIND_EVENT]: "event",
-  [KIND_FINAL]: "final",
+  [KIND_REQUEST]: "request", [KIND_ACK]: "ack", [KIND_RESULT]: "result", [KIND_EVENT]: "event", [KIND_FINAL]: "final",
 });
-const REPLY_KIND_MAP = new Map([
-  ["ack", KIND_ACK],
-  ["result", KIND_RESULT],
-  ["event", KIND_EVENT],
-  ["final", KIND_FINAL],
-]);
+const REPLY_KIND_MAP = new Map([["ack", KIND_ACK], ["result", KIND_RESULT], ["event", KIND_EVENT], ["final", KIND_FINAL]]);
 
 export const PAD_BLOCK = 64;
 export const BLOB_HEADER_BYTES = 42;
@@ -82,6 +73,7 @@ const INVITE_PREFIX = "mi1.";
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 const HEX_KID_RE = /^[0-9a-f]{16}$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const JSON_ESC = { 0x22: '"', 0x5c: "\\", 0x2f: "/", 0x62: "\b", 0x66: "\f", 0x6e: "\n", 0x72: "\r", 0x74: "\t" };
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const ascii = (s) => Buffer.from(s, "ascii");
 const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
@@ -99,6 +91,7 @@ export class SealError extends Error {
 export function zeroize(buf) {
   if (buf && typeof buf.fill === "function") buf.fill(0);
 }
+const zeroizeAll = (...bs) => { for (const b of bs) zeroize(b); };
 
 export function b64urlEncode(bytes) {
   return Buffer.from(bytes).toString("base64url");
@@ -162,6 +155,11 @@ function validateAgentName(name) {
 const hasOwn = Object.hasOwn;
 const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v) && ((p) => p === Object.prototype || p === null)(Object.getPrototypeOf(v));
 const isPlainArray = (v) => Array.isArray(v) && Object.getPrototypeOf(v) === Array.prototype;
+function requireExactStringKeys(obj, code, ...keys) {
+  if (Object.keys(obj).length !== keys.length || keys.some((k) => !hasOwn(obj, k) || typeof obj[k] !== "string")) {
+    throw new SealError(code, "invalid JSON fields");
+  }
+}
 
 // ---- Canonical JSON (UTF-8 key order, valid Unicode scalar strings, safe IEEE-754 numbers, depth & cycle limits) ----
 
@@ -218,7 +216,7 @@ const tryNormalizeJsonObject = (value) => { try { return normalizeJsonObject(val
 
 // Strict RFC 8259 JSON parser: rejects leading UTF-8 BOM, lone surrogate escapes,
 // duplicate object keys, depth > MAX_JSON_DEPTH, unsafe numbers and trailing data.
-function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
+export function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     throw new SealError(code, "UTF-8 BOM not allowed in JSON");
   }
@@ -270,33 +268,24 @@ function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
         pos++;
         if (pos >= len) throw new SealError(code, "truncated JSON escape");
         const esc = str.charCodeAt(pos++);
-        switch (esc) {
-          case 0x22: out += '"'; break;
-          case 0x5c: out += "\\"; break;
-          case 0x2f: out += "/"; break;
-          case 0x62: out += "\b"; break;
-          case 0x66: out += "\f"; break;
-          case 0x6e: out += "\n"; break;
-          case 0x72: out += "\r"; break;
-          case 0x74: out += "\t"; break;
-          case 0x75: {
-            const u = readHex4();
-            if (u >= 0xdc00 && u <= 0xdfff) throw new SealError(code, "lone low surrogate in JSON");
-            if (u >= 0xd800 && u <= 0xdbff) {
-              if (pos + 2 > len || str.charCodeAt(pos) !== 0x5c || str.charCodeAt(pos + 1) !== 0x75) {
-                throw new SealError(code, "lone high surrogate in JSON");
-              }
-              pos += 2;
-              const lo = readHex4();
-              if (lo < 0xdc00 || lo > 0xdfff) throw new SealError(code, "lone high surrogate in JSON");
-              out += String.fromCharCode(u, lo);
-            } else {
-              out += String.fromCharCode(u);
+        if (hasOwn(JSON_ESC, esc)) {
+          out += JSON_ESC[esc];
+        } else if (esc === 0x75) {
+          const u = readHex4();
+          if (u >= 0xdc00 && u <= 0xdfff) throw new SealError(code, "lone low surrogate in JSON");
+          if (u >= 0xd800 && u <= 0xdbff) {
+            if (pos + 2 > len || str.charCodeAt(pos) !== 0x5c || str.charCodeAt(pos + 1) !== 0x75) {
+              throw new SealError(code, "lone high surrogate in JSON");
             }
-            break;
+            pos += 2;
+            const lo = readHex4();
+            if (lo < 0xdc00 || lo > 0xdfff) throw new SealError(code, "lone high surrogate in JSON");
+            out += String.fromCharCode(u, lo);
+          } else {
+            out += String.fromCharCode(u);
           }
-          default:
-            throw new SealError(code, "invalid JSON escape");
+        } else {
+          throw new SealError(code, "invalid JSON escape");
         }
         chunkStart = pos;
       } else {
@@ -411,7 +400,7 @@ function parseStrictJson(bytes, code = "bad_seal", nullProto = false) {
   return value;
 }
 
-function parseJsonObject(bytes, code = "bad_seal", nullProto = false) {
+export function parseJsonObject(bytes, code = "bad_seal", nullProto = false) {
   const parsed = parseStrictJson(bytes, code, nullProto);
   if (!isPlainObject(parsed)) throw new SealError(code, "JSON must be an object");
   return parsed;
@@ -539,8 +528,7 @@ const mixHash = (hs, data) => { hs.h = sha256(hs.h, data); };
 
 function mixKey(hs, ikm) {
   const [ck, tempK] = noiseHkdf(hs.ck, ikm, 2);
-  zeroize(hs.ck);
-  zeroize(hs.k);
+  zeroizeAll(hs.ck, hs.k);
   hs.ck = ck;
   hs.k = tempK;
   hs.n = 0;
@@ -548,8 +536,7 @@ function mixKey(hs, ikm) {
 
 function mixKeyAndHash(hs, ikm) {
   const [ck, tempH, tempK] = noiseHkdf(hs.ck, ikm, 3);
-  zeroize(hs.ck);
-  zeroize(hs.k);
+  zeroizeAll(hs.ck, hs.k);
   hs.ck = ck;
   mixHash(hs, tempH);
   zeroize(tempH);
@@ -570,11 +557,7 @@ function decryptAndHash(hs, ciphertext) {
 }
 
 function eraseNoiseState(hs) {
-  if (!hs) return;
-  zeroize(hs.ck);
-  zeroize(hs.k);
-  zeroize(hs.psk);
-  zeroize(hs.ePriv);
+  if (hs) zeroizeAll(hs.ck, hs.k, hs.psk, hs.ePriv);
 }
 
 function noiseInit(psk32, prologue) {
@@ -748,12 +731,11 @@ function pairOfferInternal(state, m2Input, cridOpt) {
     const out = noiseReadM2(hs, asBytes(m2Input, undefined, "bad_invite"));
     ({ k1, k2 } = out);
     const parsed = parseJsonObject(out.payload, "bad_invite");
-    if (typeof parsed.sc !== "string") throw new SealError("bad_invite", "m2 payload missing sc");
+    requireExactStringKeys(parsed, "bad_invite", "sc");
     const scBytes = asBytes(b64urlDecode(parsed.sc, "bad_invite"), 16, "bad_invite");
 
     derived = deriveRootAndSubkeys(out.h, k1, k2);
-    zeroize(derived.kSc);
-    zeroize(derived.kNotes);
+    zeroizeAll(derived.kSc, derived.kNotes);
 
     const crid = pickRand(cridOpt, 16, "bad_invite");
     const tag = confirmTag(derived.kConf, out.h, crid);
@@ -768,12 +750,11 @@ function pairOfferInternal(state, m2Input, cridOpt) {
       sc: b64urlEncode(scBytes),
     };
   } catch (err) {
-    if (derived) for (const b of [derived.root, derived.kConf, derived.kRcpt, derived.kSc, derived.kNotes]) zeroize(b);
+    if (derived) zeroizeAll(derived.root, derived.kConf, derived.kRcpt, derived.kSc, derived.kNotes);
     throw err;
   } finally {
     eraseNoiseState(hs);
-    zeroize(k1);
-    zeroize(k2);
+    zeroizeAll(k1, k2);
   }
 }
 
@@ -801,7 +782,7 @@ export function pairFinish(state, receiptInput, opts = {}) {
     name: state.name, paired_at: opts.pairedAt ?? new Date().toISOString(),
   };
   if (opts.relay) link.relay = opts.relay;
-  for (const b of [state.kRcpt, state.h, state.crid, state.root]) zeroize(b);
+  zeroizeAll(state.kRcpt, state.h, state.crid, state.root);
   state.stage = "finished";
   return link;
 }
@@ -816,14 +797,13 @@ function responderAcceptInternal(invite, deviceId, m1Input, scInput, ephemeralPr
     zeroize(psk);
 
     const parsed1 = parseJsonObject(noiseReadM1(hs, asBytes(m1Input, undefined, "bad_invite")), "bad_invite");
-    if (typeof parsed1.name !== "string") throw new SealError("bad_invite", "m1 missing name");
+    requireExactStringKeys(parsed1, "bad_invite", "name");
     validateAgentName(parsed1.name);
 
     const out = noiseWriteM2(hs, Buffer.from(canonicalJson({ sc: b64urlEncode(scBytes) }), "utf8"), ephemeralPrivOpt);
     ({ k1, k2 } = out);
     const derived = deriveRootAndSubkeys(out.h, k1, k2);
-    zeroize(derived.kSc);
-    zeroize(derived.kNotes);
+    zeroizeAll(derived.kSc, derived.kNotes);
 
     return {
       state: {
@@ -834,10 +814,8 @@ function responderAcceptInternal(invite, deviceId, m1Input, scInput, ephemeralPr
       m2: b64urlEncode(out.m2),
     };
   } finally {
-    zeroize(psk);
     eraseNoiseState(hs);
-    zeroize(k1);
-    zeroize(k2);
+    zeroizeAll(psk, k1, k2);
   }
 }
 
@@ -866,13 +844,29 @@ export function responderReceipt(state, approved) {
   const decision = approved ? 0x01 : 0x00;
   const tag = receiptTag(state.kRcpt, state.h, state.crid, decision, state.kid);
   const out = b64urlEncode(Buffer.concat([Buffer.from([decision]), tag]));
-  for (const b of [state.kRcpt, state.h, state.crid]) zeroize(b);
+  zeroizeAll(state.kRcpt, state.h, state.crid);
   if (!approved) zeroize(state.root);
   state.stage = "done";
   return out;
 }
 
 // ---- sc.get ----
+
+const LINK_OPT_STR = new Set(["relay", "name", "paired_at"]);
+const LINK_KEYS = new Set(["v", "device_id", "kid", "root", ...LINK_OPT_STR]);
+export function decodeLink(input) {
+  const obj = Buffer.isBuffer(input) || input instanceof Uint8Array ? parseJsonObject(input, "bad_seal", true) : normalizeJsonObject(input);
+  for (const k of Object.keys(obj)) {
+    if (!LINK_KEYS.has(k) || (k === "v" && obj[k] !== 1) || (LINK_OPT_STR.has(k) && typeof obj[k] !== "string")) {
+      throw new SealError("bad_seal", "invalid link field");
+    }
+  }
+  if (typeof obj.device_id !== "string" || typeof obj.kid !== "string" || typeof obj.root !== "string") {
+    throw new SealError("bad_seal", "missing link field");
+  }
+  parseLink(obj, "bad_seal");
+  return obj;
+}
 
 function parseLink(link, code = "bad_seal") {
   if (!isPlainObject(link)) throw new SealError(code, "invalid link");
@@ -913,10 +907,13 @@ export function scVerify(link, query, reply, opts = {}) {
   const meta = query && typeof query === "object" ? SC_QUERY_TIMES.get(query) : undefined;
   if (!meta) throw new SealError("bad_seal", "sc.get query missing valid timestamp");
   const plainQuery = normalizeJsonObject(query);
-  const plainReply = normalizeJsonObject(reply);
+  const plainReply = Buffer.isBuffer(reply) || reply instanceof Uint8Array
+    ? parseJsonObject(reply, "bad_seal", true)
+    : normalizeJsonObject(reply);
   if (plainQuery.kid !== meta.kid || plainQuery.q !== meta.q || plainQuery.kid !== kidHex) {
     throw new SealError("bad_seal", "sc.get query mismatch");
   }
+  requireExactStringKeys(plainReply, "bad_seal", "sc", "t");
   const qBytes = asBytes(plainQuery.q, 16, "bad_seal");
   const scBytes = asBytes(plainReply.sc, 16, "bad_seal");
   const tBytes = asBytes(plainReply.t, 16, "bad_seal");
@@ -1037,7 +1034,7 @@ export const open = (link, name, blob, rid) => openWithDir(link, DIR_D2A, name, 
 
 export function openRequest(link, name, blob) {
   const opened = openWithDir(link, DIR_A2D, name, blob, ZERO_BIND_16);
-  if (typeof opened.data.rid !== "string" || !isPlainObject(opened.data.args)) {
+  if (Object.keys(opened.data).length !== 2 || !hasOwn(opened.data, "rid") || typeof opened.data.rid !== "string" || !hasOwn(opened.data, "args") || !isPlainObject(opened.data.args)) {
     throw new SealError("bad_seal", "invalid request plaintext");
   }
   if (b64urlDecode(opened.data.rid, "bad_seal").length !== 16) throw new SealError("bad_seal", "request rid must be 16 bytes");
@@ -1318,14 +1315,14 @@ export function createSubscription(link, rid, seqTracker = createSeqTracker()) {
       const opened = open(link, eventName, blob, ridStr);
       if (ended) return { accepted: false, duplicate: true, ended: true, ...opened };
       if (opened.kind === "event") {
-        seqTracker.accept(opened.sc, opened.data.seq);
+        seqTracker.accept(opened.sc, hasOwn(opened.data, "seq") ? opened.data.seq : undefined);
         return { accepted: true, duplicate: false, ended: false, ...opened };
       }
       if (opened.kind === "final" && eventName === "end") {
         if (!isSubscriptionEnd(opened.kind, eventName, opened.data)) {
           throw new SealError("bad_seal", "invalid subscription end state");
         }
-        if (opened.data.seq !== undefined) seqTracker.accept(opened.sc, opened.data.seq);
+        if (hasOwn(opened.data, "seq")) seqTracker.accept(opened.sc, opened.data.seq);
         ended = true;
         return { accepted: true, duplicate: false, ended: true, ...opened };
       }

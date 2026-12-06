@@ -818,7 +818,7 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
           break;
         }
         case "private_command": {
-          const args = structuredClone(tc.input.args ?? {});
+          const args = Object.hasOwn(tc.input, "args") ? structuredClone(tc.input.args) : {};
           if (tc.input.repeat_field) {
             applyRepeatField(args, tc.input.repeat_field, tc.input.repeat_char, tc.input.repeat_len);
           }
@@ -978,10 +978,21 @@ describe("seal.mjs: shared conformance table (tools/e2e-fixture/conformance.json
             checkRep = { sc: rep.sc, t: seal.b64urlEncode(tRaw) };
           }
           const now = t0 + tc.input.delta_ms;
+          const runVerify = () => {
+            if (typeof tc.input.reply_json === "string") {
+              const rawReply = tc.input.reply_json.replaceAll("__SC__", rep.sc).replaceAll("__T__", rep.t);
+              return seal.scVerify(checkLink, checkQ, Buffer.from(rawReply, "utf8"), { now });
+            }
+            return seal.scVerify(checkLink, checkQ, checkRep, { now });
+          };
           if (tc.expect.accept) {
-            expect(seal.scVerify(checkLink, checkQ, checkRep, { now }), ctx).toBe(seal.b64urlEncode(scBytes));
+            expect(runVerify(), ctx).toBe(seal.b64urlEncode(scBytes));
           } else {
-            expectCode(() => seal.scVerify(checkLink, checkQ, checkRep, { now }), tc.expect.error);
+            expectCode(runVerify, tc.expect.error);
+            if (typeof tc.input.reply_json === "string" && !tc.input.reply_json.includes('"sc":"__SC__","sc":')) {
+              const rawReply = tc.input.reply_json.replaceAll("__SC__", rep.sc).replaceAll("__T__", rep.t);
+              expectCode(() => seal.scVerify(checkLink, checkQ, JSON.parse(rawReply), { now }), tc.expect.error);
+            }
             if (tc.expect.original_accepts) {
               expect(seal.scVerify(link, q, rep, { now }), `${ctx} original query`).toBe(seal.b64urlEncode(scBytes));
             }

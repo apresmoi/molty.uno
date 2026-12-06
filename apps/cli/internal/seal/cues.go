@@ -2,7 +2,6 @@
 package seal
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode"
@@ -22,16 +21,21 @@ type CueMark struct {
 func (m CueMark) MarshalJSON() ([]byte, error) { return CanonicalJSON([]any{m.Word, m.Name}) }
 
 func (m *CueMark) UnmarshalJSON(data []byte) error {
-	var pair [2]json.RawMessage
-	if err := json.Unmarshal(data, &pair); err != nil {
+	*m = CueMark{}
+	v, err := decodeStrictJSONValue(data, CodeBadSeal)
+	if err != nil {
+		return err
+	}
+	arr, ok := v.([]any)
+	if !ok || len(arr) != 2 {
 		return newErr(CodeBadSeal, "cue mark must be a [word, name] tuple")
 	}
-	if err := json.Unmarshal(pair[0], &m.Word); err != nil {
-		return newErr(CodeBadSeal, "invalid cue mark word")
+	w, ok1 := asInt64InRange(arr[0], 0, 4096)
+	name, ok2 := arr[1].(string)
+	if !ok1 || !ok2 || !cmdSchema.enums["cue"][name] {
+		return newErr(CodeBadSeal, "invalid cue mark tuple")
 	}
-	if err := json.Unmarshal(pair[1], &m.Name); err != nil {
-		return newErr(CodeBadSeal, "invalid cue mark name")
-	}
+	m.Word, m.Name = int(w), name
 	return nil
 }
 
@@ -45,9 +49,7 @@ func isASCIIWs(r rune) bool {
 }
 
 // Matches JS String.prototype.trim() across all Unicode code points (includes U+FEFF, excludes U+0085).
-func isJSTrimSpace(r rune) bool {
-	return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
-}
+func isJSTrimSpace(r rune) bool { return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r)) }
 
 func normalizeCueName(raw string) string {
 	s := strings.TrimFunc(raw, isJSTrimSpace)
@@ -115,8 +117,7 @@ func ParseCues(text string) ParsedCues {
 			continue
 		}
 		if c == ']' {
-			cut = true
-			i++
+			cut, i = true, i+1
 			continue
 		}
 		if c != '[' {
@@ -136,9 +137,8 @@ func ParseCues(text string) ParsedCues {
 			if d == '[' || d == '\n' || d == '\r' || (d == '\\' && j+1 < len(runes) && (runes[j+1] == '[' || runes[j+1] == ']')) {
 				break
 			}
+			utf16Units++
 			if d > 0xFFFF {
-				utf16Units += 2
-			} else {
 				utf16Units++
 			}
 			if utf16Units > cueMaxChars {
@@ -146,8 +146,7 @@ func ParseCues(text string) ParsedCues {
 			}
 		}
 		if closeIdx < 0 {
-			cut = true
-			i++
+			cut, i = true, i+1
 			continue
 		}
 		if name := normalizeCueName(string(runes[i+1 : closeIdx])); cmdSchema.enums["cue"][name] {
@@ -181,14 +180,12 @@ func ParseCues(text string) ParsedCues {
 		for word < len(starts) && starts[word] < f.pos {
 			word++
 		}
-		key := fmt.Sprintf("%d:%s", word, f.name)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		marks = append(marks, CueMark{Word: word, Name: f.name})
-		if len(marks) == MaxSayMarks {
-			break
+		if key := fmt.Sprintf("%d:%s", word, f.name); !seen[key] {
+			seen[key] = true
+			marks = append(marks, CueMark{Word: word, Name: f.name})
+			if len(marks) == MaxSayMarks {
+				break
+			}
 		}
 	}
 	return ParsedCues{Text: string(resRunes), Marks: marks}

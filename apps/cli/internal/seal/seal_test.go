@@ -1615,8 +1615,15 @@ func TestSharedConformanceTable(t *testing.T) {
 
 		case "private_command":
 			name, _ := tc.Input["name"].(string)
-			argsMap, _ := tc.Input["args"].(map[string]any)
-			args := cloneJSONMap(t, argsMap)
+			var args map[string]any
+			if rawArgs, hasArgs := tc.Input["args"]; hasArgs {
+				if rawArgs != nil {
+					argsMap, _ := rawArgs.(map[string]any)
+					args = cloneJSONMap(t, argsMap)
+				}
+			} else {
+				args = map[string]any{}
+			}
 			if rf, ok := tc.Input["repeat_field"].(string); ok {
 				rc, _ := tc.Input["repeat_char"].(string)
 				rl, _ := jsonIntField(tc.Input, "repeat_len")
@@ -1999,7 +2006,25 @@ func TestSharedConformanceTable(t *testing.T) {
 				checkRep = SCReplyMsg{SC: rep.SC, T: B64URLEncode(tRaw)}
 			}
 			deltaMS, _ := jsonIntField(tc.Input, "delta_ms")
-			gotSC, err := SCVerify(checkLink, checkQ, checkRep, t0.Add(time.Duration(deltaMS)*time.Millisecond))
+			checkNow := t0.Add(time.Duration(deltaMS) * time.Millisecond)
+			var gotSC string
+			if rj, ok := tc.Input["reply_json"].(string); ok {
+				rawReply := []byte(strings.NewReplacer("__SC__", rep.SC, "__T__", rep.T).Replace(rj))
+				gotSC, err = SCVerify(checkLink, checkQ, rawReply, checkNow)
+				var decoded SCReplyMsg
+				uErr := json.Unmarshal(rawReply, &decoded)
+				if wantAccept {
+					if uErr != nil {
+						t.Fatalf("%s: UnmarshalJSON failed: %v", ctx, uErr)
+					}
+				} else if uErr == nil {
+					if _, vErr := SCVerify(checkLink, checkQ, decoded, checkNow); vErr == nil {
+						t.Fatalf("%s: json.Unmarshal+SCVerify unexpectedly accepted", ctx)
+					}
+				}
+			} else {
+				gotSC, err = SCVerify(checkLink, checkQ, checkRep, checkNow)
+			}
 			if wantAccept {
 				if err != nil || gotSC != B64URLEncode(scBytes) {
 					t.Fatalf("%s: expected accept, got sc=%q err=%v", ctx, gotSC, err)
