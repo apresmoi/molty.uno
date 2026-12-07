@@ -70,7 +70,11 @@ public class VoiceProtocolTest {
         assertEquals(0, VoiceProtocol.EndRule.waitFor("What is your name?", 1200));
         assertEquals(1500, VoiceProtocol.EndRule.waitFor("Antes de cambiar como hacemos el", 2000));
         assertEquals(1500, VoiceProtocol.EndRule.waitFor("I looked at the build and", 2000));
-        assertEquals(600, VoiceProtocol.EndRule.waitFor("My sister's name is Clara.", 1500));
+        assertEquals(250, VoiceProtocol.EndRule.waitFor("My sister's name is Clara.", 1500));
+        assertEquals(250, VoiceProtocol.EndRule.waitFor("Y reviso primero antes de volver a correrlo.", 2500));
         assertEquals(1100, VoiceProtocol.EndRule.waitFor("I was checking the new release and found something strange in the first report.", 4000));
+        assertEquals(250, VoiceProtocol.EndRule.waitFor("There was one failed run, and I would like to know which logs we should compare.", 5000));
+        assertEquals(1500, VoiceProtocol.EndRule.waitFor("Before we change the release workflow.", 2000));
+        assertEquals(700, VoiceProtocol.EndRule.waitFor("my sister is called Clara", 1500));
     }
 }

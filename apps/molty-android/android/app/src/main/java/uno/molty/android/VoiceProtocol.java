@@ -108,17 +108,36 @@ final class VoiceProtocol {
         }
 
         /**
-         * Quiet to wait after the final transcript of a pause: a question hands the turn over at once,
-         * an unfinished clause waits longest, and a long statement waits out a breath between sentences.
+         * Quiet to wait after the final transcript of a pause, from how finished it reads (semantic end of turn).
+         * A question ends at once; a finished short statement or a request after 250 ms; a long statement with no
+         * request waits out a breath between sentences; a clause that cannot end there (trailing "and", a comma,
+         * an opening "Before we...") holds longest.
          */
         static int waitFor(String text, int speechMs) {
             String clean = text.trim();
             if (clean.isEmpty()) return HOLD_MS;
-            String[] words = clean.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}' ]", " ").trim().split("\\s+");
-            if (UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",")) return HOLD_MS;
+            String lower = " " + clean.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}' ]", " ").trim() + " ";
+            String[] words = lower.trim().split("\\s+");
+            if (UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",") || clean.endsWith("...")
+                || clean.endsWith("-")) return HOLD_MS;
+            if (OPENERS.contains(words[0]) && !clean.contains(",")) return HOLD_MS;
             if (clean.endsWith("?")) return 0;
-            return speechMs >= 3000 ? 1100 : 600;
+            if (!clean.endsWith(".") && !clean.endsWith("!")) return 700;
+            for (String ask : ASKS) if (lower.contains(ask)) return 250;
+            return speechMs >= 3000 ? 1100 : 250;
         }
+
+        /** Words that open a dependent clause: a sentence starting with one is not done until its main clause. */
+        private static final java.util.Set<String> OPENERS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "before", "after", "if", "when", "while", "although", "though", "because", "since", "unless", "once",
+            "antes", "después", "despues", "si", "cuando", "mientras", "aunque", "porque", "apenas"));
+        /** Requests hand the turn over even after a long explanation. */
+        private static final String[] ASKS = {
+            " can you ", " could you ", " would you ", " will you ", " help me ", " tell me ", " show me ",
+            " i want to know ", " i'd like ", " i would like ", " please ", " let me know ",
+            " podés ", " podes ", " podrías ", " podrias ", " quiero que ", " quiero saber ", " ayudame ",
+            " ayúdame ", " decime ", " contame ", " mostrame ", " me decís ", " por favor "
+        };
 
         private static final java.util.Set<String> UNFINISHED = new java.util.HashSet<>(java.util.Arrays.asList(
             "a", "an", "the", "and", "or", "but", "so", "because", "if", "when", "that", "which", "who", "to", "of",
