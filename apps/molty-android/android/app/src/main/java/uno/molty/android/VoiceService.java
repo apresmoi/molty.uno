@@ -1,0 +1,461 @@
+package uno.molty.android;
+
+import static uno.molty.android.VoiceProtocol.json;
+
+import android.app.*;
+import android.content.*;
+import android.os.IBinder;
+import android.os.SystemClock;
+import java.io.*;
+import java.net.ServerSocket;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import okhttp3.*;
+import okio.ByteString;
+import org.json.*;
+
+public final class VoiceService extends Service {
+    static final OkHttpClient HTTP = new OkHttpClient.Builder().followRedirects(false)
+        .pingInterval(20, TimeUnit.SECONDS).build();
+    static final MediaType JSON = MediaType.get("application/json");
+    static final String MODEL = "qwen3-0.6b-s4-q8_0.gguf";
+    static volatile String status = "Stopped";
+
+    private final ScheduledExecutorService relay = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService output = Executors.newSingleThreadExecutor();
+    private final ExecutorService prefill = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean prefilling = new AtomicBoolean();
+    private final Map<String, Listen> listens = new HashMap<>();
+    private final Map<String, Future<?>> synthesis = new ConcurrentHashMap<>();
+    private final Map<String, Long> starts = new ConcurrentHashMap<>();
+    private volatile WebSocket socket;
+    private volatile boolean stopped;
+    private volatile int language = -1;
+    private PhoneLanguage languages;
+    private volatile Process speechProcess, talkerProcess;
+    private Speech speech;
+    private int talkerPort;
+    private TurnLog log;
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        log = new TurnLog(this);
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel("voice", "Molty voice", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, VoiceActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        startForeground(1, new Notification.Builder(this, "voice")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Molty voice box")
+            .setContentText("Voice runs on this phone").setContentIntent(open).setOngoing(true).build());
+        queue(this::start);
+    }
+
+    private void queue(Runnable work) {
+        if (!stopped) {
+            try { relay.execute(work); } catch (RejectedExecutionException ignored) {}
+        }
+    }
+
+    private int port() throws IOException {
+        try (ServerSocket free = new ServerSocket(0)) { return free.getLocalPort(); }
+    }
+
+    private Process launch(File directory, String executable, String... args) throws IOException {
+        File libraries = new File(getApplicationInfo().nativeLibraryDir);
+        List<String> command = new ArrayList<>();
+        command.add(new File(libraries, executable).getPath());
+        Collections.addAll(command, args);
+        ProcessBuilder builder = new ProcessBuilder(command).directory(directory).redirectErrorStream(true);
+        builder.environment().put("LD_LIBRARY_PATH", libraries.getPath());
+        Process process = builder.start();
+        new Thread(() -> {
+            try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = lines.readLine()) != null) android.util.Log.d(TurnLog.TAG, line);
+            } catch (IOException ignored) {}
+        }, executable).start();
+        return process;
+    }
+
+    private void start() {
+        try {
+            status = "Loading models";
+            File files = new File(getFilesDir(), "models");
+            if (!new File(files, MODEL).isFile()) throw new IOException("Import the model pack first");
+            languages = new PhoneLanguage(new File(files, "language.bin"));
+            speech = new Speech(port());
+            talkerPort = port();
+            speechProcess = launch(files, "libmolty_speech.so", Integer.toString(speech.port), "16000");
+            talkerProcess = launch(files, "libmolty_llama.so", "-m", MODEL, "--host", "127.0.0.1",
+                "--port", Integer.toString(talkerPort), "-t", "5", "-tb", "5", "-np", "1", "-c", "2048");
+            long deadline = SystemClock.elapsedRealtime() + 120000;
+            boolean ready = false;
+            while (!stopped && SystemClock.elapsedRealtime() < deadline) {
+                try (Speech.Connection conn = speech.open('H');
+                     Response health = HTTP.newCall(new Request.Builder().url(talkerUrl("/health")).build()).execute()) {
+                    if (conn.read().length != 0 && health.isSuccessful()) { ready = true; break; }
+                } catch (IOException ignored) {}
+                if (!speechProcess.isAlive() || !talkerProcess.isAlive()) throw new IOException("A voice engine exited while loading");
+                Thread.sleep(500);
+            }
+            if (stopped) return;
+            if (!ready) throw new IOException("Voice engines timed out while loading");
+            speech.warm();
+            connect();
+        } catch (Exception e) {
+            fail("", e);
+            stopSelf();
+        }
+    }
+
+    private void connect() {
+        if (stopped) return;
+        SharedPreferences settings = getSharedPreferences("voice", MODE_PRIVATE);
+        String token = settings.getString("token", "");
+        if (token.isEmpty()) { status = "Pair a Molty first"; stopSelf(); return; }
+        status = "Connecting";
+        HttpUrl url = HttpUrl.get(settings.getString("relay", "") + "/v1/voice").newBuilder()
+            .addQueryParameter("device_id", settings.getString("device", "")).build();
+        socket = HTTP.newWebSocket(new Request.Builder().url(url).header("Authorization", "Bearer " + token).build(),
+            new WebSocketListener() {
+                @Override public void onOpen(WebSocket ws, Response response) {
+                    queue(() -> send(ws, json("t", "voice.hello", "name", "Molty Android", "version", "0.1.0",
+                        "voices", new JSONArray(Arrays.asList("alba", "daniela")), "stt", true, "tts", true, "opener", true)));
+                }
+                @Override public void onMessage(WebSocket ws, String message) { queue(() -> receive(ws, message)); }
+                @Override public void onMessage(WebSocket ws, ByteString data) { queue(() -> audio(ws, data)); }
+                @Override public void onClosing(WebSocket ws, int code, String reason) { ws.close(code, null); }
+                @Override public void onClosed(WebSocket ws, int code, String reason) {
+                    queue(() -> reconnect(ws, code == 4401));
+                }
+                @Override public void onFailure(WebSocket ws, Throwable error, Response response) {
+                    queue(() -> {
+                        if (ws != socket) return;
+                        fail("", error);
+                        reconnect(ws, response != null && (response.code() == 401 || response.code() == 403));
+                    });
+                }
+            });
+    }
+
+    private void reconnect(WebSocket ws, boolean unauthorized) {
+        if (socket != ws) return;
+        socket = null;
+        clearTurns();
+        if (unauthorized) {
+            status = "Pair this voice box again";
+            stopSelf();
+        } else if (!stopped) {
+            status = "Reconnecting";
+            relay.schedule(this::connect, 2, TimeUnit.SECONDS);
+        }
+    }
+
+    private void clearTurns() {
+        for (String id : new ArrayList<>(listens.keySet())) close(id);
+        synthesis.values().forEach(task -> task.cancel(true));
+        synthesis.clear();
+        starts.clear();
+    }
+
+    private void receive(WebSocket ws, String message) {
+        if (socket != ws || stopped) return;
+        String id = "";
+        try {
+            JSONObject m = new JSONObject(message);
+            id = m.optString("id");
+            String type = m.getString("t");
+            if ("ping".equals(type)) { ws.send(json("t", "pong").toString()); return; }
+            if ("pong".equals(type)) return;
+            if (!id.isEmpty()) starts.putIfAbsent(id, SystemClock.elapsedRealtime());
+            event(id, "relay_in", m);
+            switch (type) {
+                case "voice.welcome": status = "Connected"; break;
+                case "stt.start":
+                    if (!id.isEmpty() && !listens.containsKey(id)) {
+                        try {
+                            listens.put(id, new Listen(speech.open('L'), m.optInt("no_speech_ms"), Math.max(0, language)));
+                        } catch (IOException e) {
+                            send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition unavailable"));
+                            throw e;
+                        }
+                    }
+                    break;
+                case "stt.end": finish(ws, id); break;
+                case "stt.cancel": close(id); starts.remove(id); break;
+                case "tts": startOutput(ws, id, m.getString("text"), false); break;
+                case "opener": startOutput(ws, id, m.getString("text"), true); break;
+                case "tts.cancel":
+                    Future<?> task = synthesis.remove(id);
+                    if (task != null) task.cancel(true);
+                    starts.remove(id);
+                    break;
+                default: break;
+            }
+        } catch (Exception e) { fail(id, e); }
+    }
+
+    private void audio(WebSocket ws, ByteString wire) {
+        if (socket != ws || stopped) return;
+        String id = "";
+        try {
+            VoiceProtocol.Frame frame = VoiceProtocol.decode(wire.toByteArray());
+            id = frame.id;
+            Listen listen = listens.get(id);
+            if (listen == null || frame.pcm.length == 0) return;
+            double level = VoiceProtocol.rms(frame.pcm);
+            event(id, "audio", json("rms", level, "samples", frame.pcm.length / 2));
+            if (listen.recording.size() + frame.pcm.length <= 320000) listen.recording.write(frame.pcm);
+            else listen.canRefine = false;
+            listen.samples += frame.pcm.length / 2;
+            listen.connection.write(frame.pcm);
+            String before = listen.text;
+            listen.read();
+            if (!listen.text.isEmpty() && !before.equals(listen.text)) {
+                if (before.isEmpty()) send(ws, json("t", "stt.hint", "id", id, "k", "speech"));
+                send(ws, json("t", "stt.partial", "id", id, "text", listen.text));
+                if (!listen.rule.fired) prefill(id, listen.text, listen.language);
+            }
+            String end = listen.rule.feed(frame.pcm, !listen.text.isEmpty(), listen.noSpeechMs);
+            if (end != null) {
+                event(id, "end_of_turn", json("reason", end));
+                listen.end = end;
+                listen.endedAt = listen.samples / 16000.0;
+                trace(ws, id, listen, null);
+                send(ws, "no_speech".equals(end) ? json("t", "stt.turn_end", "id", id, "reason", end)
+                    : json("t", "stt.turn_end", "id", id));
+            }
+        } catch (Exception e) {
+            fail(id, e);
+            if (listens.containsKey(id)) {
+                close(id);
+                send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition failed"));
+                starts.remove(id);
+            }
+        }
+    }
+
+    private void finish(WebSocket ws, String id) {
+        Listen listen = listens.remove(id);
+        if (listen == null) return;
+        long began = SystemClock.elapsedRealtime();
+        event(id, "end_of_turn", json("reason", "relay"));
+        try (Speech.Connection conn = listen.connection) {
+            int refinedLanguage = languages.classify(listen.text, -1) == listen.language ? listen.language : -1;
+            String text = refine(listen, refinedLanguage, id);
+            if (text.isEmpty()) {
+                conn.write(new byte[0]);
+                listen.read();
+                text = listen.text;
+                if (refinedLanguage != 1 && listen.language == 1 && languages.classify(text, -1) == 1) {
+                    String refined = refine(listen, 1, id);
+                    if (!refined.isEmpty()) text = refined;
+                }
+            }
+            if (!text.isEmpty()) language = listen.language;
+            long finalMs = SystemClock.elapsedRealtime() - began;
+            trace(ws, id, listen, finalMs);
+            send(ws, json("t", "stt.final", "id", id, "text", text, "ms",
+                json("final", finalMs),
+                "language", text.isEmpty() ? null : language == 1 ? "es" : "en"));
+        } catch (Exception e) {
+            fail(id, e);
+            send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition failed"));
+        } finally { starts.remove(id); }
+    }
+
+    private void trace(WebSocket ws, String id, Listen listen, Long finalMs) {
+        JSONObject end = listen.end == null ? null : json("at", listen.endedAt, "rule", listen.end);
+        send(ws, json("t", "stt.trace", "id", id, "trace", json("v", 1, "step_ms", 80,
+            "audio_s", listen.samples / 16000.0, "end", end, "final_ms", finalMs)));
+    }
+
+    private String refine(Listen listen, int lang, String id) {
+        if (lang < 0 || !listen.canRefine || listen.recording.size() == 0) return "";
+        long started = SystemClock.elapsedRealtime();
+        try (Speech.Connection refine = speech.open(lang == 1 ? 'Q' : 'R')) {
+            refine.socket.setSoTimeout(5000);
+            refine.write(listen.recording.toByteArray());
+            String result = new String(refine.read(), java.nio.charset.StandardCharsets.UTF_8).trim();
+            event(id, "stt_refine", json("language", lang == 1 ? "es" : "en", "elapsed_ms",
+                SystemClock.elapsedRealtime() - started, "text", result));
+            return result;
+        } catch (Exception error) {
+            fail(id, error);
+            return "";
+        }
+    }
+
+    private final class Listen {
+        final Speech.Connection connection;
+        final VoiceProtocol.EndRule rule = new VoiceProtocol.EndRule();
+        final ByteArrayOutputStream recording = new ByteArrayOutputStream();
+        final int noSpeechMs;
+        boolean canRefine = true;
+        int samples;
+        double endedAt;
+        String end;
+        String text = "";
+        int language;
+
+        Listen(Speech.Connection connection, int noSpeechMs, int language) {
+            this.connection = connection;
+            this.noSpeechMs = noSpeechMs;
+            this.language = language;
+        }
+
+        void read() throws Exception {
+            String en = connection.text(), es = connection.text();
+            boolean shortLine = Math.max(PhoneLanguage.words(en).split(" ").length,
+                PhoneLanguage.words(es).split(" ").length) <= 2;
+            if (shortLine && (PhoneLanguage.ambiguous(es) || PhoneLanguage.ambiguous(en))) {
+                text = PhoneLanguage.ambiguous(es) ? es : en;
+            } else if (languages.classify(es, -1) == 1) {
+                language = 1;
+                text = es;
+            } else if (languages.classify(en, -1) == 0) {
+                language = 0;
+                text = en;
+            } else if (languages.classify(es, -1) == 0) {
+                language = 0;
+                text = es;
+            } else {
+                String preferred = language == 1 ? es : en;
+                String alternate = language == 1 ? en : es;
+                if (!preferred.isEmpty() || !alternate.isEmpty()) text = preferred.isEmpty() ? alternate : preferred;
+            }
+        }
+    }
+
+    private void close(String id) {
+        Listen listen = listens.remove(id);
+        if (listen != null) try { listen.connection.close(); } catch (IOException ignored) {}
+    }
+
+    private void startOutput(WebSocket ws, String id, String text, boolean opener) {
+        if (id.isEmpty() || synthesis.containsKey(id)) return;
+        FutureTask<Void> task = new FutureTask<Void>(() -> {
+            try {
+                if (opener) choose(ws, id, text);
+                else speak(ws, id, text);
+            } catch (Exception e) {
+                if (!Thread.currentThread().isInterrupted() && socket == ws && !stopped) {
+                    fail(id, e);
+                    send(ws, json("t", opener ? "opener.result" : "tts.end", "id", id, "error", "Voice output failed"));
+                }
+            }
+            return null;
+        }) {
+            @Override protected void done() {
+                if (synthesis.remove(id, this)) starts.remove(id);
+            }
+        };
+        synthesis.put(id, task);
+        output.execute(task);
+    }
+
+    private void speak(WebSocket ws, String id, String text) throws IOException {
+        String line = text.substring(0, Math.min(2000, text.length()));
+        int lang = language < 0 ? languages.classify(line, 0) : language;
+        int[] seq = {0};
+        speech.synthesize(line, lang, pcm -> {
+            if (Thread.currentThread().isInterrupted() || socket != ws || stopped) throw new IOException("Cancelled");
+            if (seq[0] == 0) event(id, "tts_first_pcm", json("language", lang == 1 ? "es" : "en", "voice", lang == 1 ? "daniela" : "alba"));
+            for (int i = 0; i < pcm.length; i += 16384) {
+                byte[] chunk = Arrays.copyOfRange(pcm, i, Math.min(pcm.length, i + 16384));
+                if (!ws.send(ByteString.of(VoiceProtocol.encode(id, seq[0]++, chunk, false)))) throw new IOException("Relay disconnected");
+            }
+        });
+        send(ws, json("t", "tts.end", "id", id));
+    }
+
+    private String talkerUrl(String path) { return "http://127.0.0.1:" + talkerPort + path; }
+
+    private Call talkerRequest(String text, int lang, boolean warm) {
+        String sentence = text.replace("<|", "").replace("|>", "");
+        sentence = sentence.substring(0, Math.min(1000, sentence.length()));
+        String prompt = "<|im_start|>system\nYou are Molty. Choose a brief " + (lang == 1 ? "Rioplatense Spanish" : "English")
+            + " holding line while the agent thinks. Use 0 for an acknowledgement, 1 for a question that needs thought,"
+            + " and 2 for a request that needs time. Output only the digit.<|im_end|>\n"
+            + "<|im_start|>user\nCONVERSATION:\n(none)\n\nTHE PERSON NOW: " + sentence;
+        if (!warm) prompt += "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+        JSONObject data = json("prompt", prompt, "n_predict", warm ? 0 : 1, "cache_prompt", true,
+            "id_slot", 0, "temperature", 0, "grammar", warm ? null : "root ::= \"0\" | \"1\" | \"2\"");
+        Call call = HTTP.newCall(new Request.Builder().url(talkerUrl("/completion"))
+            .post(RequestBody.create(data.toString(), JSON)).build());
+        call.timeout().timeout(warm ? 200 : 125, TimeUnit.MILLISECONDS);
+        return call;
+    }
+
+    private void prefill(String id, String text, int lang) {
+        if (!prefilling.compareAndSet(false, true)) return;
+        try {
+            prefill.execute(() -> {
+                try (Response response = talkerRequest(text, lang, true).execute()) {
+                    if (!response.isSuccessful()) event(id, "talker_prefill", json("status", response.code()));
+                } catch (IOException ignored) {
+                    // A missed prefill does not prevent the opener from making its own request.
+                } finally {
+                    prefilling.set(false);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            prefilling.set(false);
+        }
+    }
+
+    private void choose(WebSocket ws, String id, String text) {
+        long start = SystemClock.elapsedRealtime();
+        int lang = language < 0 ? languages.classify(text, 0) : language;
+        int choice = 2;
+        boolean fallback = true;
+        if (!text.trim().isEmpty()) {
+            try (Response response = talkerRequest(text, lang, false).execute()) {
+                if (response.isSuccessful()) {
+                    String token = new JSONObject(response.body().string()).getString("content").trim();
+                    if (token.matches("[012]")) {
+                        choice = Integer.parseInt(token);
+                        fallback = false;
+                    }
+                }
+            } catch (Exception e) { fail(id, e); }
+        }
+        long ms = SystemClock.elapsedRealtime() - start;
+        String line = text.trim().isEmpty() ? "" : Speech.LINES[lang][choice];
+        event(id, "talker", json("choice", choice, "language", lang == 1 ? "es" : "en", "fallback", fallback, "elapsed_ms", ms));
+        send(ws, json("t", "opener.result", "id", id, "text", line, "ms", ms, "model", "qwen3-0.6b-s4"));
+    }
+
+    private void send(WebSocket ws, JSONObject message) {
+        if (ws == socket && !stopped && !Thread.currentThread().isInterrupted()) {
+            event(message.optString("id"), "relay_out", message);
+            ws.send(message.toString());
+        }
+    }
+
+    private void event(String id, String kind, JSONObject data) {
+        Long start = starts.get(id);
+        log.event(id, kind, start == null ? 0 : SystemClock.elapsedRealtime() - start, data);
+    }
+
+    private void fail(String id, Throwable error) {
+        event(id, "error", json("type", error.getClass().getSimpleName(), "message", error.getMessage()));
+        if (id.isEmpty()) status = error.getMessage();
+    }
+
+    @Override public void onDestroy() {
+        stopped = true;
+        WebSocket ws = socket;
+        if (ws != null) ws.cancel();
+        if (speechProcess != null) speechProcess.destroy();
+        if (talkerProcess != null) talkerProcess.destroy();
+        output.shutdownNow();
+        prefill.shutdownNow();
+        try { relay.execute(this::clearTurns); } catch (RejectedExecutionException ignored) {}
+        relay.shutdown();
+        if ("Connected".equals(status) || "Loading models".equals(status) || "Connecting".equals(status)) status = "Stopped";
+        super.onDestroy();
+    }
+}

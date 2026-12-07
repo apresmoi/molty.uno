@@ -1,0 +1,1 @@
+{"name":"molty-android","version":"0.1.0","private":true,"scripts":{"android":"sh scripts/build-android.sh"},"dependencies":{"@capacitor/android":"6.2.1","@capacitor/core":"6.2.1"},"devDependencies":{"@capacitor/cli":"6.2.1"}}

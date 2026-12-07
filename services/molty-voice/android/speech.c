@@ -84,7 +84,7 @@ static void refine(FILE *io, const SherpaOnnxOfflineRecognizer *model) {
     free(samples);
 }
 
-enum { TTS_RATE = 24000 };
+static int tts_rate = 24000;
 
 typedef struct {
     FILE *io;
@@ -112,7 +112,7 @@ static void speak(FILE *io, int spanish) {
     if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size >= sizeof(line) ||
         fread(line, 1, size, io) != size) return;
     line[size] = 0;
-    const uint32_t rate = TTS_RATE;
+    const uint32_t rate = tts_rate;
     if (!packet(io, &rate, sizeof(rate))) return;
     SherpaOnnxGenerationConfig cfg = {.speed = 1};
     if (!spanish) {
@@ -124,8 +124,8 @@ static void speak(FILE *io, int spanish) {
     const SherpaOnnxOfflineTts *tts = mouths[spanish];
     int source_rate = SherpaOnnxOfflineTtsSampleRate(tts);
     SpeechOutput out = {.io = io};
-    if (source_rate != TTS_RATE) {
-        out.resampler = SherpaOnnxCreateLinearResampler(source_rate, TTS_RATE, 0, 0);
+    if (source_rate != tts_rate) {
+        out.resampler = SherpaOnnxCreateLinearResampler(source_rate, tts_rate, 0, 0);
         if (!out.resampler) {
             pthread_mutex_unlock(&tts_lock);
             return;
@@ -245,7 +245,10 @@ static const SherpaOnnxOfflineRecognizer *load_spanish_refiner(void) {
     return SherpaOnnxCreateOfflineRecognizer(&cfg);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    int port = argc > 1 ? atoi(argv[1]) : 18081;
+    if (argc > 2) tts_rate = atoi(argv[2]);
+    if (port < 1 || port > 65535 || (tts_rate != 16000 && tts_rate != 24000)) return 1;
     signal(SIGPIPE, SIG_IGN);
     ears[0] = load_ears(0);
     ears[1] = load_ears(1);
@@ -267,7 +270,7 @@ int main(void) {
     if (!ears[0] || !ears[1] || !refiner || !alba || !mouths[0] || !mouths[1]) return 1;
 
     int server = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(18081),
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port),
                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     int reuse = 1;
     if (server < 0 || setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) ||
