@@ -70,13 +70,22 @@ static atomic_uint s_rx_n, s_rx_drop, s_rx_most, s_turn_us;   /* link_rx_stats *
 
 bool link_client_connected(void) { return atomic_load(&s_connected); }
 
-void link_client_post_local(const cJSON *j)
+void link_client_post_local(const void *data, size_t len, bool binary)
 {
-    char *text = s_rxq ? cJSON_PrintUnformatted(j) : NULL;
-    if (!text) return;
-    rx_msg_t m = {.data = (uint8_t *)text, .len = strlen(text), .opcode = 1, .local = true};
-    if (xQueueSend(s_rxq, &m, 0) != pdTRUE) free(text);   /* the relay's own copy still comes */
+    if (!s_rxq) return;
+    rx_msg_t m = {.len = len, .opcode = binary ? 2 : 1, .local = true};
+    if (data && !(m.data = heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) return;   /* like the relay's (s_rx) */
+    if (data) memcpy(m.data, data, len);
+    /* it waits out a busy link task (a relay reconnect with no internet can hold it a few seconds): the phone's
+     * TCP backs up meanwhile, and a say is late rather than cut by a missing frame */
+    if (xQueueSend(s_rxq, &m, pdMS_TO_TICKS(binary ? 5000 : 2000)) != pdTRUE) free(m.data);
 }
+
+/* Link task: the command running now came by the direct link; its answer goes back there. */
+static bool s_cmd_local;
+bool link_client_cmd_local(void) { return s_cmd_local; }
+
+esp_err_t link_send_reply(bool local, const cJSON *j) { return local ? local_voice_send_json(j) : link_send_json(j); }
 
 void link_rx_stats(link_rx_stats_t *out)
 {
@@ -348,7 +357,10 @@ static void disconnect(const char *why)
     if (ws) { esp_websocket_client_stop(ws); esp_websocket_client_destroy(ws); }
     free(s_rx); s_rx = NULL; s_rx_len = 0; s_opcode = 0;
     rx_msg_t m;
-    while (xQueueReceive(s_rxq, &m, 0) == pdTRUE) free(m.data);
+    for (unsigned n = uxQueueMessagesWaiting(s_rxq); n && xQueueReceive(s_rxq, &m, 0) == pdTRUE; n--) {
+        if (m.local && xQueueSend(s_rxq, &m, 0) == pdTRUE) continue;   /* the phone's (direct link): still due */
+        free(m.data);
+    }
     link_audio_relay_adopts(false);
     link_pair_cancel(); link_ask_cancel();   /* link down: no event */
 }
@@ -417,7 +429,34 @@ static void command(const cJSON *j)
     cJSON_AddBoolToObject(res, "ok", e == ESP_OK);
     if (e == ESP_OK) cJSON_AddItemToObject(res, "result", result ? result : cJSON_CreateObject());
     else { cJSON_Delete(result); cJSON_AddStringToObject(res, "error", error_code(e)); }
-    link_send_json(res); cJSON_Delete(res);
+    link_send_reply(s_cmd_local, res); cJSON_Delete(res);
+}
+
+/* Link task: a message from the phone by the direct link (local_voice.h); NULL data: that link is down. */
+static void take_local(const rx_msg_t *m)
+{
+    if (!m->data) { link_audio_direct_down(); return; }
+    if (link_e2e_is_private()) return;
+    if (m->opcode == 2) { link_audio_receive(m->data, m->len, true); return; }
+    cJSON *j = cJSON_ParseWithLength((const char *)m->data, m->len);
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "t"), *name = cJSON_GetObjectItemCaseSensitive(j, "name");
+    if (!cJSON_IsString(t)) { cJSON_Delete(j); return; }
+    if (!strcmp(t->valuestring, "cmd")) {
+        /* the phone runs turns and scenes, never the device's packages, identity or pairing */
+        const bool allowed = cJSON_IsString(name) && strncmp(name->valuestring, "pkg.", 4) && !cJSON_GetObjectItemCaseSensitive(j, "sealed");
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(j, "id");
+        if (allowed) { s_cmd_local = true; command(j); s_cmd_local = false; }
+        else if (cJSON_IsString(id) && strlen(id->valuestring) <= 128) {
+            cJSON *res = cJSON_CreateObject();
+            cJSON_AddStringToObject(res, "t", "res"); cJSON_AddStringToObject(res, "id", id->valuestring);
+            cJSON_AddBoolToObject(res, "ok", false); cJSON_AddStringToObject(res, "error", "forbidden");
+            link_send_reply(true, res); cJSON_Delete(res);
+        }
+    } else if (!strcmp(t->valuestring, "hint")) {
+        const cJSON *hj = cJSON_GetObjectItemCaseSensitive(j, "job"), *hk = cJSON_GetObjectItemCaseSensitive(j, "k");
+        if (cJSON_IsString(hj) && cJSON_IsString(hk)) link_audio_hint(hj->valuestring, hk->valuestring);
+    } else if (!strcmp(t->valuestring, "stt.turn_end")) link_audio_direct_turn_end(j);
+    cJSON_Delete(j);
 }
 
 static bool send_hello(char announced[9], char announced_inv[17], const char *proxy_relay)
@@ -679,17 +718,14 @@ static void link_task(void *arg)
             if (m.wake) {
                 /* Control wakeup (revoke/forget/private switch): drained at top of next loop. */
             } else if (m.local) {
-                /* the phone's end of turn by the direct voice link (local_voice.h) */
-                cJSON *j = cJSON_ParseWithLength((const char *)m.data, m.len);
-                if (j) link_audio_direct_turn_end(j);
-                cJSON_Delete(j);
+                take_local(&m);   /* the phone by the direct voice link (local_voice.h) */
             } else if (m.open) {
                 if (!via_usb) {
                     hello_sent = send_hello(announced, announced_inv, NULL);
                     if (!hello_sent) atomic_store(&s_lost, true);
                 }
             } else if (m.opcode == 2) {
-                if (link_client_connected() && !link_e2e_is_private()) link_audio_receive(m.data, m.len);
+                if (link_client_connected() && !link_e2e_is_private()) link_audio_receive(m.data, m.len, false);
             } else if (m.opcode == 1 && !memchr(m.data, 0, m.len)) {
                 if (!link_json_nesting_ok((const char *)m.data, m.len, LINK_JSON_PARSE_MAX_DEPTH)) {
                     mole_diag_event(true, "link.rx_nest len=%u", (unsigned)m.len);

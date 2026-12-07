@@ -28,8 +28,8 @@ molty-voice run --engine laptop                             # or "engine" in ~/.
 ```
 
 The phone tier also talks to Molty directly on a shared network (Molty on the phone's hotspot, or both on home
-Wi-Fi): mic frames and the end of turn skip the relay, which stays in charge and keeps its own copy as the
-fallback. See [AGENT-LINK.md](AGENT-LINK.md#direct-voice-link).
+Wi-Fi): the whole turn skips the relay, audio up and speech, text and skill commands down, so easy and skill
+turns work with no internet. The relay is the fallback. See [AGENT-LINK.md](AGENT-LINK.md#direct-voice-link).
 
 ## The laptop tier
 

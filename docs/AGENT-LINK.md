@@ -1964,18 +1964,28 @@ the owner's key) or `haru` (Haru-4B, Kyutai STT and a local model on the box's G
 ### Direct voice link
 
 When Molty and the phone app's voice box share a network (Molty on the phone's hotspot, or both on home
-Wi-Fi), Molty also talks to the app directly. The relay still runs every turn: it starts the listen, sends
-`stt.start` to the box and gets every mic frame as before. The direct link only skips the relay for the two
-messages that sit on the turn's critical path.
+Wi-Fi), they talk directly. Once the app is ready to answer turns itself (its models are loaded and its own
+agent is set), the whole turn skips the relay, so easy and skill turns need no internet at all; only a hard
+turn still needs it, for the agent's subscription model. The relay is the fallback.
 
-- **Mic frames up:** Molty sends each listen frame to the phone as well as to the relay, in the device framing
-  plus `"o"`, the frame's byte offset in the listen. The app maps the frame's job (`s`) to its listen through
-  `stt.start`'s `turn_id` and feeds speech recognition whichever copy of each byte arrives first.
-- **End of turn down:** the app sends its `{"t":"stt.turn_end","id","reason"?}` to the relay and, with `id` set
-  to Molty's job, straight to Molty. Molty ends the listen as `listen_stop` would. The relay's own
-  `listen_stop`, later, finds the listen ended. A held listen (`hold`) ignores it, as the relay does.
-- **Failover:** the relay copy never stops, so a dead direct link drops no sample and no turn. Molty
-  reconnects on its own when the phone answers again.
+- **The app says whether it runs turns.** Its first message on the link is `{"t":"hello","turns":bool}`, sent
+  again when that changes.
+- **Turns the app runs** (`turns: true`): Molty sends its shake event (`evt shake` with `listen`) to the app
+  instead of the relay. The app then plays the relay's part on the link, with the device protocol of this
+  page: it adopts the shake's listen (`cmd listen {job, adopt, rate, vad: false}`), gets every mic frame, ends
+  the listen (`listen_stop`), sends `hint`s, speaks its lines (`cmd say {job, text, ms, rate}` then its say
+  frames, paced to playback) and runs skill commands (`cmd mood`, `scene.*` and the rest). Molty answers each
+  `cmd` on the link (`res`) and sends `say.done` there. These jobs never touch the relay: its drop leaves them
+  alone, and the relay's frames cannot play into them. Package commands (`pkg.*`) are refused on the link.
+- **Turns the relay runs** (the app not ready, or its link down when the shake came): as before. Molty still
+  sends each listen frame to the phone as well, in the device framing plus `"o"`, the frame's byte offset in
+  the listen; the app maps the frame's job (`s`) to its listen through `stt.start`'s `turn_id` and feeds
+  speech recognition whichever copy of each byte arrives first. The app's `stt.turn_end` goes straight to
+  Molty too, with `id` set to Molty's job, and ends the listen as `listen_stop` would. A held listen (`hold`)
+  ignores it, as the relay does.
+- **Failover:** when the link drops, what ran on it ends (a listen is cancelled, a line in progress fails
+  rather than play twice) and the next shake, line and command go by the relay. Molty reconnects on its own
+  when the phone answers again. The relay needs no change for this.
 
 The app listens on TCP port 47811 and advertises `_molty-voice._tcp`. Molty tries the last phone that
 answered, its Wi-Fi gateway (the phone's hotspot) and every `_molty-voice._tcp` it finds, every 4 to 30 s.
@@ -1996,10 +2006,12 @@ The whole message is sealed, ids included: no relay needs to route it. Under end
 | One round trip to the relay's edge from a home connection (TCP connect) | 19.2 ms | 20.7 ms |
 
 Each relay leg takes about one edge round trip plus the hop to the device's Durable Object. The direct link
-removes two legs from each turn: the last mic frame reaches the phone about one round trip sooner, and Molty
-hears the end of turn one more round trip sooner, which starts its acknowledgement chirp. That is at least
-40 ms a turn on home Wi-Fi. On the phone's hotspot both legs ride mobile data, so expect roughly two cellular
-round trips, typically 80 to 160 ms; this is an estimate, not yet measured on a device.
+removes every leg of a turn the app runs: the mic frames and the end of turn (two round trips), each line's
+say command and its audio, and each skill command (one round trip each, plus the relay's polling of the job).
+A turn with one line and one scene saves at least four round trips: about 80 ms on home Wi-Fi. On the phone's
+hotspot each leg rides mobile data, so expect roughly 160 to 320 ms a turn, and no failure at all when mobile
+data is weak or gone; this is an estimate, not yet measured on a device. On the link itself, the host test
+(`DirectTurnsTest`) carries 900 ms of speech and its end in about 2 ms.
 
 ### Owner API (console)
 

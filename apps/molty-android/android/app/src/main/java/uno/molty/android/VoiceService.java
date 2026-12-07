@@ -46,10 +46,13 @@ public final class VoiceService extends Service {
     private int talkerPort;
     private TurnLog log;
     private PhoneAgent agent;
-    /** Molty on the same network: mic frames and the end of turn skip the relay (LocalVoice). */
+    /** Molty on the same network: whole turns skip the relay (LocalVoice, DirectTurns). */
     private final LocalVoice local = new LocalVoice(this::queue, frame -> {
         WebSocket ws = socket;
         if (ws != null) audio(ws, ByteString.of(frame));
+    }, new DirectTurns.Box() {
+        @Override public void text(WebSocket ws, String message) { receive(ws, message); }
+        @Override public void audio(WebSocket ws, ByteString frame) { VoiceService.this.audio(ws, frame); }
     });
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -59,6 +62,7 @@ public final class VoiceService extends Service {
         log = new TurnLog(this);
         agent = new PhoneAgent(getSharedPreferences("voice", MODE_PRIVATE), this::event,
             new PhoneSkills(this), new File(getFilesDir(), "delegate-ca.pem"));
+        agent.attachDirect(local);
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("voice", "Molty voice", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, VoiceActivity.class), PendingIntent.FLAG_IMMUTABLE);
@@ -147,6 +151,7 @@ public final class VoiceService extends Service {
             if (agent.enabled()) {
                 PhoneRouting.prefill(talkerPort, agent.talkerContext(), 0);
             }
+            local.ready(agent.enabled());
             connect();
         } catch (Exception e) {
             fail("", e);
@@ -202,15 +207,22 @@ public final class VoiceService extends Service {
         }
     }
 
+    /** The relay's turns end with its socket; the ones on the direct link carry on. */
     private void clearTurns() {
-        for (String id : new ArrayList<>(listens.keySet())) close(id);
-        synthesis.values().forEach(task -> task.cancel(true));
-        synthesis.clear();
-        starts.clear();
+        for (String id : new ArrayList<>(listens.keySet())) if (!local.owns(id)) close(id);
+        for (String id : new ArrayList<>(synthesis.keySet())) {
+            if (local.owns(id)) continue;
+            Future<?> task = synthesis.remove(id);
+            if (task != null) task.cancel(true);
+        }
+        starts.keySet().removeIf(id -> !local.owns(id));
     }
 
+    /** The relay's socket, or the direct link's. */
+    private boolean live(WebSocket ws) { return ws != null && (ws == socket || ws == local.turns()); }
+
     private void receive(WebSocket ws, String message) {
-        if (socket != ws || stopped) return;
+        if (!live(ws) || stopped) return;
         String id = "";
         try {
             JSONObject m = new JSONObject(message);
@@ -248,7 +260,7 @@ public final class VoiceService extends Service {
     }
 
     private void audio(WebSocket ws, ByteString wire) {
-        if (socket != ws || stopped) return;
+        if (!live(ws) || stopped) return;
         String id = "";
         try {
             VoiceProtocol.Frame frame = VoiceProtocol.decode(wire.toByteArray());
@@ -481,7 +493,7 @@ public final class VoiceService extends Service {
                 if (opener) choose(ws, id, text);
                 else speak(ws, id, text);
             } catch (Exception e) {
-                if (!Thread.currentThread().isInterrupted() && socket == ws && !stopped) {
+                if (!Thread.currentThread().isInterrupted() && live(ws) && !stopped) {
                     fail(id, e);
                     send(ws, json("t", opener ? "opener.result" : "tts.end", "id", id, "error", "Voice output failed"));
                 }
@@ -502,7 +514,7 @@ public final class VoiceService extends Service {
         int lang = routed >= 0 ? routed : languages.classify(line, Math.max(0, language));
         int[] seq = {0};
         speech.synthesize(line, lang, pcm -> {
-            if (Thread.currentThread().isInterrupted() || socket != ws || stopped) throw new IOException("Cancelled");
+            if (Thread.currentThread().isInterrupted() || !live(ws) || stopped) throw new IOException("Cancelled");
             if (seq[0] == 0) {
                 event(id, "tts_first_pcm", json("language", lang == 1 ? "es" : "en",
                     "voice", lang == 1 ? "daniela" : "vctk/p236_023.wav"));
@@ -578,10 +590,10 @@ public final class VoiceService extends Service {
     }
 
     private void send(WebSocket ws, JSONObject message) {
-        if (ws == socket && !stopped && !Thread.currentThread().isInterrupted()) {
-            event(message.optString("id"), "relay_out", message);
+        if (live(ws) && !stopped && !Thread.currentThread().isInterrupted()) {
+            event(message.optString("id"), ws == socket ? "relay_out" : "direct_out", message);
             ws.send(message.toString());
-            local.relayOut(message);
+            if (ws == socket) local.relayOut(message);
         }
     }
 

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * local_voice.c - the direct voice link (local_voice.h): finds the phone, proves the voice key both
- * ways, tees the mic frames to it and hands its end of turn to the link task. */
+ * ways, sends it the mic frames and Molty's answers, and hands what it sends to the link task. */
 #include "local_voice.h"
 #include "local_voice_proto.h"
 #include "link_client.h"
@@ -25,11 +25,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SLOTS        6                 /* 1.8 s of mic frames waiting for the phone */
+#define SLOTS        16                /* 4.8 s of mic frames waiting for the phone (a phone's turn has no relay copy) */
 #define SLOT_SAMPLES 4800              /* one uplink frame (link_uplink.h) */
 #define PING_MS      5000
 #define DEAD_MS      15000             /* nothing heard from the phone this long: the link is gone */
-#define RX_MAX       1024              /* the phone sends only small JSON messages */
 #define DIAL_MS      800
 
 typedef struct {
@@ -43,14 +42,20 @@ static slot_t s_slot[SLOTS];
 static int16_t *s_pcm;                 /* SLOTS * SLOT_SAMPLES, PSRAM */
 static int s_head, s_count;
 static SemaphoreHandle_t s_lock;
-static atomic_bool s_up;
+static SemaphoreHandle_t s_tx;         /* one writer at a time: the session's send counter, s_out, the socket */
+static atomic_bool s_up, s_turns;
+static int s_fd = -1;                  /* while up (under s_tx) */
+static lv_session_t s_sess;
 static char s_peer[16];                /* the phone's address while up (diagnostics) */
 static uint8_t *s_out;                 /* one sealed record being written */
+static uint8_t *s_rx;                  /* one record being read (a say's audio frame at most) */
+static TaskHandle_t s_task;
 /* the frame offsets of the running listen (audio task only) */
 static char s_job[LINK_STREAM_MAX];
 static uint32_t s_seq, s_off;
 
 bool local_voice_connected(void) { return atomic_load(&s_up); }
+bool local_voice_takes_turns(void) { return atomic_load(&s_up) && atomic_load(&s_turns) && !link_e2e_is_private(); }
 
 void local_voice_status(cJSON *j)
 {
@@ -58,7 +63,10 @@ void local_voice_status(cJSON *j)
     if (!d) return;
     const bool up = atomic_load(&s_up);
     cJSON_AddBoolToObject(d, "connected", up);
+    cJSON_AddBoolToObject(d, "turns", local_voice_takes_turns());
     if (up) cJSON_AddStringToObject(d, "peer", s_peer);
+    /* the task's stack never used so far, in bytes (flash safety: keep it above 1 KB) */
+    if (s_task) cJSON_AddNumberToObject(d, "stack_free", uxTaskGetStackHighWaterMark(s_task));
 }
 
 void local_voice_frame(const char *job, const int16_t *pcm, size_t n, bool end)
@@ -152,22 +160,40 @@ static bool handshake(int fd, const uint8_t key[LV_KEY_BYTES], lv_session_t *s)
     return ok;
 }
 
-static bool send_sealed(int fd, lv_session_t *s, uint8_t type, const uint8_t *body, size_t n)
+/* Caller holds s_tx. A failed send shuts the socket: serve() sees it and ends the link. */
+static bool send_sealed(uint8_t type, const uint8_t *body, size_t n)
 {
-    const size_t m = lv_seal(s, type, body, n, s_out, LV_RECORD_MAX);
-    return m && put_record(fd, s_out, m);
+    if (s_fd < 0) return false;
+    const size_t m = lv_seal(&s_sess, type, body, n, s_out, LV_RECORD_MAX);
+    if (m && put_record(s_fd, s_out, m)) return true;
+    shutdown(s_fd, SHUT_RDWR);
+    return false;
 }
 
-static bool send_text(int fd, lv_session_t *s, const char *json)
+static bool send_text(const char *json)
 {
-    return send_sealed(fd, s, LV_TEXT, (const uint8_t *)json, strlen(json));
+    xSemaphoreTake(s_tx, portMAX_DELAY);
+    const bool ok = send_sealed(LV_TEXT, (const uint8_t *)json, strlen(json));
+    xSemaphoreGive(s_tx);
+    return ok;
+}
+
+esp_err_t local_voice_send_json(const cJSON *j)
+{
+    if (!j || !s_tx || !atomic_load(&s_up)) return ESP_ERR_INVALID_STATE;
+    char *text = cJSON_PrintUnformatted(j);
+    if (!text) return ESP_ERR_NO_MEM;
+    const bool ok = strlen(text) + 1 + LV_TAG_BYTES <= LV_RECORD_MAX && send_text(text);
+    cJSON_free(text);
+    return ok ? ESP_OK : ESP_FAIL;
 }
 
 /* The oldest queued frame, sealed and sent. 0 none queued, 1 sent, -1 the link failed. */
-static int send_frame(int fd, lv_session_t *s)
+static int send_frame(void)
 {
+    xSemaphoreTake(s_tx, portMAX_DELAY);
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_count) { xSemaphoreGive(s_lock); return 0; }
+    if (!s_count) { xSemaphoreGive(s_lock); xSemaphoreGive(s_tx); return 0; }
     const slot_t *f = &s_slot[s_head];
     /* the body goes after the type byte, where lv_seal leaves it in place */
     char *head = (char *)s_out + 1;
@@ -177,44 +203,49 @@ static int send_frame(int fd, lv_session_t *s)
     if (h > 0 && h < 200) memcpy(head + h, s_pcm + (size_t)s_head * SLOT_SAMPLES, n * 2);
     s_head = (s_head + 1) % SLOTS; s_count--;
     xSemaphoreGive(s_lock);
-    if (h <= 0 || h >= 200) return 1;
-    return send_sealed(fd, s, LV_AUDIO, (const uint8_t *)head, (size_t)h + n * 2) ? 1 : -1;
+    const int r = h <= 0 || h >= 200 ? 1 : send_sealed(LV_AUDIO, (const uint8_t *)head, (size_t)h + n * 2) ? 1 : -1;
+    xSemaphoreGive(s_tx);
+    return r;
 }
 
-/* A JSON message from the phone: the end of turn goes to the link task (it owns the listen). */
+/* A JSON message from the phone: its hello is the link's own; the rest (commands, hints, an end of
+ * turn) goes to the link task, which owns the audio jobs. */
 static void take_text(const uint8_t *body, int n)
 {
     cJSON *j = cJSON_ParseWithLength((const char *)body, (size_t)n);
     const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "t");
-    if (cJSON_IsString(t) && !strcmp(t->valuestring, "stt.turn_end")) link_client_post_local(j);
+    if (cJSON_IsString(t) && !strcmp(t->valuestring, "hello")) {
+        const bool turns = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "turns"));
+        if (turns != atomic_exchange(&s_turns, turns)) mole_diag_event(false, "voice.direct turns=%d", turns);
+    } else if (cJSON_IsString(t) && strcmp(t->valuestring, "pong")) link_client_post_local(body, (size_t)n, false);
     cJSON_Delete(j);
 }
 
-/* The link, until it fails: frames out, the phone's messages in, a ping now and then. */
-static void serve(int fd, lv_session_t *s)
+/* The link, until it fails: frames out, the phone's messages and audio in, a ping now and then. */
+static void serve(int fd)
 {
-    static uint8_t rx[RX_MAX];
     int64_t heard = esp_timer_get_time(), pinged = heard;
     for (;;) {
         if (link_e2e_is_private()) return;
         int r;
-        while ((r = send_frame(fd, s)) > 0) {}
+        while ((r = send_frame()) > 0) {}
         if (r < 0) return;
         const int64_t now = esp_timer_get_time();
         if (now - heard > (int64_t)DEAD_MS * 1000) return;
         if (now - pinged > (int64_t)PING_MS * 1000) {
-            if (!send_text(fd, s, "{\"t\":\"ping\"}")) return;
+            if (!send_text("{\"t\":\"ping\"}")) return;
             pinged = now;
         }
         fd_set rd; FD_ZERO(&rd); FD_SET(fd, &rd);
         struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
         if (select(fd + 1, &rd, NULL, NULL, &tv) != 1) continue;
-        const int n = get_record(fd, rx, sizeof(rx));
+        const int n = get_record(fd, s_rx, LV_RECORD_MAX);
         uint8_t type; const uint8_t *body;
-        const int m = n < 0 ? -1 : lv_open(s, rx, (size_t)n, &type, &body);
+        const int m = n < 0 ? -1 : lv_open(&s_sess, s_rx, (size_t)n, &type, &body);
         if (m < 0) return;
         heard = esp_timer_get_time();
         if (type == LV_TEXT) take_text(body, m);
+        else if (type == LV_AUDIO) link_client_post_local(body, (size_t)m, true);   /* a say's frame: the link task plays it */
     }
 }
 
@@ -263,11 +294,14 @@ static void lv_task(void *arg)
                 last = c[i];
                 inet_ntoa_r(*(struct in_addr *)&c[i].addr, s_peer, sizeof(s_peer));
                 mole_diag_event(false, "voice.direct up %s", s_peer);
+                xSemaphoreTake(s_tx, portMAX_DELAY); s_sess = s; s_fd = fd; xSemaphoreGive(s_tx);
                 atomic_store(&s_up, true);
-                serve(fd, &s);
-                atomic_store(&s_up, false);
+                serve(fd);
+                atomic_store(&s_up, false); atomic_store(&s_turns, false);
+                xSemaphoreTake(s_tx, portMAX_DELAY); s_fd = -1; link_zeroize(&s_sess, sizeof(s_sess)); xSemaphoreGive(s_tx);
                 xSemaphoreTake(s_lock, portMAX_DELAY); s_count = 0; xSemaphoreGive(s_lock);
-                mole_diag_event(false, "voice.direct down");
+                link_client_post_local(NULL, 0, false);   /* the phone's job, if one runs, ends; the relay takes the next turn */
+                mole_diag_event(false, "voice.direct down stack_free=%u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
                 served = true;
             }
             link_zeroize(&s, sizeof(s));
@@ -284,10 +318,13 @@ esp_err_t local_voice_init(void)
 {
     if (!molty_board_has(MOLTY_CAP_MIC)) return ESP_OK;
     s_lock = xSemaphoreCreateMutex();
+    s_tx = xSemaphoreCreateMutex();
     s_pcm = heap_caps_malloc((size_t)SLOTS * SLOT_SAMPLES * 2, MALLOC_CAP_SPIRAM);
     s_out = heap_caps_malloc(LV_RECORD_MAX, MALLOC_CAP_SPIRAM);
-    if (!s_lock || !s_pcm || !s_out) return ESP_ERR_NO_MEM;
-    /* its stack in PSRAM: mDNS, sockets and cJSON need room, internal RAM is the fluid's */
-    return xTaskCreatePinnedToCoreWithCaps(lv_task, "voice_direct", 6144, NULL, 3, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS
+    s_rx = heap_caps_malloc(LV_RECORD_MAX, MALLOC_CAP_SPIRAM);
+    if (!s_lock || !s_tx || !s_pcm || !s_out || !s_rx) return ESP_ERR_NO_MEM;
+    /* its stack in PSRAM: mDNS, sockets and cJSON need room, internal RAM is the fluid's (the console's
+     * direct.stack_free shows what is left) */
+    return xTaskCreatePinnedToCoreWithCaps(lv_task, "voice_direct", 6144, NULL, 3, &s_task, tskNO_AFFINITY, MALLOC_CAP_SPIRAM) == pdPASS
         ? ESP_OK : ESP_ERR_NO_MEM;
 }

@@ -1,6 +1,6 @@
 # Molty for Android
 
-The app opens on the animated Molty home with relay status and recent turns. Settings links to the existing device console. The app runs the voice box as an Android foreground service. The voice box receives audio from Molty over its configured relay. It uses no phone microphone or speaker and connects directly to the relay over Wi-Fi or mobile data. Molty also needs its own working relay connection.
+The app opens on the animated Molty home with relay status and recent turns. Settings links to the existing device console. The app runs the voice box as an Android foreground service. The voice box receives audio from Molty over its configured relay. It uses no phone microphone or speaker and connects directly to the relay over Wi-Fi or mobile data. Molty also needs its own working relay connection, unless the two share a network (see Direct link to Molty).
 
 ## Build and install
 
@@ -18,8 +18,9 @@ Open **Settings**, import the ZIP, enter Molty's relay, device ID and link code,
 
 ## Direct link to Molty
 
-When Molty and the phone share a network, Molty sends its audio straight to the app and the app's end of
-turn goes straight back. The relay still runs the turn and stays the fallback. It needs Molty's voice key:
+When Molty and the phone share a network, the app runs the whole turn with Molty directly: Molty's audio
+comes straight to the app, and its lines, their text and skill commands go straight back, with no internet
+needed unless the agent is. The relay is the fallback. It needs Molty's voice key:
 use **Find Molty on Wi-Fi** in pairing once, then restart the voice box. The app listens on TCP
 port 47811 and advertises `_molty-voice._tcp`. Details: `docs/AGENT-LINK.md` "Direct voice link".
 

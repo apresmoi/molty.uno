@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
 import java.util.function.Consumer;
+import okhttp3.WebSocket;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
@@ -18,11 +19,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * The direct voice link (docs/AGENT-LINK.md "Direct voice link"). Molty on the same network dials this server,
- * both sides prove the voice key from Molty's local console, and Molty sends every mic frame here as well as to
- * the relay. Whichever copy of a frame arrives first is used, and the end of turn goes back to Molty directly
- * too. The relay still runs every turn, so a dead direct link loses nothing. The wire matches the firmware's
- * device/firmware/main/link/local_voice_proto.h.
+ * The direct voice link (docs/AGENT-LINK.md "Direct voice link"). Molty on the same network dials this server
+ * and both sides prove the voice key from Molty's local console. Once this phone is ready to answer (ready()),
+ * it runs whole turns over the link (DirectTurns) and the relay is the fallback. Otherwise the relay runs the
+ * turn and Molty sends every mic frame here as well: whichever copy arrives first is used, and the end of turn
+ * goes back to Molty directly too. The wire matches the firmware's device/firmware/main/link/local_voice_proto.h.
  */
 final class LocalVoice implements Closeable {
     static final int PORT = 47811;
@@ -43,6 +44,8 @@ final class LocalVoice implements Closeable {
 
     private final Consumer<Runnable> executor;
     private final Consumer<byte[]> deliver;
+    private final DirectTurns runner;
+    private volatile boolean ready;
     /** By the relay's stt id; only the voice service's thread touches them. */
     private final Map<String, Stream> streams = new LinkedHashMap<String, Stream>() {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Stream> eldest) { return size() > 8; }
@@ -57,10 +60,12 @@ final class LocalVoice implements Closeable {
     /**
      * @param executor the voice service's thread: every frame is merged there, in order
      * @param deliver a frame in the relay's shape (s = the relay's listen id) for the voice service's audio path
+     * @param box the voice service's inputs for the turns this phone runs itself
      */
-    LocalVoice(Consumer<Runnable> executor, Consumer<byte[]> deliver) {
+    LocalVoice(Consumer<Runnable> executor, Consumer<byte[]> deliver, DirectTurns.Box box) {
         this.executor = executor;
         this.deliver = deliver;
+        this.runner = new DirectTurns(this, executor, box);
     }
 
     /** Serves and advertises the link when Molty's voice key is saved (read from its local console). */
@@ -110,6 +115,36 @@ final class LocalVoice implements Closeable {
 
     boolean connected() { return peer != null; }
 
+    /** This phone answers turns itself (its models are loaded and its agent is set): Molty sends it the shakes. */
+    void ready(boolean on) {
+        ready = on;
+        Peer p = peer;
+        if (p != null) p.send(TEXT, hello());
+    }
+
+    boolean takesTurns() { return ready && peer != null; }
+
+    /** The socket the voice service answers the direct turns on. */
+    WebSocket turns() { return runner; }
+
+    /** A turn, listen or line of this phone's own (not the relay's). */
+    boolean owns(String id) { return runner.owns(id); }
+
+    /** PhoneAgent's talk / cmd over the direct link; null when it must go by the relay. */
+    JSONObject request(String operation, JSONObject body) throws Exception { return runner.request(operation, body); }
+
+    boolean send(JSONObject m) {
+        Peer p = peer;
+        return p != null && p.send(TEXT, m.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    boolean sendAudio(byte[] frame) {
+        Peer p = peer;
+        return p != null && p.send(AUDIO, frame);
+    }
+
+    private String hello() { return VoiceProtocol.json("t", "hello", "turns", ready).toString(); }
+
     // ── hooks from the voice service (its own thread) ───────────────────────────────
 
     /** A message from the relay: which listen is which device job. */
@@ -152,18 +187,27 @@ final class LocalVoice implements Closeable {
         p.send(TEXT, VoiceProtocol.json("t", "stt.turn_end", "id", s.turn, "reason", m.opt("reason")).toString());
     }
 
-    private void direct(byte[] body) {
+    /** A mic frame from Molty: header and PCM; null when malformed. */
+    private static Object[] frame(byte[] body) {
         int split = 0;
         while (split < body.length && split < 512 && body[split] != '\n') split++;
-        if (split >= body.length || body[split] != '\n') return;
+        if (split >= body.length || body[split] != '\n') return null;
         try {
-            JSONObject h = new JSONObject(new String(body, 0, split, StandardCharsets.UTF_8));
+            return new Object[] {new JSONObject(new String(body, 0, split, StandardCharsets.UTF_8)),
+                Arrays.copyOfRange(body, split + 1, body.length)};
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private void direct(JSONObject h, byte[] pcm) {
+        try {
             String id = turns.get(h.getString("s"));
             Stream s = id == null ? null : streams.get(id);
             long off = h.getLong("o");
-            int n = body.length - split - 1;
+            int n = pcm.length;
             if (s == null || n == 0 || n > 16384 || n % 2 != 0 || off < 0 || off % 2 != 0) return;
-            for (byte[] f : take(id, s, off, Arrays.copyOfRange(body, split + 1, body.length))) deliver.accept(f);
+            for (byte[] f : take(id, s, off, pcm)) deliver.accept(f);
         } catch (JSONException ignored) {
             // a malformed frame is dropped: the relay's copy carries it
         }
@@ -204,13 +248,16 @@ final class LocalVoice implements Closeable {
             this.session = session;
         }
         /** Sealed and written together, so the counters follow the wire. */
-        synchronized void send(byte type, String json) {
+        synchronized boolean send(byte type, byte[] body) {
             try {
-                write(out, session.seal(type, json.getBytes(StandardCharsets.UTF_8)));
+                write(out, session.seal(type, body));
+                return true;
             } catch (IOException | GeneralSecurityException e) {
                 close(socket);
+                return false;
             }
         }
+        boolean send(byte type, String json) { return send(type, json.getBytes(StandardCharsets.UTF_8)); }
     }
 
     private void serve(Socket c, byte[] key) {
@@ -232,18 +279,27 @@ final class LocalVoice implements Closeable {
             peer = p;
             if (old != null) close(old.socket);
             c.setSoTimeout(DEAD_MS);
+            p.send(TEXT, hello());
             while (!closed) {
                 byte[] plain = p.session.open(read(in, RECORD_MAX));
                 if (plain.length == 0) continue;
                 byte[] body = Arrays.copyOfRange(plain, 1, plain.length);
-                if (plain[0] == AUDIO) executor.accept(() -> direct(body));
-                else if (plain[0] == TEXT && "ping".equals(new JSONObject(new String(body, StandardCharsets.UTF_8)).optString("t")))
-                    p.send(TEXT, "{\"t\":\"pong\"}");
+                if (plain[0] == AUDIO) {
+                    Object[] f = frame(body);
+                    if (f != null && !runner.frame((JSONObject) f[0], (byte[]) f[1])) executor.accept(() -> direct((JSONObject) f[0], (byte[]) f[1]));
+                } else if (plain[0] == TEXT) {
+                    JSONObject m = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                    if ("ping".equals(m.optString("t"))) p.send(TEXT, "{\"t\":\"pong\"}");
+                    else runner.text(m);
+                }
             }
         } catch (IOException | GeneralSecurityException | JSONException e) {
-            // the link is gone, or the other end failed the key or the seal: the relay's copy carries on
+            // the link is gone, or the other end failed the key or the seal: the relay carries on
         } finally {
-            if (p != null && peer == p) peer = null;
+            if (p != null && peer == p) {
+                peer = null;
+                runner.down();
+            }
             close(c);
         }
     }

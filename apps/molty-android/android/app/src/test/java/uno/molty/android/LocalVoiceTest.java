@@ -44,7 +44,7 @@ public class LocalVoiceTest {
                 heard.write(f.pcm);
                 delivered.release();
             } catch (Exception e) { throw new AssertionError(e); }
-        });
+        }, null);
         port = local.start(KEY, 0);
     }
 
@@ -54,7 +54,7 @@ public class LocalVoiceTest {
     }
 
     /** The firmware's half of the link (local_voice.c), in Java. */
-    private static final class Molty implements Closeable {
+    static final class Molty implements Closeable {
         final Socket socket;
         final DataInputStream in;
         final DataOutputStream out;
@@ -75,7 +75,10 @@ public class LocalVoiceTest {
             byte[] salt = LocalVoice.concat(nm, np);
             session = new LocalVoice.Session(LocalVoice.hkdf(salt, key, "molty-local-voice/1 m2p"),
                 LocalVoice.hkdf(salt, key, "molty-local-voice/1 p2m"));
+            hello = receive();   // the phone's first word: whether it runs turns itself
+            assertEquals("hello", hello.getString("t"));
         }
+        final JSONObject hello;
 
         void frame(String job, int seq, long off, byte[] pcm) throws Exception {
             byte[] head = ("{\"s\":\"" + job + "\",\"seq\":" + seq + ",\"kind\":\"pcm16\",\"rate\":16000,\"end\":false,\"o\":" + off + "}\n")
@@ -88,10 +91,13 @@ public class LocalVoiceTest {
         }
 
         JSONObject receive() throws Exception {
-            byte[] plain = session.open(LocalVoice.read(in, 2048));
+            byte[] plain = record();
             assertEquals('T', plain[0]);
             return new JSONObject(new String(plain, 1, plain.length - 1, StandardCharsets.UTF_8));
         }
+
+        /** The next record, opened: its type byte, then its body. */
+        byte[] record() throws Exception { return session.open(LocalVoice.read(in, 16384 + 600)); }
 
         @Override public void close() throws IOException { socket.close(); }
     }
@@ -167,6 +173,7 @@ public class LocalVoiceTest {
         relayStart(false);
         try (Molty molty = new Molty(port, KEY)) {
             awaitConnected();
+            assertFalse(molty.hello.getBoolean("turns"));   // not ready to answer: the relay runs the turn
             for (int i = 0; i < 5; i++) molty.frame(JOB, i, (long) i * FRAME, Arrays.copyOfRange(pcm, i * FRAME, (i + 1) * FRAME));
             awaitHeard(pcm.length);
             relayFrames(pcm, 0, pcm.length);   // the relay's copy, later: nothing new

@@ -23,6 +23,7 @@ final class PhoneAgent {
     private final PhoneSkills skills;
     private final File caFile;
     private volatile Speech speech;
+    private volatile LocalVoice direct;
     private final OkHttpClient subscription;
     private final ExecutorService voice = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor();
@@ -51,6 +52,9 @@ final class PhoneAgent {
     }
 
     void attachSpeech(Speech speech) { this.speech = speech; }
+
+    /** Molty on the same network: lines and commands go over the direct link while it is up. */
+    void attachDirect(LocalVoice direct) { this.direct = direct; }
 
     private static OkHttpClient buildSubscriptionClient(File caFile) {
         OkHttpClient.Builder builder = VoiceService.HTTP.newBuilder()
@@ -399,6 +403,9 @@ final class PhoneAgent {
     }
 
     private JSONObject request(String operation, JSONObject body) throws Exception {
+        LocalVoice link = direct;
+        JSONObject near = link == null ? null : link.request(operation, body);
+        if (near != null) return near;
         HttpUrl base = HttpUrl.get(settings.getString("relay", ""));
         HttpUrl url = base.newBuilder().addPathSegments("v1/devices").addPathSegment(settings.getString("device", ""))
             .addPathSegment(operation).build();
