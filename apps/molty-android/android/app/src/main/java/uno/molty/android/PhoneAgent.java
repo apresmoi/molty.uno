@@ -17,7 +17,7 @@ import org.json.*;
 final class PhoneAgent {
     interface Events { void record(String turn, String event, JSONObject data); }
 
-    static final String DEFAULT_MODEL = "grok-4.7-build-fast";
+    static final String DEFAULT_MODEL = "gemini-3-flash";
     private final SharedPreferences settings;
     private final Events events;
     private final PhoneSkills skills;
@@ -41,6 +41,12 @@ final class PhoneAgent {
         this.skills = skills;
         this.caFile = caFile;
         this.subscription = buildSubscriptionClient(caFile);
+    }
+
+    /** The saved agent model; empty or the retired "codex" default falls back to DEFAULT_MODEL. */
+    static String delegateModel(SharedPreferences settings) {
+        String model = settings.getString("delegate_model", "").trim();
+        return model.isEmpty() || "codex".equalsIgnoreCase(model) ? DEFAULT_MODEL : model;
     }
 
     void attachSpeech(Speech speech) { this.speech = speech; }
@@ -191,8 +197,7 @@ final class PhoneAgent {
     private String delegate(String turn, String transcript, int lang, String gapLine, Future<?> lead) throws Exception {
         String base = settings.getString("delegate_url", "").replaceFirst("/+$", "");
         String key = settings.getString("delegate_key", "");
-        String model = settings.getString("delegate_model", DEFAULT_MODEL).trim();
-        if (model.isEmpty() || "codex".equalsIgnoreCase(model)) model = DEFAULT_MODEL;
+        String model = delegateModel(settings);
         if (base.isEmpty()) {
             lead.get();
             String line = lang == 1 ? "Todavía no está conectado el agente." : "The agent isn't connected yet.";

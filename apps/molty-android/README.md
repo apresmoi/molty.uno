@@ -8,7 +8,7 @@ Use an arm64 Android device running Android 9 or later. Install Node, pnpm, uv, 
 
 ```sh
 npm ci
-./scripts/prepare-model-pack.sh /path/to/arm64/llama-server /path/to/qwen3-0.6b-s4-q8_0.gguf /absolute/path/molty-models.zip
+./scripts/prepare-model-pack.sh /path/to/arm64/llama-server /path/to/s6_r4_06_100_q8_0.gguf /absolute/path/molty-models.zip
 ./scripts/build-android.sh
 ```
 

@@ -212,8 +212,8 @@ public final class VoiceActivity extends Activity {
         addRow(this, assistantFields, apiKeyInput, 6);
 
         addRow(this, assistantFields, fieldCaption("Model"), 14);
-        apiModelInput = inputField(this, "codex",
-            saved.getString("delegate_model", "codex"), false, true);
+        apiModelInput = inputField(this, PhoneAgent.DEFAULT_MODEL,
+            PhoneAgent.delegateModel(saved), false, true);
         addRow(this, assistantFields, apiModelInput, 6);
 
         addRow(this, assistantFields, primaryButton(this, "Save assistant settings", this::saveAssistant), 16);
@@ -394,7 +394,7 @@ public final class VoiceActivity extends Activity {
             boxAction.setBackground(ripple(this, 0x33000000, box(this, MINT, 0, 999)));
         }
 
-        boolean modelsReady = new File(new File(getFilesDir(), "models"), VoiceService.MODEL).isFile();
+        boolean modelsReady = VoiceService.talkerModel(new File(getFilesDir(), "models")) != null;
         modelStatus.setText(modelsReady ? "Installed and ready" : "Not imported yet");
         modelStatus.setTextColor(modelsReady ? MINT_SOFT : WARN);
 
@@ -411,7 +411,7 @@ public final class VoiceActivity extends Activity {
 
         boolean hasToken = !saved.getString("agent_token", "").isEmpty();
         boolean hasSub = !saved.getString("delegate_url", "").isEmpty();
-        String model = saved.getString("delegate_model", "codex");
+        String model = PhoneAgent.delegateModel(saved);
         if (hasToken && hasSub) {
             assistantSummary.setText("On-device + " + (model.isEmpty() ? "agent" : model));
             assistantSummary.setTextColor(MINT_SOFT);
@@ -794,7 +794,8 @@ public final class VoiceActivity extends Activity {
                     }
                 }
             }
-            for (String file : new String[]{VoiceService.MODEL, "language.bin", "en/encoder.onnx", "es/encoder.onnx", "alba.wav",
+            if (VoiceService.talkerModel(incoming) == null) throw new IOException("Missing " + VoiceService.MODELS[0]);
+            for (String file : new String[]{"language.bin", "en/encoder.onnx", "es/encoder.onnx", "alba.wav",
                 "pocket/lm_main.int8.onnx", "daniela/es_AR-daniela-high.onnx", "moonshine-en/encoder_model.ort"}) {
                 if (!new File(incoming, file).isFile()) throw new IOException("Missing " + file);
             }

@@ -19,7 +19,13 @@ public final class VoiceService extends Service {
     static final OkHttpClient HTTP = new OkHttpClient.Builder().followRedirects(false)
         .pingInterval(20, TimeUnit.SECONDS).build();
     static final MediaType JSON = MediaType.get("application/json");
-    static final String MODEL = "qwen3-0.6b-s4-q8_0.gguf";
+    /** Talker and router weights, newest first; the older file stays as a fallback. */
+    static final String[] MODELS = {"s6_r4_06_100_q8_0.gguf", "qwen3-0.6b-s4-q8_0.gguf"};
+    static String talkerModel(File models) {
+        for (String name : MODELS) if (new File(models, name).isFile()) return name;
+        return null;
+    }
+
     static volatile String status = "Stopped";
 
     private final ScheduledExecutorService relay = Executors.newSingleThreadScheduledExecutor();
@@ -109,13 +115,15 @@ public final class VoiceService extends Service {
         try {
             status = "Loading models";
             File files = new File(getFilesDir(), "models");
-            if (!new File(files, MODEL).isFile()) throw new IOException("Import the model pack first");
+            String model = talkerModel(files);
+            if (model == null) throw new IOException("Import the model pack first");
+            event("", "talker_model", json("file", model));
             languages = new PhoneLanguage(new File(files, "language.bin"));
             speech = new Speech(port());
             agent.attachSpeech(speech);
             talkerPort = port();
             speechProcess = launch(files, "libmolty_speech.so", Integer.toString(speech.port), "16000");
-            talkerProcess = launch(files, "libmolty_llama.so", "-m", MODEL, "--host", "127.0.0.1",
+            talkerProcess = launch(files, "libmolty_llama.so", "-m", model, "--host", "127.0.0.1",
                 "--port", Integer.toString(talkerPort), "-t", "5", "-tb", "5", "-np", "1", "-c", "2048");
             long deadline = SystemClock.elapsedRealtime() + 120000;
             boolean ready = false;
