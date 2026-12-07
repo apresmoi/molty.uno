@@ -156,9 +156,11 @@ final class PhoneAgent {
                 warm(transcript, detail, port, lang, 700);
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
-                // the skill's own line first (an opener only when it is late), then its screen (older firmware ended a
-                // scene when a line spoken over it ended); a follow-up over a live scene updates it in place
+                // the screen appears as Molty starts the skill's own line (an opener only when it is late); firmware
+                // 0.1.0 ended a scene when a line spoken over it ended, so there the screen follows the line instead.
+                // A follow-up over a live scene updates it in place.
                 Future<PhoneSkills.Turn> planned = skills.plan(detail, transcript, lang, this::command);
+                Future<Boolean> holds = timers.submit(this::sceneHolds);
                 PhoneSkills.Turn skill;
                 try {
                     skill = planned.get(PhoneSkills.LINE_BUDGET_MS, TimeUnit.MILLISECONDS);
@@ -167,11 +169,13 @@ final class PhoneAgent {
                     skill = planned.get();
                 }
                 String line = skill.say;
+                boolean sceneFirst = holds.get();
                 Future<?> said = voice.submit(() -> trySpeak(turn, line));
                 warm(transcript, line, port, lang, 300);
                 skills.prepare(skill, this::command);
+                if (sceneFirst) skills.show(skill, this::command);
                 said.get();
-                skills.show(skill, this::command);
+                if (!sceneFirst) skills.show(skill, this::command);
                 events.record(turn, "skill", skill.json());
             } else {
                 String line = gap(lang);
@@ -398,6 +402,22 @@ final class PhoneAgent {
             throw e;
         }
     }
+    private volatile String firmware;
+    private volatile long firmwareAt;
+
+    /** Whether Molty's firmware keeps a scene up while a line is spoken over it (anything after 0.1.0). */
+    private boolean sceneHolds() {
+        if (firmware == null || SystemClock.elapsedRealtime() - firmwareAt > 300_000) {
+            try {
+                firmware = command("status", new JSONObject()).optString("fw", "0.1.0");
+                firmwareAt = SystemClock.elapsedRealtime();
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return !firmware.isEmpty() && !"0.1.0".equals(firmware);
+    }
+
 
     private JSONObject command(String name, JSONObject args) throws Exception {
         return request("cmd", json("name", name, "args", args));
