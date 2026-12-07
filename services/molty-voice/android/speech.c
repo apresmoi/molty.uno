@@ -115,7 +115,14 @@ static void speak(FILE *io, int spanish) {
     const uint32_t rate = tts_rate;
     if (!packet(io, &rate, sizeof(rate))) return;
     SherpaOnnxGenerationConfig cfg = {.speed = 1};
+    char extra[64];
     if (!spanish) {
+        // Pocket keeps sampling when its end token lands on the first frame, so a one-word line
+        // could run for half a minute. Cap the frames (12.5 per second) by the words in the line.
+        int words = 0;
+        for (const char *c = line; *c; c++) words += c[0] != ' ' && (c == line || c[-1] == ' ');
+        snprintf(extra, sizeof(extra), "{\"max_frames\": %d}", words * 7 + 16 < 500 ? words * 7 + 16 : 500);
+        cfg.extra = extra;
         cfg.reference_audio = alba->samples;
         cfg.reference_audio_len = alba->num_samples;
         cfg.reference_sample_rate = alba->sample_rate;
