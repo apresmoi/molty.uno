@@ -50,7 +50,7 @@ final class PhoneRouting {
             Call call = VoiceService.HTTP.newCall(new Request.Builder()
                 .url("http://127.0.0.1:" + port + "/completion")
                 .post(RequestBody.create(data.toString(), VoiceService.JSON)).build());
-            call.timeout().timeout(2, TimeUnit.SECONDS);
+            call.timeout().timeout(15, TimeUnit.SECONDS);
             try (Response response = call.execute()) {
                 if (response.body() != null) response.body().close();
             }

@@ -26,6 +26,7 @@ final class PhoneAgent {
     private final OkHttpClient subscription;
     private final ExecutorService voice = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService warmer = Executors.newSingleThreadScheduledExecutor();
     private final Deque<String> history = new ArrayDeque<>();
     private final LinkedHashSet<String> recentGaps = new LinkedHashSet<>();
     private volatile long lastEnd;
@@ -148,8 +149,8 @@ final class PhoneAgent {
             "choose_ms", SystemClock.elapsedRealtime() - end));
         try {
             if ("answer".equals(route) && !detail.isEmpty()) {
+                warm(transcript, detail, port, lang, 700);
                 speak(turn, detail);
-                remember(transcript, detail);
             } else if ("tool".equals(route)) {
                 Future<?> lead = voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
                 JSONObject result = skills.run(detail, transcript, lang, this::command);
@@ -160,9 +161,9 @@ final class PhoneAgent {
                     facts = translate(facts, port);
                 }
                 if (!facts.isEmpty()) prepare(facts, lang);
+                warm(transcript, facts, port, lang, 300);
                 lead.get();
                 if (!facts.isEmpty()) speak(turn, facts);
-                remember(transcript, facts);
             } else {
                 String line = gap(lang);
                 events.record(turn, "delegate_gap", json("text", line));
@@ -170,8 +171,7 @@ final class PhoneAgent {
                     trySpeak(turn, line);
                     try { command("mood", json("mood", "thinking")); } catch (Exception ignored) {}
                 });
-                String answer = delegate(turn, transcript, lang, line, lead);
-                remember(transcript, answer);
+                delegate(turn, transcript, lang, line, lead, port);
             }
         } catch (Exception e) {
             events.record(turn, "route_error", json("type", e.getClass().getSimpleName(), "message", String.valueOf(e.getMessage())));
@@ -180,7 +180,6 @@ final class PhoneAgent {
             }
         } finally {
             events.record(turn, "route_done", json("route", route));
-            PhoneRouting.prefill(port, talkerContext(), lang);
         }
     }
 
@@ -192,13 +191,24 @@ final class PhoneAgent {
         }
     }
 
-    private String delegate(String turn, String transcript, int lang, String gapLine, Future<?> lead) throws Exception {
+    /**
+     * Records the exchange and refreshes the router's cached prompt while Molty is still speaking, so the next
+     * turn's route finds a warm prefix instead of waiting seconds behind a late prefill.
+     */
+    private void warm(String transcript, String line, int port, int lang, long delayMs) {
+        remember(transcript, line);
+        String context = talkerContext();
+        warmer.schedule(() -> PhoneRouting.prefill(port, context, lang), delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void delegate(String turn, String transcript, int lang, String gapLine, Future<?> lead, int port) throws Exception {
         String base = settings.getString("delegate_url", "").replaceFirst("/+$", "");
         if (base.isEmpty()) {
             lead.get();
             String line = lang == 1 ? "Todavía no está conectado el agente." : "The agent isn't connected yet.";
+            warm(transcript, line, port, lang, 0);
             speak(turn, line);
-            return line;
+            return;
         }
         String currentBrief = brief;
         JSONArray messages = new JSONArray()
@@ -289,9 +299,9 @@ final class PhoneAgent {
             brief = parsedBrief;
             events.record(turn, "brief_next", json("text", brief));
         }
+        warm(transcript, sanitize(all.toString().trim()), port, lang, 0);
         lead.get();
         voice.submit(() -> {}).get();
-        return sanitize(all.toString().trim());
     }
 
     private static final String TRANSLATE = "Translate this spoken line to natural Rioplatense Spanish. "
@@ -435,5 +445,6 @@ final class PhoneAgent {
     void close() {
         voice.shutdownNow();
         timers.shutdownNow();
+        warmer.shutdownNow();
     }
 }
