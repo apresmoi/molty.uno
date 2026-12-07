@@ -22,6 +22,9 @@
  */
 #include "../../web/web_molty.c"
 
+/* the accept button's binding (kept in NVS on the device; none here) */
+static void accept_does(gesture_action_t a) { s_gestures = gesture_binds_set(mole_fluid_gestures(), GESTURE_IN_BUTTON_ACCEPT, a); }
+
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -313,14 +316,16 @@ static void test_wheel(void) {
     tap(dx, dy);
     rhythm_now(&v, NULL);
     CHECK(v.mute == 0u, "tapped again: back");
-    /* the buttons: accept stops and plays as the centre does, reject stops and the clock goes */
+    /* the buttons: accept bound otherwise than talk stops and plays as the centre does, reject stops and the clock goes */
     events_named("x", NULL);
+    accept_does(GESTURE_DO_EVENT);
     wm_button(0, 1); frames(2); wm_button(0, 0); frames(20);
     rhythm_now(&v, NULL);
     CHECK(v.rest && s_wh.w.face == 1 && events_named("rhythm", &last) == 1, "accept: at rest, choosing");
     wm_button(0, 1); frames(2); wm_button(0, 0); frames(20);
     rhythm_now(&v, NULL);
     CHECK(!v.rest && v.count_in, "accept again: on, after a count-in");
+    accept_does(GESTURE_DO_HOLD);
     wm_button(1, 1); frames(2); wm_button(1, 0); frames(30);
     CHECK(!rhythm_active() && !s_sp.cur && events_named("button", NULL) == 0, "reject: stopped, the clock gone, no button event");
     /* the agent's `play --still`: at rest, choosing, the play mark up */
@@ -484,7 +489,10 @@ static void test_still_picture(void) {
             const scene_t *sc = s_sp.cur;
             for (int i = sc->nfixed; i < sc->nitems; i++) if (sc->items[i].layer == 0) { touch_at(1, sc->items[i].x, sc->items[i].y); break; }
             watch(2); touch_at(0, 0.f, 0.f);
-        } else if (k == 4) { wm_button(0, 1); watch(2); wm_button(0, 0); }
+        } else if (k == 4) {                            /* (bound otherwise than talk: the centre) */
+            accept_does(GESTURE_DO_EVENT); wm_button(0, 1); watch(2); wm_button(0, 0);
+            accept_does(GESTURE_DO_HOLD);
+        }
         else if (STEPS[q].cmd) wm_rhythm("rhythm.set", STEPS[q].cmd);
         else { char c[160]; snprintf(c, sizeof c, "{%s}", pick("son-clave", "")); wm_rhythm("rhythm.set", c); }
         watch(150);                                     /* (2.5 s: the words fade, a bar or two goes by) */

@@ -230,9 +230,12 @@ static void sense_task(void *arg)
             }
         }
 
-        /* a skill's scene shows: the reject button closes it (the creature comes back), whatever it is bound to; with a
-         * rhythm or a chord on it the accept button does what its centre does. Never a buzz: a button clicks by itself */
-        const bool up = !pairing && !link_ask_pending() && mole_fluid_scene_up(), beat = up && (rhythm_active() || wave_active() || atlas_active());
+        /* a skill's scene shows: the reject button closes it (the creature comes back), whatever it is bound to; the
+         * accept button bound to talk talks over it (the scene stays), else with a rhythm, a chord or the atlas on it does
+         * what its centre does. Never a buzz: a button clicks by itself */
+        const gesture_action_t talk = gesture_binds_get(mole_fluid_gestures(), GESTURE_IN_BUTTON_ACCEPT);
+        const bool up = !pairing && !link_ask_pending() && mole_fluid_scene_up(), beat = up && talk != GESTURE_DO_TALK && talk != GESTURE_DO_HOLD
+                        && (rhythm_active() || wave_active() || atlas_active());
         for (int b = 0; b < 2; b++) {
             bool on = molty_button_pressed((molty_button_t)b);
             if (up && (b == MOLTY_BTN_REJECT || beat)) {

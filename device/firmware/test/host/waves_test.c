@@ -27,6 +27,9 @@
  */
 #include "../../web/web_molty.c"
 
+/* the accept button's binding (kept in NVS on the device; none here) */
+static void accept_does(gesture_action_t a) { s_gestures = gesture_binds_set(mole_fluid_gestures(), GESTURE_IN_BUTTON_ACCEPT, a); }
+
 #include <time.h>
 
 static int s_pass, s_fail;
@@ -370,8 +373,11 @@ static void test_speaker(void) {
     touch_at(1, -0.35f, 0.2f); frames(70); lift(); frames(30);
     CHECK(!s_sp.cur && !wave_active(), "a finger held a second: the same");
     show(); play("major", "\"midi\":57,\"paused\":true"); frames(30);
-    wm_button(MOLTY_BTN_ACCEPT, 1); frames(3); wm_button(MOLTY_BTN_ACCEPT, 0); frames(20);
-    CHECK(now().level == WAVE_AT_PLAYING, "the accept button is the centre: it plays");
+    wm_button(MOLTY_BTN_ACCEPT, 1); frames(3);
+    CHECK(s_lis.on && s_sp.cur && now().level != WAVE_AT_PLAYING, "the accept button bound to talk talks over the scope, which stays");
+    wm_button(MOLTY_BTN_ACCEPT, 0); frames(20);
+    accept_does(GESTURE_DO_EVENT); wm_button(MOLTY_BTN_ACCEPT, 1); frames(3); wm_button(MOLTY_BTN_ACCEPT, 0); frames(20); accept_does(GESTURE_DO_HOLD);
+    CHECK(s_sp.cur && now().level == WAVE_AT_PLAYING, "bound otherwise, the accept button is the centre: it plays");
     cJSON_Delete(last);
     wm_rhythm("wave.stop", NULL); frames(60);
     printf("  speaker one player at a time; no circle for 2 s stops it; the buttons and a held finger close it\n");

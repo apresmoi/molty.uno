@@ -1101,7 +1101,8 @@ sound and places each hit on its exact sample (`rhythm_player.h`). Nothing beat 
   a play mark in the middle and the rim chooses among the region's rhythms (shown at once, silent); a tap on the
   region's name above the rhythm's goes up to the regions (the rim steps through them, a tap in the middle opens one
   on its last rhythm); playing, the rim turns the tempo and a dot mutes a drum (`ring`, `tap` and `rhythm` events).
-  While a rhythm shows the accept button plays and stops it as the middle does; the reject button, or a finger held
+  While a rhythm shows the accept button talks over it ([Talking over a screen](#talking-over-a-screen)); bound to
+  anything but talk or hold, it plays and stops it as the middle does. The reject button, or a finger held
   on the glass, closes it like any scene ([Closing a screen](#closing-a-screen)). `paused: true` is the same rest
   (back at the phrase's start); `rhythm.stop` leaves.
 - **The buzz** (`buzz: true`, off unless asked): a 30 ms buzz on each main beat, started 30 ms early so the motor is up
@@ -1146,7 +1147,8 @@ each voice the beat player's own low drum with a beater's click on it, hit once 
   tap on a whole number up top (or a voice's dots while slow) mutes that voice (`tap` `{spot: "voice-2", muted}`); the
   middle stops it back to the chooser at the same pitch. `ring` events as the rhythm's (`pitch` value, `chord` index
   and id); a `wave` event `{state, chord, note, hz}` when the human plays or stops it (`note` the nearest; opt-in for a
-  webhook, as `rhythm`). The accept button is the middle; the reject button or a held finger closes it.
+  webhook, as `rhythm`). The accept button talks over it (bound to anything but talk or hold: the middle); the reject
+  button or a held finger closes it.
 
 ### Atlas
 
@@ -1178,8 +1180,18 @@ relay refuses `atlas.*` with `unsupported` to a Molty without it.
   the middle turns the card to where it is now (the horizon seen from above, north up and east right, its path, the
   direction and height, when it rises, is highest or sets, on the place's clock) and back. The kind's name above a card
   goes back up. A `ring` event `{spot: "kind" | "object", index, label, id}` when the wheel settles somewhere new. The
-  accept button is the middle; the reject button or a held finger closes it. Its `ttl_s` (`scene.play`) is how long it
+  accept button talks over it (bound to anything but talk or hold: the middle); the reject button or a held finger
+  closes it. Its `ttl_s` (`scene.play`) is how long it
   stays up untouched: every touch on it, a turn of the rim included, starts that time again.
+
+## Talking over a screen
+
+A turn over a skill's scene keeps it up: the accept button listens over it, and the listening
+ring, the thinking comet and the say's words, as a subtitle, show over the drawing. A `mood` (and the link's own
+listening, thinking and speaking) only moods the voice there; the scene's time waits while the turn runs and ends
+after it. A follow-up's `scene.play` of the live layout already up (a rhythm's clock, a chord's scope, the atlas)
+keeps it in place, its `ttl_s` from now, so an `atlas.show` turns the card with no change of picture. The scene ends
+by its time, the reject button, another scene, or `state: "creature"` asked by name.
 
 ## Closing a screen
 
@@ -1208,8 +1220,8 @@ pairing). Rate-limited on the device. `shake`, `tap` and `button` reach agents t
 | `shake` | `{peak_g, reversals, ms, listen?}` | the board was shaken (boards with an IMU): ≥ 3 sign reversals of > 1.2 g dynamic acceleration on one axis within 800 ms; ≤ 1 per 2 s. `peak_g` largest dynamic acceleration (g), `ms` first peak → detection; `listen` the local id of the listen it started ([Shake to talk](#shake-to-talk)); a gesture bound to talk sends the same event with `peak_g` 0 and `input` (`double_tap`, `button_accept`, ...), plus `hold: true` for a button held to talk (the relay then never ends that listen on an end of turn: only the release, a tap's stop, or the window) |
 | `tap` | `{x, y, spot?, opened?, closed?, muted?}` | a finger touched the screen (boards with touch); 0..1 of the panel from the top left; ≤ 4/s. On a rhythm clock's drum dot: `spot` the drum, `muted` whether it is silent now (Molty muted it itself). On a scene's tap spot it also names the spot (`spot: "<id>"`), whatever tap is bound to, and Molty already shows that spot's reading, or opened the layout the spot names (`opened: "<layout>"`) and reads the spot over it once it is up; `closed: true`: the tap landed beside the spots of a layout so opened, and Molty went back to the scene under it ([PACKAGES.md](PACKAGES.md#layouts)) |
 | `ring` | `{spot, value}` · `{spot, index, label?, id?}` | a scene's wheel settled ([PACKAGES.md](PACKAGES.md#layouts)): the finger left a wheel where it moved it: a number (`value`) or a choice (`index`, `label`; `id`: the rhythm a pick chose, shown stopped until a tap in the middle plays it; `spot: "region"`: a pick's regions, one level up). Never one a click |
-| `rhythm` | `{state: "playing" \| "paused" \| "stopped", rhythm, bpm}` | the beat player's state changed on the device itself: a tap in the middle or the accept button played it (`playing`) or stopped it on the clock, choosing (`paused`); the reject button, or its clock leaving the screen, stopped it and it left (`stopped`) ([Rhythm](#rhythm)) |
-| `wave` | `{state: "playing" \| "paused" \| "stopped", chord, note, hz}` | the tone player's state changed on the device itself: the centre or the accept button played it (`playing`) or stopped it to choose (`paused`); the reject button, or its scope leaving the screen, stopped it (`stopped`) ([Waves](#waves)) |
+| `rhythm` | `{state: "playing" \| "paused" \| "stopped", rhythm, bpm}` | the beat player's state changed on the device itself: a tap in the middle (or the accept button, bound to neither talk nor hold) played it (`playing`) or stopped it on the clock, choosing (`paused`); the reject button, or its clock leaving the screen, stopped it and it left (`stopped`) ([Rhythm](#rhythm)) |
+| `wave` | `{state: "playing" \| "paused" \| "stopped", chord, note, hz}` | the tone player's state changed on the device itself: the centre (or the accept button, bound to neither talk nor hold) played it (`playing`) or stopped it to choose (`paused`); the reject button, or its scope leaving the screen, stopped it (`stopped`) ([Waves](#waves)) |
 | `scene` | `{why, pkg?, layout?, spot?}` | the scene on screen changed on the device itself, no command having asked: `why` `open` (a tap on `spot` opened `layout`), `back` (a tap beside it: the scene under it is up again), `close` (the human closed it: the reject button or a finger
 held a second, [Closing a screen](#closing-a-screen)) or `end` (a scene ran out: `layout` is the one under it or the next queued; neither `pkg` nor `layout`: nothing is up, the creature is back) |
 | `double_tap` | `{x, y}` | two taps within 350 ms, when bound to `event` (out of the box a double tap talks) |

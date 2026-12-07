@@ -21,11 +21,16 @@
  *   cost       the 1.75C's frame model on a card and turning
  *   stays      a finger resting on the rim after a turn closes nothing; a touch or a turn starts its ttl again, and
  *              untouched for its ttl it ends
+ *   followup   a turn over the atlas (moods, a say) keeps it; a follow-up's scene.play and atlas.show turn the card in
+ *              place, its ttl the follow-up's
  *   renders    with a fourth argument, the screens as PNG there
  *
  *   atlas_test <repo root> <berlin.jsonl> <noplace.jsonl> [render dir]
  */
 #include "../../web/web_molty.c"
+
+/* the accept button's binding (kept in NVS on the device; none here) */
+static void accept_does(gesture_action_t a) { s_gestures = gesture_binds_set(mole_fluid_gestures(), GESTURE_IN_BUTTON_ACCEPT, a); }
 
 #include <time.h>
 
@@ -206,8 +211,8 @@ static void test_levels(void) {
     CHECK(where_face() == ATLAS_WHERE, "the middle: the card turns to where it is");
     sc = s_sp.cur;
     CHECK(sc && has_text(sc, "SOUTH-EAST 30 UP") && has_text(sc, "HIGHEST 01:10") && has_text(sc, "N"), "where: south-east, 30 up, highest at 01:10, the dome's north");
-    wm_button(MOLTY_BTN_ACCEPT, 1); frames(3); wm_button(MOLTY_BTN_ACCEPT, 0); frames(4);
-    CHECK(where_face() == ATLAS_DRAWING, "the accept button is the middle: the drawing again");
+    accept_does(GESTURE_DO_EVENT); wm_button(MOLTY_BTN_ACCEPT, 1); frames(3); wm_button(MOLTY_BTN_ACCEPT, 0); frames(4); accept_does(GESTURE_DO_HOLD);
+    CHECK(where_face() == ATLAS_DRAWING, "bound otherwise, the accept button is the middle: the drawing again");
     tap(0.f, ATLAS_TOP_Y); frames(4);
     CHECK(where_level() == ATLAS_AT_KINDS, "the kind above: back up to the kinds");
     cJSON_Delete(last);
@@ -278,6 +283,42 @@ static void test_stays(const char *berlin) {
     CHECK(!s_sp.cur && events_named("scene", NULL) == 1, "then untouched for its ttl: it ends, the creature back");
     send_all(berlin, &loads); frames(60);
     printf("  stays   a finger resting on the rim, a touch or a turn: the atlas stays up; untouched for its ttl, it ends\n");
+}
+
+/* ── a follow-up ───────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Orion up, a turn over it (the link's listening, thinking, speaking and idle moods, a say), then the follow-up's own
+ * commands (the loads again, scene.play, atlas.show its brightest star): the same scene throughout, the card turned in
+ * place (never a change of picture), its ttl from the follow-up's */
+static void test_followup(const char *berlin) {
+    int loads;
+    send_all(berlin, &loads); frames(90);
+    const unsigned gen = s_sp.gen;
+    const int kind = where_kind();
+    int off = 0, changes = 0;
+    bool was = fluid_draw_morphing(s_draw);
+    #define WATCH(n) for (int f_ = 0; f_ < (n); f_++) { wm_frame(DT); off += !(s_sp.cur && s_sp.gen == gen && s_cur == ST_SCENE); \
+        const bool on_ = fluid_draw_morphing(s_draw); changes += on_ && !was; was = on_; }
+    wm_state("{\"state\":\"creature\",\"mood\":\"listening\"}"); wm_listen(1); WATCH(120);
+    wm_listen(0); wm_state("{\"state\":\"creature\",\"mood\":\"thinking\",\"hold_s\":8}"); WATCH(60);
+    static const char text[] = "Rigel, the brightest star in Orion.";
+    mole_fluid_text_cue(-1); mole_fluid_set_text(text, (int)strlen(text));
+    wm_state("{\"state\":\"creature\",\"mood\":\"speaking\"}"); wm_state("{\"state\":\"text\"}");
+    for (int k = 0; k < 6; k++) { mole_fluid_text_cue(k); WATCH(20); }
+    mole_fluid_text_cue_end(); WATCH(10);
+    wm_state("{\"state\":\"creature\",\"mood\":\"idle\"}"); WATCH(30);
+    CHECK(off == 0 && changes == 0, "a turn over the atlas: it stays as it is (%d frames off it, %d changes of picture)", off, changes);
+    send_all(berlin, &loads);
+    CHECK(wm_scene_op("atlas", "{}", 7, 0) == 0 && wm_atlas("atlas.show", "{\"kind\":\"star\",\"level\":\"objects\",\"index\":0,\"face\":\"drawing\"}") == 0, "the follow-up");
+    WATCH(60);
+    CHECK(off == 0 && changes == 0 && where_kind() != kind && where_index() == 0,
+          "the follow-up turns the card in place (%d frames off it, %d changes of picture, kind %d to %d)", off, changes, kind, where_kind());
+    WATCH(5 * 60);
+    CHECK(off == 0, "its ttl the follow-up's: up 6 s on");
+    frames(2 * 60);
+    CHECK(!s_sp.cur, "then it ends");
+    #undef WATCH
+    send_all(berlin, &loads); frames(60);
+    printf("  follow  a turn over the atlas keeps it; a follow-up's play and show turn the card in place\n");
 }
 
 /* ── closing ────────────────────────────────────────────────────────────────────────────────────────────────────── */
@@ -484,6 +525,7 @@ int main(int argc, char **argv) {
     test_browse(); released("browse");
     test_cost(); released("cost");
     test_stays(argv[2]); released("stays");
+    test_followup(argv[2]); released("followup");
     test_close(argv[2]); released("close");
     test_noplace(argv[3]); released("noplace");
     if (argc > 4) { test_load(argv[2]); renders(argv[4], argv[3]); }

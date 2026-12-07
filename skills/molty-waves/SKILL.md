@@ -33,7 +33,7 @@ C#, Db, D ... B (a flat is a lowercase b). Chords: `list`, or [data/chords.json]
 - **Turn the rim, stopped**: choose what plays (alone, octave, fifth, fourth, the thirds, tritone, major, minor, sus,
   diminished, augmented, the sevenths, sixths, ninths, seven sharp nine, fourths, a cluster). Each choice plays once,
   plucked, at the pitch it last played (middle C at first). The note up top is wherever that pitch is.
-- **Tap the middle** (or the accept button): it plays, at the pitch they just heard; again: it stops, back to the
+- **Tap the middle** (or the accept button, when it is not bound to talk): it plays, at the pitch they just heard; again: it stops, back to the
   choice, at the same pitch.
 - **Turn the rim, playing**: the pitch moves in fine steps (a quarter of a semitone a click), with a firmer tick and
   a slight hold on each note, so a note is easy to find by feel; from C5 a semitone a click, from C6 a whole tone.

@@ -48,7 +48,7 @@ plays and stops; stopped, the rim chooses the rhythm; playing, it sets the tempo
 | `ring` | `{"spot":"region","index":2,"label":"CARIBBEAN"}` | at the regions (a tap on the region's name went up), the rim was turned to another region |
 | `scene` | `{"why":"close"}` | the human closed the clock (the other button, or a finger held a second): it stopped and left |
 | `tap` | `{"spot":"aro","muted":true}` | a drum's dot was tapped (muted, or back) |
-| `rhythm` | `{"state":"paused","rhythm":"chacarera","bpm":104}` | `playing` (a tap in the middle or the accept button), `paused` (stopped on the clock, choosing: the same), `stopped` (the other button, or the clock went: it left) |
+| `rhythm` | `{"state":"paused","rhythm":"chacarera","bpm":104}` | `playing` (a tap in the middle, or the accept button when bound to neither talk nor hold), `paused` (stopped on the clock, choosing: the same), `stopped` (the other button, or the clock went: it left) |
 
 ## Conventions
 

@@ -301,6 +301,22 @@ void scene_clear(scene_player_t *p) {
 
 void scene_play(scene_player_t *p, scene_t *sc) { scene_clear(p); start(p, sc); }
 
+static bool live(const scene_t *sc) {
+    if (sc->beat >= 0 || sc->wave >= 0) return true;
+    for (int n = 0; n < sc->nfixed; n++) if (sc->items[n].k == PK_ATLAS) return true;
+    return false;
+}
+bool scene_renew(scene_player_t *p, scene_t *sc) {
+    const scene_t *c = p->cur;
+    if (!c || p->back || !sc || !live(sc) || strcmp(c->pkg_id, sc->pkg_id) || strcmp(c->layout, sc->layout)) return false;
+    for (int i = 0; i < p->nq; i++) scene_free(p->q[i]);
+    p->nq = 0;
+    p->cur->idle = sc->idle;
+    scene_wake(p);
+    scene_free(sc);
+    return true;
+}
+
 bool scene_queue(scene_player_t *p, scene_t *sc) {
     if (!p->cur) { start(p, sc); return true; }
     if (p->nq >= SCENE_QUEUE_MAX) return false;

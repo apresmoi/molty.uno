@@ -3564,6 +3564,7 @@ static bool by_letter(const fluid_draw_t *d, const fluid_draw_opts_t *o, int k) 
     return false;
 }
 static void glass_move(fluid_draw_t *d, const fluid_draw_opts_t *o) {
+    if (!hdc_room(d)) return;                           /* (the glass's first frame: its cache not made yet) */
     const int W = d->W, N = W * d->H;
     int n = 0;
     for (int k = 0; k < N; k++) {

@@ -262,6 +262,10 @@ typedef struct {
 
 /** Replace what plays (and the queue) with sc. Takes ownership. */
 void scene_play(scene_player_t *p, scene_t *sc);
+/** sc is the live layout already up (the same package and layout, drawn from its player: a beat, a wave, the atlas): a
+ *  follow-up, so it stays in place (no change of picture, the queue dropped) and runs sc's ttl from now. Frees sc and
+ *  returns true; else false and nothing changes. */
+bool scene_renew(scene_player_t *p, scene_t *sc);
 /** Play sc after the queue (at once when nothing plays). Takes ownership; false when the
  *  queue is full (sc is not taken). */
 bool scene_queue(scene_player_t *p, scene_t *sc);

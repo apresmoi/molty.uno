@@ -2388,7 +2388,7 @@ static void fluid_task(void *arg) {
         }
         if (req >= 0) fd_request_state(&s_dir, req, req_hold);
         for (int q = 0; q < nsops; q++) {                   /* scenes, in the order they came */
-            if (sops[q].op == MOLE_SCENE_PLAY) scene_play(&s_sp, sops[q].sc);
+            if (sops[q].op == MOLE_SCENE_PLAY) { if (s_cur != ST_SCENE || !scene_renew(&s_sp, sops[q].sc)) scene_play(&s_sp, sops[q].sc); }
             else if (sops[q].op == MOLE_SCENE_CLEAR) scene_clear(&s_sp);
             else if (!scene_queue(&s_sp, sops[q].sc)) scene_free(sops[q].sc);
         }
@@ -3370,7 +3370,7 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
         s_ripq[s_ripn][2] = cJSON_IsNumber(k) ? fminf(3.f, fmaxf(0.f, (float)k->valuedouble)) : 1.6f;
         s_ripn++;
     }
-    bool state_given = (j = cJSON_GetObjectItem(root, "state")) && cJSON_IsString(j);
+    bool state_given = (j = cJSON_GetObjectItem(root, "state")) && cJSON_IsString(j), mooded = false;
     float hold_s = -1.f;                               /* mood's default (fluid_director.c) */
     if ((j = cJSON_GetObjectItem(root, "hold_s"))) {
         if (cJSON_IsNumber(j) && j->valuedouble >= 0 && j->valuedouble <= 3600) hold_s = (float)j->valuedouble;
@@ -3385,12 +3385,14 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
             s_req_mood = work ? CM_IDLE : m; s_req_work = work; s_req_hold_s = hold_s;
             /* a mood alone means "show me the creature in that mood" */
             if (!state_given) { s_req_state = ST_CREATURE; s_req_implied = true; }
+            mooded = true;
         }
     }
     if ((j = cJSON_GetObjectItem(root, "state")) && cJSON_IsString(j)) {
         int st;
         if (parse_state(j->valuestring, &st)) {
-            s_req_state = st; s_req_implied = false;
+            /* (the creature named with a mood, as the link's moods come: still only that mood over a scene) */
+            s_req_state = st; s_req_implied = st == ST_CREATURE && mooded;
             s_req_text_hold = st == ST_TEXT && cJSON_IsTrue(cJSON_GetObjectItem(root, "hold"));
         }
         else ret = ESP_ERR_INVALID_ARG;
