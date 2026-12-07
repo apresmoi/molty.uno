@@ -156,8 +156,8 @@ final class PhoneAgent {
                 warm(transcript, detail, port, lang, 700);
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
-                // the skill's own line first (an opener only when it is late), then its screen: a line spoken over a
-                // scene ends that scene on today's firmware, so the scene follows the line and stays its full time
+                // the skill's own line first (an opener only when it is late), then its screen (older firmware ended a
+                // scene when a line spoken over it ended); a follow-up over a live scene updates it in place
                 Future<PhoneSkills.Turn> planned = skills.plan(detail, transcript, lang, this::command);
                 PhoneSkills.Turn skill;
                 try {
@@ -178,6 +178,7 @@ final class PhoneAgent {
                 events.record(turn, "delegate_gap", json("text", line));
                 Future<?> lead = voice.submit(() -> {
                     trySpeak(turn, line);
+                    skills.leave(this::command);
                     try { command("mood", json("mood", "thinking")); } catch (Exception ignored) {}
                 });
                 delegate(turn, transcript, lang, line, lead, port);

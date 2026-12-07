@@ -42,7 +42,7 @@ try {
 } finally {
   rmSync(placeDir, { recursive: true, force: true });
 }
-// a change brings its screen back (a line spoken over a scene ends it on today's firmware); a stop clears it
+// a change brings its screen back (in place when it is up; older firmware ended it with the line); a stop clears it
 for (const kind of ["rhythm", "waves"]) {
   const screen = bundles[`${kind} ${kind === "rhythm" ? "samba" : "major"}`].cmds.find(({ name }) => name === "scene.play");
   bundles[`${kind} ${kind === "rhythm" ? "slower" : "minor"}`].cmds.push(screen);
