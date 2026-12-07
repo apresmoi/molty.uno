@@ -295,9 +295,9 @@ public final class VoiceService extends Service {
      * turn, so a breath in the middle of a sentence never hands the turn to Molty while the person still talks.
      */
     private void pause(WebSocket ws, String id, Listen listen) {
-        int langGuess = languages.classify(listen.text, -1) == listen.language ? listen.language : -1;
-        if (langGuess < 0 || !listen.canRefine || listen.recording.size() == 0) {
-            listen.rule.waitMs = -1;
+        int langGuess = listen.language;
+        if (!listen.canRefine || listen.recording.size() == 0) {
+            listen.rule.waitMs = 1100;
             return;
         }
         listen.pauseEnd = SystemClock.elapsedRealtime() - listen.rule.quietMs();
