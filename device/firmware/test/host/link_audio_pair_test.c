@@ -147,6 +147,11 @@ static unsigned ask_cancels;
 void link_ask_cancel(void) { ask_cancels++; }
 const char *link_identity_code(void) { return "ABCDEFGH"; }
 const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
+/* local_voice.h: what went to the direct voice link (the very frames of the relay's uplink) */
+static unsigned lv_frames, lv_ends; static size_t lv_bytes; static char lv_job[64];
+void local_voice_frame(const char *job, const int16_t *pcm, size_t n, bool end) {
+    (void)pcm; lv_frames++; lv_bytes+=n*2; lv_ends+=end; snprintf(lv_job,sizeof(lv_job),"%s",job);
+}
 static double sdk_hold_s;
 esp_err_t link_cmd_mood(const char *mood,double hold_s) { strcpy(sdk_mood,mood); sdk_hold_s=hold_s; return ESP_OK; }
 static unsigned mood_gen;            /* link_cmd.c's explicit-mood count (link_cmd_test.c) */
@@ -337,6 +342,12 @@ static void stop_it(void) { cJSON *a=cJSON_Parse("{\"job\":\"listen1\"}"),*r=NUL
 static void stop_no_speech(void) { cJSON *a=cJSON_Parse("{\"job\":\"listen1\",\"reason\":\"no_speech\"}"),*r=NULL; assert(link_audio_listen_stop(a,&r)==ESP_OK); cJSON_Delete(a); cJSON_Delete(r); }
 static void stop_turn_end(void) { cJSON *a=cJSON_Parse("{\"job\":\"listen1\",\"reason\":\"turn_end\"}"),*r=NULL; assert(link_audio_listen_stop(a,&r)==ESP_OK); cJSON_Delete(a); cJSON_Delete(r); }
 static void cancel_it(void) { link_audio_cancel(); }
+/* the phone's end of turn by the direct voice link (local_voice.h → link task) */
+static void direct(const char *m) { cJSON *j=cJSON_Parse(m); link_audio_direct_turn_end(j); cJSON_Delete(j); }
+static void direct_end(void) { direct("{\"t\":\"stt.turn_end\",\"id\":\"listen1\"}"); }
+static void direct_no_speech(void) { direct("{\"t\":\"stt.turn_end\",\"id\":\"listen1\",\"reason\":\"no_speech\"}"); }
+static void direct_other(void) { direct("{\"t\":\"stt.turn_end\",\"id\":\"listen2\"}"); }
+static void direct_bad(void) { direct("{\"t\":\"stt.turn_end\",\"id\":7}"); }
 static void mood_meanwhile(void) { explicit_mood("happy",0); }
 static void ask_meanwhile(void) { ask_pending=true; }
 #define CHIRPED_FULL() (chirp_writes>0 && chirp_samples==CHIRP_SAMPLES && sdk_drained==1 && !strcmp(ack_mood,"thinking") && ack_hold==LINK_ACK_THINK_S && sdk_speaker_begins==sdk_speaker_ends)
@@ -1085,6 +1096,22 @@ static void test_tap_and_watchdog(void) {
     shake_setting=true; sdk_caps|=MOLTY_CAP_IMU; link_audio_relay_adopts(false);
 }
 
+/* The direct voice link: every frame the relay gets goes to the phone too, and the phone's own end
+ * of turn ends the listen as the relay's listen_stop does (the relay's, later, finds it ended). */
+static void test_direct_link(void) {
+    const char *k;
+    lv_frames=lv_ends=0; lv_bytes=0;
+    k=ack_listen(",\"vad\":false",speech_fill,direct_end);
+    assert(!strcmp(k,"chirp") && !strcmp(bin_reason,"turn_end") && CHIRPED_FULL());
+    assert(lv_frames==bin_frames && lv_bytes==bin_bytes && lv_ends==1 && !strcmp(lv_job,"listen1"));
+    /* the phone heard nobody: no_speech, never acknowledged */
+    k=ack_listen(",\"vad\":false",speech_fill,direct_no_speech); assert(!strcmp(bin_reason,"no_speech") && NO_ACK());
+    /* another job's end, or a malformed one: ignored, the window ends the listen */
+    k=ack_listen_ms(1500,",\"vad\":false",speech_fill,direct_other); assert(!strcmp(bin_reason,"max"));
+    k=ack_listen_ms(1500,",\"vad\":false",speech_fill,direct_bad); assert(!strcmp(bin_reason,"max"));
+    /* nothing running: nothing happens */
+    direct_end(); assert(!link_audio_busy());
+}
 static void test_shake_talk(void) {
     audio_job_t job;
     /* the adoption flow, sample for sample: on a board without an IMU (no settle trim —
@@ -1373,9 +1400,9 @@ int main(void) {
     sdk_count_cjson();                    /* the soak counts cJSON blocks too */
     assert(link_audio_init()==ESP_OK && link_pair_init()==ESP_OK);
     s_up_inline = true;   /* no sender task on the host: record() sends as it queues */
-    test_say(); test_mood_survives(); test_pair(); test_unsupported(); test_ring(); test_ring_color(); test_ask_cancel(); test_listen_stop(); test_listen_window(); test_say_cues(); test_say_text(); test_say_gate(); test_say_marks(); test_chirp_sound(); test_ack(); test_shake_talk(); test_tap_and_watchdog(); test_say_stall(); test_front_say(); test_long_front_say(); test_link_drop(); test_shake_settle(); test_resend(); test_reactions(); test_soak(); test_enter_private_blocks_uplink();
+    test_say(); test_mood_survives(); test_pair(); test_unsupported(); test_ring(); test_ring_color(); test_ask_cancel(); test_listen_stop(); test_listen_window(); test_say_cues(); test_say_text(); test_say_gate(); test_say_marks(); test_chirp_sound(); test_ack(); test_direct_link(); test_shake_talk(); test_tap_and_watchdog(); test_say_stall(); test_front_say(); test_long_front_say(); test_link_drop(); test_shake_settle(); test_resend(); test_reactions(); test_soak(); test_enter_private_blocks_uplink();
     /* activity log: every accepted job (done, failed, cancelled, refused frames, adopted shakes) ended its tag */
     assert(sdk_job_begins>0 && sdk_job_begins==sdk_job_ends);
     cJSON_Delete(sdk_sent); free(s_jobs); free(s_done); free(s_ring);
-    puts("LINK AUDIO/PAIR PASS: job tags begin/end on every path, paced PCM, final playback drain, errors, cmd-time text/mood, explicit moods outlive jobs, pairing reasons, board caps, listening ring (+ ring_color), ask cancellation, listen_stop (turn_end; no_speech never acknowledged), listen window (30 s, unlimited, setting), say word cues follow playback, turn acknowledgement (chirp + thinking: which ends ack, opt-outs, setting, screen owners, cut by the next job), shake to talk (a local listen at once, adopted by the relay with its job id + end of turn and the audio replayed, or ending quietly: unclaimed / declined / link down; never over another owner, the setting, or a relay that does not adopt), shake settle trim (510 ms: stillness confirmed, capped 600, no IMU), uplink resend in order + overflow drops oldest + flush deadline, listener reactions (hints, warmup, idle off, owners, the relay's reaction never cut short, the baseline while a voice talks), soak: 200 turn rounds (say cues/marks, reacts/hints, shake adopt/decline, link drop, resend, no_speech, failed says) give back every block");
+    puts("LINK AUDIO/PAIR PASS: job tags begin/end on every path, paced PCM, final playback drain, errors, cmd-time text/mood, explicit moods outlive jobs, pairing reasons, board caps, listening ring (+ ring_color), ask cancellation, listen_stop (turn_end; no_speech never acknowledged), the direct voice link (every frame teed, the phone's end of turn), listen window (30 s, unlimited, setting), say word cues follow playback, turn acknowledgement (chirp + thinking: which ends ack, opt-outs, setting, screen owners, cut by the next job), shake to talk (a local listen at once, adopted by the relay with its job id + end of turn and the audio replayed, or ending quietly: unclaimed / declined / link down; never over another owner, the setting, or a relay that does not adopt), shake settle trim (510 ms: stillness confirmed, capped 600, no IMU), uplink resend in order + overflow drops oldest + flush deadline, listener reactions (hints, warmup, idle off, owners, the relay's reaction never cut short, the baseline while a voice talks), soak: 200 turn rounds (say cues/marks, reacts/hints, shake adopt/decline, link drop, resend, no_speech, failed says) give back every block");
 }

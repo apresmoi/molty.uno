@@ -16,6 +16,13 @@ Use the same arm64 llama.cpp Android executable and GGUF as the phone rig. The e
 
 Open **Settings**, import the ZIP, enter Molty's relay, device ID and link code, and choose **Pair voice box**. Tap Molty to approve. Start the voice box and leave its foreground notification running. Use a relay that supports external voice and handles language data from the box for localized fillers and ASCII display text. Set its voice mode to `auto` or `box`. Add a paired agent token in Settings to let Home check device status through the relay.
 
+## Direct link to Molty
+
+When Molty and the phone share a network, Molty sends its audio straight to the app and the app's end of
+turn goes straight back. The relay still runs the turn and stays the fallback. It needs Molty's voice key:
+use **Find Molty on Wi-Fi** in pairing once, then restart the voice box. The app listens on TCP
+port 47811 and advertises `_molty-voice._tcp`. Details: `docs/AGENT-LINK.md` "Direct voice link".
+
 ## On-device replies
 
 The on-device model answers simple turns, chooses bundled skills, or speaks a

@@ -17,11 +17,13 @@ static char s_bound_url[LINK_URL_MAX];
 static bool s_use_bound;
 static uint8_t s_key[32];
 static char s_owner_key[33];
+static char s_voice_key[65];   /* the direct voice link's key (local_voice_proto.h): never sent to the relay */
 static int64_t s_rotated;
 
 const char *link_identity_id(void) { return s_use_bound ? s_bound_id : s_id; }
 const char *link_identity_code(void) { return s_code; }
 const char *link_identity_owner_key(void) { return s_owner_key; }
+const char *link_identity_voice_key(void) { return s_voice_key; }
 
 static uint32_t random_word(void *ctx) { (void)ctx; return esp_random(); }
 
@@ -128,6 +130,18 @@ esp_err_t link_identity_init(void)
             e = nvs_set_str(n, "owner_key", s_owner_key);
             dirty = true;
         } else if (e == ESP_OK && owner_len != sizeof(s_owner_key)) e = ESP_ERR_INVALID_SIZE;
+    }
+    if (e == ESP_OK) {
+        size_t voice_len = sizeof(s_voice_key);
+        e = nvs_get_str(n, "voice_key", s_voice_key, &voice_len);
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            uint8_t bytes[32];
+            esp_fill_random(bytes, sizeof(bytes));
+            for (size_t i = 0; i < sizeof(bytes); i++) snprintf(s_voice_key + i * 2, 3, "%02x", bytes[i]);
+            memset(bytes, 0, sizeof(bytes));
+            e = nvs_set_str(n, "voice_key", s_voice_key);
+            dirty = true;
+        } else if (e == ESP_OK && voice_len != sizeof(s_voice_key)) e = ESP_ERR_INVALID_SIZE;
     }
     if (e == ESP_OK && dirty) e = nvs_commit(n);
     nvs_close(n);

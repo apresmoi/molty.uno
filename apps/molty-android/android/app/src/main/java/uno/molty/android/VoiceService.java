@@ -46,6 +46,11 @@ public final class VoiceService extends Service {
     private int talkerPort;
     private TurnLog log;
     private PhoneAgent agent;
+    /** Molty on the same network: mic frames and the end of turn skip the relay (LocalVoice). */
+    private final LocalVoice local = new LocalVoice(this::queue, frame -> {
+        WebSocket ws = socket;
+        if (ws != null) audio(ws, ByteString.of(frame));
+    });
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -60,6 +65,7 @@ public final class VoiceService extends Service {
         startForeground(1, new Notification.Builder(this, "voice")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Molty voice box")
             .setContentText("Voice runs on this phone").setContentIntent(open).setOngoing(true).build());
+        local.start(this, getSharedPreferences("voice", MODE_PRIVATE));
         queue(this::start);
     }
 
@@ -163,8 +169,12 @@ public final class VoiceService extends Service {
                         "voices", new JSONArray(Arrays.asList("vctk/p236_023.wav", "daniela")), "stt", true, "tts", true,
                         "engine", "phone", "default_voice", "vctk/p236_023.wav", "opener", true)));
                 }
-                @Override public void onMessage(WebSocket ws, String message) { queue(() -> receive(ws, message)); }
-                @Override public void onMessage(WebSocket ws, ByteString data) { queue(() -> audio(ws, data)); }
+                @Override public void onMessage(WebSocket ws, String message) {
+                    queue(() -> { if (ws == socket) local.relayText(message); receive(ws, message); });
+                }
+                @Override public void onMessage(WebSocket ws, ByteString data) {
+                    queue(() -> { for (byte[] f : local.relayAudio(data.toByteArray())) audio(ws, ByteString.of(f)); });
+                }
                 @Override public void onClosing(WebSocket ws, int code, String reason) { ws.close(code, null); }
                 @Override public void onClosed(WebSocket ws, int code, String reason) {
                     queue(() -> reconnect(ws, code == 4401));
@@ -571,6 +581,7 @@ public final class VoiceService extends Service {
         if (ws == socket && !stopped && !Thread.currentThread().isInterrupted()) {
             event(message.optString("id"), "relay_out", message);
             ws.send(message.toString());
+            local.relayOut(message);
         }
     }
 
@@ -595,6 +606,7 @@ public final class VoiceService extends Service {
         refiner.shutdownNow();
         agentWork.shutdownNow();
         agent.close();
+        local.close();
         prefill.shutdownNow();
         try { relay.execute(this::clearTurns); } catch (RejectedExecutionException ignored) {}
         relay.shutdown();

@@ -27,6 +27,10 @@ molty-voice check --engine laptop                           # a line through its
 molty-voice run --engine laptop                             # or "engine" in ~/.config/molty-voice/config.json
 ```
 
+The phone tier also talks to Molty directly on a shared network (Molty on the phone's hotspot, or both on home
+Wi-Fi): mic frames and the end of turn skip the relay, which stays in charge and keeps its own copy as the
+fallback. See [AGENT-LINK.md](AGENT-LINK.md#direct-voice-link).
+
 ## The laptop tier
 
 The laptop engine plays the GPU box's `kyutai` part (STT and TTS for the relay, the same messages), with no GPU and no

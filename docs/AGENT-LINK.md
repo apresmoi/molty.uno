@@ -1961,6 +1961,46 @@ Workers AI and OpenAI use batch transcription.
 A box may also run the [voice front](#voice-front) itself: engine `realtime` (a realtime model with
 the owner's key) or `haru` (Haru-4B, Kyutai STT and a local model on the box's GPU, no key).
 
+### Direct voice link
+
+When Molty and the phone app's voice box share a network (Molty on the phone's hotspot, or both on home
+Wi-Fi), Molty also talks to the app directly. The relay still runs every turn: it starts the listen, sends
+`stt.start` to the box and gets every mic frame as before. The direct link only skips the relay for the two
+messages that sit on the turn's critical path.
+
+- **Mic frames up:** Molty sends each listen frame to the phone as well as to the relay, in the device framing
+  plus `"o"`, the frame's byte offset in the listen. The app maps the frame's job (`s`) to its listen through
+  `stt.start`'s `turn_id` and feeds speech recognition whichever copy of each byte arrives first.
+- **End of turn down:** the app sends its `{"t":"stt.turn_end","id","reason"?}` to the relay and, with `id` set
+  to Molty's job, straight to Molty. Molty ends the listen as `listen_stop` would. The relay's own
+  `listen_stop`, later, finds the listen ended. A held listen (`hold`) ignores it, as the relay does.
+- **Failover:** the relay copy never stops, so a dead direct link drops no sample and no turn. Molty
+  reconnects on its own when the phone answers again.
+
+The app listens on TCP port 47811 and advertises `_molty-voice._tcp`. Molty tries the last phone that
+answered, its Wi-Fi gateway (the phone's hotspot) and every `_molty-voice._tcp` it finds, every 4 to 30 s.
+
+**Key and encryption.** Molty keeps a random 32-byte voice key (`voice_key`, 64 hex characters) in NVS. Only
+its local console shows it (`GET /api/link`); the app saves it when it reads Molty from Wi-Fi during pairing.
+The key never goes to the relay. Forget link replaces it. Both sides prove the key before anything else
+crosses (`device/firmware/main/link/local_voice_proto.h`): Molty sends `MLV1` and a random nonce, the phone
+answers its nonce and an HMAC-SHA256 tag, and Molty answers its own tag. Molty sends no audio to a phone
+that failed, and the phone takes none from such a Molty. Every later record is sealed with AES-256-GCM under
+per-connection keys (HKDF of both nonces) and a counter, so a record cannot be read, changed or replayed.
+The whole message is sealed, ids included: no relay needs to route it. Under end-to-end encryption
+(`mode: "private"`) voice is off on the board, and the direct link sends nothing either.
+
+| Measured | p50 | p90 |
+|---|---|---|
+| Direct path cost per mic frame (seal, TCP, open, merge; loopback, `LocalVoiceTest`) | 0.36 ms | 0.51 ms |
+| One round trip to the relay's edge from a home connection (TCP connect) | 19.2 ms | 20.7 ms |
+
+Each relay leg takes about one edge round trip plus the hop to the device's Durable Object. The direct link
+removes two legs from each turn: the last mic frame reaches the phone about one round trip sooner, and Molty
+hears the end of turn one more round trip sooner, which starts its acknowledgement chirp. That is at least
+40 ms a turn on home Wi-Fi. On the phone's hotspot both legs ride mobile data, so expect roughly two cellular
+round trips, typically 80 to 160 ms; this is an estimate, not yet measured on a device.
+
 ### Owner API (console)
 
 The same owner key authorizes `GET /v1/devices/<id>/agents` and

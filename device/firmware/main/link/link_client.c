@@ -1,4 +1,5 @@
 #include "link_client.h"
+#include "local_voice.h"
 #include "link_identity.h"
 #include "link_protocol.h"
 #include "link_cmd.h"
@@ -44,7 +45,9 @@ void atlas_clear(void);
 #include "power.h"
 #define LINK_DEFAULT_URL CONFIG_MOLTY_DEFAULT_RELAY   /* main/Kconfig.projbuild */
 #define LINK_USB_PROXY_HOST "10.13.37.2"
+#ifndef LINK_USB_PROXY_PORT   /* host tests point it at a closed port: a voice-box proxy running on the test machine */
 #define LINK_USB_PROXY_PORT 8788
+#endif
 static const char *TAG = "agent_link";
 static char s_url[LINK_URL_MAX] = LINK_DEFAULT_URL;
 static SemaphoreHandle_t s_config, s_send;
@@ -62,10 +65,18 @@ static TaskHandle_t s_link_task;
 static uint8_t *s_rx;
 static size_t s_rx_len, s_frame_offset;
 static uint8_t s_opcode;
-typedef struct { uint8_t *data; size_t len; uint8_t opcode; bool open; bool wake; } rx_msg_t;
+typedef struct { uint8_t *data; size_t len; uint8_t opcode; bool open; bool wake; bool local; } rx_msg_t;
 static atomic_uint s_rx_n, s_rx_drop, s_rx_most, s_turn_us;   /* link_rx_stats */
 
 bool link_client_connected(void) { return atomic_load(&s_connected); }
+
+void link_client_post_local(const cJSON *j)
+{
+    char *text = s_rxq ? cJSON_PrintUnformatted(j) : NULL;
+    if (!text) return;
+    rx_msg_t m = {.data = (uint8_t *)text, .len = strlen(text), .opcode = 1, .local = true};
+    if (xQueueSend(s_rxq, &m, 0) != pdTRUE) free(text);   /* the relay's own copy still comes */
+}
 
 void link_rx_stats(link_rx_stats_t *out)
 {
@@ -667,6 +678,11 @@ static void link_task(void *arg)
         if (got) {
             if (m.wake) {
                 /* Control wakeup (revoke/forget/private switch): drained at top of next loop. */
+            } else if (m.local) {
+                /* the phone's end of turn by the direct voice link (local_voice.h) */
+                cJSON *j = cJSON_ParseWithLength((const char *)m.data, m.len);
+                if (j) link_audio_direct_turn_end(j);
+                cJSON_Delete(j);
             } else if (m.open) {
                 if (!via_usb) {
                     hello_sent = send_hello(announced, announced_inv, NULL);
@@ -767,6 +783,8 @@ static esp_err_t http_get(httpd_req_t *r)
     cJSON_AddStringToObject(j, "device_id", share ? link_identity_id() : "");
     cJSON_AddStringToObject(j, "link_code", (share && !priv) ? link_identity_code() : "");
     if (share) cJSON_AddStringToObject(j, "owner_key", link_identity_owner_key());
+    if (share && !priv) cJSON_AddStringToObject(j, "voice_key", link_identity_voice_key());   /* the direct voice link's (local_voice.h) */
+    local_voice_status(j);
     cJSON_AddBoolToObject(j, "forget_pending", pending);
     cJSON_AddStringToObject(j, "relay_url", s_url);
     if (share) link_pair_status(j);
@@ -1008,6 +1026,7 @@ esp_err_t link_client_init(void)
     link_identity_select_relay(s_url);
     e = link_pair_init(); if (e != ESP_OK) return e;
     e = link_audio_init(); if (e != ESP_OK) return e;
+    e = local_voice_init(); if (e != ESP_OK) return e;
     link_cmd_init();
     e = link_e2e_init(had_existing_link, &s_e2e_ops);
     if (e != ESP_OK) return e;

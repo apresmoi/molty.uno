@@ -134,6 +134,8 @@ idf_component_register(
         "link/link_connect.c"    # TLS handshakes on a task that holds no mutex (wraps esp_transport_connect)
         "link/link_cmd.c"
         "link/link_audio.c"
+        "link/local_voice.c"     # the direct voice link to the phone on the same network
+        "link/local_voice_proto.c"   # its handshake and sealed records (plain C, host-tested)
         "link/link_uplink.c"     # the listen's uplink ring: resend in order (plain C, host-tested)
         "link/listen_react.c"    # listener reactions: nod / glance / perk while the human speaks (host-tested)
         "link/link_pair.c"

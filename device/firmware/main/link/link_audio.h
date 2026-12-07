@@ -8,6 +8,10 @@ esp_err_t link_audio_init(void);
 esp_err_t link_audio_say(const cJSON *args, cJSON **result);
 esp_err_t link_audio_listen(const cJSON *args, cJSON **result);
 esp_err_t link_audio_listen_stop(const cJSON *args, cJSON **result);
+/* Link task: the phone's {"t":"stt.turn_end","id","reason"?} by the direct voice link (local_voice.h):
+ * ends that listen as the relay's listen_stop would (the relay's own, later, finds it ended), never a
+ * held listen nor a shake's listen still waiting to be adopted. */
+void link_audio_direct_turn_end(const cJSON *msg);
 esp_err_t link_audio_receive(const void *data, size_t len);
 void link_audio_tick(void);
 void link_audio_cancel(void);

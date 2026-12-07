@@ -140,6 +140,15 @@ esp_err_t link_identity_bind_id(const char *relay_url) { (void)relay_url; return
 const char *link_identity_id(void) { return "molty-abcdefghij"; }
 const char *link_identity_code(void) { return test_code; }
 const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
+const char *link_identity_voice_key(void) { return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; }
+/* local_voice.h: the direct voice link (its own task, not run here) */
+esp_err_t local_voice_init(void) { return ESP_OK; }
+void local_voice_status(cJSON *j) { cJSON_AddObjectToObject(j, "direct"); }
+static unsigned direct_ends;   /* the phone's end of turn, handed to the link task */
+void link_audio_direct_turn_end(const cJSON *m) {
+    assert(!strcmp(cJSON_GetObjectItem(m,"t")->valuestring,"stt.turn_end") && !strcmp(cJSON_GetObjectItem(m,"id")->valuestring,"j1"));
+    direct_ends++;
+}
 bool link_identity_tick(void) { return false; }
 cJSON *link_identity_hello(void) { return cJSON_Parse("{\"t\":\"hello\"}"); }
 esp_err_t link_identity_forget(void) {
@@ -219,8 +228,13 @@ static void tick(void) {
         httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
         assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring, link_identity_id()));
         /* the creature and do not disturb went up once on the welcome; a change goes up too, on the same socket */
-        if(link_client_connected() && !stage) { assert(creatures==1 && dnds==1 && !dnd_last); strcpy(test_code,"JKLMNPQR"); creature_gen++; dnd_on=true; dnd_gen++; stage++; }
-        else if(codes) { assert(starts==1 && stops==0 && hellos==1 && creatures==2 && dnds==2 && dnd_last); longjmp(stopped,1); }
+        if(link_client_connected()) assert(strlen(cJSON_GetObjectItem(sdk_sent,"voice_key")->valuestring)==64 && cJSON_GetObjectItem(sdk_sent,"direct"));
+        if(link_client_connected() && !stage) {
+            assert(creatures==1 && dnds==1 && !dnd_last); strcpy(test_code,"JKLMNPQR"); creature_gen++; dnd_on=true; dnd_gen++; stage++;
+            /* the phone's end of turn by the direct link reaches the link task */
+            cJSON *m=cJSON_Parse("{\"t\":\"stt.turn_end\",\"id\":\"j1\"}"); direct_ends=0; link_client_post_local(m); cJSON_Delete(m);
+        }
+        else if(codes) { assert(starts==1 && stops==0 && hellos==1 && creatures==2 && dnds==2 && dnd_last && direct_ends==1); longjmp(stopped,1); }
     } else if(scenario==6) {
         if (link_client_connected() && !stage) {
             const char *body = "{\"relay_url\":\"ws://relay.example:8787\"}";
@@ -288,7 +302,7 @@ static void run(unsigned which,unsigned code) {
     httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
     assert(!cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring[0]);
     assert(!cJSON_GetObjectItem(sdk_sent,"link_code")->valuestring[0]);
-    assert(!cJSON_GetObjectItem(sdk_sent,"owner_key"));
+    assert(!cJSON_GetObjectItem(sdk_sent,"owner_key") && !cJSON_GetObjectItem(sdk_sent,"voice_key"));
     starts=stops=hellos=codes=forgets=wipes=steps=stage=creatures=dnds=0; dnd_on=false; dnd_gen=1;
     sdk_now=close_at=forget_at=0; scenario=which; injected_close=code; sdk_wait=tick;
     logs=0; prev_left=which==5 ? 1 : 0; cur_left=which==5 ? 1 : 0;

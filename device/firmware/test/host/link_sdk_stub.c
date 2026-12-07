@@ -11,7 +11,7 @@ int64_t sdk_now;
 void (*sdk_wait)(void);
 unsigned sdk_random, sdk_commits, sdk_erases;
 char sdk_forget[2];
-char sdk_id[64], sdk_owner_key[33], sdk_url[384], sdk_bound_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
+char sdk_id[64], sdk_owner_key[33], sdk_voice_key[65], sdk_url[384], sdk_bound_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
 const char *sdk_saved_state = "{\"state\":\"blob\"}";
 uint8_t sdk_key[32];
 size_t sdk_key_len, sdk_written;
@@ -38,6 +38,7 @@ static char *nvs_string(const char *key)
 {
     if (!strcmp(key, "device_id")) return sdk_id;
     if (!strcmp(key, "owner_key")) return sdk_owner_key;
+    if (!strcmp(key, "voice_key")) return sdk_voice_key;
     if (!strcmp(key, "link_forget")) return sdk_forget;
     if (!strcmp(key, "bound_url")) return sdk_bound_url;
     assert(!strcmp(key, "link_url"));
@@ -52,7 +53,7 @@ esp_err_t nvs_get_str(nvs_handle_t n, const char *key, char *out, size_t *len) {
 esp_err_t nvs_set_str(nvs_handle_t n, const char *key, const char *value) {
     (void)n; strcpy(nvs_string(key),value); return ESP_OK;
 }
-esp_err_t nvs_erase_all(nvs_handle_t n) { (void)n; sdk_erases++; sdk_id[0]=sdk_owner_key[0]=sdk_url[0]=sdk_bound_url[0]=sdk_forget[0]=0; sdk_key_len=0; return ESP_OK; }
+esp_err_t nvs_erase_all(nvs_handle_t n) { (void)n; sdk_erases++; sdk_id[0]=sdk_owner_key[0]=sdk_voice_key[0]=sdk_url[0]=sdk_bound_url[0]=sdk_forget[0]=0; sdk_key_len=0; return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t n) { (void)n; sdk_commits++; return ESP_OK; }
 uint32_t esp_random(void) { return sdk_random++; }
 void esp_fill_random(void *p, size_t n) { for (size_t i=0;i<n;i++) ((uint8_t *)p)[i]=esp_random(); }

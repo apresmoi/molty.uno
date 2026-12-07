@@ -13,6 +13,7 @@
 #include "self_update.h"
 #include "link_uplink.h"
 #include "listen_react.h"
+#include "local_voice.h"
 #include "shake_settle.h"
 #include "cute_act.h"
 
@@ -646,6 +647,7 @@ static void rec_emit(rec_t *r, bool end)
     } else {
         up_lock(); uplink_push(&s_up, &m, r->acc); up_unlock();
     }
+    local_voice_frame(r->h.stream, r->acc, r->have, end);   /* the same frame, straight to the phone (local_voice.h) */
     r->have = 0; r->nlv = 0; r->clip = 0;
     if (end) r->lv_n = 0, r->lv_acc = 0;
     up_kick();
@@ -1327,6 +1329,21 @@ esp_err_t link_audio_listen_stop(const cJSON *args, cJSON **out)
     cJSON_AddBoolToObject(result, "stopping", mine);
     *out = result;
     return ESP_OK;
+}
+
+void link_audio_direct_turn_end(const cJSON *msg)
+{
+    if (link_e2e_is_private() || (s_hold_job && link_audio_job_gen() == s_hold_gen)) return;   /* held: the release ends it */
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(msg, "id"), *why = cJSON_GetObjectItemCaseSensitive(msg, "reason");
+    if (!cJSON_IsString(id) || atomic_load(&s_pend) == PEND_WAIT) return;   /* a shake's listen is the relay's to decline */
+    cJSON *args = cJSON_CreateObject(), *out = NULL;
+    if (!args) return;
+    cJSON_AddStringToObject(args, "job", id->valuestring);
+    cJSON_AddStringToObject(args, "reason", cJSON_IsString(why) && !strcmp(why->valuestring, "no_speech") ? "no_speech" : "turn_end");
+    if (link_audio_listen_stop(args, &out) == ESP_OK && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(out, "stopping")))
+        mole_diag_event(false, "listen.direct_end %s", id->valuestring);
+    cJSON_Delete(out);
+    cJSON_Delete(args);
 }
 
 esp_err_t link_audio_receive(const void *data, size_t len)

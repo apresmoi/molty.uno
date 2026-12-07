@@ -375,6 +375,8 @@ public final class PairingActivity extends Activity {
                     if (!ownerKey.isEmpty() && !r.isEmpty() && !d.isEmpty()) {
                         saved.edit().putString("owner:" + r.replaceAll("/+$", "") + ":" + d, ownerKey).apply();
                     }
+                    String voiceKey = link.optString("voice_key");   // the direct voice link's (LocalVoice)
+                    if (LocalVoice.key(voiceKey) != null && !d.isEmpty()) saved.edit().putString("voice_key:" + d, voiceKey).apply();
                     detailsOpen = r.isEmpty() || d.isEmpty();
                     showStep(2);
                     banner.show("Found Molty on Wi-Fi", false);
