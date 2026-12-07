@@ -65,13 +65,6 @@ final class PhoneRouting {
         return rawComplete(port, prompt, GRAMMAR, 14);
     }
 
-    static String complete(int port, String system, String text, String grammar, int tokens) throws Exception {
-        String prompt = "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" +
-            text.substring(0, Math.min(1400, text.length())) + "<|im_end|>\n" +
-            "<|im_start|>assistant\n<think>\n\n</think>\n\n";
-        return rawComplete(port, prompt, grammar, tokens);
-    }
-
     private static String rawComplete(int port, String prompt, String grammar, int tokens) throws Exception {
         JSONObject data = json("prompt", prompt, "n_predict", tokens, "cache_prompt", true,
             "id_slot", 0, "temperature", 0, "grammar", grammar, "stop", new org.json.JSONArray().put("\n"));

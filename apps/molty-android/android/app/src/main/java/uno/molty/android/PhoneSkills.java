@@ -2,29 +2,50 @@ package uno.molty.android;
 
 import static uno.molty.android.VoiceProtocol.json;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.concurrent.*;
 import org.json.*;
 
+/**
+ * The phone's skills: what Molty shows and says for a routed tool. A turn is planned first (its line from the skill's
+ * real result, in the turn's language), then Molty speaks the line, then the screen follows. Today's firmware ends a
+ * scene when a line spoken over it ends, so a scene goes up after the line and stays its full time.
+ */
 final class PhoneSkills {
     interface Commands { JSONObject send(String name, JSONObject args) throws Exception; }
-    private static final String[][] BODIES = {
-        {"Sun", "sun", "sol"}, {"Moon", "moon", "luna"}, {"Mercury", "mercury", "mercurio"},
-        {"Venus", "venus", "venus"}, {"Mars", "mars", "marte"}, {"Jupiter", "jupiter", "júpiter"},
-        {"Saturn", "saturn", "saturno"}, {"Uranus", "uranus", "urano"},
-        {"Neptune", "neptune", "neptuno"}, {"Pluto", "pluto", "plutón"}
-    };
-    private final Context context;
-    private volatile JSONObject cachedBundles;
-    private volatile boolean atlasLoaded;
 
-    PhoneSkills(Context context) { this.context = context; }
+    /** A planned turn: changes already applied, loads to send while Molty speaks, the screen to show after. */
+    static final class Turn {
+        final String request, say;
+        final JSONArray prep = new JSONArray(), show = new JSONArray(), applied = new JSONArray();
+        final Object facts;
+        boolean atlasLoads;
+        Turn(String request, String say, Object facts) { this.request = request; this.say = say; this.facts = facts; }
+        JSONObject json() throws JSONException {
+            return VoiceProtocol.json("skill", request, "say", say, "facts", facts, "commands", applied);
+        }
+    }
+
+    static final long LINE_BUDGET_MS = 700;
+    private static final String SHOWN = "scene\\.(play|queue|clear)|atlas\\.show|rhythm\\.play|wave\\.play";
+    private static final String CHANGES = "rhythm\\.(set|stop)|wave\\.(set|stop)";
+    private final Context context;
+    private final ExecutorService planner = Executors.newSingleThreadExecutor();
+    private volatile JSONObject cachedBundles;
+    private CompletableFuture<WebView> skyReady;
+    private volatile String atlasSubject;
+    private volatile int bpm = 100;
+
+    PhoneSkills(Context context) {
+        this.context = context;
+        ready();
+    }
 
     String intro(String request, int lang) {
         String kind = request.split(" ", 2)[0];
@@ -32,6 +53,88 @@ final class PhoneSkills {
         if ("rhythm".equals(kind)) return Speech.INTROS[lang][1];
         if ("waves".equals(kind)) return Speech.INTROS[lang][2];
         return Speech.INTROS[lang][3];
+    }
+
+    /** Plans the turn on the skills' own thread: a change (slower, minor, stop) is applied here, so its line can say what happened. */
+    Future<Turn> plan(String request, String transcript, int lang, Commands commands) {
+        return planner.submit(() -> planNow(request, transcript, lang, commands));
+    }
+
+    /** The loads Molty needs before the screen (the atlas's objects), sent while it speaks. */
+    void prepare(Turn turn, Commands commands) throws Exception {
+        if (turn.atlasLoads) {
+            JSONArray loads = new JSONArray(evaluate("moltyAtlasLoads(" + System.currentTimeMillis() + ")"));
+            for (int i = 0; i < loads.length(); i++) turn.prep.put(loads.get(i));
+        }
+        apply(turn, turn.prep, commands);
+    }
+
+    /** The screen, once the line is spoken. */
+    void show(Turn turn, Commands commands) throws Exception { apply(turn, turn.show, commands); }
+
+    private void apply(Turn turn, JSONArray cmds, Commands commands) throws Exception {
+        for (int i = 0; i < cmds.length(); i++) {
+            JSONObject cmd = cmds.getJSONObject(i);
+            JSONObject result = commands.send(cmd.getString("name"), cmd.getJSONObject("args"));
+            turn.applied.put(json("name", cmd.getString("name"), "result", result));
+            if ("rhythm.play".equals(cmd.getString("name"))) bpm = result.optInt("bpm", bpm);
+        }
+    }
+
+    private Turn planNow(String request, String transcript, int lang, Commands commands) throws Exception {
+        String[] parts = request.split(" ", 2);
+        if (parts.length != 2) throw new IOException("Unknown skill");
+        if ("mood happy".equals(request) || "act nod".equals(request)) {
+            Turn turn = new Turn(request, lang == 1 ? "Listo." : "Done.", null);
+            JSONObject args = json("mood".equals(parts[0]) ? "mood" : "action", parts[1]);
+            turn.applied.put(json("name", parts[0], "result", commands.send(parts[0], args)));
+            return turn;
+        }
+        if ("astro".equals(parts[0]) || "atlas".equals(parts[0])) return planSky(request, transcript, lang);
+        JSONObject bundle = bundles().getJSONObject(request);
+        String say = bundle.getJSONArray("say").getString(lang);
+        Turn turn = null;
+        JSONArray cmds = bundle.getJSONArray("cmds");
+        for (int i = 0; i < cmds.length(); i++) {
+            JSONObject cmd = new JSONObject(cmds.getJSONObject(i).toString());
+            String name = cmd.getString("name");
+            if (name.matches(CHANGES)) {
+                if ("rhythm.set".equals(name)) cmd.getJSONObject("args").put("bpm", Math.max(40, bpm - 20));
+                JSONObject result;
+                try {
+                    result = commands.send(name, cmd.getJSONObject("args"));
+                } catch (IOException idle) {
+                    if (!bundle.has("idle")) throw idle;
+                    return new Turn(request, bundle.getJSONArray("idle").getString(lang), json("playing", false));
+                }
+                if ("rhythm.set".equals(name)) bpm = result.optInt("bpm", bpm);
+                if (turn == null) turn = new Turn(request, String.format(java.util.Locale.ROOT, say, bpm), bundle.opt("facts"));
+                turn.applied.put(json("name", name, "result", result));
+            } else {
+                if (turn == null) turn = new Turn(request, String.format(java.util.Locale.ROOT, say, bpm), bundle.opt("facts"));
+                if (!name.matches(SHOWN)) throw new IOException("Unexpected skill command");
+                turn.show.put(cmd);
+            }
+        }
+        if (turn == null) throw new IOException("Empty skill");
+        return turn;
+    }
+
+    private Turn planSky(String request, String transcript, int lang) throws Exception {
+        String call = "moltyPlan(" + JSONObject.quote(request) + "," + JSONObject.quote(transcript == null ? "" : transcript) + ","
+            + lang + "," + (atlasSubject == null ? "null" : JSONObject.quote(atlasSubject)) + "," + System.currentTimeMillis() + ")";
+        JSONObject plan = new JSONObject(evaluate(call));
+        Turn turn = new Turn(request, plan.getString("say"), plan.opt("facts"));
+        if (plan.optBoolean("loads")) {
+            atlasSubject = plan.optString("subject", null);
+            turn.atlasLoads = true;
+        }
+        JSONArray cmds = plan.getJSONArray("cmds");
+        for (int i = 0; i < cmds.length(); i++) {
+            if (!cmds.getJSONObject(i).getString("name").matches(SHOWN)) throw new IOException("Unexpected skill command");
+            turn.show.put(cmds.get(i));
+        }
+        return turn;
     }
 
     private JSONObject bundles() throws Exception {
@@ -48,86 +151,33 @@ final class PhoneSkills {
         }
     }
 
-    private static String chartBodyLine(JSONObject facts, String transcript, int lang) {
-        if (facts == null || transcript == null) return "";
-        JSONObject bodies = facts.optJSONObject("bodies");
-        if (bodies == null) return "";
-        String lower = transcript.toLowerCase(Locale.ROOT);
-        for (String[] entry : BODIES) {
-            if (lower.contains(entry[1]) || lower.contains(entry[2])
-                    || lower.contains(entry[2].replace("ú", "u").replace("ó", "o"))) {
-                String value = bodies.optString(entry[0], "");
-                if (!value.isEmpty()) {
-                    String name = lang == 1 ? entry[2].substring(0, 1).toUpperCase(Locale.ROOT) + entry[2].substring(1) : entry[0];
-                    return lang == 1 ? name + " está en " + value + "." : name + " is in " + value + ".";
-                }
-            }
-        }
-        return "";
-    }
-
-    JSONObject run(String request, String transcript, int lang, Commands commands) throws Exception {
-        String[] parts = request.split(" ", 2);
-        if (parts.length != 2) throw new IOException("Unknown skill");
-        JSONObject plan;
-        if ("astro".equals(parts[0]) && parts[1].matches("tonight|chart|eclipse")) {
-            plan = astro(parts[1]);
-        } else if ("mood happy".equals(request) || "act nod".equals(request)) {
-            commands.send(parts[0], json("mood".equals(parts[0]) ? "mood" : "action", parts[1]));
-            return json("skill", request, "say", lang == 1 ? "Listo." : "Done.", "localized", true);
-        } else {
-            plan = bundles().getJSONObject(request);
-        }
-        JSONArray cmds = plan.getJSONArray("cmds");
-        JSONArray applied = new JSONArray();
-        boolean isAtlas = "atlas".equals(parts[0]);
-        boolean sawLoad = false;
-        for (int i = 0; i < cmds.length(); i++) {
-            JSONObject cmd = cmds.getJSONObject(i);
-            String name = cmd.getString("name");
-            if (!name.matches("(scene\\.(play|queue)|atlas\\.(load|show)|rhythm\\.(play|set|stop)|wave\\.(play|set|stop))")) {
-                throw new IOException("Unexpected skill command");
-            }
-            if (isAtlas && "atlas.load".equals(name)) {
-                sawLoad = true;
-                if (atlasLoaded) continue;
-            }
-            JSONObject result = commands.send(name, cmd.getJSONObject("args"));
-            applied.put(json("name", name, "result", result));
-        }
-        if (isAtlas && sawLoad) atlasLoaded = true;
-        String say = plan.optString("say");
-        boolean localized = false;
-        if ("astro chart".equals(request)) {
-            String specific = chartBodyLine(plan.optJSONObject("facts"), transcript, lang);
-            if (!specific.isEmpty()) {
-                say = specific;
-                localized = true;
-            }
-        }
-        return json("skill", request, "say", say, "localized", localized,
-            "facts", plan.opt("facts"), "commands", applied);
-    }
-
-    private JSONObject astro(String command) throws Exception {
-        CompletableFuture<JSONObject> result = new CompletableFuture<>();
-        Handler ui = new Handler(Looper.getMainLooper());
-        ui.post(() -> {
+    @SuppressLint("SetJavaScriptEnabled")
+    private synchronized CompletableFuture<WebView> ready() {
+        if (skyReady != null && !skyReady.isCompletedExceptionally()) return skyReady;
+        CompletableFuture<WebView> loading = new CompletableFuture<>();
+        skyReady = loading;
+        new Handler(Looper.getMainLooper()).post(() -> {
             WebView engine = new WebView(context);
             engine.getSettings().setJavaScriptEnabled(true);
             engine.getSettings().setBlockNetworkLoads(true);
             engine.setWebViewClient(new WebViewClient() {
-                @Override public void onPageFinished(WebView view, String url) {
-                    view.evaluateJavascript("moltyAstro(" + JSONObject.quote(command) + ")", raw -> {
-                        try {
-                            result.complete(new JSONObject((String) new JSONTokener(raw).nextValue()));
-                        } catch (Exception e) { result.completeExceptionally(e); }
-                        engine.destroy();
-                    });
-                }
+                @Override public void onPageFinished(WebView view, String url) { loading.complete(view); }
             });
-            engine.loadUrl("file:///android_asset/voice-skills/astro.html");
+            engine.loadUrl("file:///android_asset/voice-skills/sky.html");
         });
-        return result.get(6, TimeUnit.SECONDS);
+        return loading;
+    }
+
+    private String evaluate(String call) throws Exception {
+        WebView engine = ready().get(8, TimeUnit.SECONDS);
+        CompletableFuture<String> result = new CompletableFuture<>();
+        new Handler(Looper.getMainLooper()).post(() -> engine.evaluateJavascript(call, raw -> {
+            try {
+                Object value = new JSONTokener(raw).nextValue();
+                if (value instanceof String) result.complete((String) value);
+                else result.completeExceptionally(new IOException("Sky engine failed"));
+            } catch (Exception e) { result.completeExceptionally(e); }
+        }));
+        return result.get(10, TimeUnit.SECONDS);
     }
 }

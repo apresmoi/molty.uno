@@ -152,18 +152,23 @@ final class PhoneAgent {
                 warm(transcript, detail, port, lang, 700);
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
-                Future<?> lead = voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
-                JSONObject result = skills.run(detail, transcript, lang, this::command);
-                events.record(turn, "skill", result);
-                String facts = result.optString("say");
-                boolean localized = result.optBoolean("localized", false);
-                if (lang == 1 && !facts.isEmpty() && !localized) {
-                    facts = translate(facts, port);
+                // the skill's own line first (an opener only when it is late), then its screen: a line spoken over a
+                // scene ends that scene on today's firmware, so the scene follows the line and stays its full time
+                Future<PhoneSkills.Turn> planned = skills.plan(detail, transcript, lang, this::command);
+                PhoneSkills.Turn skill;
+                try {
+                    skill = planned.get(PhoneSkills.LINE_BUDGET_MS, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException late) {
+                    voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
+                    skill = planned.get();
                 }
-                if (!facts.isEmpty()) prepare(facts, lang);
-                warm(transcript, facts, port, lang, 300);
-                lead.get();
-                if (!facts.isEmpty()) speak(turn, facts);
+                String line = skill.say;
+                Future<?> said = voice.submit(() -> trySpeak(turn, line));
+                warm(transcript, line, port, lang, 300);
+                skills.prepare(skill, this::command);
+                said.get();
+                skills.show(skill, this::command);
+                events.record(turn, "skill", skill.json());
             } else {
                 String line = gap(lang);
                 events.record(turn, "delegate_gap", json("text", line));
@@ -177,6 +182,8 @@ final class PhoneAgent {
             events.record(turn, "route_error", json("type", e.getClass().getSimpleName(), "message", String.valueOf(e.getMessage())));
             if ("delegate".equals(route)) {
                 trySpeak(turn, lang == 1 ? "No pude conectar con el agente." : "I could not reach the agent.");
+            } else if ("tool".equals(route)) {
+                trySpeak(turn, lang == 1 ? "No pude mostrarlo en Molty." : "I couldn't show that on Molty.");
             }
         } finally {
             events.record(turn, "route_done", json("route", route));
@@ -308,28 +315,6 @@ final class PhoneAgent {
         warm(transcript, sanitize(all.toString().trim()), port, lang, 0);
         lead.get();
         voice.submit(() -> {}).get();
-    }
-
-    private static final String TRANSLATE = "Translate this spoken line to natural Rioplatense Spanish. "
-        + "Keep every number, name and fact exactly. Output only the translation.";
-
-    private String translate(String line, int port) throws Exception {
-        String base = settings.getString("delegate_url", "").replaceFirst("/+$", "");
-        String out = "";
-        if (!base.isEmpty()) {
-            JSONArray messages = new JSONArray().put(json("role", "system", "content", TRANSLATE))
-                .put(json("role", "user", "content", line));
-            Call call = subscription.newCall(chat(base, messages, false));
-            call.timeout().timeout(4, TimeUnit.SECONDS);
-            try (Response response = call.execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    out = new JSONObject(response.body().string()).getJSONArray("choices")
-                        .getJSONObject(0).getJSONObject("message").optString("content", "");
-                }
-            } catch (Exception ignored) {}
-        }
-        if (out.trim().isEmpty()) out = PhoneRouting.complete(port, TRANSLATE, line, null, 52);
-        return sanitize(out.replaceFirst("(?i)^\\s*(translation|traducci[oó]n)\\s*:\\s*", ""));
     }
 
     private Request chat(String base, JSONArray messages, boolean stream) {
