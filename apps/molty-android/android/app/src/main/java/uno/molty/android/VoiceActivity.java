@@ -7,10 +7,15 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -22,12 +27,15 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -44,7 +52,7 @@ import org.json.JSONObject;
  * Advanced connection fields and agent credentials stay tucked away until expanded.
  */
 public final class VoiceActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT = 2;
+    private static final int IMPORT = 1, EXPORT = 2, VOICE = 3;
     private static final long MODEL_LIMIT = 4L * 1024 * 1024 * 1024;
     private static final String[] LOGS = { TurnLog.PREVIOUS, TurnLog.FILE };
 
@@ -62,6 +70,8 @@ public final class VoiceActivity extends Activity {
     private EditText consoleInput, relayInput, deviceInput, ownerInput;
     private EditText apiInput, apiKeyInput, apiModelInput, agentTokenInput;
     private SegmentedControl voiceModeControl;
+    private final LinearLayout[] voiceRows = new LinearLayout[2];
+    private final TextView[] voiceSubtitles = new TextView[2];
 
     private boolean busy;
     private String lastServiceStatus = "";
@@ -153,6 +163,21 @@ public final class VoiceActivity extends Activity {
             () -> picker(IMPORT, Intent.ACTION_OPEN_DOCUMENT, "application/zip")));
         boxCard.addView(modelRow);
         addRow(this, content, boxCard, 8);
+
+        // Molty's voice, one list per language
+        addRow(this, content, sectionCaption(this, "Voice"), 24);
+        LinearLayout voiceCard = cardGroup(this);
+        String[] languages = {"English", "Spanish"};
+        for (int lang = 0; lang < 2; lang++) {
+            voiceSubtitles[lang] = mono(this, "", 11.5f, MUTED);
+            voiceRows[lang] = column(this, 0, 0);
+            voiceCard.addView(disclosureSection(languages[lang], voiceSubtitles[lang], voiceRows[lang]));
+            voiceCard.addView(hairline(this, 16));
+        }
+        voiceCard.addView(navRow("Add voice", mono(this, "Import a 10 to 20 s WAV clip", 11.5f, MUTED),
+            () -> picker(VOICE, Intent.ACTION_OPEN_DOCUMENT, "audio/*")));
+        addRow(this, content, voiceCard, 8);
+        refreshVoices();
 
         // 2. Molty device group
         addRow(this, content, sectionCaption(this, "Molty"), 24);
@@ -328,6 +353,133 @@ public final class VoiceActivity extends Activity {
         wrapper.addView(header);
         wrapper.addView(body);
         return wrapper;
+    }
+
+    private File models() { return new File(getFilesDir(), "models"); }
+
+    private static String voiceName(String name) {
+        String words = name.replace('-', ' ').replace('_', ' ');
+        return Character.toUpperCase(words.charAt(0)) + words.substring(1);
+    }
+
+    private void refreshVoices() {
+        for (int lang = 0; lang < 2; lang++) {
+            String chosen = Speech.voice(saved, lang);
+            voiceSubtitles[lang].setText(voiceName(chosen));
+            LinearLayout rows = voiceRows[lang];
+            rows.removeAllViews();
+            for (String name : Speech.voices(models(), lang)) {
+                int language = lang;
+                boolean piper = new File(models(), "voices/" + name + "/model.onnx").isFile() || "daniela".equals(name);
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(this, 16), dp(this, 10), dp(this, 14), dp(this, 10));
+                row.setBackground(ripple(this, 0x1a3ccf96, box(this, 0x00000000, 0, 0)));
+                row.setOnClickListener(v -> chooseVoice(language, name));
+                ImageView check = icon(this, R.drawable.ic_molty_check, 18, MINT);
+                check.setVisibility(name.equals(chosen) ? View.VISIBLE : View.INVISIBLE);
+                LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(dp(this, 18), dp(this, 18));
+                checkLp.rightMargin = dp(this, 12);
+                row.addView(check, checkLp);
+                LinearLayout text = new LinearLayout(this);
+                text.setOrientation(LinearLayout.VERTICAL);
+                text.addView(label(this, voiceName(name), 15f, name.equals(chosen) ? TEXT : TEXT_SOFT, SANS_MEDIUM));
+                addRow(this, text, mono(this, piper ? "Piper voice" : "Pocket clone", 11.5f, MUTED), 2);
+                row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(compactPill(this, "Play", ELEVATED, LINE_STRONG, TEXT_SOFT, () -> previewVoice(name, language)));
+                rows.addView(row);
+            }
+        }
+    }
+
+    private void chooseVoice(int lang, String name) {
+        String key = lang == 1 ? "voice_es" : "voice_en", previous = Speech.voice(saved, lang);
+        saved.edit().putString(key, name).apply();
+        refreshVoices();
+        Speech speech = VoiceService.active;
+        if (speech == null) {
+            banner.show("Molty speaks with " + voiceName(name) + " once the voice box starts", false);
+            return;
+        }
+        work(() -> {
+            if (speech.choose(lang, name)) return "Molty speaks with " + voiceName(name) + " from the next turn";
+            saved.edit().putString(key, previous).apply();
+            ui.post(this::refreshVoices);
+            throw new IOException(voiceName(name) + " could not load");
+        });
+    }
+
+    /** Plays a short line in a voice on the phone speaker, without changing Molty's voice. */
+    private void previewVoice(String name, int lang) {
+        Speech speech = VoiceService.active;
+        if (speech == null) {
+            banner.show("Start the voice box to hear voices", true);
+            return;
+        }
+        new Thread(() -> {
+            AudioTrack track = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(32000).build();
+            int[] frames = {0};
+            try {
+                track.play();
+                speech.preview(name, lang, pcm -> frames[0] += track.write(pcm, 0, pcm.length) / 2);
+                long deadline = SystemClock.elapsedRealtime() + 2000 + frames[0] / 16;
+                while (track.getPlaybackHeadPosition() < frames[0] && SystemClock.elapsedRealtime() < deadline) Thread.sleep(50);
+            } catch (Exception e) {
+                ui.post(() -> banner.show("Preview failed", true));
+            } finally {
+                track.release();
+            }
+        }, "molty-preview").start();
+    }
+
+    /** Copies a mono 16-bit WAV of 10 to 20 s into the model pack as a new Pocket reference voice. */
+    private String importVoice(Uri uri) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            byte[] buffer = new byte[65536];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                bytes.write(buffer, 0, n);
+                if (bytes.size() > 16 * 1024 * 1024) throw new IOException("That clip is too large");
+            }
+        }
+        ByteBuffer wav = ByteBuffer.wrap(bytes.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+        if (wav.remaining() < 12 || wav.getInt(0) != 0x46464952 || wav.getInt(8) != 0x45564157) throw new IOException("Pick a WAV file");
+        int format = 0, channels = 0, rate = 0, bits = 0, data = -1;
+        for (int at = 12; at + 8 <= wav.limit() && data < 0; ) {
+            int id = wav.getInt(at), size = wav.getInt(at + 4);
+            if (id == 0x20746d66 && at + 24 <= wav.limit()) {
+                format = wav.getShort(at + 8);
+                channels = wav.getShort(at + 10);
+                rate = wav.getInt(at + 12);
+                bits = wav.getShort(at + 22);
+            } else if (id == 0x61746164) data = Math.min(size, wav.limit() - at - 8);
+            if (size < 0) break;
+            at += 8 + size + (size & 1);
+        }
+        if (format != 1 || channels != 1 || bits != 16 || rate <= 0 || data <= 0) throw new IOException("Use a mono 16-bit WAV");
+        double seconds = data / (rate * 2.0);
+        if (seconds < 10 || seconds > 20) throw new IOException(String.format(java.util.Locale.US, "The clip is %.1f s; use 10 to 20 s", seconds));
+        String base = "voice";
+        try (android.database.Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) {
+                String cleaned = cursor.getString(0).toLowerCase(java.util.Locale.US).replaceAll("\\.wav$", "")
+                    .replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+                if (!cleaned.isEmpty()) base = cleaned.substring(0, Math.min(40, cleaned.length()));
+            }
+        }
+        File folder = new File(models(), "voices");
+        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot open the voices folder");
+        String name = base;
+        for (int i = 2; new File(folder, name + ".wav").exists() || new File(folder, name).exists() || "alba".equals(name) || "daniela".equals(name); i++) name = base + "-" + i;
+        try (OutputStream out = new FileOutputStream(new File(folder, name + ".wav"))) { bytes.writeTo(out); }
+        ui.post(this::refreshVoices);
+        return "Added " + voiceName(name);
     }
 
     private TextView fieldCaption(String text) {
@@ -758,6 +910,8 @@ public final class VoiceActivity extends Activity {
             work(() -> importModels(uri));
         } else if (requestCode == EXPORT) {
             work(() -> exportLog(uri));
+        } else if (requestCode == VOICE) {
+            work(() -> importVoice(uri));
         }
     }
 
@@ -800,6 +954,8 @@ public final class VoiceActivity extends Activity {
                 if (!new File(incoming, file).isFile()) throw new IOException("Missing " + file);
             }
             delete(backup);
+            File voices = new File(target, "voices");
+            if (voices.isDirectory() && !new File(incoming, "voices").exists()) voices.renameTo(new File(incoming, "voices"));
             if (target.exists() && !target.renameTo(backup)) throw new IOException("Cannot move old model pack");
             if (!incoming.renameTo(target)) {
                 backup.renameTo(target);

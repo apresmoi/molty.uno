@@ -39,6 +39,9 @@ final class Speech {
         }
     };
 
+    static final String[] DEFAULT_VOICES = {"alba", "daniela"};
+    static final String[] PREVIEWS = {"Hi, I'm Molty. This is how I sound.", "Hola, soy Molty. Así suena mi voz."};
+
     private static final Object EOF = new Object();
 
     private static final class Prepared {
@@ -59,21 +62,82 @@ final class Speech {
     }
     Speech(int port) { this.port = port; }
 
+    /** Each language's voice, and whether it is a Piper model (Spanish Piper lines are split for a faster start). */
+    private final String[] voices = DEFAULT_VOICES.clone();
+    private final boolean[] piper = {false, true};
+    private final ExecutorService warmer = Executors.newSingleThreadExecutor();
+
+    /** Voices this phone can speak in a language: Pocket reference clips for both, Piper models for Spanish. */
+    static List<String> voices(File models, int language) {
+        List<String> names = new ArrayList<>();
+        if (new File(models, "alba.wav").isFile()) names.add("alba");
+        if (language == 1 && new File(models, "daniela").isDirectory()) names.add("daniela");
+        File[] found = new File(models, "voices").listFiles();
+        if (found != null) {
+            Arrays.sort(found);
+            for (File file : found) {
+                String name = file.getName();
+                if (file.isFile() && name.endsWith(".wav")) names.add(name.substring(0, name.length() - 4));
+                else if (language == 1 && new File(file, "model.onnx").isFile()) names.add(name);
+            }
+        }
+        return names;
+    }
+
+    static String voice(android.content.SharedPreferences saved, int language) {
+        return saved.getString(language == 1 ? "voice_es" : "voice_en", DEFAULT_VOICES[language]);
+    }
+
+    /** Makes a voice the language's voice from the next line on; cached lines in the old voice are dropped. */
+    boolean use(int language, String name) throws IOException {
+        String kind;
+        try (Connection connection = open('V')) {
+            connection.output.write(language == 1 ? 'S' : 'E');
+            connection.write(name.getBytes(StandardCharsets.UTF_8));
+            kind = new String(connection.read(), StandardCharsets.UTF_8);
+        }
+        if (!"piper".equals(kind) && !"pocket".equals(kind)) return false;
+        voices[language] = name;
+        piper[language] = "piper".equals(kind);
+        clips.keySet().removeIf(key -> key.startsWith(language + ":"));
+        return true;
+    }
+
+    /** Switches voice and re-renders the fixed lines in the background; turns meanwhile speak live in the new voice. */
+    boolean choose(int language, String name) throws IOException {
+        if (!use(language, name)) return false;
+        try { warmer.execute(() -> { try { warm(language); } catch (IOException ignored) {} }); }
+        catch (RejectedExecutionException ignored) {}
+        return true;
+    }
+
+    /** Speaks a short line in any voice without changing Molty's. */
+    void preview(String name, int language, Audio audio) throws IOException {
+        try (Connection connection = open('P')) {
+            connection.write(name.getBytes(StandardCharsets.UTF_8));
+            stream(connection, PREVIEWS[language], audio);
+        }
+    }
+
     Connection open(char command) throws IOException { return new Connection(port, command); }
 
     interface Audio { void send(byte[] pcm) throws IOException; }
 
     void warm() throws IOException {
-        for (int language = 0; language < LINES.length; language++) {
-            for (String line : LINES[language]) {
-                ByteArrayOutputStream audio = new ByteArrayOutputStream();
-                for (int attempt = 0; attempt < 2; attempt++) {
-                    audio.reset();
-                    synthesize(line, language, audio::write);
-                    if (audio.size() < maxBytes(line)) {
-                        clips.put(language + ":" + line, audio.toByteArray());
-                        break;
-                    }
+        for (int language = 0; language < LINES.length; language++) warm(language);
+    }
+
+    private void warm(int language) throws IOException {
+        String voice = voices[language];
+        for (String line : LINES[language]) {
+            ByteArrayOutputStream audio = new ByteArrayOutputStream();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                audio.reset();
+                synthesize(line, language, audio::write);
+                if (!voice.equals(voices[language])) return;
+                if (audio.size() < maxBytes(line)) {
+                    clips.put(language + ":" + line, audio.toByteArray());
+                    break;
                 }
             }
         }
@@ -117,6 +181,7 @@ final class Speech {
         for (Prepared item : prepared.values()) item.cancelled = true;
         prepared.clear();
         prepPool.shutdownNow();
+        warmer.shutdownNow();
     }
 
     void synthesize(String line, int language, Audio audio) throws IOException {
@@ -149,7 +214,7 @@ final class Speech {
     }
 
     private void synthesizeDirect(String line, int language, Audio audio) throws IOException {
-        if (language == 1) {
+        if (language == 1 && piper[1]) {
             java.util.regex.Matcher words = java.util.regex.Pattern.compile("\\S+").matcher(line);
             int[] ends = new int[4];
             int count = 0;
@@ -179,28 +244,32 @@ final class Speech {
 
     private void render(String line, int language, Audio audio) throws IOException {
         try (Connection connection = open(language == 1 ? 'S' : 'E')) {
-            connection.write(line.getBytes(StandardCharsets.UTF_8));
-            if (little(connection.read()).getInt() != 16000) throw new IOException("Unexpected TTS sample rate");
-            boolean sent = false;
-            int remaining = maxBytes(line);
-            byte[] data;
-            while ((data = connection.read()).length != 0) {
-                ByteBuffer samples = little(data);
-                ByteBuffer pcm = ByteBuffer.allocate(data.length / 2).order(ByteOrder.LITTLE_ENDIAN);
-                while (samples.remaining() >= 4) {
-                    float sample = samples.getFloat();
-                    pcm.putShort((short) Math.round(Math.max(-1f, Math.min(1f, sample)) * 32767));
-                }
-                if (pcm.position() != 0) {
-                    byte[] clip = java.util.Arrays.copyOf(pcm.array(), Math.min(remaining, pcm.position()));
-                    audio.send(clip);
-                    remaining -= clip.length;
-                    sent = true;
-                    if (remaining == 0) return;
-                }
-            }
-            if (!sent) throw new IOException("TTS returned no PCM");
+            stream(connection, line, audio);
         }
+    }
+
+    private static void stream(Connection connection, String line, Audio audio) throws IOException {
+        connection.write(line.getBytes(StandardCharsets.UTF_8));
+        if (little(connection.read()).getInt() != 16000) throw new IOException("Unexpected TTS sample rate");
+        boolean sent = false;
+        int remaining = maxBytes(line);
+        byte[] data;
+        while ((data = connection.read()).length != 0) {
+            ByteBuffer samples = little(data);
+            ByteBuffer pcm = ByteBuffer.allocate(data.length / 2).order(ByteOrder.LITTLE_ENDIAN);
+            while (samples.remaining() >= 4) {
+                float sample = samples.getFloat();
+                pcm.putShort((short) Math.round(Math.max(-1f, Math.min(1f, sample)) * 32767));
+            }
+            if (pcm.position() != 0) {
+                byte[] clip = java.util.Arrays.copyOf(pcm.array(), Math.min(remaining, pcm.position()));
+                audio.send(clip);
+                remaining -= clip.length;
+                sent = true;
+                if (remaining == 0) return;
+            }
+        }
+        if (!sent) throw new IOException("TTS returned no PCM");
     }
 
     static ByteBuffer little(byte[] data) { return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN); }

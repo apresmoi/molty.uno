@@ -43,6 +43,8 @@ public final class VoiceService extends Service {
     private PhoneLanguage languages;
     private volatile Process speechProcess, talkerProcess;
     private Speech speech;
+    /** The running voice box's speech, for Settings to switch and preview voices; null while stopped. */
+    static volatile Speech active;
     private int talkerPort;
     private TurnLog log;
     private PhoneAgent agent;
@@ -147,7 +149,13 @@ public final class VoiceService extends Service {
             }
             if (stopped) return;
             if (!ready) throw new IOException("Voice engines timed out while loading");
+            SharedPreferences saved = getSharedPreferences("voice", MODE_PRIVATE);
+            for (int lang = 0; lang < 2; lang++) {
+                String voice = Speech.voice(saved, lang);
+                if (!speech.use(lang, voice)) event("", "voice_missing", json("lang", lang, "voice", voice));
+            }
             speech.warm();
+            active = speech;
             if (agent.enabled()) {
                 PhoneRouting.prefill(talkerPort, agent.talkerContext(), 0);
             }
@@ -613,6 +621,7 @@ public final class VoiceService extends Service {
         if (ws != null) ws.cancel();
         if (speechProcess != null) speechProcess.destroy();
         if (talkerProcess != null) talkerProcess.destroy();
+        active = null;
         if (speech != null) speech.close();
         output.shutdownNow();
         refiner.shutdownNow();

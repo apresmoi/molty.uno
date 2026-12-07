@@ -13,9 +13,15 @@
 static const SherpaOnnxOnlineRecognizer *ears[2];
 static const SherpaOnnxOfflineRecognizer *refiner;
 static const SherpaOnnxOfflineRecognizer *spanish_refiner;
-static const SherpaOnnxOfflineTts *mouths[2];
-static char spanish_voice[64] = "daniela";
-static const SherpaOnnxWave *alba;
+// A voice is a Piper model or a reference clip for the Pocket model. Each language speaks with its chosen one.
+typedef struct {
+    char name[64];
+    const SherpaOnnxOfflineTts *piper;
+    const SherpaOnnxWave *clip;
+} Voice;
+static const SherpaOnnxOfflineTts *pocket;
+static Voice voices[12];
+static int voice_count, chosen[2];
 static pthread_mutex_t stt_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t tts_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -106,29 +112,84 @@ static int32_t emit(const float *samples, int32_t count, float progress, void *a
     return send_audio(arg, samples, count, 0);
 }
 
-static void speak(FILE *io, int spanish) {
+static const SherpaOnnxOfflineTts *load_piper(const char *voice) {
+    char model[96] = "daniela/es_AR-daniela-high.onnx", tokens[96] = "daniela/tokens.txt";
+    if (strcmp(voice, "daniela")) {
+        snprintf(model, sizeof(model), "voices/%s/model.onnx", voice);
+        snprintf(tokens, sizeof(tokens), "voices/%s/tokens.txt", voice);
+    }
+    if (access(model, R_OK) || access(tokens, R_OK)) return NULL;
+    SherpaOnnxOfflineTtsConfig cfg = {0};
+    cfg.model.num_threads = 5;
+    cfg.model.vits.model = model;
+    cfg.model.vits.tokens = tokens;
+    cfg.model.vits.data_dir = "daniela/espeak-ng-data";
+    return SherpaOnnxCreateOfflineTts(&cfg);
+}
+
+// Finds a voice by name, loading it on first use: a Piper model, voices/<name>.wav or <name>.wav. Holds tts_lock.
+static int find_voice(const char *name) {
+    for (int i = 0; i < voice_count; i++) if (!strcmp(voices[i].name, name)) return i;
+    if (voice_count == sizeof(voices) / sizeof(voices[0])) return -1;
+    Voice voice = {.piper = load_piper(name)};
+    if (!voice.piper) {
+        char path[96];
+        snprintf(path, sizeof(path), "voices/%s.wav", name);
+        if (access(path, R_OK)) snprintf(path, sizeof(path), "%s.wav", name);
+        if (!access(path, R_OK)) voice.clip = SherpaOnnxReadWave(path);
+        if (!voice.clip) return -1;
+    }
+    snprintf(voice.name, sizeof(voice.name), "%s", name);
+    voices[voice_count] = voice;
+    return voice_count++;
+}
+
+static int read_name(FILE *io, char *name, uint32_t capacity) {
+    uint32_t size;
+    if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size >= capacity ||
+        fread(name, 1, size, io) != size || !isalnum((unsigned char)name[0])) return 0;
+    for (uint32_t i = 0; i < size; i++) {
+        if (!isalnum((unsigned char)name[i]) && name[i] != '-' && name[i] != '_') return 0;
+    }
+    name[size] = 0;
+    return 1;
+}
+
+// Speaks one line in the language's chosen voice, or in the named voice for a preview (voice < 0 reads its name).
+static void speak(FILE *io, int voice) {
+    char name[64];
+    if (voice < 0 && !read_name(io, name, sizeof(name))) return;
     uint32_t size;
     char line[8193];
     if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size >= sizeof(line) ||
         fread(line, 1, size, io) != size) return;
     line[size] = 0;
+    pthread_mutex_lock(&tts_lock);
+    if (voice < 0) voice = find_voice(name);
+    if (voice < 0) {
+        pthread_mutex_unlock(&tts_lock);
+        return;
+    }
     const uint32_t rate = tts_rate;
-    if (!packet(io, &rate, sizeof(rate))) return;
+    if (!packet(io, &rate, sizeof(rate))) {
+        pthread_mutex_unlock(&tts_lock);
+        return;
+    }
+    const Voice *chosen_voice = &voices[voice];
+    const SherpaOnnxOfflineTts *tts = chosen_voice->piper ? chosen_voice->piper : pocket;
     SherpaOnnxGenerationConfig cfg = {.speed = 1};
     char extra[64];
-    if (!spanish) {
+    if (chosen_voice->clip) {
         // Pocket keeps sampling when its end token lands on the first frame, so a one-word line
         // could run for half a minute. Cap the frames (12.5 per second) by the words in the line.
         int words = 0;
         for (const char *c = line; *c; c++) words += c[0] != ' ' && (c == line || c[-1] == ' ');
         snprintf(extra, sizeof(extra), "{\"max_frames\": %d}", words * 7 + 16 < 500 ? words * 7 + 16 : 500);
         cfg.extra = extra;
-        cfg.reference_audio = alba->samples;
-        cfg.reference_audio_len = alba->num_samples;
-        cfg.reference_sample_rate = alba->sample_rate;
+        cfg.reference_audio = chosen_voice->clip->samples;
+        cfg.reference_audio_len = chosen_voice->clip->num_samples;
+        cfg.reference_sample_rate = chosen_voice->clip->sample_rate;
     }
-    pthread_mutex_lock(&tts_lock);
-    const SherpaOnnxOfflineTts *tts = mouths[spanish];
     int source_rate = SherpaOnnxOfflineTtsSampleRate(tts);
     SpeechOutput out = {.io = io};
     if (source_rate != tts_rate) {
@@ -148,44 +209,17 @@ static void speak(FILE *io, int spanish) {
     if (out.resampler) SherpaOnnxDestroyLinearResampler(out.resampler);
 }
 
-static const SherpaOnnxOfflineTts *load_spanish_voice(const char *voice) {
-    char model[96] = "daniela/es_AR-daniela-high.onnx", tokens[96] = "daniela/tokens.txt";
-    if (strcmp(voice, "daniela")) {
-        snprintf(model, sizeof(model), "voices/%s/model.onnx", voice);
-        snprintf(tokens, sizeof(tokens), "voices/%s/tokens.txt", voice);
-    }
-    if (access(model, R_OK) || access(tokens, R_OK)) return NULL;
-    SherpaOnnxOfflineTtsConfig cfg = {0};
-    cfg.model.num_threads = 5;
-    cfg.model.vits.model = model;
-    cfg.model.vits.tokens = tokens;
-    cfg.model.vits.data_dir = "daniela/espeak-ng-data";
-    return SherpaOnnxCreateOfflineTts(&cfg);
-}
-
-static void select_spanish_voice(FILE *io) {
-    uint32_t size;
-    unsigned char name[sizeof(spanish_voice)];
-    if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size >= sizeof(name) ||
-        fread(name, 1, size, io) != size || !isalnum(name[0])) return;
-    for (uint32_t i = 0; i < size; i++) {
-        if (!isalnum(name[i]) && name[i] != '-' && name[i] != '_' && name[i] != '.') return;
-    }
-    name[size] = 0;
-    const char *voice = (const char *)name;
+// Picks a language's voice: one byte, E or S, then the voice name. Loaded voices stay for previews and switches back.
+static void select_voice(FILE *io) {
+    char name[64];
+    int language = fgetc(io);
+    if ((language != 'E' && language != 'S') || !read_name(io, name, sizeof(name))) return;
     pthread_mutex_lock(&tts_lock);
-    int ready = !strcmp(voice, spanish_voice);
-    if (!ready) {
-        const SherpaOnnxOfflineTts *selected = load_spanish_voice(voice);
-        if (selected) {
-            SherpaOnnxDestroyOfflineTts(mouths[1]);
-            mouths[1] = selected;
-            memcpy(spanish_voice, voice, size + 1);
-            ready = 1;
-        }
-    }
+    int voice = find_voice(name);
+    if (voice >= 0) chosen[language == 'S'] = voice;
     pthread_mutex_unlock(&tts_lock);
-    packet(io, ready ? "ready" : "missing", ready ? 5 : 7);
+    const char *kind = voice < 0 ? "missing" : voices[voice].piper ? "piper" : "pocket";
+    packet(io, kind, strlen(kind));
 }
 
 static void *serve(void *arg) {
@@ -198,12 +232,13 @@ static void *serve(void *arg) {
     setvbuf(io, NULL, _IONBF, 0);
     switch (fgetc(io)) {
         case 'H': packet(io, spanish_refiner ? "phone-4" : "phone-3", sizeof("phone-3") - 1); break;
-        case 'V': select_spanish_voice(io); break;
+        case 'V': select_voice(io); break;
         case 'L': listen_turn(io); break;
         case 'R': refine(io, refiner); break;
         case 'Q': refine(io, spanish_refiner); break;
-        case 'E': speak(io, 0); break;
-        case 'S': speak(io, 1); break;
+        case 'E': speak(io, chosen[0]); break;
+        case 'S': speak(io, chosen[1]); break;
+        case 'P': speak(io, -1); break;
     }
     fclose(io);
     return NULL;
@@ -261,7 +296,6 @@ int main(int argc, char **argv) {
     ears[1] = load_ears(1);
     refiner = load_refiner();
     spanish_refiner = load_spanish_refiner();
-    alba = SherpaOnnxReadWave("alba.wav");
     SherpaOnnxOfflineTtsConfig en = {0};
     en.model.num_threads = 3;
     en.model.pocket.lm_flow = "pocket/lm_flow.int8.onnx";
@@ -271,10 +305,11 @@ int main(int argc, char **argv) {
     en.model.pocket.text_conditioner = "pocket/text_conditioner.onnx";
     en.model.pocket.vocab_json = "pocket/vocab.json";
     en.model.pocket.token_scores_json = "pocket/token_scores.json";
-    en.model.pocket.voice_embedding_cache_capacity = 1; // Reuse Alba's conditioning for live text.
-    mouths[0] = SherpaOnnxCreateOfflineTts(&en);
-    mouths[1] = load_spanish_voice(spanish_voice);
-    if (!ears[0] || !ears[1] || !refiner || !alba || !mouths[0] || !mouths[1]) return 1;
+    en.model.pocket.voice_embedding_cache_capacity = 4; // Keep a few voices' conditioning for switches and previews.
+    pocket = SherpaOnnxCreateOfflineTts(&en);
+    chosen[0] = pocket ? find_voice("alba") : -1;
+    chosen[1] = find_voice("daniela");
+    if (!ears[0] || !ears[1] || !refiner || !pocket || chosen[0] < 0 || chosen[1] < 0) return 1;
 
     int server = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port),
