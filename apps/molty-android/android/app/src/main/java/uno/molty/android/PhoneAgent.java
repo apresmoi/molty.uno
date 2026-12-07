@@ -157,11 +157,9 @@ final class PhoneAgent {
                 String facts = result.optString("say");
                 boolean localized = result.optBoolean("localized", false);
                 if (lang == 1 && !facts.isEmpty() && !localized) {
-                    facts = PhoneRouting.complete(port,
-                        "Translate this spoken line to natural Rioplatense Spanish. Keep its facts exactly. Output only the translation.",
-                        facts, null, 52);
+                    facts = translate(facts, port);
                 }
-                if (!facts.isEmpty() && speech != null) speech.prepare(cleanSpoken(facts), lang);
+                if (!facts.isEmpty()) prepare(facts, lang);
                 lead.get();
                 if (!facts.isEmpty()) speak(turn, facts);
                 remember(transcript, facts);
@@ -196,8 +194,6 @@ final class PhoneAgent {
 
     private String delegate(String turn, String transcript, int lang, String gapLine, Future<?> lead) throws Exception {
         String base = settings.getString("delegate_url", "").replaceFirst("/+$", "");
-        String key = settings.getString("delegate_key", "");
-        String model = delegateModel(settings);
         if (base.isEmpty()) {
             lead.get();
             String line = lang == 1 ? "Todavía no está conectado el agente." : "The agent isn't connected yet.";
@@ -217,13 +213,8 @@ final class PhoneAgent {
             .put(json("role", "user", "content",
                 "Current brief:\n" + currentBrief + "\n\nConversation:\n" + context()
                     + "\nPerson: " + transcript + "\nMolty gap line already spoken: " + gapLine));
-        Request.Builder request = new Request.Builder().url(base + "/chat/completions")
-            .header("X-Caller", "molty-android")
-            .post(RequestBody.create(json("model", model,
-                "stream", true, "messages", messages).toString(), VoiceService.JSON));
-        if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
         StringBuilder all = new StringBuilder(), pending = new StringBuilder(), nextBrief = new StringBuilder();
-        boolean readingBrief = false;
+        boolean readingBrief = false, firstSentence = true;
         AtomicBoolean agentSpoke = new AtomicBoolean(false);
         ScheduledFuture<?> stallLine = timers.schedule(() -> {
             try { lead.get(); } catch (Exception ignored) { return; }
@@ -233,7 +224,7 @@ final class PhoneAgent {
                 voice.submit(() -> trySpeak(turn, waitLine));
             }
         }, 5500, TimeUnit.MILLISECONDS);
-        try (Response response = subscription.newCall(request.build()).execute()) {
+        try (Response response = subscription.newCall(chat(base, messages, true)).execute()) {
             if (!response.isSuccessful() || response.body() == null) {
                 throw new IOException("Subscription HTTP " + response.code());
             }
@@ -248,7 +239,7 @@ final class PhoneAgent {
                 if (choices == null || choices.length() == 0) continue;
                 JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
                 if (delta == null) continue;
-                String piece = delta.optString("content", "");
+                String piece = delta.isNull("content") ? "" : delta.optString("content", "");
                 if (piece.isEmpty()) continue;
                 if (readingBrief) {
                     nextBrief.append(piece);
@@ -270,10 +261,12 @@ final class PhoneAgent {
                 if (m.find() && m.end() > 9) {
                     String sentence = sanitize(pending.substring(0, m.end()).trim());
                     pending.delete(0, m.end());
-                    if (!sentence.isEmpty()) {
+                    boolean echo = firstSentence && words(sentence).equals(words(gapLine));
+                    firstSentence = false;
+                    if (!sentence.isEmpty() && !echo) {
                         agentSpoke.set(true);
                         stallLine.cancel(false);
-                        if (speech != null) speech.prepare(cleanSpoken(sentence), lang);
+                        prepare(sentence, lang);
                         voice.submit(() -> trySpeak(turn, sentence));
                     }
                 }
@@ -282,9 +275,9 @@ final class PhoneAgent {
             stallLine.cancel(false);
         }
         String tail = sanitize(pending.toString().trim());
-        if (!tail.isEmpty()) {
+        if (!tail.isEmpty() && !(firstSentence && words(tail).equals(words(gapLine)))) {
             agentSpoke.set(true);
-            if (speech != null) speech.prepare(cleanSpoken(tail), lang);
+            prepare(tail, lang);
             voice.submit(() -> trySpeak(turn, tail));
         }
         String parsedBrief = parseBrief(nextBrief.toString());
@@ -295,6 +288,42 @@ final class PhoneAgent {
         lead.get();
         voice.submit(() -> {}).get();
         return sanitize(all.toString().trim());
+    }
+
+    private static final String TRANSLATE = "Translate this spoken line to natural Rioplatense Spanish. "
+        + "Keep every number, name and fact exactly. Output only the translation.";
+
+    private String translate(String line, int port) throws Exception {
+        String base = settings.getString("delegate_url", "").replaceFirst("/+$", "");
+        String out = "";
+        if (!base.isEmpty()) {
+            JSONArray messages = new JSONArray().put(json("role", "system", "content", TRANSLATE))
+                .put(json("role", "user", "content", line));
+            Call call = subscription.newCall(chat(base, messages, false));
+            call.timeout().timeout(4, TimeUnit.SECONDS);
+            try (Response response = call.execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    out = new JSONObject(response.body().string()).getJSONArray("choices")
+                        .getJSONObject(0).getJSONObject("message").optString("content", "");
+                }
+            } catch (Exception ignored) {}
+        }
+        if (out.trim().isEmpty()) out = PhoneRouting.complete(port, TRANSLATE, line, null, 52);
+        return sanitize(out.replaceFirst("(?i)^\\s*(translation|traducci[oó]n)\\s*:\\s*", ""));
+    }
+
+    private Request chat(String base, JSONArray messages, boolean stream) {
+        Request.Builder request = new Request.Builder().url(base + "/chat/completions")
+            .header("X-Caller", "molty-android")
+            .post(RequestBody.create(json("model", delegateModel(settings), "stream", stream,
+                "messages", messages).toString(), VoiceService.JSON));
+        String key = settings.getString("delegate_key", "");
+        if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
+        return request.build();
+    }
+
+    private static String words(String text) {
+        return text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N} ]", "").trim();
     }
 
     private static String sanitize(String text) {
@@ -324,6 +353,16 @@ final class PhoneAgent {
         return idx == keys.length && out.length() <= 550 ? out.toString() : null;
     }
 
+    /** The relay drops cue marks before TTS, so a prepared clip must use the same text to be found. */
+    private static String ttsText(String line) {
+        return sanitize(line.replaceAll("\\[[^\\]]*\\]", ""));
+    }
+
+    private void prepare(String line, int lang) {
+        Speech active = speech;
+        if (active != null) active.prepare(ttsText(cleanSpoken(line)), lang);
+    }
+
     private String cleanSpoken(String line) {
         String allowed = brief.endsWith("CAN DO: nod") ? line : line.replace("[nod]", "");
         return sanitize(allowed.replaceAll("\\[(?!nod\\])[^\\]]+\\]", ""));
@@ -339,13 +378,13 @@ final class PhoneAgent {
         if (spoken.isEmpty()) return;
         int lang = Math.max(0, turnLanguage);
         Speech activeSpeech = speech;
-        if (activeSpeech != null) activeSpeech.prepare(spoken, lang);
+        if (activeSpeech != null) activeSpeech.prepare(ttsText(spoken), lang);
         try {
             JSONObject body = json("say", spoken, "listen", false, "in_reply_to", turn, "exact", true);
             JSONObject result = request("talk", body);
             events.record(turn, "device_playback", json("text", spoken, "result", result.optJSONObject("ms")));
         } catch (Exception e) {
-            if (activeSpeech != null) activeSpeech.cancelPrepared(spoken, lang);
+            if (activeSpeech != null) activeSpeech.cancelPrepared(ttsText(spoken), lang);
             throw e;
         }
     }
