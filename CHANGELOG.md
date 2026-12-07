@@ -6,6 +6,12 @@ All notable changes to Molty are recorded here. One version covers the whole pro
 
 ## Unreleased
 
+## v0.1.1 — 2026-12-07
+
+- **Molty and the phone app talk directly on a shared network**: the whole turn skips the relay (Molty's
+  audio up; the app's speech, Molty's text and skill commands down), so easy and skill turns work on the
+  phone's hotspot with weak or no mobile data. The relay is the fallback. A scene stays up while Molty
+  listens, thinks and speaks over it (cap `scene_turns`); `status` now carries the caps.
 - **Every change of picture is the one dissolve**: the picture breaks into dust and the dust gathers into
   the next, and nothing else shows between two pictures. At power on "molty.uno" gathers on the empty glass
   and waits for the creature (never the ball that moved around, and the word stays if the creature cannot be

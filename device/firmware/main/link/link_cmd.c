@@ -1,4 +1,5 @@
 #include "link_cmd.h"
+#include "link_identity.h"
 #include "link_e2e.h"
 #include "link_protocol.h"
 #include "link_audio.h"
@@ -166,6 +167,7 @@ static esp_err_t cmd_status(const cJSON *args, cJSON **out)
     if (!cJSON_HasObjectItem(j, "fps")) cJSON_AddNumberToObject(j, "fps", 0);
     wifi_ap_record_t ap;
     cJSON_AddNumberToObject(j, "rssi", esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0);
+    cJSON_AddItemToObject(j, "caps", link_identity_caps());   /* as the hello says: the phone has no hello by the direct link */
     return ESP_OK;
 }
 

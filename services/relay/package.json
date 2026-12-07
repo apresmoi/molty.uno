@@ -1,6 +1,6 @@
 {
   "name": "@molty/relay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Cloud relay for Molty's agent link: device WSS, pairing, REST, remote MCP, voice, async jobs.",
   "type": "module",

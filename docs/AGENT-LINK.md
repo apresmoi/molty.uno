@@ -98,7 +98,7 @@ The default relay at `https://relay.molty.uno` is text only. Self-hosted relays 
 
 ## Device ↔ relay wire (WS/WSS `/v1/device?id=<device_id>`)
 
-First frame from device: `{"t":"hello","id":"molty-k7m2w9c4ya","key":"<b64 device_key>","fw":"...","caps":["fluid","say","say_cues","say_marks","say_text","listen","listen_stop","listen_window","ack","shake_talk","trace","hints","resume","say_cancel","gestures","dnd","show","mood","act","creature","working","progress","react","ask","ask_title","update","pkg","scene","atlas","creatures","log_upload"],"board":"waveshare-esp32-s3-touch-lcd-1.46","link_code":"...","owner_key":"<32 hex>"}`
+First frame from device: `{"t":"hello","id":"molty-k7m2w9c4ya","key":"<b64 device_key>","fw":"...","caps":["fluid","say","say_cues","say_marks","say_text","listen","listen_stop","listen_window","ack","shake_talk","trace","hints","resume","say_cancel","gestures","dnd","show","mood","act","creature","working","progress","react","ask","ask_title","update","pkg","scene","scene_turns","atlas","creatures","log_upload"],"board":"waveshare-esp32-s3-touch-lcd-1.46","link_code":"...","owner_key":"<32 hex>"}`
 → relay answers `{"t":"welcome","features":["listen_adopt"],"now":<relay unix ms>,"log":{"max_lines":48}}` or closes with 4401.
 `features` lists what the relay does for the device (`listen_adopt`: it adopts a listen the device
 began by itself — [Shake to talk](#shake-to-talk)); `now` is the device's time sync and `log` says the
@@ -944,7 +944,7 @@ What the screen does between commands (`device/firmware/main/fluid/fluid_directo
 
 | name | args | result | notes |
 |---|---|---|---|
-| `status` | — | fw, uptime, creature, state, mood, fps, rssi | relay adds `relay` {api_version, online, board, caps, voice, creature, ...} |
+| `status` | — | fw, uptime, creature, state, mood, fps, rssi, caps (the hello's) | relay adds `relay` {api_version, online, board, caps, voice, creature, ...} |
 | `state` | `{state, ...}` | creature state JSON | passthrough to `/api/creature/state` semantics |
 | `mood` | `{mood, hold_s?}` (device also `react?`) | — | idle listening thinking speaking happy sleepy surprised; `hold_s` 0..3600 (0 = until the next mood; default: happy/surprised revert, the rest persist). `react:true` (relay-sent, cap `react`): shown but not an explicit mood ([While the human speaks](#while-the-human-speaks)) |
 | `act` | `{action}` | `{action}` | a one-shot gesture over the current mood: inspect paddle (cap `working`) wiggle nod shake_head bounce peek glance_left glance_right blink wobble stretch look_up yawn, or one of the creature's own (`unknown_gesture` for a name it lacks; [Inline cues and actions](#inline-cues-and-actions)); `unsupported` / `firmware_too_old` without the `act` cap |

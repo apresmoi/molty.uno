@@ -15,3 +15,5 @@ const char *link_identity_voice_key(void);
 void link_identity_rotate(void);
 bool link_identity_tick(void);
 cJSON *link_identity_hello(void);
+/* The hello's caps array (what this firmware does); cmd status carries it too. */
+cJSON *link_identity_caps(void);

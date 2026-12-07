@@ -35,17 +35,17 @@ int main(void)
     { char *all = cJSON_PrintUnformatted(hello); assert(!strstr(all, voice) && !cJSON_GetObjectItem(hello, "voice_key")); free(all); }
     assert(!strcmp(cJSON_GetObjectItem(hello,"board")->valuestring,"test-board"));
     char *caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(hello,"caps"));
-    assert(!strcmp(caps,"[\"fluid\",\"e2e\",\"say\",\"say_cues\",\"say_marks\",\"say_text\",\"listen\",\"listen_stop\",\"listen_window\",\"ack\",\"shake_talk\",\"trace\",\"hints\",\"resume\",\"say_cancel\",\"rhythm\",\"wave\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"ask\",\"ask_title\",\"update\",\"pkg\",\"scene\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps);
+    assert(!strcmp(caps,"[\"fluid\",\"e2e\",\"say\",\"say_cues\",\"say_marks\",\"say_text\",\"listen\",\"listen_stop\",\"listen_window\",\"ack\",\"shake_talk\",\"trace\",\"hints\",\"resume\",\"say_cancel\",\"rhythm\",\"wave\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"ask\",\"ask_title\",\"update\",\"pkg\",\"scene\",\"scene_turns\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps);
     cJSON_Delete(hello);
     /* no speaker / mic (the 1.28): no say / listen, so the relay refuses those jobs */
     sdk_caps &= ~(MOLTY_CAP_SPEAKER | MOLTY_CAP_MIC);
     hello=link_identity_hello(); caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(hello,"caps"));
-    assert(!strcmp(caps,"[\"fluid\",\"e2e\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"ask\",\"ask_title\",\"update\",\"pkg\",\"scene\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps); cJSON_Delete(hello);
+    assert(!strcmp(caps,"[\"fluid\",\"e2e\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"ask\",\"ask_title\",\"update\",\"pkg\",\"scene\",\"scene_turns\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps); cJSON_Delete(hello);
     /* no touch: nothing could answer a question, so no ask, no update and no pkg (nobody could
      * confirm it on screen; the relay gates on these caps) */
     sdk_caps &= ~MOLTY_CAP_TOUCH;
     hello=link_identity_hello(); caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(hello,"caps"));
-    assert(!strcmp(caps,"[\"fluid\",\"e2e\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"scene\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps); cJSON_Delete(hello);
+    assert(!strcmp(caps,"[\"fluid\",\"e2e\",\"gestures\",\"dnd\",\"show\",\"mood\",\"act\",\"creature\",\"working\",\"progress\",\"react\",\"scene\",\"scene_turns\",\"atlas\",\"creatures\",\"log_upload\"]")); free(caps); cJSON_Delete(hello);
     /* a board with a motor says so (cap haptic: the link's buzz) */
     motor = true;
     hello=link_identity_hello(); caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(hello,"caps"));

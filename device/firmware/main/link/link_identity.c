@@ -166,18 +166,9 @@ esp_err_t link_identity_forget(void)
     return e;
 }
 
-cJSON *link_identity_hello(void)
+/* What this firmware does, for the relay's hello and cmd status (the phone reads it there by the direct link). */
+cJSON *link_identity_caps(void)
 {
-    char key[48]; size_t len;
-    if (mbedtls_base64_encode((unsigned char *)key, sizeof(key), &len, s_key, sizeof(s_key))) return NULL;
-    key[len] = 0;
-    cJSON *j = cJSON_CreateObject();
-    if (!j) return NULL;
-    cJSON_AddStringToObject(j, "t", "hello");
-    cJSON_AddStringToObject(j, "id", link_identity_id());
-    cJSON_AddStringToObject(j, "key", key);
-    memset(key, 0, sizeof(key));
-    cJSON_AddStringToObject(j, "fw", esp_app_get_description()->version);
     /* say / listen only where the board has a speaker / mic (the relay refuses those
      * jobs up front otherwise); board names the hardware for agents and support */
     const bool priv = link_e2e_is_private();
@@ -213,10 +204,27 @@ cJSON *link_identity_hello(void)
     if (molty_board_has(MOLTY_CAP_TOUCH)) caps[n++] = "update";   /* self-update, confirmed by a tap */
     if (molty_board_has(MOLTY_CAP_TOUCH)) caps[n++] = "pkg";   /* pkg.install (confirmed by a tap), pkg.remove, pkg.list */
     caps[n++] = "scene";   /* scene.play / scene.queue / scene.clear: an installed package's layouts */
+    caps[n++] = "scene_turns";   /* a scene stays up while Molty listens, thinks and speaks over it (fw 0.1.1) */
     if (!priv) caps[n++] = "atlas";   /* atlas.load / atlas.show: the sky atlas's cards (atlas.h) */
     caps[n++] = "creatures";   /* creature.select / creature.list: the built-in and installed creature packages */
     if (!priv) caps[n++] = "log_upload";   /* sends its log lines up ({"t":"log"}) when the relay's welcome asks */
-    cJSON_AddItemToObject(j, "caps", cJSON_CreateStringArray(caps, n));
+    return cJSON_CreateStringArray(caps, n);
+}
+
+cJSON *link_identity_hello(void)
+{
+    char key[48]; size_t len;
+    if (mbedtls_base64_encode((unsigned char *)key, sizeof(key), &len, s_key, sizeof(s_key))) return NULL;
+    key[len] = 0;
+    cJSON *j = cJSON_CreateObject();
+    if (!j) return NULL;
+    cJSON_AddStringToObject(j, "t", "hello");
+    cJSON_AddStringToObject(j, "id", link_identity_id());
+    cJSON_AddStringToObject(j, "key", key);
+    memset(key, 0, sizeof(key));
+    cJSON_AddStringToObject(j, "fw", esp_app_get_description()->version);
+    const bool priv = link_e2e_is_private();
+    cJSON_AddItemToObject(j, "caps", link_identity_caps());
     cJSON_AddStringToObject(j, "board", molty_board_id());
     cJSON_AddStringToObject(j, "mode", priv ? "private" : "legacy");
     const char *inv_id = link_e2e_invite_id();

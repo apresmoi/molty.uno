@@ -69,12 +69,22 @@ static void snap_gen(void) { gen_at_unlock=link_cmd_mood_gen(); }
 /* another task's explicit mood, completed just before this task got the lock */
 static void racing_mood(void) { atomic_fetch_add(&s_mood_gen,1); }
 
+/* link_identity.c: the hello's caps, which cmd status carries too (the phone reads them there) */
+cJSON *link_identity_caps(void) { const char *c[]={"scene","scene_turns"}; return cJSON_CreateStringArray(c,2); }
+
 static esp_err_t run(const char *name, const char *args) {
     cJSON *a=cJSON_Parse(args),*out=NULL; assert(a);
     esp_err_t e=link_cmd_run(name,a,&out); cJSON_Delete(a); cJSON_Delete(out); return e;
 }
 int main(void) {
     link_cmd_init();
+    {   /* status carries the caps */
+        cJSON *a=cJSON_CreateObject(),*out=NULL;
+        assert(link_cmd_run("status",a,&out)==ESP_OK);
+        char *caps=cJSON_PrintUnformatted(cJSON_GetObjectItem(out,"caps"));
+        assert(caps && !strcmp(caps,"[\"scene\",\"scene_turns\"]"));
+        free(caps); cJSON_Delete(a); cJSON_Delete(out);
+    }
     /* buzz goes to the motor's own handler */
     assert(run("buzz","{\"pattern\":\"tap\"}")==ESP_OK && buzz_cmds==1);
     /* gestures: read, set; a refusal changes and answers nothing */
