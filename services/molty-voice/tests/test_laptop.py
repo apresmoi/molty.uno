@@ -364,15 +364,15 @@ def test_bridge_serves_the_relay_with_the_laptop_engine(helper):
         async with serve(relay, "127.0.0.1", 0) as rs:
             port = rs.sockets[0].getsockname()[1]
             b = Bridge(Config(relay=f"http://127.0.0.1:{port}", device_id=DEVICE, token=TOKEN, name="laptop", engine="laptop"))
-            b.laptop.ears = Ears(exe=helper)
-            b.laptop.mouth.model = FakePocket()
+            b.local_speech.ears = Ears(exe=helper)
+            b.local_speech.mouth.model = FakePocket()
             await asyncio.wait_for(b.serve_once(), 15)
-            await b.laptop.close()
+            await b.local_speech.close()
             return b
 
     b = asyncio.run(go())
     assert seen["hello"] == {"t": "voice.hello", "name": "laptop", "version": "0.1.0", "voices": LAPTOP_VOICES, "stt": True, "tts": True}
-    lines = b.laptop.mouth.model.lines
+    lines = b.local_speech.mouth.model.lines
     assert [x for x in lines if x[1] != "Yo"] == [("alba", "Hi there."), ("alba", "Bye.")]  # a Kyutai path: its own default
     assert ("marius", "Yo") in lines
     assert seen["ends"]["t1"] == {"t": "tts.end", "id": "t1"} and seen["ends"]["t2"] == {"t": "tts.end", "id": "t2"}

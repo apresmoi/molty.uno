@@ -1,0 +1,287 @@
+// Loopback speech service for the USB phone tier.
+#include "c-api.h"
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static const SherpaOnnxOnlineRecognizer *ears[2];
+static const SherpaOnnxOfflineRecognizer *refiner;
+static const SherpaOnnxOfflineRecognizer *spanish_refiner;
+static const SherpaOnnxOfflineTts *mouths[2];
+static char spanish_voice[64] = "daniela";
+static const SherpaOnnxWave *alba;
+static pthread_mutex_t stt_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t tts_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int packet(FILE *io, const void *data, uint32_t size) {
+    return fwrite(&size, sizeof(size), 1, io) == 1 &&
+           fwrite(data, 1, size, io) == size && fflush(io) == 0;
+}
+
+static int recognize(FILE *io, const SherpaOnnxOnlineRecognizer *model,
+                     const SherpaOnnxOnlineStream *stream, const float *samples, unsigned count) {
+    pthread_mutex_lock(&stt_lock);
+    if (count) {
+        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples, count);
+    } else {
+        // Give the final Zipformer chunk its right context.
+        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples, 8000);
+        SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples, 8000);
+        SherpaOnnxOnlineStreamInputFinished(stream);
+    }
+    while (SherpaOnnxIsOnlineStreamReady(model, stream)) SherpaOnnxDecodeOnlineStream(model, stream);
+    const SherpaOnnxOnlineRecognizerResult *result = SherpaOnnxGetOnlineStreamResult(model, stream);
+    pthread_mutex_unlock(&stt_lock);
+    int ok = packet(io, result->json, strlen(result->json));
+    SherpaOnnxDestroyOnlineRecognizerResult(result);
+    return ok;
+}
+
+static void listen_turn(FILE *io) {
+    const SherpaOnnxOnlineStream *en = SherpaOnnxCreateOnlineStream(ears[0]);
+    const SherpaOnnxOnlineStream *es = SherpaOnnxCreateOnlineStream(ears[1]);
+    int16_t pcm[8192];
+    float samples[8192];
+    uint32_t size;
+    while (fread(&size, sizeof(size), 1, io) == 1) {
+        if (size > sizeof(pcm) || size % 2 || fread(pcm, 1, size, io) != size) break;
+        unsigned count = size / 2;
+        for (unsigned i = 0; i < count; ++i) samples[i] = pcm[i] / 32768.0f;
+        if (!count) memset(samples, 0, sizeof(samples));
+        if (!recognize(io, ears[0], en, samples, count) ||
+            !recognize(io, ears[1], es, samples, count) || !count) break;
+    }
+    SherpaOnnxDestroyOnlineStream(en);
+    SherpaOnnxDestroyOnlineStream(es);
+}
+
+static void refine(FILE *io, const SherpaOnnxOfflineRecognizer *model) {
+    if (!model) return;
+    uint32_t size;
+    if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size % 2 || size > 16000 * 2 * 10) return;
+    int16_t *pcm = malloc(size);
+    uint32_t count = size / sizeof(*pcm);
+    float *samples = malloc(count * sizeof(*samples));
+    if (pcm && samples && fread(pcm, 1, size, io) == size) {
+        for (uint32_t i = 0; i < count; i++) samples[i] = pcm[i] / 32768.0f;
+        pthread_mutex_lock(&stt_lock);
+        const SherpaOnnxOfflineStream *stream = SherpaOnnxCreateOfflineStream(model);
+        SherpaOnnxAcceptWaveformOffline(stream, 16000, samples, count);
+        SherpaOnnxDecodeOfflineStream(model, stream);
+        const SherpaOnnxOfflineRecognizerResult *result = SherpaOnnxGetOfflineStreamResult(stream);
+        SherpaOnnxDestroyOfflineStream(stream);
+        pthread_mutex_unlock(&stt_lock);
+        packet(io, result->text, strlen(result->text));
+        SherpaOnnxDestroyOfflineRecognizerResult(result);
+    }
+    free(pcm);
+    free(samples);
+}
+
+enum { TTS_RATE = 24000 };
+
+typedef struct {
+    FILE *io;
+    const SherpaOnnxLinearResampler *resampler;
+} SpeechOutput;
+
+static int send_audio(SpeechOutput *out, const float *samples, int32_t count, int flush) {
+    if (!out->resampler) return count == 0 || packet(out->io, samples, count * sizeof(float));
+    const SherpaOnnxResampleOut *pcm =
+        SherpaOnnxLinearResamplerResample(out->resampler, samples, count, flush);
+    if (!pcm) return 0;
+    int ok = pcm->n == 0 || packet(out->io, pcm->samples, pcm->n * sizeof(float));
+    SherpaOnnxLinearResamplerResampleFree(pcm);
+    return ok;
+}
+
+static int32_t emit(const float *samples, int32_t count, float progress, void *arg) {
+    (void)progress;
+    return send_audio(arg, samples, count, 0);
+}
+
+static void speak(FILE *io, int spanish) {
+    uint32_t size;
+    char line[8193];
+    if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size >= sizeof(line) ||
+        fread(line, 1, size, io) != size) return;
+    line[size] = 0;
+    const uint32_t rate = TTS_RATE;
+    if (!packet(io, &rate, sizeof(rate))) return;
+    SherpaOnnxGenerationConfig cfg = {.speed = 1};
+    if (!spanish) {
+        cfg.reference_audio = alba->samples;
+        cfg.reference_audio_len = alba->num_samples;
+        cfg.reference_sample_rate = alba->sample_rate;
+    }
+    pthread_mutex_lock(&tts_lock);
+    const SherpaOnnxOfflineTts *tts = mouths[spanish];
+    int source_rate = SherpaOnnxOfflineTtsSampleRate(tts);
+    SpeechOutput out = {.io = io};
+    if (source_rate != TTS_RATE) {
+        out.resampler = SherpaOnnxCreateLinearResampler(source_rate, TTS_RATE, 0, 0);
+        if (!out.resampler) {
+            pthread_mutex_unlock(&tts_lock);
+            return;
+        }
+    }
+    const SherpaOnnxGeneratedAudio *audio = SherpaOnnxOfflineTtsGenerateWithConfig(tts, line, &cfg, emit, &out);
+    pthread_mutex_unlock(&tts_lock);
+    if (audio) {
+        SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
+        const float empty = 0;
+        if (send_audio(&out, &empty, 0, 1)) packet(io, "", 0);
+    }
+    if (out.resampler) SherpaOnnxDestroyLinearResampler(out.resampler);
+}
+
+static const SherpaOnnxOfflineTts *load_spanish_voice(const char *voice) {
+    char model[96] = "daniela/es_AR-daniela-high.onnx", tokens[96] = "daniela/tokens.txt";
+    if (strcmp(voice, "daniela")) {
+        snprintf(model, sizeof(model), "voices/%s/model.onnx", voice);
+        snprintf(tokens, sizeof(tokens), "voices/%s/tokens.txt", voice);
+    }
+    if (access(model, R_OK) || access(tokens, R_OK)) return NULL;
+    SherpaOnnxOfflineTtsConfig cfg = {0};
+    cfg.model.num_threads = 5;
+    cfg.model.vits.model = model;
+    cfg.model.vits.tokens = tokens;
+    cfg.model.vits.data_dir = "daniela/espeak-ng-data";
+    return SherpaOnnxCreateOfflineTts(&cfg);
+}
+
+static void select_spanish_voice(FILE *io) {
+    uint32_t size;
+    unsigned char name[sizeof(spanish_voice)];
+    if (fread(&size, sizeof(size), 1, io) != 1 || size == 0 || size >= sizeof(name) ||
+        fread(name, 1, size, io) != size || !isalnum(name[0])) return;
+    for (uint32_t i = 0; i < size; i++) {
+        if (!isalnum(name[i]) && name[i] != '-' && name[i] != '_' && name[i] != '.') return;
+    }
+    name[size] = 0;
+    const char *voice = (const char *)name;
+    pthread_mutex_lock(&tts_lock);
+    int ready = !strcmp(voice, spanish_voice);
+    if (!ready) {
+        const SherpaOnnxOfflineTts *selected = load_spanish_voice(voice);
+        if (selected) {
+            SherpaOnnxDestroyOfflineTts(mouths[1]);
+            mouths[1] = selected;
+            memcpy(spanish_voice, voice, size + 1);
+            ready = 1;
+        }
+    }
+    pthread_mutex_unlock(&tts_lock);
+    packet(io, ready ? "ready" : "missing", ready ? 5 : 7);
+}
+
+static void *serve(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    FILE *io = fdopen(fd, "r+");
+    if (!io) {
+        close(fd);
+        return NULL;
+    }
+    setvbuf(io, NULL, _IONBF, 0);
+    switch (fgetc(io)) {
+        case 'H': packet(io, spanish_refiner ? "phone-4" : "phone-3", sizeof("phone-3") - 1); break;
+        case 'V': select_spanish_voice(io); break;
+        case 'L': listen_turn(io); break;
+        case 'R': refine(io, refiner); break;
+        case 'Q': refine(io, spanish_refiner); break;
+        case 'E': speak(io, 0); break;
+        case 'S': speak(io, 1); break;
+    }
+    fclose(io);
+    return NULL;
+}
+
+static const SherpaOnnxOnlineRecognizer *load_ears(int spanish) {
+    SherpaOnnxOnlineRecognizerConfig cfg = {0};
+    cfg.feat_config.sample_rate = 16000;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.num_threads = 2;
+    cfg.model_config.tokens = spanish ? "es/tokens.txt" : "en/tokens.txt";
+    cfg.model_config.transducer.encoder = spanish ? "es/encoder.onnx" : "en/encoder.onnx";
+    cfg.model_config.transducer.decoder = spanish ? "es/decoder.onnx" : "en/decoder.onnx";
+    cfg.model_config.transducer.joiner = spanish ? "es/joiner.onnx" : "en/joiner.onnx";
+    cfg.decoding_method = "greedy_search";
+    return SherpaOnnxCreateOnlineRecognizer(&cfg);
+}
+
+static const SherpaOnnxOfflineRecognizer *load_refiner(void) {
+    SherpaOnnxOfflineRecognizerConfig cfg = {0};
+    cfg.feat_config.sample_rate = 16000;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.num_threads = 4;
+    cfg.model_config.tokens = "moonshine-en/tokens.txt";
+    cfg.model_config.moonshine.encoder = "moonshine-en/encoder_model.ort";
+    cfg.model_config.moonshine.merged_decoder = "moonshine-en/decoder_model_merged.ort";
+    cfg.decoding_method = "greedy_search";
+    return SherpaOnnxCreateOfflineRecognizer(&cfg);
+}
+
+static const SherpaOnnxOfflineRecognizer *load_spanish_refiner(void) {
+    if (access("parakeet/encoder.int8.onnx", R_OK) ||
+        access("parakeet/decoder.int8.onnx", R_OK) ||
+        access("parakeet/joiner.int8.onnx", R_OK) ||
+        access("parakeet/tokens.txt", R_OK)) return NULL;
+    SherpaOnnxOfflineRecognizerConfig cfg = {0};
+    cfg.feat_config.sample_rate = 16000;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.num_threads = 4;
+    cfg.model_config.model_type = "nemo_transducer";
+    cfg.model_config.tokens = "parakeet/tokens.txt";
+    cfg.model_config.transducer.encoder = "parakeet/encoder.int8.onnx";
+    cfg.model_config.transducer.decoder = "parakeet/decoder.int8.onnx";
+    cfg.model_config.transducer.joiner = "parakeet/joiner.int8.onnx";
+    cfg.decoding_method = "greedy_search";
+    return SherpaOnnxCreateOfflineRecognizer(&cfg);
+}
+
+int main(void) {
+    signal(SIGPIPE, SIG_IGN);
+    ears[0] = load_ears(0);
+    ears[1] = load_ears(1);
+    refiner = load_refiner();
+    spanish_refiner = load_spanish_refiner();
+    alba = SherpaOnnxReadWave("alba.wav");
+    SherpaOnnxOfflineTtsConfig en = {0};
+    en.model.num_threads = 3;
+    en.model.pocket.lm_flow = "pocket/lm_flow.int8.onnx";
+    en.model.pocket.lm_main = "pocket/lm_main.int8.onnx";
+    en.model.pocket.encoder = "pocket/encoder.onnx";
+    en.model.pocket.decoder = "pocket/decoder.int8.onnx";
+    en.model.pocket.text_conditioner = "pocket/text_conditioner.onnx";
+    en.model.pocket.vocab_json = "pocket/vocab.json";
+    en.model.pocket.token_scores_json = "pocket/token_scores.json";
+    en.model.pocket.voice_embedding_cache_capacity = 1; // Reuse Alba's conditioning for live text.
+    mouths[0] = SherpaOnnxCreateOfflineTts(&en);
+    mouths[1] = load_spanish_voice(spanish_voice);
+    if (!ears[0] || !ears[1] || !refiner || !alba || !mouths[0] || !mouths[1]) return 1;
+
+    int server = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(18081),
+                              .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int reuse = 1;
+    if (server < 0 || setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) ||
+        bind(server, (struct sockaddr *)&addr, sizeof(addr)) || listen(server, 8)) {
+        perror("speech listener");
+        return 1;
+    }
+    fprintf(stderr, "phone speech ready\n");
+    int fd;
+    while ((fd = accept(server, NULL, NULL)) >= 0) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, serve, (void *)(intptr_t)fd)) close(fd);
+        else pthread_detach(thread);
+    }
+    perror("accept");
+    return 1;
+}

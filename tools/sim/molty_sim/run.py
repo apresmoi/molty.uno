@@ -16,7 +16,7 @@ import numpy as np
 
 from . import align, report, score, stack
 from . import judge as judgem
-from .agent import EventPump, LlmAgent, RelayError, Rest, ScriptedAgent
+from .agent import EventPump, LlmAgent, PhoneAgent, RelayError, Rest, ScriptedAgent
 from .facts import FactAgent, tap_s
 from .device import CUE_LEAD_S, SimDevice, new_device_id
 from .metrics import ShakeFacts, TurnFacts, drafts_summary, foreign_script, shake_metrics, summarize, turn_metrics, wer
@@ -162,6 +162,7 @@ async def run(o: Options) -> Path:
         for r in range(o.reps):
             seed = o.seed + r
             agent = (LlmAgent(o.llm_url, o.llm_model, o.agent_gap_ms) if o.agent == "llm"
+                     else PhoneAgent() if o.agent == "phone"
                      else FactAgent(sc.facts, rest, seed, quick=o.quick, keep=o.first_words) if o.agent == "facts"
                      else ScriptedAgent(o.agent_gap_ms))
             if o.reps > 1:
@@ -412,7 +413,7 @@ async def conversation(dev: SimDevice, rest: Rest, agent, turns, clips, closing,
         if lis is not None:
             await asyncio.wait_for(lis.done.wait(), 10)
         if rows and say is not None:
-            finish_gap(rows[-1], say, t_req, t_ret_prev, dev)
+            finish_gap(rows[-1], say, t_req, t_ret_prev, dev, (res.get("timings") or {}).get("say"))
         row.update(say_metrics(say, t_req, (res.get("timings") or {}).get("say") or {}))
         row.update(listen_row(t, clip, lis, res, t_ret))
         row["_say"], row["_listen"] = say, lis
@@ -433,7 +434,7 @@ async def conversation(dev: SimDevice, rest: Rest, agent, turns, clips, closing,
                 res = {"error": e.body.get("error")}
             say = agent_say(dev, before_s, text)
             if rows and say is not None:
-                finish_gap(rows[-1], say, t_req, t_ret_prev, dev)
+                finish_gap(rows[-1], say, t_req, t_ret_prev, dev, res.get("timings"))
     for r in rows:  # turns whose next say never came: their gap stays unmeasured
         if "gap_ms" not in r:
             r.update(turn_metrics(_facts(r, None)))
@@ -475,7 +476,7 @@ def first_voice(says, after: float, until: float | None):
     return min(heard, key=lambda s: s.play_start, default=None)
 
 
-def finish_gap(row: dict, say, t_req: float, t_ret_prev: float | None, dev=None) -> None:
+def finish_gap(row: dict, say, t_req: float, t_ret_prev: float | None, dev=None, relay_say: dict | None = None) -> None:
     """The previous listen's gap: its end of speech -> this say's first sample at the speaker; and
     its perceived silence: -> Molty's first voice of any kind (the relay's filler counts)."""
     lis = row.get("_listen")
@@ -495,6 +496,8 @@ def finish_gap(row: dict, say, t_req: float, t_ret_prev: float | None, dev=None)
         "agent_think": round((t_req - t_ret_prev) * 1000) if t_ret_prev else None,
         "request_to_voice": round((say.play_start - t_req) * 1000),
     }
+    row["reply_pcm_ms"] = (relay_say or {}).get("tts_first_byte")
+    row["reply_device_pcm_ms"] = round((say.first_at - t_req) * 1000) if say.first_at is not None else None
 
 
 def say_metrics(say, t_req: float, relay_say: dict) -> dict:

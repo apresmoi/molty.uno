@@ -408,3 +408,284 @@ The tests cover:
 - forced alignment (`tests/test_ctc.py`): the words the model is given, cues in order and once, the
   envelope when it does not hear a line, fails or is too slow, a clip aligned once, and the model never
   imported with the option off. Its accuracy is measured in `tools/sim` (`molty-sim align-bench`).
+
+## Phone engine (Android arm64)
+
+The Mac bridge uses two ADB forwards. Android runs sherpa-onnx for streaming speech recognition and speech output,
+and llama-server for the fast line. Sherpa-ONNX provides native Android streaming Zipformer models for English and
+Spanish and can run both Pocket TTS and Piper in the same service. English uses Pocket TTS with Alba's reference
+audio. Spanish defaults to Piper Daniela High (es_AR). Both Zipformers stream each turn. On Android,
+Moonshine Base refines short English turns and Parakeet TDT 0.6B v3 refines short Spanish turns using
+the buffered audio. The streaming transcript covers long turns, ambiguous replies and final-pass failures.
+The bridge sets the talker's language from the transcript and picks the voice for each spoken line. Ambiguous
+phrases such as `OK` and `dale` follow the last recognized language. The first turn defaults to English.
+[Sherpa-ONNX Android models](https://k2-fsa.github.io/sherpa/onnx/android/apk.html) · [Text language detection](https://github.com/adbar/py3langid)
+
+Use Android NDK r27 or later, USB debugging, and the existing talker binary and Stage 4 model under
+`/data/local/tmp/molty-talker`. Select the Android target with `ANDROID_SERIAL` if needed. From the checkout root,
+with `ANDROID_NDK_HOME` pointing to the NDK:
+
+```sh
+bash services/molty-voice/android/prepare.sh
+bash services/molty-voice/android/run.sh
+```
+
+Preparation stages binaries and models under `/data/local/tmp/molty-phone`. The foreground runner starts both
+processes and forwards TCP 18081 and 18082. Press Ctrl-C to stop the processes and remove the forwards.
+
+Set `phone_spanish_voice` in the bridge's JSON config to select another staged Piper voice. Put its
+`model.onnx` and `tokens.txt` under `voices/<name>/` in the Android staging folder. The runner shares the
+staged eSpeak data across Piper voices. The bridge warms and caches the holding lines for the selected voice
+at startup. Set `phone_silence_ms` in the bridge config to tune end of turn (200 ms by default).
+
+From the checkout root in a second terminal:
+
+```sh
+uv tool install ./services/molty-voice
+molty-voice check --engine phone
+molty-voice run --engine phone --opener
+```
+
+Pair the bridge using the usual voice-box pairing before running it against a real Molty. With `--opener`, the box
+offers the fast line on relays that support first words. Set First words to Opener for that Molty. While a person
+speaks, partial text primes the talker's prompt cache. The talker selects a short holding line with one token.
+The bridge serves that line from the audio it generated on Android at startup. If the choice takes more than
+125 ms, the bridge uses the cached "One moment" or "Un momento" line. The final transcript can return while the
+last prefill is still running. The agent's answer can still use ordinary speech synthesis.
+
+### Simulator
+
+From the checkout root, prepare the fixed input with macOS `say` and `ffmpeg`. Each language has three macOS clips
+and five neural TTS clips from the voice lab (Chatterbox and XTTS-v2 in English, and Pocket TTS, Kokoro, F5 and
+Chatterbox in Spanish). Four more Spanish clips use Daniela High for Rioplatense speech with `querés`, `mirá`,
+`dale`, and the tech terms `PR`, `deploy`, `build`, and `repo`. The inputs use Spanish pronunciations
+of those terms and the references use their written forms.
+
+The eight human clips are read sentences recorded by Buenos Aires volunteers for OpenSLR 61
+(Copyright 2018, 2019 Google, Inc., CC BY-SA 4.0). The clips were converted to 16 kHz mono MP3 under
+the same license. The scenario keeps the supplied transcripts.
+[OpenSLR 61](https://www.openslr.org/61/) · [Dataset mirror](https://huggingface.co/datasets/Kukedlc/openslr61-es-ar-full) · [License](https://creativecommons.org/licenses/by-sa/4.0/)
+
+```sh
+bash tools/sim/scenarios/phone-fixtures.sh
+cd tools/sim
+uv run molty-sim run scenarios/phone.yaml --engine phone --agent phone --filler-ms 0
+uv run molty-sim run scenarios/phone.yaml --engine phone --agent scripted --filler-ms 0
+```
+
+The report shows turn end, word errors, and time to first voice. The phone agent chooses a prewarmed holding
+line. The scripted agent sends a different short fact line after each transcript. Those lines go through
+live synthesis, with no holding line or relay filler. This isolates speech delivery from the time an agent
+would spend composing an answer.
+
+### Phone timings
+
+Galaxy S23 Ultra over USB, 2026-12-07. Each run used the same local relay, simulated device and 16 input clips
+(eight per language). Values are p50 / p90 in milliseconds. Turn end is from the last voiced input to the
+device's stop. STT final is from the end frame to the transcript at the relay. The talker stages use its request
+as time zero. If the baseline talker handed off, the end of its decision marks when the scripted clause was
+available. In the revised engine one selection token gives the full holding clause. First PCM is from the
+say request to PCM at the relay and then at the device. First voice is from the last voiced input to playback.
+
+| Stage | English before | English revised | Spanish before | Spanish revised |
+|---|---:|---:|---:|---:|
+| Turn end | 493.5 / 615.2 | 423.5 / 455.8 | 614.5 / 717.9 | 339 / 576.8 |
+| STT final | 146.5 / 202.5 | 95.5 / 136.5 | 139.5 / 194.1 | 161 / 211.7 |
+| Talker first token | 39 / 49.3 | 72 / 86.3 | 40.5 / 46.9 | 73 / 87.3 |
+| Talker first clause | 110 / 128.6 | 72 / 86.3 | 122 / 169.6 | 73 / 87.3 |
+| TTS first PCM at relay | 462 / 631.3 | 3.5 / 8.1 | 720 / 2,593.3 | 5.5 / 25 |
+| First PCM at device | 467.5 / 638.2 | 13 / 44 | 724 / 2,599.4 | 29.5 / 91.5 |
+| First voice | 1,380 / 1,663.3 | 672 / 752.4 | 1,649.5 / 3,677.6 | 670.5 / 843.5 |
+| Word error rate | 21.7% (10/46) | 6.5% (3/46) | 23.7% (9/38) | 23.7% (9/38) |
+
+| Change | English first voice p90, before → after | Spanish first voice p90, before → after |
+|---|---:|---:|
+| Warm both voices and let the talker select cached holding lines | 1,663.3 → 866.5 ms | 3,677.6 → 942 ms |
+| Shorter silence rule and stop the mic while decoding the last chunk | 866.5 → 940.2 ms | 942 → 794 ms |
+| Add the English final pass and skip the redundant streaming tail | 940.2 → 708 ms | 794 → 794 ms |
+| Bound the holding-line choice and return the final transcript without waiting for prefill | 1,290.4 → 752.4 ms | 1,248.7 → 843.5 ms |
+
+Moving resampling into sherpa-onnx reduced uncached Spanish first PCM at the bridge from 3,251 / 4,130 ms to
+1,090 / 1,369 ms on two warm lines, twice each. The cached run's English p90 varied after the silence change.
+English STT final p90 in that run was 264 ms before the English final pass and 113 ms after it.
+
+Before the deadline change, repeats reached p90 first voice of 1,066.9 / 1,024.7 ms (English / Spanish)
+with the Mac voice tests running, and 1,290.4 / 1,248.7 ms with the tests finished. The latter exposed a
+1,404 ms phone prompt evaluation on nine tokens. Disabling ONNX Runtime thread spinning was trialed and
+reverted after the first turn timed out. The final run stayed within the talker deadline on all 16 turns.
+The four-turn deadline pilot replayed the stalls and reduced the longest gap from 2,340 to 823 ms.
+[ONNX Runtime thread tuning](https://onnxruntime.ai/docs/performance/tune-performance/threading.html)
+
+In the earlier direct phone replays of eight Spanish clips, Moonshine
+Base scored 18.4% WER at 637 / 797 ms decode time, Canary 180M scored 26.3% at 246 / 266 ms, and the Spanish
+FastConformer CTC scored 21.1% at 58 / 74 ms. The two-language Nemotron pilot had five errors in eleven Spanish
+reference words, the same count as the streaming baseline on those two clips. The revised simulator run uses
+the streaming Spanish model and made 16 replies with zero false cutoffs or speaker underruns.
+[Moonshine](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html) · [Canary](https://k2-fsa.github.io/sherpa/onnx/nemo/canary.html) · [Nemotron](https://k2-fsa.github.io/sherpa/onnx/nemo/nemotron-streaming.html)
+
+### Spanish recognizer comparison
+
+The same 12 Spanish clips (60 reference words) went through each recognizer on the Galaxy S23 Ultra.
+The replay used the simulator's mic gain and noise, with 250 ms of audio after the last voiced sample.
+The streaming model received 300 ms frames. Its timings include the ADB round trip and final flush of both
+Zipformers. Offline timings cover native decoding with the model already loaded, using four threads on cores
+selected by `taskset f8`. WER uses the simulator's scoring, with accents and code-switched spellings kept.
+
+| Recognizer | Original eight | Four tech clips | All Spanish WER | Final stage p50 / p90 (ms) |
+|---|---:|---:|---:|---:|
+| Spanish Zipformer, final | 9/38 | 16/22 | 41.7% (25/60) | 130.2 / 145.8 |
+| Spanish Moonshine Base, quantized | 7/38 | 14/22 | 35.0% (21/60) | 675.1 / 801.5 |
+| Qwen3-ASR 0.6B int8 | 8/38 | 11/22 | 31.7% (19/60) | 891.2 / 997.7 |
+| Qwen3-ASR with vocabulary hints | 7/38 | 10/22 | 28.3% (17/60) | 904.0 / 1,001.5 |
+| Parakeet TDT 0.6B v3 int8 | 6/38 | 11/22 | 28.3% (17/60) | 224.6 / 243.2 |
+
+The last Zipformer partial before flushing had 52 errors in 60 words, including missing words. Qwen's
+hints were `Molty,PR,deploy,build,repo`. Parakeet tied the lowest word error and had the faster final
+pass. It improved the original set from 23.7% to 15.8% but still missed the 10% goal. The tech clips
+accounted for 11 of its 17 errors. This small, synthesized set measures repeatable behavior on these
+clips. It leaves live Rioplatense speech accuracy unverified.
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) · [Qwen3-ASR](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html)
+
+### Cached holding lines and live synthesis
+
+The two sim arms replay eight English and 12 Spanish turns. Each first voice time starts at the end of
+the input speech and ends at the sim speaker. The cached arm includes the talker. The live synthesis arm
+uses the scenario's distinct facts and sends them as soon as the transcript arrives. Relay filler was
+off. The chirp is excluded.
+
+All timings are p50 / p90 in milliseconds. The baseline uses the Spanish streaming final and three
+Piper threads. Its dynamic pass overlapped the host test suite. The final runs were separate from tests.
+
+| Baseline stage | English cached | Spanish cached | English dynamic | Spanish dynamic |
+|---|---:|---:|---:|---:|
+| Turn end | 428.5 / 487.9 | 328.5 / 516.8 | 418.5 / 452.4 | 319 / 559.9 |
+| STT final | 101 / 134.7 | 168 / 214.4 | 120.5 / 156.9 | 175.5 / 217 |
+| Talker first token | 75 / 91 | 73.5 / 84.2 | n/a | n/a |
+| Talker first clause | 75 / 91 | 75 / 122 | n/a | n/a |
+| TTS first PCM at relay | 5.5 / 26.3 | 13.5 / 44.2 | 402 / 522.9 | 593 / 747.5 |
+| First PCM at device | 26.5 / 171 | 44 / 142 | 413 / 529.5 | 600 / 776.6 |
+| First voice | 692 / 832.8 | 687.5 / 843.2 | 939.5 / 1,062.7 | 1,116 / 1,320.6 |
+| Word error | 6.5% (3/46) | 41.7% (25/60) | 6.5% (3/46) | 41.7% (25/60) |
+
+| Final stage | English cached | Spanish cached | English dynamic | Spanish dynamic |
+|---|---:|---:|---:|---:|
+| Turn end | 417 / 469.3 | 339.5 / 515.9 | 447.5 / 489.4 | 334 / 515.7 |
+| STT final | 103 / 122.5 | 278 / 374.3 | 95.5 / 123.3 | 243.5 / 375.9 |
+| Talker first token | 67.5 / 75.2 | 72 / 73 | n/a | n/a |
+| Talker first clause | 67.5 / 75.2 | 72 / 73 | n/a | n/a |
+| TTS first PCM at relay | 3 / 4 | 3.5 / 6.7 | 422.5 / 444 | 464.5 / 554.6 |
+| First PCM at device | 11.5 / 17.6 | 12 / 30.7 | 442.5 / 539.3 | 493 / 608.3 |
+| First voice | 671.5 / 730.7 | 738 / 932.4 | 1,003 / 1,128 | 1,177 / 1,374.8 |
+| Word error | 6.5% (3/46) | 26.7% (16/60) | 6.5% (3/46) | 26.7% (16/60) |
+
+The baseline cached arm selected a Spanish line before its deadline on 10 of 12 turns. The other
+two used the cached default and contribute to first clause, but have no first token timing. All 20 turns
+in each final arm ended as expected and had zero speaker underruns.
+
+Daniela High was also timed directly with the same 12 dynamic Spanish lines and one discarded warmup.
+First PCM at the synthesis callback was 634.8 / 804.9 ms with three threads and 550.3 / 758.1 ms with five.
+Pinning to `f8` gave 670.0 / 765.2 ms with three, 577.7 / 694.5 ms with five, and 1,010.8 / 1,339.1 ms
+with seven. The Android service uses five threads and leaves CPU placement to Android.
+
+On the full dynamic Spanish run, the simulator sent the fact line 661.5 / 815.2 ms after speech ended.
+Two of 12 turns already exceeded 800 ms at that point. Daniela's VITS model then
+had to synthesize the short sentence before returning its first PCM (464.5 / 554.6 ms at the relay).
+The 800 ms target requires reducing the time before synthesis as well as generating the first voiced
+audio sooner.
+
+### Spanish word error audit
+
+The original Spanish synthetic inputs cover three macOS Paulina clips (`hello`, `up`, `who`),
+Pocket TTS Lola (`toque`), Kokoro Dora (`cambios`), Chatterbox Multilingual with the Molty reference
+(`juntos`), F5 Spanish with a Lola reference (`pruebas`, `registro`), and Daniela High
+(`pr`, `deploy`, `build`, `repo`). The newer `human` clips are the OpenSLR recordings above.
+
+Spanish WER folds case, punctuation and acute vowel accents, expands digit forms from 0 to 99, and
+equates `PR`, `P.R.` and `pe erre`. It keeps `ñ`, lexical substitutions and voseo changes such as
+`querés` to `quieres`. Accent-only changes in written forms are tagged as normalization because
+the transcript alone does not establish how the model heard stress. This scoring is separate from
+the simulator's legacy English-oriented word normalizer.
+
+The matched full-reply Parakeet baseline had 19 edits before accent and number normalization and
+14 after it, or 12.5% (14/112). The original synthetic set scored 20.0% (12/60) and the human set
+scored 3.8% (2/52). The audit below shows all word differences before the fair normalization.
+Here, an arrow points from the reference to the transcript.
+
+| Clip | Normalization | Tech word | Voseo | Real mishearing |
+|---|---|---|---|---|
+| es-hello | andás → andas | Molty → Moldi | | |
+| es-pruebas | | PR → P | | |
+| es-registro | guardá → guarda | | | llevá → le va (two edits) |
+| es-pr | mirá → mira | | | Dale → Tales |
+| es-deploy | | deploy → Ibloí | querés → quieres | |
+| es-build | Mirá → Mira | build → bien | | |
+| es-repo | | deploy → diploy | | Dale → Dal a (two edits), revisá → Speisar |
+| es-human-02 | | | podés → puede | |
+| es-human-06 | veintidos → veintidós | | | |
+| es-human-07 | | | | omitted dos |
+
+The other ten Spanish turns have no word edits. Case and punctuation differences carry zero cost
+in both versions of this audit.
+
+### Whisper.cpp on Android
+
+The final-pass replay fed the same 20 Spanish clips through the phone's streaming Zipformers and
+used their partials for talker prefill. The final PCM buffer included 250 ms after voiced speech.
+Timing starts when the last input frame has been fed and stops when the bridge has the final
+transcript. It includes the final flush where needed and the trip over ADB.
+
+| Spanish final pass | All clips WER | Human WER | Synthetic WER | STT final p50 / p90 (ms) |
+|---|---:|---:|---:|---:|
+| Parakeet TDT 0.6B v3 int8 | 13.4% (15/112) | 3.8% (2/52) | 21.7% (13/60) | 302.8 / 458.5 |
+| Whisper small Q5_1, short context | 26.8% (30/112) | 19.2% (10/52) | 33.3% (20/60) | 1,121.5 / 1,439.2 |
+| Whisper large-v3-turbo Q5_0, short context | 200.0% (224/112) | 92.3% (48/52) | 293.3% (176/60) | 4,927.2 / 6,606.4 |
+
+Whisper.cpp v1.8.4 ran on five CPU threads pinned to `f8` with Spanish forced and a fresh initial
+prompt per turn: `Molty. PR, deploy, build, repo, commit, pull request, logs.` The short context was
+the buffered interval plus 64 encoder frames of padding. Turbo repeated phrases on multiple clips.
+Insertions contribute to WER, so repeating words can take WER over 100%. Parakeet remains the default.
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp/tree/v1.8.4) · [Quantized models](https://huggingface.co/ggerganov/whisper.cpp)
+
+The standard-context pilot used three of those clips (`es-hello`, `es-pr`, and `es-human-01`).
+Parakeet's matched replay scored 17.6% (3/17) at 599.7 ms p90. Whisper small scored 29.4% (5/17)
+at 7,380.8 ms p90. Turbo stopped repeating phrases in this sample and scored 11.8% (2/17)
+at 37,970.7 ms p90. Those pilot scores cover three clips. The 20-clip scores above use the short
+context that kept decode time lower.
+
+The probe and replay driver live in `tools/sim/phone-bench`. Cross-build the static whisper.cpp
+libraries for `arm64-v8a` with the Android NDK, `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod`, and
+OpenMP disabled. Link `whisper-final.cpp` to `whisper`, `ggml`,
+`ggml-cpu`, `ggml-base`, `log` and `dl`. Stage the resulting `whisper-probe` and the quantized
+models as `small.bin` and `turbo.bin` under `/data/local/tmp/molty-phone/whisper-study`. After
+preparing the simulator clips and starting the phone service, the replay driver accepts
+`parakeet`, `small`, or `turbo` from the checkout root and prints each clip's transcript and timing.
+
+### Chunked dynamic replies
+
+For dynamic Spanish replies of at least three words, the bridge asks Piper for a first chunk of
+two to four words. It prefers a punctuation boundary in that range. The device starts playback as
+the phone renders the continuation. English uses Pocket TTS's native PCM stream. The experiment
+that split English at word boundaries produced two speaker underruns. Pocket now retains Alba's
+voice embedding after warmup. Each dynamic line still generates fresh PCM.
+
+The whole and final arms used the same local relay, sim device, eight English clips and 20 Spanish clips.
+All timings are p50 / p90 in milliseconds. The scripted agent sends each short fact as soon as the
+transcript arrives, so neither arm waits for a talker token or clause.
+
+| Dynamic stage | English whole | English final | Spanish whole | Spanish final |
+|---|---:|---:|---:|---:|
+| Turn end | 420 / 455.1 | 419 / 451.3 | 337.5 / 525.1 | 339 / 526.4 |
+| STT final | 99 / 107 | 108 / 143.1 | 244 / 393.1 | 331 / 499.1 |
+| TTS first PCM at relay | 406 / 449.5 | 371 / 509.6 | 504 / 672.6 | 344.5 / 407.5 |
+| First PCM at device | 430.5 / 458.3 | 379 / 515.3 | 528 / 682.2 | 354.5 / 417.4 |
+| First voice | 930 / 984.1 | 905 / 1,068.5 | 1,191 / 1,448.7 | 1,101.5 / 1,257.1 |
+| Word error | 6.5% (3/46) | 6.5% (3/46) | 12.5% (14/112) | 12.5% (14/112) |
+
+Both arms completed all turns with zero false cutoffs and zero speaker underruns. English's best
+observed p90 was 984.1 ms in the whole arm. The Alba embedding cache cut English median first PCM by
+35 ms. The final run's p90 was higher. Spanish's best p90 was 1,257.1 ms in the final arm, with first
+PCM 265.1 ms faster at p90 than when synthesizing the whole line. The final Spanish fact request
+already arrived 927 ms p90 after speech stopped. A faster turn end and final transcript are needed
+alongside faster first PCM. Eight human clips scored 3.8%, with the four synthetic tech clips still
+accounting for most Spanish word errors. More natural Rioplatense recordings with code-switched tech
+terms would show where recognizer vocabulary work can help.

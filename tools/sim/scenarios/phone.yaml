@@ -1,0 +1,36 @@
+# Generate the fixed mic input with phone-fixtures.sh before running.
+name: phone
+defaults:
+  lead_s: 0.6
+  level_db: -24
+  noise: {kind: pink, db: -62}
+closing: "Tengo fruta fresca."
+turns:
+  - {id: en-hello, say: "Let's start here.", wav: recordings/phone/en-hello.wav, text: "Hey Molty, how is it going?"}
+  - {id: en-up, say: "All systems ready.", wav: recordings/phone/en-up.wav, text: "What are you up to today?"}
+  - {id: en-who, say: "One check remains.", wav: recordings/phone/en-who.wav, text: "Do you know who you are?"}
+  - {id: en-error, say: "I am Molty.", wav: recordings/phone/en-error.wav, text: "I found the error in the logs."}
+  - {id: en-ready, say: "Check line seven.", wav: recordings/phone/en-ready.wav, text: "The pull request is ready for review."}
+  - {id: en-deploy, say: "Review opens today.", wav: recordings/phone/en-deploy.wav, text: "The deploy finished at eight."}
+  - {id: en-together, say: "It finished at eight.", wav: recordings/phone/en-together.wav, text: "We can fix this together."}
+  - {id: en-thanks, say: "Both tests passed.", wav: recordings/phone/en-thanks.wav, text: "Thanks for catching that."}
+  - {id: es-hello, say: "That fix shipped.", wav: recordings/phone/es-hello.wav, text: "Hola Molty, ¿cómo andás?"}
+  - {id: es-up, say: "Todo está listo.", wav: recordings/phone/es-up.wav, text: "¿Qué estás haciendo hoy?"}
+  - {id: es-who, say: "Hoy reviso cambios.", wav: recordings/phone/es-who.wav, text: "¿Sabés quién sos?"}
+  - {id: es-toque, say: "Soy tu compañera.", wav: recordings/phone/es-toque.wav, text: "Dame un toque y te cuento."}
+  - {id: es-cambios, say: "La prueba terminó.", wav: recordings/phone/es-cambios.wav, text: "Estoy mirando los cambios."}
+  - {id: es-pruebas, say: "Hay dos cambios.", wav: recordings/phone/es-pruebas.wav, text: "Pasaron las pruebas del PR."}
+  - {id: es-juntos, say: "Pasaron las pruebas.", wav: recordings/phone/es-juntos.wav, text: "Si querés, lo vemos juntos."}
+  - {id: es-registro, say: "Queda un archivo.", wav: recordings/phone/es-registro.wav, text: "Llevá un registro y guardá el resultado."}
+  - {id: es-pr, say: "El registro quedó guardado.", wav: recordings/phone/es-pr.wav, text: "Dale, mirá el PR del repo."}
+  - {id: es-deploy, say: "El PR está abierto.", wav: recordings/phone/es-deploy.wav, text: "¿Querés mirar el deploy?"}
+  - {id: es-build, say: "Terminó a las ocho.", wav: recordings/phone/es-build.wav, text: "Mirá, el build ya terminó."}
+  - {id: es-repo, say: "El build salió bien.", wav: recordings/phone/es-repo.wav, text: "Dale, revisá el repo antes del deploy."}
+  - {id: es-human-01, say: "El deploy terminó.", wav: recordings/phone/es-human-01.wav, text: "¿Querés comprarla por internet o en persona?"}
+  - {id: es-human-02, say: "Podés comprarla mañana.", wav: recordings/phone/es-human-02.wav, text: "¿Me podés repetir la información por favor?"}
+  - {id: es-human-03, say: "Tengo la información.", wav: recordings/phone/es-human-03.wav, text: "Estoy acá con una amiga discutiendo sobre física cuántica"}
+  - {id: es-human-04, say: "La física lleva práctica.", wav: recordings/phone/es-human-04.wav, text: "¿Querés vivir sola?"}
+  - {id: es-human-05, say: "Hay un cuarto libre.", wav: recordings/phone/es-human-05.wav, text: "¿Cuándo fue la Primera Guerra Mundial?"}
+  - {id: es-human-06, say: "Empezó en mil novecientos catorce.", wav: recordings/phone/es-human-06.wav, text: "Hace veintidos grados y está nublado"}
+  - {id: es-human-07, say: "Hay nubes esta tarde.", wav: recordings/phone/es-human-07.wav, text: "Los dos hoteles tienen cuatro estrellas"}
+  - {id: es-human-08, say: "Los dos están abiertos.", wav: recordings/phone/es-human-08.wav, text: "Quiero darles algo más saludable a los chicos."}
