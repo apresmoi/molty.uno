@@ -271,25 +271,15 @@ public final class VoiceService extends Service {
                     send(ws, json("t", "stt.hint", "id", id, "k", "backchannel"));
                 }
             }
-            if (end != null) {
-                event(id, "end_of_turn", json("reason", end));
-                listen.end = end;
-                listen.estimatedEnd = SystemClock.elapsedRealtime() - listen.rule.quietMs();
-                if (!"no_speech".equals(end) && listen.canRefine && listen.recording.size() > 0) {
-                    int langGuess = languages.classify(listen.text, -1) == listen.language ? listen.language : -1;
-                    if (langGuess >= 0) {
-                        byte[] pcm = listen.recording.toByteArray();
-                        int trim = listen.rule.trimBytes();
-                        String listenId = id;
-                        listen.earlyRefineSamples = listen.samples;
-                        listen.earlyRefine = refiner.submit(() -> refinePcm(pcm, trim, langGuess, listenId));
-                    }
-                }
-                listen.endedAt = listen.samples / 16000.0;
-                trace(ws, id, listen, null);
-                send(ws, "no_speech".equals(end) ? json("t", "stt.turn_end", "id", id, "reason", end)
-                    : json("t", "stt.turn_end", "id", id));
+            if (end == null && listen.rule.paused() && listen.earlyRefine == null) {
+                pause(ws, id, listen);
+            } else if (end == null && !listen.rule.fired && !listen.rule.paused() && listen.earlyRefine != null) {
+                listen.earlyRefine.cancel(true);
+                listen.earlyRefine = null;
+                listen.rule.waitMs = VoiceProtocol.EndRule.HOLD_MS;
+                event(id, "turn_resumed", json("audio_s", listen.samples / 16000.0));
             }
+            if (end != null) endTurn(ws, id, listen, end);
         } catch (Exception e) {
             fail(id, e);
             if (listens.containsKey(id)) {
@@ -300,6 +290,45 @@ public final class VoiceService extends Service {
         }
     }
 
+    /**
+     * A pause opens the final pass while Molty keeps listening. Its transcript sets how much quiet ends the
+     * turn, so a breath in the middle of a sentence never hands the turn to Molty while the person still talks.
+     */
+    private void pause(WebSocket ws, String id, Listen listen) {
+        int langGuess = languages.classify(listen.text, -1) == listen.language ? listen.language : -1;
+        if (langGuess < 0 || !listen.canRefine || listen.recording.size() == 0) {
+            listen.rule.waitMs = -1;
+            return;
+        }
+        listen.pauseEnd = SystemClock.elapsedRealtime() - listen.rule.quietMs();
+        byte[] pcm = listen.recording.toByteArray();
+        int trim = listen.rule.trimBytes(), speechMs = listen.rule.speechMs();
+        java.util.concurrent.atomic.AtomicReference<Future<String>> self = new java.util.concurrent.atomic.AtomicReference<>();
+        self.set(refiner.submit(() -> {
+            String text = refinePcm(pcm, trim, langGuess, id);
+            queue(() -> {
+                if (listens.get(id) != listen || listen.earlyRefine != self.get() || listen.rule.fired) return;
+                listen.rule.waitMs = VoiceProtocol.EndRule.waitFor(text, speechMs);
+                event(id, "turn_wait", json("wait_ms", listen.rule.waitMs, "text", text));
+                if (listen.rule.quietMs() >= listen.rule.waitMs) endTurn(ws, id, listen, "silence");
+            });
+            return text;
+        }));
+        listen.earlyRefine = self.get();
+    }
+
+    private void endTurn(WebSocket ws, String id, Listen listen, String end) {
+        listen.rule.fired = true;
+        event(id, "end_of_turn", json("reason", end));
+        listen.end = end;
+        listen.estimatedEnd = listen.earlyRefine != null ? listen.pauseEnd
+            : SystemClock.elapsedRealtime() - listen.rule.quietMs();
+        listen.endedAt = listen.samples / 16000.0;
+        trace(ws, id, listen, null);
+        send(ws, "no_speech".equals(end) ? json("t", "stt.turn_end", "id", id, "reason", end)
+            : json("t", "stt.turn_end", "id", id));
+    }
+
     private void finish(WebSocket ws, String id) {
         Listen listen = listens.remove(id);
         if (listen == null) return;
@@ -308,7 +337,7 @@ public final class VoiceService extends Service {
         try (Speech.Connection conn = listen.connection) {
             int refinedLanguage = languages.classify(listen.text, -1) == listen.language ? listen.language : -1;
             String text = "";
-            if (listen.earlyRefine != null && listen.samples <= listen.earlyRefineSamples + 8000) {
+            if (listen.earlyRefine != null) {
                 try { text = listen.earlyRefine.get(5, TimeUnit.SECONDS); }
                 catch (Exception error) { fail(id, error); }
             } else {
@@ -385,11 +414,10 @@ public final class VoiceService extends Service {
         final ByteArrayOutputStream recording = new ByteArrayOutputStream();
         final int noSpeechMs;
         final String turn;
-        long estimatedEnd;
+        long estimatedEnd, pauseEnd;
         long lastPauseHint;
         boolean questionHinted;
         Future<String> earlyRefine;
-        int earlyRefineSamples;
         boolean canRefine = true;
         int samples;
         double endedAt;
@@ -402,6 +430,7 @@ public final class VoiceService extends Service {
             this.noSpeechMs = noSpeechMs;
             this.turn = turn;
             this.language = language;
+            rule.waitMs = VoiceProtocol.EndRule.HOLD_MS;
         }
 
         void read() throws Exception {

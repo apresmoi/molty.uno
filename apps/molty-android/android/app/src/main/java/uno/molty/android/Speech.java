@@ -50,6 +50,13 @@ final class Speech {
     final ConcurrentHashMap<String, byte[]> clips = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Prepared> prepared = new ConcurrentHashMap<>();
     private final ExecutorService prepPool = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger busy = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Waits until no line is being synthesized or queued, so background model work never starves the voice. */
+    void awaitIdle(long maxMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + maxMs;
+        while (busy.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(50);
+    }
     Speech(int port) { this.port = port; }
 
     Connection open(char command) throws IOException { return new Connection(port, command); }
@@ -78,9 +85,10 @@ final class Speech {
         if (clips.containsKey(key) || prepared.containsKey(key)) return;
         Prepared item = new Prepared();
         if (prepared.putIfAbsent(key, item) != null) return;
+        busy.incrementAndGet();
         try {
             prepPool.execute(() -> {
-                if (item.cancelled) { prepared.remove(key, item); return; }
+                if (item.cancelled) { prepared.remove(key, item); busy.decrementAndGet(); return; }
                 try {
                     synthesizeDirect(line, language, pcm -> {
                         if (item.cancelled) throw new IOException("Cancelled");
@@ -89,10 +97,13 @@ final class Speech {
                     item.chunks.offer(EOF);
                 } catch (Exception e) {
                     item.chunks.offer(e);
+                } finally {
+                    busy.decrementAndGet();
                 }
             });
         } catch (RejectedExecutionException ignored) {
             prepared.remove(key, item);
+            busy.decrementAndGet();
         }
     }
 
@@ -132,7 +143,9 @@ final class Speech {
                 throw new IOException("Cancelled", e);
             }
         }
-        synthesizeDirect(line, language, audio);
+        busy.incrementAndGet();
+        try { synthesizeDirect(line, language, audio); }
+        finally { busy.decrementAndGet(); }
     }
 
     private void synthesizeDirect(String line, int language, Audio audio) throws IOException {

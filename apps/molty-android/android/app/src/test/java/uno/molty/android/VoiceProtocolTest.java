@@ -49,4 +49,28 @@ public class VoiceProtocolTest {
         assertEquals("no_speech", rule.feed(new byte[2560], false, 1000));
         assertNull(new VoiceProtocol.EndRule().feed(new byte[33280], false, 0));
     }
+
+    @Test public void pauseHoldsTheTurnUntilTheTranscriptDecides() {
+        VoiceProtocol.EndRule rule = new VoiceProtocol.EndRule();
+        rule.waitMs = VoiceProtocol.EndRule.HOLD_MS;
+        assertNull(rule.feed(new byte[2560], false, 0));
+        byte[] spoken = new byte[2560 * 20];
+        Arrays.fill(spoken, (byte) 20);
+        assertNull(rule.feed(spoken, true, 0));
+        assertNull(rule.feed(new byte[2560 * 2], true, 0));
+        assertTrue(rule.paused());
+        assertNull(rule.feed(new byte[2560 * 5], true, 0));
+        assertNull(rule.feed(spoken, true, 0));
+        assertFalse(rule.paused());
+        rule.waitMs = 0;
+        assertEquals("silence", rule.feed(new byte[2560 * 2], true, 0));
+    }
+
+    @Test public void transcriptSetsTheWait() {
+        assertEquals(0, VoiceProtocol.EndRule.waitFor("What is your name?", 1200));
+        assertEquals(1500, VoiceProtocol.EndRule.waitFor("Antes de cambiar como hacemos el", 2000));
+        assertEquals(1500, VoiceProtocol.EndRule.waitFor("I looked at the build and", 2000));
+        assertEquals(600, VoiceProtocol.EndRule.waitFor("My sister's name is Clara.", 1500));
+        assertEquals(1100, VoiceProtocol.EndRule.waitFor("I was checking the new release and found something strange in the first report.", 4000));
+    }
 }

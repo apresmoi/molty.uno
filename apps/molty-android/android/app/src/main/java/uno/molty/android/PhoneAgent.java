@@ -198,7 +198,11 @@ final class PhoneAgent {
     private void warm(String transcript, String line, int port, int lang, long delayMs) {
         remember(transcript, line);
         String context = talkerContext();
-        warmer.schedule(() -> PhoneRouting.prefill(port, context, lang), delayMs, TimeUnit.MILLISECONDS);
+        warmer.schedule(() -> {
+            Speech active = speech;
+            try { if (active != null) active.awaitIdle(8000); } catch (InterruptedException e) { return; }
+            PhoneRouting.prefill(port, context, lang);
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     private void delegate(String turn, String transcript, int lang, String gapLine, Future<?> lead, int port) throws Exception {
@@ -217,7 +221,9 @@ final class PhoneAgent {
                 + "Line 1 is what Molty says next: at most two short spoken sentences that give real help, such as the likely cause, "
                 + "the first concrete step or the direct answer. The first sentence must stand alone. "
                 + "You cannot see logs, files or systems: never say you are checking, looking or working on something. "
-                + "If one detail is missing, give your best guess first, then ask for it. Use the brief for tone and known facts. "
+                + "If one detail is missing, give your best guess first, then ask for it. "
+                + "Answer what the person just said. The current brief was written for an earlier turn: use it for tone only, "
+                + "and drop any topic the person has moved away from. "
                 + "Then add a newline and a six-line brief for Molty's talker: "
                 + "TONE, EXPECT, MAY SAY, NEVER, DEFAULT, CAN DO. Prefix each field with its name and a colon. "
                 + "MAY SAY uses only facts from this conversation. CAN DO can only be nod or none. "

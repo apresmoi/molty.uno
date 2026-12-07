@@ -54,10 +54,20 @@ final class VoiceProtocol {
     }
 
     static final class EndRule {
+        /** Quiet that opens a pause: the final pass starts here, while the turn stays open. */
+        static final int PAUSE_MS = 160;
+        /** Quiet that ends a turn whose transcript is not known yet. */
+        static final int HOLD_MS = 1500;
         private static final int FRAME_SAMPLES = 1280;
-        private int samples, frames, loud, firstLoud, lastLoud, firstWord;
+        private int samples, frames, loud, firstLoud, lastLoud, firstWord, pausedAt = -1;
         private double squares, floor = Double.NaN;
         boolean fired;
+        /** Quiet needed to end the turn; negative means decide from the audio alone. */
+        volatile int waitMs = -1;
+
+        /** True from the first pause until speech resumes or the turn ends. */
+        boolean paused() { return pausedAt >= 0 && !fired; }
+        int speechMs() { return Math.max(0, lastLoud - firstLoud) * 80; }
 
         int quietMs() { return (frames - Math.max(lastLoud, firstWord)) * 80; }
         int trimBytes() { return Math.max(0, firstLoud - 5) * FRAME_SAMPLES * 2; }
@@ -83,7 +93,9 @@ final class VoiceProtocol {
             int quietMs = (frames - Math.max(lastLoud, firstWord)) * 80;
             boolean spoke = hasText || loud >= 3;
             if (fired) return null;
-            int silence = lastLoud - firstLoud >= 46 ? 1080 : 160;
+            if (pausedAt >= 0 && lastLoud > pausedAt) pausedAt = -1;
+            if (spoke && pausedAt < 0 && quietMs >= PAUSE_MS) pausedAt = Math.max(lastLoud, firstWord);
+            int silence = waitMs >= 0 ? waitMs : lastLoud - firstLoud >= 46 ? 1080 : PAUSE_MS;
             if (spoke && quietMs >= silence) {
                 fired = true;
                 return "silence";
@@ -94,5 +106,28 @@ final class VoiceProtocol {
             }
             return null;
         }
+
+        /**
+         * Quiet to wait after the final transcript of a pause: a question hands the turn over at once,
+         * an unfinished clause waits longest, and a long statement waits out a breath between sentences.
+         */
+        static int waitFor(String text, int speechMs) {
+            String clean = text.trim();
+            if (clean.isEmpty()) return HOLD_MS;
+            String[] words = clean.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}' ]", " ").trim().split("\\s+");
+            if (UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",")) return HOLD_MS;
+            if (clean.endsWith("?")) return 0;
+            return speechMs >= 3000 ? 1100 : 600;
+        }
+
+        private static final java.util.Set<String> UNFINISHED = new java.util.HashSet<>(java.util.Arrays.asList(
+            "a", "an", "the", "and", "or", "but", "so", "because", "if", "when", "that", "which", "who", "to", "of",
+            "in", "on", "at", "for", "with", "from", "about", "into", "my", "your", "our", "their", "his", "her", "its",
+            "is", "are", "was", "were", "be", "been", "have", "has", "had", "will", "would", "can", "could", "should",
+            "i", "we", "you", "they", "it", "this", "these", "those", "than", "as", "like", "um", "uh", "then",
+            "el", "la", "los", "las", "un", "una", "unos", "unas", "y", "o", "pero", "porque", "si", "que", "de",
+            "del", "al", "en", "con", "por", "para", "sin", "sobre", "mi", "tu", "su", "mis", "tus", "sus", "nuestro",
+            "nuestra", "es", "son", "está", "están", "fue", "era", "hay", "como", "cómo", "cuando", "donde", "quiero",
+            "yo", "vos", "este", "esta", "ese", "esa", "eh", "entonces", "más", "muy"));
     }
 }
