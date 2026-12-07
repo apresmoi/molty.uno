@@ -52,7 +52,7 @@ parakeet=$!
 (
     fetch tts-models sherpa-onnx-pocket-tts-int8-2026-01-26
     mv sherpa-onnx-pocket-tts-int8-2026-01-26 models/pocket
-    curl -fLsS --retry 3 https://huggingface.co/kyutai/tts-voices/resolve/main/alba-mackenna/casual.wav -o models/alba.wav
+    curl -fLsS --retry 3 https://huggingface.co/kyutai/tts-voices/resolve/main/vctk/p236_023.wav -o models/alba.wav
 ) &
 pocket=$!
 (

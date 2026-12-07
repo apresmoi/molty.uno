@@ -9,8 +9,8 @@ import org.json.JSONObject;
 
 final class Speech {
     static final String[][] LINES = {
-        {"I hear you.", "Let me think.", "One moment."},
-        {"Te escucho.", "A ver.", "Un momento."}
+        {"Let me check that.", "Give me a second.", "Let me look into it.", "Let me go through it.", "I hear you.", "Let me think.", "One moment."},
+        {"Dame un segundo.", "Dejame revisar eso.", "A ver.", "Ya lo miro.", "Te escucho.", "Un momento."}
     };
 
     final int port;
@@ -25,8 +25,14 @@ final class Speech {
         for (int language = 0; language < LINES.length; language++) {
             for (String line : LINES[language]) {
                 ByteArrayOutputStream audio = new ByteArrayOutputStream();
-                synthesize(line, language, audio::write);
-                clips.put(language + ":" + line, audio.toByteArray());
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    audio.reset();
+                    synthesize(line, language, audio::write);
+                    if (audio.size() < maxBytes(line)) {
+                        clips.put(language + ":" + line, audio.toByteArray());
+                        break;
+                    }
+                }
             }
         }
     }
@@ -61,11 +67,16 @@ final class Speech {
         render(line, language, audio);
     }
 
+    private static int maxBytes(String text) {
+        return (int) (Math.max(4, text.split("\\s+").length * 0.7 + 1) * 32000);
+    }
+
     private void render(String line, int language, Audio audio) throws IOException {
         try (Connection connection = open(language == 1 ? 'S' : 'E')) {
             connection.write(line.getBytes(StandardCharsets.UTF_8));
             if (little(connection.read()).getInt() != 16000) throw new IOException("Unexpected TTS sample rate");
             boolean sent = false;
+            int remaining = maxBytes(line);
             byte[] data;
             while ((data = connection.read()).length != 0) {
                 ByteBuffer samples = little(data);
@@ -75,8 +86,11 @@ final class Speech {
                     pcm.putShort((short) Math.round(Math.max(-1f, Math.min(1f, sample)) * 32767));
                 }
                 if (pcm.position() != 0) {
-                    audio.send(pcm.array());
+                    byte[] clip = java.util.Arrays.copyOf(pcm.array(), Math.min(remaining, pcm.position()));
+                    audio.send(clip);
+                    remaining -= clip.length;
                     sent = true;
+                    if (remaining == 0) return;
                 }
             }
             if (!sent) throw new IOException("TTS returned no PCM");

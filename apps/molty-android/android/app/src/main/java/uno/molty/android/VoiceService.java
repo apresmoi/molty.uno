@@ -24,6 +24,8 @@ public final class VoiceService extends Service {
 
     private final ScheduledExecutorService relay = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService output = Executors.newSingleThreadExecutor();
+    private final ExecutorService agentWork = Executors.newSingleThreadExecutor();
+    private final ExecutorService router = Executors.newSingleThreadExecutor();
     private final ExecutorService prefill = Executors.newSingleThreadExecutor();
     private final AtomicBoolean prefilling = new AtomicBoolean();
     private final Map<String, Listen> listens = new HashMap<>();
@@ -37,12 +39,14 @@ public final class VoiceService extends Service {
     private Speech speech;
     private int talkerPort;
     private TurnLog log;
+    private PhoneAgent agent;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onCreate() {
         super.onCreate();
         log = new TurnLog(this);
+        agent = new PhoneAgent(getSharedPreferences("voice", MODE_PRIVATE), this::event, new PhoneSkills(this));
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("voice", "Molty voice", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, VoiceActivity.class), PendingIntent.FLAG_IMMUTABLE);
@@ -62,9 +66,30 @@ public final class VoiceService extends Service {
         try (ServerSocket free = new ServerSocket(0)) { return free.getLocalPort(); }
     }
 
+    private static String performanceMask() {
+        File root = new File("/sys/devices/system/cpu");
+        File[] cores = root.listFiles(file -> file.getName().matches("cpu[0-9]+"));
+        if (cores == null) return "";
+        long mask = 0;
+        for (File core : cores) {
+            int id = Integer.parseInt(core.getName().substring(3));
+            if (id >= Long.SIZE) continue;
+            try (BufferedReader capacity = new BufferedReader(new FileReader(new File(core, "cpu_capacity")))) {
+                if (Integer.parseInt(capacity.readLine()) >= 600) mask |= 1L << id;
+            } catch (IOException | NumberFormatException unavailable) {
+                return "";
+            }
+        }
+        return Long.bitCount(mask) >= 2 && Long.bitCount(mask) < cores.length ? Long.toHexString(mask) : "";
+    }
+
     private Process launch(File directory, String executable, String... args) throws IOException {
         File libraries = new File(getApplicationInfo().nativeLibraryDir);
         List<String> command = new ArrayList<>();
+        String mask = performanceMask();
+        if (!mask.isEmpty()) {
+            Collections.addAll(command, "/system/bin/taskset", mask);
+        }
         command.add(new File(libraries, executable).getPath());
         Collections.addAll(command, args);
         ProcessBuilder builder = new ProcessBuilder(command).directory(directory).redirectErrorStream(true);
@@ -103,6 +128,10 @@ public final class VoiceService extends Service {
             if (stopped) return;
             if (!ready) throw new IOException("Voice engines timed out while loading");
             speech.warm();
+            if (agent.enabled()) {
+                try { PhoneRouting.choose(talkerPort, "Hello.", "", 0); }
+                catch (Exception e) { event("", "router_warm_error", json("type", e.getClass().getSimpleName())); }
+            }
             connect();
         } catch (Exception e) {
             fail("", e);
@@ -122,7 +151,8 @@ public final class VoiceService extends Service {
             new WebSocketListener() {
                 @Override public void onOpen(WebSocket ws, Response response) {
                     queue(() -> send(ws, json("t", "voice.hello", "name", "Molty Android", "version", "0.1.0",
-                        "voices", new JSONArray(Arrays.asList("alba", "daniela")), "stt", true, "tts", true, "opener", true)));
+                        "voices", new JSONArray(Arrays.asList("vctk/p236_023.wav", "daniela")), "stt", true, "tts", true,
+                        "engine", "phone", "default_voice", "vctk/p236_023.wav", "opener", true)));
                 }
                 @Override public void onMessage(WebSocket ws, String message) { queue(() -> receive(ws, message)); }
                 @Override public void onMessage(WebSocket ws, ByteString data) { queue(() -> audio(ws, data)); }
@@ -176,7 +206,8 @@ public final class VoiceService extends Service {
                 case "stt.start":
                     if (!id.isEmpty() && !listens.containsKey(id)) {
                         try {
-                            listens.put(id, new Listen(speech.open('L'), m.optInt("no_speech_ms"), Math.max(0, language)));
+                            listens.put(id, new Listen(speech.open('L'), m.optInt("no_speech_ms"),
+                                Math.max(0, language), m.optString("turn_id")));
                         } catch (IOException e) {
                             send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition unavailable"));
                             throw e;
@@ -207,7 +238,7 @@ public final class VoiceService extends Service {
             if (listen == null || frame.pcm.length == 0) return;
             double level = VoiceProtocol.rms(frame.pcm);
             event(id, "audio", json("rms", level, "samples", frame.pcm.length / 2));
-            if (listen.recording.size() + frame.pcm.length <= 320000) listen.recording.write(frame.pcm);
+            if (listen.recording.size() + frame.pcm.length <= 1120000) listen.recording.write(frame.pcm);
             else listen.canRefine = false;
             listen.samples += frame.pcm.length / 2;
             listen.connection.write(frame.pcm);
@@ -216,12 +247,19 @@ public final class VoiceService extends Service {
             if (!listen.text.isEmpty() && !before.equals(listen.text)) {
                 if (before.isEmpty()) send(ws, json("t", "stt.hint", "id", id, "k", "speech"));
                 send(ws, json("t", "stt.partial", "id", id, "text", listen.text));
-                if (!listen.rule.fired) prefill(id, listen.text, listen.language);
+                if (!listen.rule.fired && !agent.enabled()) prefill(id, listen.text, listen.language);
+                if (agent.enabled() && listen.plan == null && PhoneLanguage.words(listen.text).split(" ").length >= 3) {
+                    planReply(listen);
+                }
             }
             String end = listen.rule.feed(frame.pcm, !listen.text.isEmpty(), listen.noSpeechMs);
             if (end != null) {
                 event(id, "end_of_turn", json("reason", end));
                 listen.end = end;
+                listen.estimatedEnd = SystemClock.elapsedRealtime() - listen.rule.quietMs();
+                if (agent.enabled() && listen.plan == null && !"no_speech".equals(end) && !listen.text.isEmpty()) {
+                    planReply(listen);
+                }
                 listen.endedAt = listen.samples / 16000.0;
                 trace(ws, id, listen, null);
                 send(ws, "no_speech".equals(end) ? json("t", "stt.turn_end", "id", id, "reason", end)
@@ -235,6 +273,14 @@ public final class VoiceService extends Service {
                 starts.remove(id);
             }
         }
+    }
+
+    private void planReply(Listen listen) {
+        String text = listen.text;
+        int lang = languages.classify(text, listen.language);
+        listen.routeText = text;
+        listen.routeLanguage = lang;
+        listen.plan = router.submit(() -> PhoneRouting.choose(talkerPort, text, agent.context(), lang));
     }
 
     private void finish(WebSocket ws, String id) {
@@ -254,12 +300,33 @@ public final class VoiceService extends Service {
                     if (!refined.isEmpty()) text = refined;
                 }
             }
-            if (!text.isEmpty()) language = listen.language;
+            if (!text.isEmpty()) {
+                listen.language = languages.classify(text, listen.language);
+                language = listen.language;
+            }
             long finalMs = SystemClock.elapsedRealtime() - began;
             trace(ws, id, listen, finalMs);
             send(ws, json("t", "stt.final", "id", id, "text", text, "ms",
                 json("final", finalMs),
                 "language", text.isEmpty() ? null : language == 1 ? "es" : "en"));
+            if (agent.enabled() && !listen.turn.isEmpty() && !text.isEmpty()) {
+                String transcript = text;
+                int lang = listen.language;
+                long end = listen.estimatedEnd == 0 ? began : listen.estimatedEnd;
+                agentWork.execute(() -> {
+                    String move = "";
+                    try {
+                        if (listen.plan != null && listen.routeLanguage == lang && PhoneLanguage.words(listen.routeText).equals(PhoneLanguage.words(transcript))) {
+                            move = listen.plan.get(1500, TimeUnit.MILLISECONDS);
+                        } else {
+                            move = PhoneRouting.choose(talkerPort, transcript, agent.context(), lang);
+                        }
+                    } catch (Exception e) {
+                        event(listen.turn, "router_error", json("type", e.getClass().getSimpleName()));
+                    }
+                    agent.answer(listen.turn, transcript, lang, end, move, talkerPort);
+                });
+            }
         } catch (Exception e) {
             fail(id, e);
             send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition failed"));
@@ -275,9 +342,10 @@ public final class VoiceService extends Service {
     private String refine(Listen listen, int lang, String id) {
         if (lang < 0 || !listen.canRefine || listen.recording.size() == 0) return "";
         long started = SystemClock.elapsedRealtime();
-        try (Speech.Connection refine = speech.open(lang == 1 ? 'Q' : 'R')) {
+        try (Speech.Connection refine = speech.open('Q')) {
             refine.socket.setSoTimeout(5000);
-            refine.write(listen.recording.toByteArray());
+            byte[] pcm = listen.recording.toByteArray();
+            refine.write(Arrays.copyOfRange(pcm, Math.min(listen.rule.trimBytes(), pcm.length), pcm.length));
             String result = new String(refine.read(), java.nio.charset.StandardCharsets.UTF_8).trim();
             event(id, "stt_refine", json("language", lang == 1 ? "es" : "en", "elapsed_ms",
                 SystemClock.elapsedRealtime() - started, "text", result));
@@ -293,6 +361,11 @@ public final class VoiceService extends Service {
         final VoiceProtocol.EndRule rule = new VoiceProtocol.EndRule();
         final ByteArrayOutputStream recording = new ByteArrayOutputStream();
         final int noSpeechMs;
+        final String turn;
+        long estimatedEnd;
+        Future<String> plan;
+        int routeLanguage;
+        String routeText;
         boolean canRefine = true;
         int samples;
         double endedAt;
@@ -300,9 +373,10 @@ public final class VoiceService extends Service {
         String text = "";
         int language;
 
-        Listen(Speech.Connection connection, int noSpeechMs, int language) {
+        Listen(Speech.Connection connection, int noSpeechMs, int language, String turn) {
             this.connection = connection;
             this.noSpeechMs = noSpeechMs;
+            this.turn = turn;
             this.language = language;
         }
 
@@ -358,11 +432,16 @@ public final class VoiceService extends Service {
 
     private void speak(WebSocket ws, String id, String text) throws IOException {
         String line = text.substring(0, Math.min(2000, text.length()));
-        int lang = language < 0 ? languages.classify(line, 0) : language;
+        int routed = agent.enabled() ? agent.speechLanguage() : -1;
+        int lang = routed >= 0 ? routed : languages.classify(line, Math.max(0, language));
         int[] seq = {0};
         speech.synthesize(line, lang, pcm -> {
             if (Thread.currentThread().isInterrupted() || socket != ws || stopped) throw new IOException("Cancelled");
-            if (seq[0] == 0) event(id, "tts_first_pcm", json("language", lang == 1 ? "es" : "en", "voice", lang == 1 ? "daniela" : "alba"));
+            if (seq[0] == 0) {
+                event(id, "tts_first_pcm", json("language", lang == 1 ? "es" : "en",
+                    "voice", lang == 1 ? "daniela" : "vctk/p236_023.wav"));
+                if (agent.enabled()) agent.firstPcm(line);
+            }
             for (int i = 0; i < pcm.length; i += 16384) {
                 byte[] chunk = Arrays.copyOfRange(pcm, i, Math.min(pcm.length, i + 16384));
                 if (!ws.send(ByteString.of(VoiceProtocol.encode(id, seq[0]++, chunk, false)))) throw new IOException("Relay disconnected");
@@ -407,6 +486,10 @@ public final class VoiceService extends Service {
     }
 
     private void choose(WebSocket ws, String id, String text) {
+        if (agent.enabled()) {
+            send(ws, json("t", "opener.result", "id", id, "text", ""));
+            return;
+        }
         long start = SystemClock.elapsedRealtime();
         int lang = language < 0 ? languages.classify(text, 0) : language;
         int choice = 2;
@@ -452,6 +535,9 @@ public final class VoiceService extends Service {
         if (speechProcess != null) speechProcess.destroy();
         if (talkerProcess != null) talkerProcess.destroy();
         output.shutdownNow();
+        router.shutdownNow();
+        agentWork.shutdownNow();
+        agent.close();
         prefill.shutdownNow();
         try { relay.execute(this::clearTurns); } catch (RejectedExecutionException ignored) {}
         relay.shutdown();

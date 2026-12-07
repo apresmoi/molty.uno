@@ -18,9 +18,20 @@ public class VoiceProtocolTest {
         byte[] spoken = new byte[7680];
         Arrays.fill(spoken, (byte) 20);
         assertNull(rule.feed(spoken, false, 0));
-        assertNull(rule.feed(new byte[5120], true, 0));
+        assertNull(rule.feed(new byte[2560], true, 0));
         assertEquals("silence", rule.feed(new byte[2560], true, 0));
         assertNull(rule.feed(new byte[7680], true, 0));
+    }
+
+    @Test public void sustainedSpeechKeepsAOneSecondPauseOpen() {
+        VoiceProtocol.EndRule rule = new VoiceProtocol.EndRule();
+        assertNull(rule.feed(new byte[2560], false, 0));
+        byte[] spoken = new byte[2560 * 40];
+        Arrays.fill(spoken, (byte) 20);
+        assertNull(rule.feed(spoken, true, 0));
+        assertNull(rule.feed(new byte[2560 * 12], true, 0));
+        assertNull(rule.feed(spoken, true, 0));
+        assertEquals("silence", rule.feed(new byte[2560 * 16], true, 0));
     }
 
     @Test public void silenceNeedsAnExplicitTimeout() {

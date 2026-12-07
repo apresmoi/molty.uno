@@ -55,9 +55,12 @@ final class VoiceProtocol {
 
     static final class EndRule {
         private static final int FRAME_SAMPLES = 1280;
-        private int samples, frames, loud, lastLoud, firstWord;
+        private int samples, frames, loud, firstLoud, lastLoud, firstWord;
         private double squares, floor = Double.NaN;
         boolean fired;
+
+        int quietMs() { return (frames - Math.max(lastLoud, firstWord)) * 80; }
+        int trimBytes() { return Math.max(0, firstLoud - 5) * FRAME_SAMPLES * 2; }
 
         String feed(byte[] pcm, boolean hasText, int noSpeechMs) {
             ByteBuffer audio = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
@@ -69,7 +72,7 @@ final class VoiceProtocol {
                     floor = Double.isNaN(floor) ? db : Math.min(db, floor + 0.05);
                     frames++;
                     if (db > floor + 12 && db > -55) {
-                        loud++;
+                        if (loud++ == 0) firstLoud = frames;
                         lastLoud = frames;
                     }
                     samples = 0;
@@ -80,7 +83,8 @@ final class VoiceProtocol {
             int quietMs = (frames - Math.max(lastLoud, firstWord)) * 80;
             boolean spoke = hasText || loud >= 3;
             if (fired) return null;
-            if (spoke && quietMs >= 200) {
+            int silence = lastLoud - firstLoud >= 30 ? 1240 : 160;
+            if (spoke && quietMs >= silence) {
                 fired = true;
                 return "silence";
             }

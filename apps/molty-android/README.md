@@ -1,6 +1,6 @@
 # Molty for Android
 
-The app loads the existing Molty device console and runs a separate voice box as an Android foreground service. The voice box receives audio from Molty over its configured relay. It uses no phone microphone or speaker and needs no host computer after setup.
+The app loads the existing Molty device console and runs a separate voice box as an Android foreground service. The voice box receives audio from Molty over its configured relay. It uses no phone microphone or speaker and connects directly to the relay over Wi-Fi or mobile data. Molty also needs its own working relay connection.
 
 ## Build and install
 
@@ -12,9 +12,17 @@ npm ci
 ./scripts/build-android.sh
 ```
 
-Use the same arm64 llama.cpp Android executable and GGUF as the phone rig. The executable must support `/health`, `/completion`, grammar constraints and one slot. Use a self-contained executable apart from Android system libraries. The script compiles the shared speech worker with sherpa-onnx and packages the native executables into the debug APK. It places model weights and Alba's reference WAV in the separate ZIP. The APK is under `android/app/build/outputs/apk/debug/`.
+Use the same arm64 llama.cpp Android executable and GGUF as the phone rig. The executable must support `/health`, `/completion`, grammar constraints and one slot. Use a self-contained executable apart from Android system libraries. The script compiles the shared speech worker with sherpa-onnx and packages the native executables into the debug APK. It places model weights and the VCTK p236 English reference and the Daniela Spanish reference in the separate ZIP. The APK is under `android/app/build/outputs/apk/debug/`.
 
 Open **Phone settings**, import the ZIP, enter Molty's relay, device ID and link code, and choose **Pair voice box**. Tap Molty to approve. Start the voice box and leave its foreground notification running. Use a relay that supports external voice and handles language data from the box for localized fillers and ASCII display text. Set its voice mode to `auto` or `box`.
+
+## On-device replies
+
+The on-device model answers simple turns, chooses bundled skills, or speaks a
+short acknowledgment and delegates. Set a paired agent token in **Phone settings**
+to enable these replies. For hard turns, enter the OpenAI-compatible base URL
+including `/v1`, model, and API key. The endpoint must support streaming
+Chat Completions. Keep the key in settings. Turn logs contain speech and timings.
 
 ## Device settings
 
