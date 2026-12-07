@@ -157,7 +157,7 @@ final class PhoneAgent {
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
                 // the screen appears as Molty starts the skill's own line (an opener only when it is late); firmware
-                // 0.1.0 ended a scene when a line spoken over it ended, so there the screen follows the line instead.
+                // without scene_turns ended a scene when a line spoken over it ended, so there the line goes first.
                 // A follow-up over a live scene updates it in place.
                 Future<PhoneSkills.Turn> planned = skills.plan(detail, transcript, lang, this::command);
                 Future<Boolean> holds = timers.submit(this::sceneHolds);
@@ -402,22 +402,24 @@ final class PhoneAgent {
             throw e;
         }
     }
-    private volatile String firmware;
-    private volatile long firmwareAt;
 
-    /** Whether Molty's firmware keeps a scene up while a line is spoken over it (anything after 0.1.0). */
+    private volatile JSONArray caps;
+    private volatile long capsAt;
+
+    /** Whether Molty keeps a scene up while a line is spoken over it: "scene_turns" in the caps its status reports. */
     private boolean sceneHolds() {
-        if (firmware == null || SystemClock.elapsedRealtime() - firmwareAt > 300_000) {
+        if (caps == null || SystemClock.elapsedRealtime() - capsAt > 300_000) {
             try {
-                firmware = command("status", new JSONObject()).optString("fw", "0.1.0");
-                firmwareAt = SystemClock.elapsedRealtime();
+                JSONArray reported = command("status", new JSONObject()).optJSONArray("caps");
+                caps = reported == null ? new JSONArray() : reported;
+                capsAt = SystemClock.elapsedRealtime();
             } catch (Exception e) {
                 return false;
             }
         }
-        return !firmware.isEmpty() && !"0.1.0".equals(firmware);
+        for (int i = 0; i < caps.length(); i++) if ("scene_turns".equals(caps.optString(i))) return true;
+        return false;
     }
-
 
     private JSONObject command(String name, JSONObject args) throws Exception {
         return request("cmd", json("name", name, "args", args));
