@@ -134,6 +134,7 @@ public final class PairingActivity extends Activity {
         addRow(this, content, step2View, 14);
         addRow(this, content, step3View, 14);
 
+        statusScrim(root);
         banner = new Banner(this, root);
         setContentView(root);
 

@@ -265,6 +265,7 @@ public final class VoiceActivity extends Activity {
             () -> picker(EXPORT, Intent.ACTION_CREATE_DOCUMENT, "application/x-ndjson")));
         addRow(this, content, advCard, 8);
 
+        statusScrim(root);
         banner = new Banner(this, root);
         setContentView(root);
         refreshState();

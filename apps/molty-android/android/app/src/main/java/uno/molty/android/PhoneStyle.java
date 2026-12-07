@@ -252,8 +252,10 @@ final class PhoneStyle {
     }
 
     static void addRow(Context context, LinearLayout parent, View child, int topMarginDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        // Keep a child's own size (a hairline is 1 dp tall); default to a full-width row.
+        LinearLayout.LayoutParams lp = child.getLayoutParams() instanceof LinearLayout.LayoutParams
+            ? (LinearLayout.LayoutParams) child.getLayoutParams()
+            : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(context, topMarginDp);
         parent.addView(child, lp);
     }
@@ -422,6 +424,26 @@ final class PhoneStyle {
             controller.setAppearanceLightStatusBars(false);
             controller.setAppearanceLightNavigationBars(false);
         }
+    }
+
+    /** A black fade under the status bar so scrolled content never collides with its icons. */
+    static void statusScrim(FrameLayout root) {
+        Context ctx = root.getContext();
+        View scrim = new View(ctx);
+        scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{BG, BG, 0x00000000}));
+        int res = ctx.getResources().getIdentifier("status_bar_height", "dimen", "android");
+        int bar = res > 0 ? ctx.getResources().getDimensionPixelSize(res) : dp(ctx, 28);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, bar + dp(ctx, 14), Gravity.TOP);
+        root.addView(scrim, lp);
+        ViewCompat.setOnApplyWindowInsetsListener(scrim, (v, insets) -> {
+            int top = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()).top;
+            lp.height = top + dp(ctx, 14);
+            v.setLayoutParams(lp);
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(scrim);
     }
 
     static void applySystemInsets(View target, int baseLeftDp, int baseTopDp, int baseRightDp, int baseBottomDp) {

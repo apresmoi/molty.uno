@@ -121,7 +121,12 @@ public class MainActivity extends BridgeActivity {
         LinearLayout content = column(this, 20, 10);
         applySystemInsets(content, 20, 10, 20, 28);
         scroll.addView(content);
-        setContentView(scroll);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        root.addView(scroll, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        statusScrim(root);
+        setContentView(root);
 
         // 1. Minimalist floating header: brand + glanceable status pill + settings icon
         LinearLayout header = new LinearLayout(this);
@@ -248,6 +253,8 @@ public class MainActivity extends BridgeActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        // BridgeActivity.onCreate replays the launch intent here before the home views exist.
+        if (bezel == null) return;
         applyDebugPreview(intent);
         syncCreatureVisuals();
         updateHeader();
@@ -472,8 +479,9 @@ public class MainActivity extends BridgeActivity {
             String voice = VoiceService.status == null ? "Stopped" : VoiceService.status;
             boolean online = "Online via relay".equals(relayState) && "Connected".equalsIgnoreCase(voice);
             whisperText.setText("");
-            whisperMeta.setText(online ? "READY · TAP MOLTY"
+            whisperMeta.setText(online ? "READY · SPEAK TO MOLTY"
                 : "Connected".equalsIgnoreCase(voice) ? "VOICE BOX CONNECTED"
+                : "Stopped".equalsIgnoreCase(voice) ? "VOICE BOX OFF · START IT IN SETTINGS"
                 : voice.toUpperCase(Locale.ROOT));
             whisperMeta.setTextColor(FAINT);
         }
