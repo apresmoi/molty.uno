@@ -1,6 +1,7 @@
 package uno.molty.android;
 
 import static uno.molty.android.VoiceProtocol.json;
+import static uno.molty.android.PhoneStyle.*;
 
 import android.app.*;
 import android.content.*;
@@ -9,7 +10,6 @@ import android.os.*;
 import android.text.InputType;
 import android.widget.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.*;
 import okhttp3.*;
@@ -21,7 +21,7 @@ public final class VoiceActivity extends Activity {
     private static final String[] LOGS = { TurnLog.PREVIOUS, TurnLog.FILE };
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout panel;
-    private TextView status, turns;
+    private TextView status;
     private EditText console, relay, device, code, owner, agent;
     private SharedPreferences saved;
     private boolean busy;
@@ -29,25 +29,25 @@ public final class VoiceActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         saved = getSharedPreferences("voice", MODE_PRIVATE);
+        window(this);
         ScrollView scroll = new ScrollView(this);
-        panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int) (16 * getResources().getDisplayMetrics().density);
-        panel.setPadding(padding, padding, padding, padding);
-        scroll.addView(panel);
+        scroll.setBackgroundColor(INK);
+        LinearLayout content = column(this, 22);
+        scroll.addView(content);
         setContentView(scroll);
-
-        label("Molty console");
+        content.addView(text(this, "Settings", 32, TEXT, true));
+        status = text(this, VoiceService.status, 15, MINT, true);
+        row(this, content, status, 8);
+        section(content, "Device console");
         console = field("Console address", saved.getString("console", "http://molty.local"), false);
         button("Open console", () -> {
             try {
                 String url = base(console);
                 saved.edit().putString("console", url).apply();
-                finish();
+                startActivity(new Intent(this, ConsoleActivity.class));
             } catch (IllegalArgumentException e) { show(e.getMessage()); }
         });
-        label("Phone voice box");
-        status = label(VoiceService.status);
+        section(content, "Pairing");
         relay = field("Relay URL", saved.getString("relay", ""), false);
         device = field("Molty device ID", saved.getString("device", ""), false);
         code = field("Link code", "", false);
@@ -66,6 +66,22 @@ public final class VoiceActivity extends Activity {
             });
         });
         button("Pair voice box", this::pair);
+        section(content, "Agent");
+        EditText api = field("Subscription API base URL", saved.getString("delegate_url", ""), false);
+        EditText apiKey = field("Subscription API key", saved.getString("delegate_key", ""), true);
+        EditText apiModel = field("Subscription model", saved.getString("delegate_model", "codex"), false);
+        EditText controls = field("Paired agent token for answering and skills", saved.getString("agent_token", ""), true);
+        button("Save agent settings", () -> {
+            String address = value(api);
+            if (!address.isEmpty() && HttpUrl.parse(address) == null) {
+                show("Enter a valid subscription API URL");
+                return;
+            }
+            saved.edit().putString("delegate_url", address).putString("delegate_key", value(apiKey))
+                .putString("delegate_model", value(apiModel)).putString("agent_token", value(controls)).apply();
+            show("Agent settings saved");
+        });
+        section(content, "Voice box");
         button("Import model pack", () -> picker(IMPORT, Intent.ACTION_OPEN_DOCUMENT, "application/zip"));
         button("Start voice box", () -> {
             if (busy) return;
@@ -76,12 +92,31 @@ public final class VoiceActivity extends Activity {
             stopService(new Intent(this, VoiceService.class));
             show("Stopped");
         });
-        label("Relay settings");
+        section(content, "Relay controls");
         owner = field("Molty owner key", saved.getString(ownerPreference(), ""), true);
         Spinner mode = new Spinner(this);
         String[] modes = {"auto", "box", "cloud", "off"};
-        mode.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modes));
-        panel.addView(mode);
+        mode.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, modes) {
+            @Override public android.view.View getView(int position, android.view.View view, android.view.ViewGroup parent) {
+                return option(position);
+            }
+
+            @Override public android.view.View getDropDownView(int position, android.view.View view, android.view.ViewGroup parent) {
+                return option(position);
+            }
+
+            private TextView option(int position) {
+                TextView view = text(VoiceActivity.this, modes[position], 15, TEXT, false);
+                int inset = dp(VoiceActivity.this, 12);
+                view.setPadding(inset, inset, inset, inset);
+                return view;
+            }
+        });
+        mode.setPopupBackgroundDrawable(surface(this, SURFACE, 12));
+        mode.setBackground(surface(this, SURFACE, 12));
+        mode.setContentDescription("Voice mode");
+        mode.setMinimumHeight(dp(this, 48));
+        row(this, panel, mode, 8);
         button("Set voice mode", () -> ownerRequest("POST", "/voice", json("mode", mode.getSelectedItem())));
         button("Show agents", () -> ownerRequest("GET", "/agents", null));
         EditText revoke = field("Agent ID to revoke", "", false);
@@ -94,11 +129,9 @@ public final class VoiceActivity extends Activity {
         });
         agent = field("Paired agent token for Molty picker", "", true);
         button("Pick Molty over relay", this::pickCreature);
-        label("Voice turns");
-        button("Refresh turn list", this::refreshTurns);
+        section(content, "Logs");
         button("Export turn log", () -> picker(EXPORT, Intent.ACTION_CREATE_DOCUMENT, "application/x-ndjson"));
-        turns = label("");
-        refreshTurns();
+
     }
 
     @Override protected void onResume() {
@@ -125,30 +158,36 @@ public final class VoiceActivity extends Activity {
         }
     }
 
-    private TextView label(String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        panel.addView(view);
-        return view;
+    private void section(LinearLayout content, String title) {
+        TextView heading = text(this, title, 19, TEXT, true);
+        panel = column(this, 14);
+        panel.setBackground(surface(this, SURFACE, 18));
+        panel.addView(heading);
+        row(this, content, panel, 16);
     }
 
     private EditText field(String hint, String text, boolean secret) {
         EditText field = new EditText(this);
         field.setSingleLine(true);
         if (secret) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        field.setHint(hint);
+        TextView caption = text(this, hint, 13, MUTED, true);
+        field.setId(android.view.View.generateViewId());
+        caption.setLabelFor(field.getId());
+        row(this, panel, caption, 10);
+        field.setTextSize(15);
+        field.setTextColor(TEXT);
+        field.setBackground(surface(this, INK, 10));
+        field.setPadding(dp(this, 12), dp(this, 10), dp(this, 12), dp(this, 10));
+        field.setMinHeight(dp(this, 48));
         field.setText(text);
-        panel.addView(field);
+        row(this, panel, field, 4);
         return field;
     }
 
     private void button(String text, Runnable click) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setOnClickListener(v -> {
+        row(this, panel, PhoneStyle.button(this, text, () -> {
             try { click.run(); } catch (IllegalArgumentException e) { show(e.getMessage()); }
-        });
-        panel.addView(button);
+        }), 8);
     }
 
     private String value(EditText input) { return input.getText().toString().trim(); }
@@ -160,7 +199,10 @@ public final class VoiceActivity extends Activity {
         return endpoint;
     }
 
-    private void show(String text) { status.setText(text); }
+    private void show(String text) {
+        status.setText(text);
+        if (!text.equals(VoiceService.status)) Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
 
     interface Job { String run() throws Exception; }
     private void work(Job job) {
@@ -337,33 +379,4 @@ public final class VoiceActivity extends Activity {
         return "Turn log exported";
     }
 
-    private void refreshTurns() {
-        new Thread(() -> {
-            Map<String, String> recent = new LinkedHashMap<>();
-            for (String name : LOGS) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(new File(getFilesDir(), name)), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        try {
-                            JSONObject row = new JSONObject(line);
-                            String id = row.getString("turn");
-                            if (id.isEmpty()) continue;
-                            String event = row.getString("event");
-                            JSONObject data = row.getJSONObject("data");
-                            if (event.equals("relay_out")) event = data.optString("t");
-                            if (!Arrays.asList("stt.final", "tts_first_pcm", "talker", "end_of_turn", "error").contains(event)) continue;
-                            String previous = recent.remove(id);
-                            recent.put(id, (previous == null ? "" : previous) + event + " " + row.getLong("ms") + " ms\n");
-                            if (recent.size() > 25) recent.remove(recent.keySet().iterator().next());
-                        } catch (JSONException ignored) {}
-                    }
-                } catch (IOException ignored) {}
-            }
-            List<String> rows = new ArrayList<>();
-            recent.forEach((id, summary) -> rows.add(id + "\n" + summary));
-            Collections.reverse(rows);
-            ui.post(() -> turns.setText(rows.isEmpty() ? "No recorded turns" : String.join("\n", rows)));
-        }, "molty-turns").start();
-    }
 }

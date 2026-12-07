@@ -14,8 +14,10 @@ for lib in molty_speech molty_llama onnxruntime sherpa-onnx-c-api; do
         exit 1
     fi
 done
+python3 scripts/check-native-alignment.py android/app/src/main/jniLibs/arm64-v8a/*.so
 pnpm --dir ../../device/console install --frozen-lockfile
 pnpm --dir ../../device/console exec vite build --outDir "$app_dir/dist" --emptyOutDir
 npx --no-install cap sync android
+node scripts/package-skills.mjs
 cd android
 ./gradlew assembleDebug testDebugUnitTest

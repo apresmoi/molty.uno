@@ -1,10 +1,10 @@
 # Molty for Android
 
-The app loads the existing Molty device console and runs a separate voice box as an Android foreground service. The voice box receives audio from Molty over its configured relay. It uses no phone microphone or speaker and connects directly to the relay over Wi-Fi or mobile data. Molty also needs its own working relay connection.
+The app opens on the animated Molty home with relay status and recent turns. Settings links to the existing device console. The app runs the voice box as an Android foreground service. The voice box receives audio from Molty over its configured relay. It uses no phone microphone or speaker and connects directly to the relay over Wi-Fi or mobile data. Molty also needs its own working relay connection.
 
 ## Build and install
 
-Use an arm64 Android device running Android 9 or later. Install Node, pnpm, uv, Java 17, Android SDK 34 and the Android NDK. Set `ANDROID_NDK_HOME` to the NDK directory. From this folder, install dependencies and build both local files.
+Use an arm64 Android device running Android 9 or later. Install Node, pnpm, uv, Python 3, Java 17, Android SDK 34 and the Android NDK. Set `ANDROID_NDK_HOME` to the NDK directory. From this folder, install dependencies and build both local files.
 
 ```sh
 npm ci
@@ -12,9 +12,9 @@ npm ci
 ./scripts/build-android.sh
 ```
 
-Use the same arm64 llama.cpp Android executable and GGUF as the phone rig. The executable must support `/health`, `/completion`, grammar constraints and one slot. Use a self-contained executable apart from Android system libraries. The script compiles the shared speech worker with sherpa-onnx and packages the native executables into the debug APK. It places model weights and the VCTK p236 English reference and the Daniela Spanish reference in the separate ZIP. The APK is under `android/app/build/outputs/apk/debug/`.
+Use the same arm64 llama.cpp Android executable and GGUF as the phone rig. The executable must support `/health`, `/completion`, grammar constraints and one slot. Use a self-contained executable apart from Android system libraries. Configure the Android llama.cpp build with `-DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,max-page-size=16384`. The app build checks every native binary for 16 KB load segment alignment. The script compiles the shared speech worker with sherpa-onnx and packages the native executables into the debug APK. It places model weights and the VCTK p236 English reference and the Daniela Spanish reference in the separate ZIP. The APK is under `android/app/build/outputs/apk/debug/`.
 
-Open **Phone settings**, import the ZIP, enter Molty's relay, device ID and link code, and choose **Pair voice box**. Tap Molty to approve. Start the voice box and leave its foreground notification running. Use a relay that supports external voice and handles language data from the box for localized fillers and ASCII display text. Set its voice mode to `auto` or `box`.
+Open **Settings**, import the ZIP, enter Molty's relay, device ID and link code, and choose **Pair voice box**. Tap Molty to approve. Start the voice box and leave its foreground notification running. Use a relay that supports external voice and handles language data from the box for localized fillers and ASCII display text. Set its voice mode to `auto` or `box`. Add a paired agent token in Settings to let Home check device status through the relay.
 
 ## On-device replies
 
@@ -32,7 +32,7 @@ Chat Completions. Keep the key in settings. Turn logs contain speech and timings
 
 ## Turn logs
 
-**Voice turns** shows recent timings and exports JSON Lines through Android's file picker. Logs contain transcripts and relay messages. The app keeps the current log plus one previous file, each about 8 MiB. Only export logs you intend to share.
+Home shows recent turns and timings. **Settings → Logs** exports JSON Lines through Android's file picker. Logs contain transcripts and relay messages. The app keeps the current log plus one previous file, each about 8 MiB. Only export logs you intend to share.
 
 ```sh
 adb -s emulator-5554 logcat -s MoltyVoice

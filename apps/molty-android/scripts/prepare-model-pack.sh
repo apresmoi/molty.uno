@@ -62,14 +62,17 @@ pocket=$!
 daniela=$!
 wait "$native"
 libs="$app/android/app/src/main/jniLibs/arm64-v8a"
-mkdir -p "$libs"
+mkdir native-runtime
 curl -fLsS --retry 3 "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/$version/sherpa-onnx/c-api/c-api.h" -o c-api.h
 toolchain=("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
-"${toolchain[0]}/aarch64-linux-android28-clang" -Wall -Wextra -Werror -O2 -I . \
-    "$app/../../services/molty-voice/android/speech.c" -L jniLibs/arm64-v8a -lsherpa-onnx-c-api -o "$libs/libmolty_speech.so"
-cp jniLibs/arm64-v8a/{libonnxruntime,libsherpa-onnx-c-api}.so "$libs/"
-cp "$llama" "$libs/libmolty_llama.so"
-"${toolchain[0]}/llvm-strip" --strip-unneeded "$libs/libmolty_llama.so"
+"${toolchain[0]}/aarch64-linux-android28-clang" -Wall -Wextra -Werror -O2 -Wl,-z,max-page-size=16384 -I . \
+    "$app/../../services/molty-voice/android/speech.c" -L jniLibs/arm64-v8a -lsherpa-onnx-c-api -o native-runtime/libmolty_speech.so
+cp jniLibs/arm64-v8a/{libonnxruntime,libsherpa-onnx-c-api}.so native-runtime/
+cp "$llama" native-runtime/libmolty_llama.so
+"${toolchain[0]}/llvm-strip" --strip-unneeded native-runtime/libmolty_llama.so
+python3 "$app/scripts/check-native-alignment.py" native-runtime/*.so
+mkdir -p "$libs"
+cp native-runtime/*.so "$libs/"
 for job in "$en" "$es" "$refiner" "$parakeet" "$pocket" "$daniela"; do wait "$job"; done
 ln "$gguf" models/qwen3-0.6b-s4-q8_0.gguf || cp "$gguf" models/qwen3-0.6b-s4-q8_0.gguf
 uv run --no-project --with py3langid==0.4.0 python "$app/scripts/export-language.py" models/language.bin
