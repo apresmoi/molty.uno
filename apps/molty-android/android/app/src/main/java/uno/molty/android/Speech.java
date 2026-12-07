@@ -4,17 +4,52 @@ import java.io.*;
 import java.net.*;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
+import java.util.concurrent.*;
 import org.json.JSONObject;
 
 final class Speech {
-    static final String[][] LINES = {
-        {"Let me check that.", "Give me a second.", "Let me look into it.", "Let me go through it.", "I hear you.", "Let me think.", "One moment."},
-        {"Dame un segundo.", "Dejame revisar eso.", "A ver.", "Ya lo miro.", "Te escucho.", "Un momento."}
+    static final String[][] GAPS = {
+        {
+            "Let me check that.", "Give me a second.", "Let me look into it.", "Let me go through it.",
+            "One sec, checking.", "Hang on, let me see.", "Let me think on that.", "Hold on a moment."
+        },
+        {
+            "Dame un segundo.", "Dejame revisar eso.", "A ver.", "Ya lo miro.",
+            "Un segundito.", "Esperame un toque.", "Dejame pensar.", "Ahí lo reviso."
+        }
     };
+    static final String[] STILL_WAITING = {"Still checking on that.", "Sigo revisando eso."};
+    static final String[][] INTROS = {
+        {"Let's look at the sky.", "Let's hear the rhythm.", "Let's hear the chord.", "Here we go."},
+        {"Veamos el cielo.", "Vamos con el ritmo.", "Escuchemos el acorde.", "Dale."}
+    };
+    static final String[][] LINES = {
+        {
+            "Let me check that.", "Give me a second.", "Let me look into it.", "Let me go through it.",
+            "One sec, checking.", "Hang on, let me see.", "Let me think on that.", "Hold on a moment.",
+            "Still checking on that.", "Let's look at the sky.", "Let's hear the rhythm.",
+            "Let's hear the chord.", "Here we go.", "I hear you."
+        },
+        {
+            "Dame un segundo.", "Dejame revisar eso.", "A ver.", "Ya lo miro.",
+            "Un segundito.", "Esperame un toque.", "Dejame pensar.", "Ahí lo reviso.",
+            "Sigo revisando eso.", "Veamos el cielo.", "Vamos con el ritmo.",
+            "Escuchemos el acorde.", "Dale.", "Te escucho."
+        }
+    };
+
+    private static final Object EOF = new Object();
+
+    private static final class Prepared {
+        final BlockingQueue<Object> chunks = new LinkedBlockingQueue<>();
+        volatile boolean cancelled;
+    }
 
     final int port;
     final ConcurrentHashMap<String, byte[]> clips = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Prepared> prepared = new ConcurrentHashMap<>();
+    private final ExecutorService prepPool = Executors.newSingleThreadExecutor();
     Speech(int port) { this.port = port; }
 
     Connection open(char command) throws IOException { return new Connection(port, command); }
@@ -37,12 +72,70 @@ final class Speech {
         }
     }
 
+    void prepare(String line, int language) {
+        if (line == null || line.isEmpty()) return;
+        String key = language + ":" + line;
+        if (clips.containsKey(key) || prepared.containsKey(key)) return;
+        Prepared item = new Prepared();
+        if (prepared.putIfAbsent(key, item) != null) return;
+        try {
+            prepPool.execute(() -> {
+                if (item.cancelled) { prepared.remove(key, item); return; }
+                try {
+                    synthesizeDirect(line, language, pcm -> {
+                        if (item.cancelled) throw new IOException("Cancelled");
+                        item.chunks.offer(pcm);
+                    });
+                    item.chunks.offer(EOF);
+                } catch (Exception e) {
+                    item.chunks.offer(e);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            prepared.remove(key, item);
+        }
+    }
+
+    void cancelPrepared(String line, int language) {
+        if (line == null || line.isEmpty()) return;
+        Prepared item = prepared.remove(language + ":" + line);
+        if (item != null) item.cancelled = true;
+    }
+
+    void close() {
+        for (Prepared item : prepared.values()) item.cancelled = true;
+        prepared.clear();
+        prepPool.shutdownNow();
+    }
+
     void synthesize(String line, int language, Audio audio) throws IOException {
-        byte[] cached = clips.get(language + ":" + line);
+        String key = language + ":" + line;
+        byte[] cached = clips.get(key);
         if (cached != null) {
             audio.send(cached);
             return;
         }
+        Prepared ready = prepared.remove(key);
+        if (ready != null) {
+            try {
+                while (true) {
+                    Object item = ready.chunks.poll(15, TimeUnit.SECONDS);
+                    if (item == null) throw new IOException("TTS timed out");
+                    if (item == EOF) return;
+                    if (item instanceof IOException) throw (IOException) item;
+                    if (item instanceof Exception) throw new IOException(((Exception) item).getMessage(), (Exception) item);
+                    audio.send((byte[]) item);
+                }
+            } catch (InterruptedException e) {
+                ready.cancelled = true;
+                Thread.currentThread().interrupt();
+                throw new IOException("Cancelled", e);
+            }
+        }
+        synthesizeDirect(line, language, audio);
+    }
+
+    private void synthesizeDirect(String line, int language, Audio audio) throws IOException {
         if (language == 1) {
             java.util.regex.Matcher words = java.util.regex.Pattern.compile("\\S+").matcher(line);
             int[] ends = new int[4];

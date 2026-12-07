@@ -4,37 +4,99 @@ import static uno.molty.android.VoiceProtocol.json;
 
 import android.content.SharedPreferences;
 import android.os.SystemClock;
-import java.io.IOException;
+import java.io.*;
+import java.security.KeyStore;
+import java.security.cert.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.*;
 import okhttp3.*;
 import org.json.*;
 
 final class PhoneAgent {
     interface Events { void record(String turn, String event, JSONObject data); }
 
-    private static final String[][] GAPS = {
-        {"Let me check that.", "Give me a second.", "Let me look into it.", "Let me go through it."},
-        {"Dame un segundo.", "Dejame revisar eso.", "A ver.", "Ya lo miro."}
-    };
+    static final String DEFAULT_MODEL = "grok-4.7-build-fast";
     private final SharedPreferences settings;
     private final Events events;
     private final PhoneSkills skills;
+    private final File caFile;
+    private volatile Speech speech;
+    private final OkHttpClient subscription;
     private final ExecutorService voice = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor();
     private final Deque<String> history = new ArrayDeque<>();
     private final LinkedHashSet<String> recentGaps = new LinkedHashSet<>();
     private volatile long lastEnd;
     private volatile String lastTurn = "";
     private String firstPcmTurn = "";
+    private static final String DEFAULT_BRIEF = "TONE: Warm and brief.\nEXPECT: A follow-up.\nMAY SAY: Acknowledge the request.\n"
+        + "NEVER: Invent a fact or claim work is done.\nDEFAULT: A short acknowledgment.\nCAN DO: nod";
+    private volatile String brief = DEFAULT_BRIEF;
 
-    PhoneAgent(SharedPreferences settings, Events events, PhoneSkills skills) {
+    PhoneAgent(SharedPreferences settings, Events events, PhoneSkills skills, File caFile) {
         this.settings = settings;
         this.events = events;
         this.skills = skills;
+        this.caFile = caFile;
+        this.subscription = buildSubscriptionClient(caFile);
     }
 
-    private static final okhttp3.OkHttpClient SUBSCRIPTION = VoiceService.HTTP.newBuilder()
-        .readTimeout(60, TimeUnit.SECONDS).callTimeout(75, TimeUnit.SECONDS).build();
+    void attachSpeech(Speech speech) { this.speech = speech; }
+
+    private static OkHttpClient buildSubscriptionClient(File caFile) {
+        OkHttpClient.Builder builder = VoiceService.HTTP.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS).callTimeout(75, TimeUnit.SECONDS);
+        if (caFile != null && caFile.isFile()) {
+            try {
+                TrustManagerFactory sysFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                sysFactory.init((KeyStore) null);
+                X509TrustManager systemTm = findX509(sysFactory.getTrustManagers());
+
+                KeyStore custom = KeyStore.getInstance(KeyStore.getDefaultType());
+                custom.load(null, null);
+                CertificateFactory cf = CertificateFactory.getInstance("X.509");
+                int idx = 0;
+                try (InputStream in = new BufferedInputStream(new FileInputStream(caFile))) {
+                    for (Certificate cert : cf.generateCertificates(in)) {
+                        custom.setCertificateEntry("ca-" + (idx++), cert);
+                    }
+                }
+                if (idx > 0 && systemTm != null) {
+                    TrustManagerFactory customFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                    customFactory.init(custom);
+                    X509TrustManager customTm = findX509(customFactory.getTrustManagers());
+                    X509TrustManager combined = new X509TrustManager() {
+                        @Override public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                            systemTm.checkClientTrusted(chain, authType);
+                        }
+                        @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                            try { systemTm.checkServerTrusted(chain, authType); }
+                            catch (CertificateException e) { customTm.checkServerTrusted(chain, authType); }
+                        }
+                        @Override public X509Certificate[] getAcceptedIssuers() {
+                            X509Certificate[] a = systemTm.getAcceptedIssuers();
+                            X509Certificate[] b = customTm.getAcceptedIssuers();
+                            X509Certificate[] all = Arrays.copyOf(a, a.length + b.length);
+                            System.arraycopy(b, 0, all, a.length, b.length);
+                            return all;
+                        }
+                    };
+                    SSLContext ssl = SSLContext.getInstance("TLS");
+                    ssl.init(null, new TrustManager[]{combined}, null);
+                    builder.sslSocketFactory(ssl.getSocketFactory(), combined);
+                }
+            } catch (Exception ignored) {}
+        }
+        return builder.build();
+    }
+
+    private static X509TrustManager findX509(TrustManager[] list) {
+        for (TrustManager tm : list) if (tm instanceof X509TrustManager) return (X509TrustManager) tm;
+        return null;
+    }
+
     private volatile int turnLanguage = -1;
 
     int speechLanguage() { return turnLanguage; }
@@ -43,22 +105,29 @@ final class PhoneAgent {
 
     synchronized String context() { return String.join("\n", history); }
 
+    synchronized String talkerContext() {
+        String c = context();
+        return (c.isEmpty() ? "" : "Recent conversation:\n" + c + "\n") + "Talker brief:\n" + brief;
+    }
+
     private synchronized void remember(String text, String line) {
         history.addLast("Person: " + text);
         history.addLast("Molty: " + line);
         while (history.size() > 12) history.removeFirst();
     }
 
-    private synchronized String gap(String line, int lang) {
-        String clean = line.trim();
-        if (clean.isEmpty() || clean.length() > 95 || recentGaps.contains(clean)) {
-            clean = "";
-            for (String item : GAPS[lang]) if (!recentGaps.contains(item)) { clean = item; break; }
-            if (clean.isEmpty()) clean = lang == 1 ? "Dejame pensar un poquito." : "Let me think this through.";
+    private synchronized String gap(int lang) {
+        String chosen = "";
+        for (String item : Speech.GAPS[lang]) {
+            if (!recentGaps.contains(item)) { chosen = item; break; }
         }
-        recentGaps.add(clean);
-        if (recentGaps.size() > 6) recentGaps.remove(recentGaps.iterator().next());
-        return clean;
+        if (chosen.isEmpty()) {
+            recentGaps.clear();
+            chosen = Speech.GAPS[lang][0];
+        }
+        recentGaps.add(chosen);
+        if (recentGaps.size() >= Speech.GAPS[lang].length) recentGaps.remove(recentGaps.iterator().next());
+        return chosen;
     }
 
     void answer(String turn, String transcript, int lang, long end, String plan, int port) {
@@ -67,6 +136,7 @@ final class PhoneAgent {
         lastEnd = end;
         String[] parts = plan.split("\\s+", 2);
         String route = parts[0].isEmpty() ? "delegate" : parts[0], detail = parts.length > 1 ? parts[1] : "";
+        events.record(turn, "brief", json("text", brief));
         events.record(turn, "route", json("route", route, "detail", detail,
             "language", lang == 1 ? "es" : "en", "end_elapsed_ms", end,
             "choose_ms", SystemClock.elapsedRealtime() - end));
@@ -76,34 +146,37 @@ final class PhoneAgent {
                 remember(transcript, detail);
             } else if ("tool".equals(route)) {
                 Future<?> lead = voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
-                JSONObject result = skills.run(detail, this::command);
+                JSONObject result = skills.run(detail, transcript, lang, this::command);
                 events.record(turn, "skill", result);
                 String facts = result.optString("say");
-                if (lang == 1) {
+                boolean localized = result.optBoolean("localized", false);
+                if (lang == 1 && !facts.isEmpty() && !localized) {
                     facts = PhoneRouting.complete(port,
-                        "Translate the tool result to one brief sentence in Spanish. Keep all facts. Output only the line.",
-                        result.toString(), null, 36);
+                        "Translate this spoken line to natural Rioplatense Spanish. Keep its facts exactly. Output only the translation.",
+                        facts, null, 52);
                 }
+                if (!facts.isEmpty() && speech != null) speech.prepare(cleanSpoken(facts), lang);
                 lead.get();
                 if (!facts.isEmpty()) speak(turn, facts);
                 remember(transcript, facts);
             } else {
-                String line = gap(detail, lang);
+                String line = gap(lang);
                 events.record(turn, "delegate_gap", json("text", line));
                 Future<?> lead = voice.submit(() -> {
                     trySpeak(turn, line);
                     try { command("mood", json("mood", "thinking")); } catch (Exception ignored) {}
                 });
-                String answer = delegate(turn, transcript, lang, lead);
+                String answer = delegate(turn, transcript, lang, line, lead);
                 remember(transcript, answer);
             }
         } catch (Exception e) {
-            events.record(turn, "route_error", json("type", e.getClass().getSimpleName()));
+            events.record(turn, "route_error", json("type", e.getClass().getSimpleName(), "message", String.valueOf(e.getMessage())));
             if ("delegate".equals(route)) {
                 trySpeak(turn, lang == 1 ? "No pude conectar con el agente." : "I could not reach the agent.");
             }
         } finally {
             events.record(turn, "route_done", json("route", route));
+            PhoneRouting.prefill(port, talkerContext(), lang);
         }
     }
 
@@ -115,27 +188,50 @@ final class PhoneAgent {
         }
     }
 
-    private String delegate(String turn, String transcript, int lang, Future<?> lead) throws Exception {
+    private String delegate(String turn, String transcript, int lang, String gapLine, Future<?> lead) throws Exception {
         String base = settings.getString("delegate_url", "").replaceFirst("/+$", "");
         String key = settings.getString("delegate_key", "");
+        String model = settings.getString("delegate_model", DEFAULT_MODEL).trim();
+        if (model.isEmpty() || "codex".equalsIgnoreCase(model)) model = DEFAULT_MODEL;
         if (base.isEmpty()) {
             lead.get();
             String line = lang == 1 ? "Todavía no está conectado el agente." : "The agent isn't connected yet.";
             speak(turn, line);
             return line;
         }
+        String currentBrief = brief;
         JSONArray messages = new JSONArray()
-            .put(json("role", "system", "content", "Answer in " + (lang == 1 ? "Spanish" : "English")
-                + " as Molty, the device speaking. Use at most two short spoken sentences. The first sentence must stand alone. "
-                + "No markdown. Do not send messages or email, use connectors, or edit anything. Use only this conversation."))
-            .put(json("role", "user", "content", context() + "\nPerson: " + transcript));
+            .put(json("role", "system", "content", "Answer in " + (lang == 1 ? "Rioplatense Spanish" : "English")
+                + " as Molty, a warm desk creature speaking aloud. Follow the current talker brief for tone, rules, and allowed cues. "
+                + "Continue naturally after the gap line Molty just spoke without repeating it. "
+                + "Use at most two short spoken sentences on line 1. The first sentence must stand alone. "
+                + "Then add a newline and a six-line brief for Molty's talker: "
+                + "TONE, EXPECT, MAY SAY, NEVER, DEFAULT, CAN DO. Prefix each field with its name and a colon. "
+                + "MAY SAY uses only facts from this conversation. CAN DO can only be nod or none. "
+                + "No markdown, no bullet points, no em dashes. Do not send messages or email, use connectors, or edit anything."))
+            .put(json("role", "user", "content",
+                "Current brief:\n" + currentBrief + "\n\nConversation:\n" + context()
+                    + "\nPerson: " + transcript + "\nMolty gap line already spoken: " + gapLine));
         Request.Builder request = new Request.Builder().url(base + "/chat/completions")
-            .post(RequestBody.create(json("model", settings.getString("delegate_model", "codex"),
+            .header("X-Caller", "molty-android")
+            .post(RequestBody.create(json("model", model,
                 "stream", true, "messages", messages).toString(), VoiceService.JSON));
         if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
-        StringBuilder all = new StringBuilder(), pending = new StringBuilder();
-        try (Response response = SUBSCRIPTION.newCall(request.build()).execute()) {
-            if (!response.isSuccessful() || response.body() == null) throw new IOException("Subscription unavailable");
+        StringBuilder all = new StringBuilder(), pending = new StringBuilder(), nextBrief = new StringBuilder();
+        boolean readingBrief = false;
+        AtomicBoolean agentSpoke = new AtomicBoolean(false);
+        ScheduledFuture<?> stallLine = timers.schedule(() -> {
+            try { lead.get(); } catch (Exception ignored) { return; }
+            if (agentSpoke.compareAndSet(false, true)) {
+                String waitLine = Speech.STILL_WAITING[lang];
+                events.record(turn, "delegate_wait", json("text", waitLine));
+                voice.submit(() -> trySpeak(turn, waitLine));
+            }
+        }, 5500, TimeUnit.MILLISECONDS);
+        try (Response response = subscription.newCall(request.build()).execute()) {
+            if (!response.isSuccessful() || response.body() == null) {
+                throw new IOException("Subscription HTTP " + response.code());
+            }
             String row;
             while ((row = response.body().source().readUtf8Line()) != null) {
                 if (!row.startsWith("data:")) continue;
@@ -148,20 +244,84 @@ final class PhoneAgent {
                 JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
                 if (delta == null) continue;
                 String piece = delta.optString("content", "");
+                if (piece.isEmpty()) continue;
+                if (readingBrief) {
+                    nextBrief.append(piece);
+                    continue;
+                }
+                while (all.length() == 0 && (piece.startsWith("\n") || piece.startsWith("\r"))) {
+                    piece = piece.substring(1);
+                }
+                if (piece.isEmpty()) continue;
+                int newline = piece.indexOf('\n');
+                if (newline >= 0) {
+                    nextBrief.append(piece.substring(newline + 1));
+                    piece = piece.substring(0, newline);
+                    readingBrief = true;
+                }
                 all.append(piece);
                 pending.append(piece);
                 java.util.regex.Matcher m = java.util.regex.Pattern.compile("[.!?](?=\\s|$)").matcher(pending);
                 if (m.find() && m.end() > 9) {
-                    String sentence = pending.substring(0, m.end()).trim();
+                    String sentence = sanitize(pending.substring(0, m.end()).trim());
                     pending.delete(0, m.end());
-                    voice.submit(() -> trySpeak(turn, sentence));
+                    if (!sentence.isEmpty()) {
+                        agentSpoke.set(true);
+                        stallLine.cancel(false);
+                        if (speech != null) speech.prepare(cleanSpoken(sentence), lang);
+                        voice.submit(() -> trySpeak(turn, sentence));
+                    }
                 }
             }
+        } finally {
+            stallLine.cancel(false);
         }
-        if (!pending.toString().trim().isEmpty()) voice.submit(() -> trySpeak(turn, pending.toString().trim()));
+        String tail = sanitize(pending.toString().trim());
+        if (!tail.isEmpty()) {
+            agentSpoke.set(true);
+            if (speech != null) speech.prepare(cleanSpoken(tail), lang);
+            voice.submit(() -> trySpeak(turn, tail));
+        }
+        String parsedBrief = parseBrief(nextBrief.toString());
+        if (parsedBrief != null) {
+            brief = parsedBrief;
+            events.record(turn, "brief_next", json("text", brief));
+        }
         lead.get();
         voice.submit(() -> {}).get();
-        return all.toString().trim();
+        return sanitize(all.toString().trim());
+    }
+
+    private static String sanitize(String text) {
+        return text.replace("\u2014", ", ").replace("\u2013", ", ")
+            .replace("**", "").replace("`", "").replaceAll("\\s+", " ").trim();
+    }
+
+    private static String parseBrief(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        String[] keys = {"TONE:", "EXPECT:", "MAY SAY:", "NEVER:", "DEFAULT:", "CAN DO:"};
+        StringBuilder out = new StringBuilder();
+        int idx = 0;
+        for (String line : raw.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            if (idx < keys.length && trimmed.startsWith(keys[idx])) {
+                if (idx == 5) {
+                    String val = trimmed.substring(keys[idx].length()).trim().toLowerCase(Locale.ROOT);
+                    if (!"nod".equals(val) && !"none".equals(val)) val = "none";
+                    trimmed = "CAN DO: " + val;
+                }
+                if (out.length() > 0) out.append('\n');
+                out.append(trimmed);
+                idx++;
+            }
+        }
+        return idx == keys.length && out.length() <= 550 ? out.toString() : null;
+    }
+
+    private String cleanSpoken(String line) {
+        String allowed = brief.endsWith("CAN DO: nod") ? line : line.replace("[nod]", "");
+        return sanitize(allowed.replaceAll("\\[(?!nod\\])[^\\]]+\\]", ""));
     }
 
     private void trySpeak(String turn, String line) {
@@ -170,9 +330,19 @@ final class PhoneAgent {
     }
 
     private void speak(String turn, String line) throws Exception {
-        JSONObject body = json("say", line, "listen", false, "in_reply_to", turn, "exact", true);
-        JSONObject result = request("talk", body);
-        events.record(turn, "device_playback", json("text", line, "result", result.optJSONObject("ms")));
+        String spoken = cleanSpoken(line);
+        if (spoken.isEmpty()) return;
+        int lang = Math.max(0, turnLanguage);
+        Speech activeSpeech = speech;
+        if (activeSpeech != null) activeSpeech.prepare(spoken, lang);
+        try {
+            JSONObject body = json("say", spoken, "listen", false, "in_reply_to", turn, "exact", true);
+            JSONObject result = request("talk", body);
+            events.record(turn, "device_playback", json("text", spoken, "result", result.optJSONObject("ms")));
+        } catch (Exception e) {
+            if (activeSpeech != null) activeSpeech.cancelPrepared(spoken, lang);
+            throw e;
+        }
     }
 
     private JSONObject command(String name, JSONObject args) throws Exception {
@@ -214,5 +384,8 @@ final class PhoneAgent {
         }
     }
 
-    void close() { voice.shutdownNow(); }
+    void close() {
+        voice.shutdownNow();
+        timers.shutdownNow();
+    }
 }

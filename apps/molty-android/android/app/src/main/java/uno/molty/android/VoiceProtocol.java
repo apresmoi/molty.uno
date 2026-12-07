@@ -83,7 +83,7 @@ final class VoiceProtocol {
             int quietMs = (frames - Math.max(lastLoud, firstWord)) * 80;
             boolean spoke = hasText || loud >= 3;
             if (fired) return null;
-            int silence = lastLoud - firstLoud >= 30 ? 1240 : 160;
+            int silence = lastLoud - firstLoud >= 46 ? 1080 : 160;
             if (spoke && quietMs >= silence) {
                 fired = true;
                 return "silence";
