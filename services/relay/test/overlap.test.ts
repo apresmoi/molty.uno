@@ -78,11 +78,11 @@ describe("first words: the agent takes over at a word of the line", () => {
     const turn = await w.shake(SPEECH);
     await utterance(w);
     expect(((await w.room.command(w.a, "keep", { words: 2, in_reply_to: turn })) as any).result).toMatchObject({ keep: 2 });
-    await until(() => says(w).includes("Hmm…"), 4000);
+    await until(() => says(w).includes("Hmm..."), 4000);
     expect(lineSamples(w)).toBe(2 * WORD);
     await until(() => w.dev.log.some((l: any) => l.name === "mood" && l.args.mood === "thinking"), 3000);
     expect((await w.room.talk(w.a, { say: "Okay, the forecast says rain.", in_reply_to: turn, listen: false })).ok).toBe(true);
-    expect(says(w)).toEqual([LINE, "Hmm…", "forecast says rain."]);
+    expect(says(w)).toEqual([LINE, "Hmm...", "forecast says rain."]);
   });
 
   it("past wm (no keep, a slow agent): the line finishes its clause, then 'I mean,' and the reply without the words already said", async () => {

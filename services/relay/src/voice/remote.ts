@@ -11,7 +11,7 @@
 //                {"t":"stt.end","id"} | {"t":"stt.cancel","id"}
 //   box → relay  {"t":"stt.partial","id","text"}?  {"t":"stt.turn_end","id","reason"?}? (the human finished — or,
 //                with reason "no_speech", nobody spoke within no_speech_ms: end the listen now)
-//                {"t":"stt.final","id","text","ms"?} | {"t":"stt.final","id","error"}
+//                {"t":"stt.final","id","text","ms"?,"language"?} | {"t":"stt.final","id","error"}
 //   box → relay  {"t":"stt.hint","id","k":"pause"|"question"}? (while the human talks: the room forwards it to Molty)
 //                {"t":"stt.trace","id","trace":{…}}? (before stt.turn_end and stt.final: the latest is kept, core/trace.ts)
 //                {"t":"stt.reflex","id","n","pick","conf","p","ms","chars","tokens"?}? (only when stt.start said reflex:true:
@@ -126,6 +126,7 @@ interface SttOp {
   /** stt.reflex from the box, while the audio is still flowing. */
   reflex(frame: Record<string, unknown>): void;
   ms?: JsonObject;
+  language?: "en" | "es";
   /** The box's latest stt.trace. */
   trace?: JsonObject;
 }
@@ -409,7 +410,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
     };
     this.sttOps.set(id, op);
     try {
-      ch.sendText(JSON.stringify({ t: "stt.start", id, rate: SAMPLE_RATE, ...(opts.noSpeechMs !== undefined ? { no_speech_ms: opts.noSpeechMs } : {}), ...(opts.reflex ? { reflex: true } : {}), ...(opts.front ? { front: true } : {}), ...(opts.front && opts.hold ? { hold: true } : {}), ...(opts.front && opts.textLater ? { text_later: true } : {}) }));
+      ch.sendText(JSON.stringify({ t: "stt.start", id, rate: SAMPLE_RATE, ...(opts.turnId ? { turn_id: opts.turnId } : {}), ...(opts.noSpeechMs !== undefined ? { no_speech_ms: opts.noSpeechMs } : {}), ...(opts.reflex ? { reflex: true } : {}), ...(opts.front ? { front: true } : {}), ...(opts.front && opts.hold ? { hold: true } : {}), ...(opts.front && opts.textLater ? { text_later: true } : {}) }));
     } catch {
       op.settle(new Error(BOX_OFFLINE));
     }
@@ -417,6 +418,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
       id,
       boxMs: () => op.ms,
       trace: () => op.trace,
+      language: () => op.language,
       push: (pcm) => {
         if (state !== "open" || pcm.length === 0) return;
         try {
@@ -530,6 +532,7 @@ export class RemoteVoiceProvider implements VoiceProvider {
       if (!op || !op.ch.same(from)) return;
       if (typeof frame.error === "string" && frame.error) return op.settle(new Error(BOX_ERROR));
       if (isRecord(frame.ms)) op.ms = frame.ms as JsonObject;
+      if (frame.language === "en" || frame.language === "es") op.language = frame.language;
       op.settle(undefined, typeof frame.text === "string" ? frame.text.trim().slice(0, 4000) : "");
     }
     // stt.partial is informational (onPartial: the relay's partial transcripts): the final text is what counts.

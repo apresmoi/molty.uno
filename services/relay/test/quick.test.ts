@@ -16,7 +16,7 @@ import { DEVICE, type FakeSocket, FakeVoice, LINK, connect, flush, makeRoom } fr
 
 const FAST = { cmdTimeoutMs: 300, pairWindowMs: 400, sayChunkSamples: 1600, sayLeadFrames: 2, listenGraceMs: 200, sayDoneGraceMs: 300 };
 const CAPS = ["working", "say", "say_cues", "listen", "listen_stop", "listen_window", "ack", "shake_talk"];
-const FILLER_TEXTS = FILLER_POOL.map((id) => BUILTIN_PHRASES.find((p) => p.id === id)!.text);
+const FILLER_TEXTS = FILLER_POOL.map((id) => BUILTIN_PHRASES.find((p) => p.id === id)!.text.normalize("NFKD"));
 
 /** TTS that takes a while (a cloud provider): what a queued talk overlaps with the phrase. */
 class SlowVoice extends FakeVoice {
@@ -361,7 +361,7 @@ describe("auto filler", () => {
     await sleep(300);
     await quick(a, { id: "hmm" });
     await sleep(1700);
-    expect(a.dev.says().map((s) => s.text)).toEqual(["Hi.", "Hmm…"]);
+    expect(a.dev.says().map((s) => s.text)).toEqual(["Hi.", "Hmm..."]);
     // a mood within the delay (the agent shows it is on it)
     const b = await setup({ fillerMs: 1500 });
     await b.room.talk(b.token, { say: "Hi." });

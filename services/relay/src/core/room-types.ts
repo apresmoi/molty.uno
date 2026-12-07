@@ -45,7 +45,7 @@ export interface SocketMeta {
   /** voice: the box token's hash (revocation closes the socket). */
   tok?: string;
   /** voice: what the box offers, set by its voice.hello (absent = not greeted yet: not used). */
-  box?: { stt: boolean; tts: boolean; reflex?: boolean; opener?: boolean; front?: boolean; stall?: boolean };
+  box?: { stt: boolean; tts: boolean; engine?: string; defaultVoice?: string; maskHolds?: boolean; reflex?: boolean; opener?: boolean; front?: boolean; stall?: boolean };
   /**
    * voice: replaced / revoked / unpaired. Set BEFORE the socket is closed, in its own
    * serialized metadata (survives hibernation): the host may keep listing a closing socket
@@ -110,6 +110,9 @@ export interface RoomDeps {
   packagesRef?: string;
   github?: GithubMetadata;
   requireBoundId?: boolean;
+  /** First words for a Molty whose owner never chose (a self-hosted relay's DEFAULT_FIRST_WORDS); default off. */
+  defaultFirstWords?: FirstWordsMode;
+  background?: (work: Promise<void>) => void;
   admitDevice?: (role: "agent" | "owner") => Promise<boolean>;
   enroll?: (ipHash: string) => Promise<boolean>;
   webhooksEnabled?: boolean;
@@ -339,7 +342,7 @@ export interface PendingAsk {
 export type SpeakResult = { ok: true; start: number; ms: number; timings: JsonObject; said?: string } | { ok: false; error: string };
 
 export type ListenResult = (
-  | { ok: true; opener?: string; start: number; text: string; reason: string; speech_ms?: number; duration_ms: number; peak: number; rms: number; timings: JsonObject; ack?: string; pauses: PauseTracker; endAt: number; fillerMs: number; front?: boolean; yielded?: boolean }
+  | { ok: true; opener?: string; language?: "en" | "es"; start: number; text: string; reason: string; speech_ms?: number; duration_ms: number; peak: number; rms: number; timings: JsonObject; ack?: string; pauses: PauseTracker; endAt: number; fillerMs: number; front?: boolean; yielded?: boolean }
   | { ok: false; error: string }
 ) & { trace?: ListenTrace; audio?: boolean };
 

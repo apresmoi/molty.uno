@@ -63,6 +63,8 @@ function device(room: DeviceRoom, sock: FakeSocket, o: { chunks?: number; ack?: 
 }
 
 interface BoxOpts {
+  maskedHold?: string;
+  finalLanguage?: "en" | "es";
   /** Never answer tts / stt (a hung box). */
   silent?: boolean;
   stt?: boolean;
@@ -116,8 +118,9 @@ function box(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
         say({ t: "tts.end", id: f.id });
       }, o.delayMs ?? 5);
     }
+    if (f.t === "opener" && o.maskedHold) setTimeout(() => say({ t: "opener.result", id: f.id, text: o.maskedHold }), 5);
     if (f.t === "stt.start") got[f.id] = [];
-    if (f.t === "stt.end") setTimeout(() => !sock.closed && say({ t: "stt.final", id: f.id, text: `box heard ${got[f.id].length} chunks`, ms: { final: 3 } }), 5);
+    if (f.t === "stt.end") setTimeout(() => !sock.closed && say({ t: "stt.final", id: f.id, text: `box heard ${got[f.id].length} chunks`, ms: { final: 3 }, language: o.finalLanguage }), 5);
   };
   sock.sendBinary = (b: Uint8Array) => {
     const fr = decodeAudioFrame(b)!;
@@ -129,7 +132,7 @@ function box(room: DeviceRoom, sock: FakeSocket, o: BoxOpts = {}) {
       if (o.twice) say({ t: "stt.turn_end", id: fr.header.s });
     }
   };
-  const hello = () => room.socketMessage(sock, JSON.stringify({ t: "voice.hello", name: "gpu box", version: "0.1.0", voices: ["a.wav", "b.wav"], stt: o.stt ?? true, tts: o.tts ?? true }));
+  const hello = () => room.socketMessage(sock, JSON.stringify({ t: "voice.hello", ...(o.maskedHold ? { engine: "phone", opener: true, mask_holds: true } : {}), name: "gpu box", version: "0.1.0", voices: ["a.wav", "b.wav"], stt: o.stt ?? true, tts: o.tts ?? true }));
   return { got, tts, control, hello, cancels, frames };
 }
 
@@ -150,7 +153,7 @@ async function openBox(room: DeviceRoom, host: FakeHost, token: string, o: BoxOp
 }
 
 async function setup(o: { box?: BoxOpts | false; keepClosing?: boolean; caps?: string[]; chunks?: number; timings?: Record<string, number>; ack?: string; realVoiceCheck?: boolean } = {}) {
-  const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.realVoiceCheck ? { voiced: undefined } : {}) });
+  const ctx = makeRoom({ timings: { ...FAST, ...o.timings }, ...(o.box && o.box.maskedHold ? { defaultFirstWords: "opener" as const } : {}), ...(o.realVoiceCheck ? { voiced: undefined } : {}) });
   ctx.host.keepClosing = !!o.keepClosing;
   const sock = await connect(ctx.room, ctx.host, undefined, LINK, o.caps ? { caps: o.caps } : {});
   const dev = device(ctx.room, sock, { chunks: o.chunks, ack: o.ack });
@@ -288,6 +291,40 @@ describe("voice socket", () => {
     for (let i = 0; i < 6; i++) w.room.socketOpen(w.host.open());
     expect(w.box!.sock.closed).toBeUndefined();
     expect(w.box!.control[0]).toEqual({ t: "voice.welcome", device_id: DEVICE, mode: "auto", voice: null });
+  });
+
+  it("holds the phone opener until the budget and yields to a prompt reply", async () => {
+    const w = await setup({ box: { maskedHold: "Let me think." } });
+    const first = await w.room.talk(w.token, { listen: true });
+    expect(first).toMatchObject({ ok: true, result: { status: "done" } });
+    expect(w.dev.log.some((f) => f.name === "say")).toBe(false);
+    await w.room.talk(w.token, { say: "Here it is.", listen: false });
+    await new Promise((resolve) => setTimeout(resolve, 1250));
+    expect(w.dev.log.filter((f) => f.name === "say").map((f) => f.args.text)).toEqual(["Here it is."]);
+
+    await w.room.talk(w.token, { listen: true });
+    await until(() => w.dev.log.some((f) => f.name === "say" && f.args.text === "Let me think."), 1900);
+    expect(w.dev.log.filter((f) => f.name === "say").map((f) => f.args.text)).toEqual(["Here it is.", "Let me think."]);
+  });
+
+  it("uses the voice box transcript language for built-in fillers", async () => {
+    const w = await setup({ box: { finalLanguage: "es" } });
+    const heard = await w.room.talk(w.token, { listen: true });
+    expect(heard).toMatchObject({ ok: true, result: { language: "es" } });
+    await until(() => w.dev.log.some((f) => f.name === "say"), 3300);
+    const line = w.dev.log.find((f) => f.name === "say")?.args.text;
+    expect(["Un segundito.", "Un momento.", "A ver."]).toContain(line);
+  });
+
+  it("keeps Spanish accents in box speech and folds the old device's display text", async () => {
+    const w = await setup();
+    const text = "¿Revisó el diseño?";
+    await w.room.command(w.token, "show", { text });
+    const spoken = await w.room.talk(w.token, { say: text, listen: false });
+    expect(spoken).toMatchObject({ ok: true, result: { status: "done" } });
+    expect(w.box!.tts.map((f) => f.text).join(" ")).toContain(text);
+    expect(w.dev.log.filter((f) => f.name === "show" || f.name === "say").map((f) => f.args.text))
+      .toEqual(["Reviso el diseno?", "Reviso el diseno?"]);
   });
 
   it("a new box connection replaces the old one (4409); the old one's in-flight say fails at once", async () => {

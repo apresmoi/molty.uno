@@ -28,11 +28,19 @@ MAX_PACKET = 8 << 20
 REFINE_BYTES = 10 * DEVICE_RATE * 2
 TALKER_DEADLINE = 0.125
 PREFILL_DEADLINE = 0.2
+HOLD_DEADLINE = 0.65
 VOICES = {"en": "alba", "es": "daniela"}
 HOLDING_LINES = {
     "en": ("I hear you.", "Let me think.", "One moment."),
     "es": ("Te escucho.", "A ver.", "Un momento."),
 }
+MASK_FALLBACK = {
+    "en": ("Let me think.", "One moment.", "Let me look into that.", "Give me a second.",
+           "Let me go through it.", "Let me get my thoughts together."),
+    "es": ("Un momento.", "Dejame pensar.", "Dame un segundo.",
+           "Dejame revisar eso.", "A ver.", "Ya lo miro."),
+}
+
 AMBIGUOUS = {"ok", "okay", "o k", "dale", "no", "ah", "oh", "hm", "hmm", "mm", "mhm", "mm hm"}
 # Common one-word lines that the text model cannot confidently identify.
 SHORT_LANGUAGE = {"hello": "en", "hi": "en", "hey": "en", "hola": "es", "bien": "es", "decime": "es"}
@@ -62,11 +70,11 @@ async def speech(command: bytes):
             await writer.wait_closed()
 
 
-def request(path: str, data: dict | None = None) -> dict:
+def request(path: str, data: dict | None = None, *, deadline: float | None = None) -> dict:
     body = None if data is None else json.dumps(data).encode()
     req = urllib.request.Request(TALKER + path, body, {"Content-Type": "application/json"})
     timeout = 5 if data is None else TALKER_DEADLINE if data["n_predict"] else PREFILL_DEADLINE
-    with urllib.request.urlopen(req, timeout=timeout) as response:
+    with urllib.request.urlopen(req, timeout=deadline or timeout) as response:
         return json.load(response)
 
 
@@ -126,6 +134,44 @@ async def holding_reply(text: str, language: str, timings: dict | None = None) -
     return (line, True) if line else (HOLDING_LINES[language][2], False)
 
 
+# The Stage 4 adapter was trained on this prompt layout and these special tokens.
+TALKER_SYSTEM = """You are Molty, a quick voice creature. Reply with ONE short, natural spoken line (5 to 12 words) OR ONE exact special token while the slow thinker works.
+- Spoken line (5 to 12 words): buy time naturally without repeating or restating what the person just said, and vary your opening every turn. Use specifics ONLY when they come from BRIEF MAY SAY or recent CONVERSATION; otherwise give a fresh, natural holding line or brief reaction (at most an occasional tiny topic tag). Never answer from your own knowledge, never hint at the answer, never invent names, numbers, dates, prices, or yes/no verdicts, and never leak NEVER.
+- <handoff> : action/tool request, world knowledge, missing/NEVER fact, unverified status, or off-topic shift.
+- <recall>1 to 3 words</recall> : owner memory, saved note, or earlier chat not in MAY SAY.
+- <quiet> : person stopped mid-sentence or barely hummed.
+Output ONLY the line or token."""
+
+
+def contextual_hold(text: str, history: list[dict], brief: str = "") -> str:
+    lines = []
+    for message in history[-6:]:
+        who = "Human" if message.get("role") == "human" else "Molty"
+        lines.append(f"{who}: {str(message.get('text', ''))[:240]}")
+    context = "\n".join(lines) or "(none)"
+    brief_prefix = f"BRIEF:\n{brief.strip()}\n\n" if brief.strip() else ""
+    prompt = (f"<|im_start|>system\n{TALKER_SYSTEM}<|im_end|>\n"
+              f"<|im_start|>user\n{brief_prefix}CONVERSATION:\n{context}\n\nTHE PERSON NOW: {text[:400]}"
+              "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    data = {"prompt": prompt, "n_predict": 18, "cache_prompt": True, "id_slot": 0,
+            "temperature": 0.35, "stop": ["\n", "<|im_end|>"]}
+    data["stream"] = True
+    payload = json.dumps(data).encode()
+    req = urllib.request.Request(TALKER + "/completion", payload, {"Content-Type": "application/json"})
+    raw = ""
+    with urllib.request.urlopen(req, timeout=HOLD_DEADLINE) as response:
+        for record in response:
+            if not record.startswith(b"data:") or record[5:].strip() == b"[DONE]":
+                continue
+            raw += json.loads(record[5:]).get("content", "")
+            clean = re.sub(r"^molty:\s*", "", raw.strip(), flags=re.IGNORECASE)
+            if clean in ("<quiet>", "<handoff>") or clean.endswith("</recall>"):
+                return clean
+            if len(words(clean)) >= 5 and clean.endswith((".", "!", "?")):
+                return clean
+    return re.sub(r"^molty:\s*", "", raw.strip(), flags=re.IGNORECASE)
+
+
 @cache
 def language_identifier() -> LanguageIdentifier:
     identifier = LanguageIdentifier.from_model_file(MODEL_FILE, norm_probs=True)
@@ -180,7 +226,8 @@ def select_transcript(english: str, spanish: str, previous: str) -> tuple[str, s
 def adapt(cfg):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", cfg.phone_spanish_voice):
         raise LaptopError("phone_spanish_voice must be a voice directory name")
-    return replace(cfg, default_voice=VOICES["en"], voices=[VOICES["en"], cfg.phone_spanish_voice], stt_prompt=CHECK_LINE)
+    english_voice = cfg.default_voice if cfg.default_voice != "alba-mackenna/casual.wav" else VOICES["en"]
+    return replace(cfg, default_voice=english_voice, voices=[english_voice, cfg.phone_spanish_voice], stt_prompt=CHECK_LINE)
 
 
 class PhoneListen(Listen):
@@ -284,6 +331,7 @@ class PhoneListen(Listen):
 class Phone:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.hold_fallback = 0
         self.lang = "en"
         self.clips: dict[tuple[str, str], np.ndarray] = {}
         self.final_commands: dict[str, bytes] = {}
@@ -316,33 +364,72 @@ class Phone:
         except (OSError, ValueError) as e:
             log.debug("phone prefill failed: %s", type(e).__name__)
 
-    async def opener(self, text):
+    async def opener(self, text, history=None, brief=""):
         start = time.monotonic()
-        line, _ = await holding_reply(text, self.lang)
-        return {"text": line, "ms": round((time.monotonic() - start) * 1000), "model": "qwen3-0.6b-s4"}
+        move = "line"
+        if self.cfg.phone_mask_holds:
+            try:
+                line = await asyncio.wait_for(
+                    asyncio.to_thread(contextual_hold, text, history or [], brief), HOLD_DEADLINE)
+                if line.startswith("<recall>") and line.endswith("</recall>"):
+                    move = line
+                    topic = set(words(line[8:-9]))
+                    may_say = re.search(r"^MAY SAY:[ \t]*(.*)$", brief, re.MULTILINE)
+                    facts = re.split(r"[.;]", may_say[1]) if may_say else []
+                    line = next((fact.strip() for fact in facts
+                                 if topic.intersection(words(fact)) and 2 <= len(words(fact)) <= 12), "")
+                elif line.startswith("<") or not line:
+                    move, line = line or "<quiet>", ""
+                if line and text_language(line) != self.lang:
+                    line = ""
+            except (OSError, ValueError, TimeoutError):
+                move = "deadline"
+                lines = MASK_FALLBACK[self.lang]
+                line = lines[self.hold_fallback % len(lines)]
+                self.hold_fallback += 1
+        else:
+            line, _ = await holding_reply(text, self.lang)
+        return {"text": line, "move": move, "ms": round((time.monotonic() - start) * 1000), "model": "qwen3-0.6b-s4"}
 
     def listen(self, **kw):
         return PhoneListen(self, **kw)
 
     async def warm_clips(self):
         clips = {}
-        for lang, lines in HOLDING_LINES.items():
-            for line in lines:
-                chunks = []
+        for lang in HOLDING_LINES:
+            for line in dict.fromkeys(self.holding_lines(lang)):
+                for _ in range(2):
+                    chunks = []
 
-                async def keep(samples):
-                    chunks.append(samples)
+                    async def keep(samples):
+                        chunks.append(samples)
 
-                await self._synthesize(line, lang, keep)
-                clip = np.concatenate(chunks)
-                clip.flags.writeable = False
-                clips[lang, line] = clip
+                    await self._synthesize(line, lang, keep)
+                    if not chunks:
+                        continue
+                    clip = np.concatenate(chunks)
+                    if clip.size >= self.max_speech_samples(line):
+                        log.warning("discarded an overlong phone holding clip")
+                        continue
+                    clip.flags.writeable = False
+                    clips[lang, line] = clip
+                    break
         self.clips = clips
 
+    @staticmethod
+    def max_speech_samples(text: str) -> int:
+        return int(max(4, len(text.split()) * 0.7 + 1) * MODEL_RATE)
+
+    def holding_lines(self, lang):
+        return (*HOLDING_LINES[lang], *MASK_FALLBACK[lang]) if self.cfg.phone_mask_holds else HOLDING_LINES[lang]
+
+    def language_for(self, text: str) -> str:
+        # Cached and live speech share the same routing and voice models.
+        holding = next((lang for lang in HOLDING_LINES if text in self.holding_lines(lang)), None)
+        return holding or text_language(text) or self.lang
+
     async def synthesize(self, text, voice, on_audio, *, on_word=None):
-        # A holding line has a known language, even when its text is just two words.
-        lang = next((lang for lang, lines in HOLDING_LINES.items() if text in lines), None)
-        lang = lang or text_language(text) or self.lang
+        lang = self.language_for(text)
         clip = self.clips.get((lang, text))
         if clip is not None:
             await on_audio(clip)
@@ -362,15 +449,20 @@ class Phone:
             rate, = HEADER.unpack(await receive(reader))
             resample = Resampler(rate, MODEL_RATE) if rate != MODEL_RATE else None
             total = 0
+            limit = self.max_speech_samples(text)
             while chunk := await receive(reader):
                 audio = np.frombuffer(chunk, dtype="<f4")
                 if resample is not None:
                     audio = resample.process(audio)
+                audio = audio[:limit - total]
                 if audio.size:
                     await on_audio(audio)
                     total += audio.size
+                if total >= limit:
+                    log.warning("stopped overlong phone speech after %.1f s", total / MODEL_RATE)
+                    return total
             if resample is not None:
-                tail = resample.flush()
+                tail = resample.flush()[:limit - total]
                 if tail.size:
                     await on_audio(tail)
                     total += tail.size

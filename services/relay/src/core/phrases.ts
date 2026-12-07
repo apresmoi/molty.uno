@@ -75,6 +75,22 @@ export const BUILTIN_PHRASES: readonly Phrase[] = [
   { id: "checking", text: "Checking.", for: "request" },
 ];
 
+const SPANISH_BUILTINS: Record<string, string> = {
+  hmm: "Un segundito.",
+  let_me_think: "Dejame pensar.",
+  one_sec: "Un momento.",
+  let_me_see: "A ver.",
+  good_question: "Buena pregunta.",
+  on_it: "Ya me ocupo.",
+  checking: "Lo reviso.",
+};
+
+export function builtinFillers(language?: "en" | "es"): readonly Phrase[] {
+  return language === "es"
+    ? BUILTIN_PHRASES.map((p) => ({ ...p, text: SPANISH_BUILTINS[p.id] ?? p.text }))
+    : BUILTIN_PHRASES;
+}
+
 /** The built-in filler pool: every built-in, each used only for the turns it fits (`for`). */
 export const FILLER_POOL: readonly string[] = BUILTIN_PHRASES.map((p) => p.id);
 
@@ -131,8 +147,8 @@ export const keywordClassifier: UtteranceClassifier = {
   classify: (text: string) => keywordCategory(text),
 };
 
-export function builtin(id: string): Phrase | undefined {
-  return BUILTIN_PHRASES.find((p) => p.id === id);
+export function builtin(id: string, language?: "en" | "es"): Phrase | undefined {
+  return builtinFillers(language).find((p) => p.id === id);
 }
 
 const invalid = (message: string) => new CommandError("invalid_args", message);

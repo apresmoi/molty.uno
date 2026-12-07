@@ -214,7 +214,9 @@ class Bridge:
             hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.realtime_voices, "stt": up, "tts": up,
                      "engine": self.cfg.engine, **({"front": 2 if self.cfg.realtime_stall == "staged" else 1} if up else {})}
         else:
-            hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.voices, "stt": self.cfg.stt, "tts": self.cfg.tts}
+            hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.voices, "stt": self.cfg.stt, "tts": self.cfg.tts,
+                     **({"engine": "phone", "default_voice": self.cfg.default_voice,
+                         "mask_holds": self.cfg.phone_mask_holds} if self.cfg.engine == "phone" else {})}
             if self.reflex is not None and self.cfg.stt:
                 hello["reflex"] = True
             if self.opener_ready:
@@ -455,7 +457,7 @@ class Bridge:
         hist = [h for h in history if isinstance(h, dict)] if isinstance(history, list) else []
         try:
             if self.cfg.engine == "phone":
-                out = await self.local_speech.opener(text)
+                out = await self.local_speech.opener(text, hist)
             else:
                 out = await asyncio.to_thread(opener.generate, self.cfg.opener_url, self.cfg.opener_model, text, hist)
         except Exception as e:  # noqa: BLE001 - a line is never worth the turn: silence
@@ -584,7 +586,8 @@ class Bridge:
                 text = await s.finish()
                 ms = {"final": round((time.monotonic() - t_end) * 1000)}
                 await send_trace(ms["final"])
-                await self._send_json({"t": "stt.final", "id": mid, "text": text, "ms": ms})
+                language = {"language": self.local_speech.lang} if self.cfg.engine == "phone" and text else {}
+                await self._send_json({"t": "stt.final", "id": mid, "text": text, "ms": ms, **language})
                 log.info("stt %s: final %d ms after the end: %r", mid, ms["final"], text[:80])
                 return
         except asyncio.CancelledError:

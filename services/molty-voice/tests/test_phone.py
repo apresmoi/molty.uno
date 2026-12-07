@@ -292,3 +292,15 @@ def test_phone_refines_when_spanish_is_clear_only_at_stream_end(monkeypatch, fin
         assert requests == ([b"R", b"Q"] if partial else [b"Q"])
 
     asyncio.run(run())
+
+
+def test_masked_phone_talker_keeps_quiet_and_recalls_brief(monkeypatch):
+    cfg = Config(engine="phone", phone_mask_holds=True)
+    engine = phone.Phone(cfg)
+    monkeypatch.setattr(phone, "contextual_hold", lambda *_: "<quiet>")
+    assert asyncio.run(engine.opener("Well, I was just..."))["text"] == ""
+    monkeypatch.setattr(phone, "contextual_hold", lambda *_: "<recall>repo</recall>")
+    brief = "MAY SAY: The repo was Cedar.\nNEVER: Other project names.\n"
+    result = asyncio.run(engine.opener("What was the repo?", brief=brief))
+    assert result["move"] == "<recall>repo</recall>"
+    assert result["text"] == "The repo was Cedar"

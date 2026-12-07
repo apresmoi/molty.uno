@@ -25,6 +25,7 @@ export interface Env extends VoiceEnv, ReleaseEnv {
   PACKAGES_REF?: string;
   WEBHOOKS_ENABLED?: string;
   REQUIRE_BOUND_DEVICE_ID?: string;
+  DEFAULT_FIRST_WORDS?: string;
   E2E?: string;
   ROOM_DEVICE_RATE?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
   /** Dev only (never set in production): the repo's raw files from here instead of GitHub (the sim serves its worktree). */
@@ -165,6 +166,8 @@ export class MoltyDevice extends DurableObject<Env> {
         cards: (skills) => shared().cards(skills),
       },
       requireBoundId: this.env.REQUIRE_BOUND_DEVICE_ID === "true",
+      background: (work) => this.ctx.waitUntil(work),
+      defaultFirstWords: this.env.DEFAULT_FIRST_WORDS === "opener" ? "opener" : "off",
       admitDevice: deviceRate ? async (role) => (await deviceRate.limit({ key: `${role}:${deviceId}` })).success : undefined,
       enroll: (ipHash) => this.services("enrollment").enroll(ipHash),
       webhooksEnabled: this.env.WEBHOOKS_ENABLED === "true",

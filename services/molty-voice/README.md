@@ -430,7 +430,12 @@ bash services/molty-voice/android/prepare.sh
 bash services/molty-voice/android/run.sh
 ```
 
-Preparation stages binaries and models under `/data/local/tmp/molty-phone`. The foreground runner starts both
+Preparation stages binaries and models under `/data/local/tmp/molty-phone`.
+The English reference follows `default_voice` in the bridge config. To restage
+the selected WAV without reinstalling models, run
+`bash services/molty-voice/android/prepare.sh --reference-only`, then restart the
+Android runner and bridge. Use `MOLTY_PHONE_REFERENCE_WAV` for a local copy of
+that reference. The foreground runner starts both
 processes and forwards TCP 18081 and 18082. Press Ctrl-C to stop the processes and remove the forwards.
 
 Set `phone_spanish_voice` in the bridge's JSON config to select another staged Piper voice. Put its

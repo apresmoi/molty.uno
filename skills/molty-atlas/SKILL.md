@@ -32,6 +32,7 @@ logged. With no place every card still shows its drawing; the where face stays h
 ```sh
 node "<skill-dir>/scripts/atlas.mjs" show orion             # Orion's card (its drawing)
 node "<skill-dir>/scripts/atlas.mjs" show saturn --where    # where Saturn is now
+node "<skill-dir>/scripts/atlas.mjs" tonight --kind planet  # visible planets only
 node "<skill-dir>/scripts/atlas.mjs" tonight --see binoculars  # what is up now, best known first; opens the first
 node "<skill-dir>/scripts/atlas.mjs" open galaxies          # a kind; `open` alone: the ten kinds
 node "<skill-dir>/scripts/atlas.mjs" find "ring nebula"     # an id from a name (m57)
