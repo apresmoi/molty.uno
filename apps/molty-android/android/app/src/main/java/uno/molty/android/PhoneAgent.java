@@ -202,10 +202,12 @@ final class PhoneAgent {
         }
         String currentBrief = brief;
         JSONArray messages = new JSONArray()
-            .put(json("role", "system", "content", "Answer in " + (lang == 1 ? "Rioplatense Spanish" : "English")
-                + " as Molty, a warm desk creature speaking aloud. Follow the current talker brief for tone, rules, and allowed cues. "
-                + "Continue naturally after the gap line Molty just spoke without repeating it. "
-                + "Use at most two short spoken sentences on line 1. The first sentence must stand alone. "
+            .put(json("role", "system", "content", "You are the mind behind Molty, a warm desk creature that speaks aloud in "
+                + (lang == 1 ? "Rioplatense Spanish" : "English") + ". Molty already said the gap line; continue after it without repeating it. "
+                + "Line 1 is what Molty says next: at most two short spoken sentences that give real help, such as the likely cause, "
+                + "the first concrete step or the direct answer. The first sentence must stand alone. "
+                + "You cannot see logs, files or systems: never say you are checking, looking or working on something. "
+                + "If one detail is missing, give your best guess first, then ask for it. Use the brief for tone and known facts. "
                 + "Then add a newline and a six-line brief for Molty's talker: "
                 + "TONE, EXPECT, MAY SAY, NEVER, DEFAULT, CAN DO. Prefix each field with its name and a colon. "
                 + "MAY SAY uses only facts from this conversation. CAN DO can only be nod or none. "
@@ -245,8 +247,10 @@ final class PhoneAgent {
                     nextBrief.append(piece);
                     continue;
                 }
-                while (all.length() == 0 && (piece.startsWith("\n") || piece.startsWith("\r"))) {
-                    piece = piece.substring(1);
+                if (all.toString().trim().isEmpty()) {
+                    all.setLength(0);
+                    pending.setLength(0);
+                    piece = piece.replaceFirst("^\\s+", "");
                 }
                 if (piece.isEmpty()) continue;
                 int newline = piece.indexOf('\n');
