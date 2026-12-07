@@ -182,7 +182,6 @@ final class PhoneAgent {
                 events.record(turn, "delegate_gap", json("text", line));
                 Future<?> lead = voice.submit(() -> {
                     trySpeak(turn, line);
-                    skills.leave(this::command);
                     try { command("mood", json("mood", "thinking")); } catch (Exception ignored) {}
                 });
                 delegate(turn, transcript, lang, line, lead, port);

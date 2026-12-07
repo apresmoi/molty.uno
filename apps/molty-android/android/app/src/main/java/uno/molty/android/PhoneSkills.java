@@ -14,9 +14,9 @@ import org.json.*;
 
 /**
  * The phone's skills: what Molty shows and says for a routed tool. A turn is planned first (its line from the skill's
- * real result, in the turn's language), then Molty speaks the line, then the screen follows (firmware before scenes
- * stayed through a turn ended a scene when a line spoken over it ended). A follow-up turn talks over the scene; its
- * scene.play of the same live layout keeps it in place. Another kind of turn gives the screen back (leave).
+ * real result, in the turn's language), then the screen shows as Molty starts the line (on firmware without the
+ * scene_turns cap, which ends a scene when a line over it ends, after the line). Any later turn talks over the scene (the
+ * agent's answers too); a follow-up's scene.play of the same live layout keeps it in place, another skill's replaces it.
  */
 final class PhoneSkills {
     interface Commands { JSONObject send(String name, JSONObject args) throws Exception; }
@@ -68,11 +68,6 @@ final class PhoneSkills {
             for (int i = 0; i < loads.length(); i++) turn.prep.put(loads.get(i));
         }
         apply(turn, turn.prep, commands);
-    }
-
-    /** A turn for the agent (the user asked for something else): a skill's scene up gives the screen back. */
-    void leave(Commands commands) {
-        try { commands.send("scene.clear", new JSONObject()); } catch (Exception ignored) { }
     }
 
     /** The screen, once the line is spoken. */

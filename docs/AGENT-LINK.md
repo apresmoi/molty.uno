@@ -1186,12 +1186,12 @@ relay refuses `atlas.*` with `unsupported` to a Molty without it.
 
 ## Talking over a screen
 
-A turn over a skill's scene keeps it up: the accept button listens over it, and the listening
+A turn over a skill's scene keeps it up, whoever answers it: the accept button listens over it, and the listening
 ring, the thinking comet and the say's words, as a subtitle, show over the drawing. A `mood` (and the link's own
 listening, thinking and speaking) only moods the voice there; the scene's time waits while the turn runs and ends
 after it. A follow-up's `scene.play` of the live layout already up (a rhythm's clock, a chord's scope, the atlas)
 keeps it in place, its `ttl_s` from now, so an `atlas.show` turns the card with no change of picture. The scene ends
-by its time, the reject button, another scene, or `state: "creature"` asked by name.
+by its time, the reject button, another scene, `scene.clear`, or `state: "creature"` asked by name.
 
 ## Closing a screen
 

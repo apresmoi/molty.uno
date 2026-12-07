@@ -13,7 +13,7 @@
  *   a say's words going back to the cat: the last word never comes back over the cat as its dust gathers;
  *   a question over a scene: the scene stays whole until the question's one change takes it (no coarse dots between);
  *   a turn over a scene (the talk button, the agent's moods, a say): the scene stays with the voice over it, its end
- *     waits; the creature by name ends it;
+ *     waits; another scene replaces it, the creature by name or scene.clear ends it;
  *   screen off (by hand, the nap), power off, a restart: the picture dissolves to an empty glass first, then the panel
  *     sleeps (and nothing is drawn) or the power goes; on again, it gathers from the empty glass;
  *   creatures: a creature change and the way home with one drawn in the fluid are each one change of picture;
@@ -252,9 +252,10 @@ static int lost(int n, unsigned gen, int *ring, int *sub) {
     return bad;
 }
 
-/* the talk button pressed over a scene: it listens, thinks and speaks over it as the link does (its listening,
- * thinking, speaking and idle moods name the creature), the scene up throughout with the voice's ring and the words as
- * its subtitle; its 6 s ttl waits through the 9 s turn, then it ends by itself and the creature comes back */
+/* the talk button pressed over a scene, then an agent's turn: it listens, thinks and speaks over it as the link does
+ * (its listening, thinking, speaking and idle moods name the creature; a short line, the agent thinking, its answer),
+ * the scene up throughout with the voice's ring and the words as its subtitle; its 6 s ttl waits through the 15 s turn,
+ * then it ends by itself and the creature comes back */
 static void case_scene_turn(const char *root) {
     char *astro;
     scene_up(root, 6.f, &astro);
@@ -267,16 +268,20 @@ static void case_scene_turn(const char *root) {
     wm_button(MOLTY_BTN_ACCEPT, 0);                     /* let go: the turn sent, the agent thinks */
     CHECK(wm_state("{\"state\":\"creature\",\"mood\":\"thinking\",\"hold_s\":8}") == 0, "thinking");
     bad += lost(60, gen, NULL, NULL);
-    static const char text[] = "Mars is at 4 degrees Virgo.";
-    mole_fluid_text_cue(-1);                            /* link_audio's say */
-    mole_fluid_set_text(text, (int)strlen(text));
-    wm_state("{\"state\":\"creature\",\"mood\":\"speaking\"}");
-    wm_state("{\"state\":\"text\"}");
-    for (int k = 0; k < 6; k++) { mole_fluid_text_cue(k); bad += lost(15, gen, NULL, &sub); }
-    mole_fluid_text_cue_end();
-    bad += lost(10, gen, NULL, &sub);
-    CHECK(wm_state("{\"state\":\"creature\",\"mood\":\"idle\"}") == 0, "idle");   /* the say's end */
-    bad += lost(30, gen, NULL, &sub);
+    /* an agent's turn: a short line, the agent thinking, then its answer (each say as link_audio's) */
+    static const char *const says[] = { "Let me check.", "Orion is named for a hunter in Greek myth." };
+    for (int q = 0; q < 2; q++) {
+        mole_fluid_text_cue(-1);
+        mole_fluid_set_text(says[q], (int)strlen(says[q]));
+        wm_state("{\"state\":\"creature\",\"mood\":\"speaking\"}");
+        wm_state("{\"state\":\"text\"}");
+        for (int k = 0; k < 6; k++) { mole_fluid_text_cue(k); bad += lost(15, gen, NULL, &sub); }
+        mole_fluid_text_cue_end();
+        bad += lost(10, gen, NULL, &sub);
+        CHECK(wm_state("{\"state\":\"creature\",\"mood\":\"idle\"}") == 0, "idle");   /* the say's end */
+        bad += lost(30, gen, NULL, &sub);
+        if (!q) { wm_state("{\"state\":\"creature\",\"mood\":\"thinking\"}"); bad += lost(90, gen, NULL, NULL); }
+    }
     printf("a turn over a scene: %d frames off it, %d of the listening ring, %d of the subtitle\n", bad, ring, sub);
     CHECK(bad == 0, "the scene stays through the turn (%d frames off it)", bad);
     CHECK(ring > 30 && sub > 30, "the voice over it: the ring %d frames, the subtitle %d", ring, sub);
@@ -289,7 +294,7 @@ static void case_scene_turn(const char *root) {
 }
 
 /* a mood over a scene (the agent's `mood`, as the link sends it: the creature named) moods the voice and keeps the
- * scene; the creature asked for by name takes the screen back */
+ * scene; another scene replaces it; the creature asked for by name, or scene.clear, takes the screen back */
 static void case_scene_mood(const char *root) {
     char *astro;
     scene_up(root, 40.f, &astro);
@@ -299,9 +304,17 @@ static void case_scene_mood(const char *root) {
     CHECK(wm_state("{\"mood\":\"surprised\"}") == 0, "a mood alone");
     const int bad2 = lost(60, gen, NULL, NULL);
     CHECK(bad == 0 && bad2 == 0, "moods keep the scene (%d, %d frames off it)", bad, bad2);
+    CHECK(wm_scene("signs", "{}", 30.f) == 0, "another scene");       /* (a drawn layout: built anew, never kept) */
+    frames(60);
+    const unsigned gen2 = s_sp.gen;
+    CHECK(gen2 != gen && s_cur == ST_SCENE && scene_playing(&s_sp), "another scene replaces it");
     CHECK(wm_state("{\"state\":\"creature\"}") == 0, "the creature");
     frames(90);
     CHECK(s_cur == ST_CREATURE && !scene_playing(&s_sp), "the creature by name ends the scene");
+    CHECK(wm_scene("signs", "{}", 30.f) == 0, "a scene again");
+    frames(60);
+    wm_scene_clear(); frames(90);
+    CHECK(s_cur == ST_CREATURE && !scene_playing(&s_sp), "scene.clear ends it");
     free(astro);
 }
 
