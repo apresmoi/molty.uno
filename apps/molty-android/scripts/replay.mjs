@@ -200,7 +200,7 @@ function score(c, r) {
   const data = (kind) => r.events.filter((e) => e.event === kind).map((e) => e.data || {});
   const routed = data('route')[0] || {};
   const route = routed.route === 'tool' ? 'skill' : routed.route || null;
-  const heard = data('relay_out').find((d) => d.t === 'stt.final')?.text ?? data('stt_refine').at(-1)?.text ?? '';
+  const heard = [...data('direct_out'), ...data('relay_out')].find((d) => d.t === 'stt.final')?.text ?? '';
   const gaps = data('delegate_gap').map((d) => d.text);
   const reply = r.says.filter((s) => !gaps.includes(s)).join(' ');
   const skill = (data('skill')[0]?.skill || '').split(' ');

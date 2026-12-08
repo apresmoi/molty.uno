@@ -429,8 +429,10 @@ public final class VoiceService extends Service {
     }
 
     private String refine(Listen listen, int lang, String id) {
-        if (lang < 0 || !listen.canRefine || listen.recording.size() == 0) return "";
-        return refinePcm(listen.recording.toByteArray(), listen.rule.trimBytes(), lang, id);
+        int size = listen.recording.size(), trim = listen.rule.trimBytes();
+        // Over 10 s the final pass refuses the audio: the streaming transcript stands.
+        if (lang < 0 || !listen.canRefine || size == 0 || size - trim > VoiceProtocol.EndRule.MAX_REFINE_BYTES) return "";
+        return refinePcm(listen.recording.toByteArray(), trim, lang, id);
     }
 
     private String refinePcm(byte[] pcm, int trimBytes, int lang, String id) {
