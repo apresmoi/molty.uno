@@ -10,6 +10,8 @@ import java.util.*;
 final class PhoneLanguage {
     private static final Set<String> AMBIGUOUS = new HashSet<>(Arrays.asList(
         "ok", "okay", "o k", "dale", "no", "ah", "oh", "hm", "hmm", "mm", "mhm", "mm hm"));
+    private static final Set<String> OPENERS_EN = new HashSet<>(Arrays.asList("hello", "hi", "hey", "thanks"));
+    private static final Set<String> OPENERS_ES = new HashSet<>(Arrays.asList("hola", "buenas", "buenos", "gracias", "che", "chau"));
     private final IntBuffer transitions, rows, features;
     private final FloatBuffer weights;
     private final float prior;
@@ -40,6 +42,13 @@ final class PhoneLanguage {
 
     static boolean ambiguous(String text) { return AMBIGUOUS.contains(words(text)); }
 
+    /** A short greeting is its opener's language ("Hola Morty" is Spanish whatever the name sounds like); else -1. */
+    static int opener(String words) {
+        String[] split = words.split(" ");
+        if (split.length > 3) return -1;
+        return OPENERS_EN.contains(split[0]) ? 0 : OPENERS_ES.contains(split[0]) ? 1 : -1;
+    }
+
     int classify(String text, int unknown) {
         String words = words(text);
         if (words.isEmpty() || AMBIGUOUS.contains(words)) return unknown;
@@ -48,6 +57,8 @@ final class PhoneLanguage {
             case "hola": case "bien": case "decime": return 1;
             default: break;
         }
+        int opener = opener(words);
+        if (opener >= 0) return opener;
         if (text.equals(text.toUpperCase(Locale.ROOT))) text = text.toLowerCase(Locale.ROOT);
         byte[] bytes = Normalizer.normalize(text, Normalizer.Form.NFC).getBytes(StandardCharsets.UTF_8);
         Map<Integer, Integer> counts = new HashMap<>();
