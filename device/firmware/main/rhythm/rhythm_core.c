@@ -99,7 +99,7 @@ static cJSON *state_json(void) {
     cJSON_AddNumberToObject(o, "bpm", lrintf(s_p->bpm));
     for (int l = 0; l < pt->nlayers; l++) if (s_p->mute >> l & 1) cJSON_AddItemToArray(m, cJSON_CreateString(pt->layer[l].id));
     cJSON_AddItemToObject(o, "muted", m);
-    cJSON_AddBoolToObject(o, "paused", s_p->paused);
+    cJSON_AddBoolToObject(o, "paused", s_p->paused && !s_yielded);   /* (a yield to a say or a listen: still playing) */
     cJSON_AddBoolToObject(o, "buzz", s_p->buzz);
     cJSON_AddNumberToObject(o, "sync", s_sync_ms);
     return o;
