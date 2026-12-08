@@ -39,7 +39,7 @@ part on the direct link, streams each golden case's recording in real time, answ
 the turn log. It checks route, language, filler line, reply, skill, recall, scene order and first audio under
 1 s, then prints pass rates and first-audio p50 and p95 per route. Cases live in `scripts/replay/cases.json`
 with their audio; `--quick` runs one per conversation, `--only <prefix>` a subset. It needs the phone on adb,
-the voice box started and the app paired with Molty once. Run it after every change to the voice path.
+the voice box started and the app paired with Molty once. It refuses to run while Molty holds the direct link (the app keeps one, so it would cut Molty off); `--force` overrides. Run it after every change to the voice path.
 
 ## Device settings
 

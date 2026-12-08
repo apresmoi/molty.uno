@@ -8,6 +8,7 @@
 //   node scripts/replay.mjs --only en-chat   cases whose id starts with en-chat
 //   node scripts/replay.mjs --quick          the first case of each conversation, about a quarter of the run
 //   node scripts/replay.mjs --strict         exit 1 when any check fails
+//   node scripts/replay.mjs --force          run even while Molty holds the direct link (it is cut off)
 //
 // Needs: the phone on adb with the voice box started, the app paired with Molty once (it keeps Molty's voice
 // key), ffmpeg. Writes one JSON line per case to scripts/replay/runs/<time>.jsonl and prints the summary.
@@ -233,6 +234,12 @@ async function main() {
   const seen = new Set();
   const cases = JSON.parse(readFileSync(join(HERE, 'cases.json'), 'utf8')).filter((c) => c.id.startsWith(only))
     .filter((c) => !quick || (!seen.has(c.conversation) && seen.add(c.conversation)));
+  // The app keeps one direct link and the newest wins: replaying while Molty is linked would cut Molty off.
+  const peers = adb('shell', 'cat /proc/net/tcp /proc/net/tcp6').split('\n').map((l) => l.trim().split(/\s+/))
+    .filter((f) => f[1]?.endsWith(':' + PORT.toString(16).toUpperCase()) && f[3] === '01' && !/^(0100007F|0+FFFF00000100007F):/.test(f[2]));
+  if (peers.length && !args.includes('--force')) {
+    throw new Error('Molty is on the direct link now; replaying would cut it off. Stop that first or pass --force.');
+  }
   adb('forward', `tcp:${PORT}`, `tcp:${PORT}`);
   const link = await Link.open(voiceKey());
   const hello = await new Promise((ok) => { link.onText = ok; link.drain(); });
