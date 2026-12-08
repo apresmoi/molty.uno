@@ -383,6 +383,27 @@ static void test_speaker(void) {
     printf("  speaker one player at a time; no circle for 2 s stops it; the buttons and a held finger close it\n");
 }
 
+/* a held chord with no touch or command for WAVE_IDLE_S fades and the scope closes; a command starts the count again;
+ * stopped on the chooser (silent) it waits */
+static void test_idle(void) {
+    show(); play("major", "\"midi\":57"); frames(9 * 60);
+    wm_rhythm("wave.set", "{\"midi\":58}");
+    events_named("wave", NULL);
+    frames(9 * 60);
+    CHECK(wave_active() && s_sp.cur, "a command 9 s in: still held 9 s later");
+    frames(90);
+    cJSON *last = NULL;
+    CHECK(!wave_active() && !s_sp.cur && events_named("wave", &last) == 1 && !strcmp(str(cJSON_GetObjectItem(cJSON_GetObjectItem(last, "data"), "state")), "stopped"),
+          "10 s untouched: it stops, the scope closes (wave {state: stopped})");
+    cJSON_Delete(last);
+    frames(30);
+    CHECK(!rhythm_sounding(), "and is silent");
+    show(); play("major", "\"midi\":57,\"paused\":true"); frames(12 * 60);
+    CHECK(wave_active() && s_sp.cur, "on the chooser, silent: it waits");
+    wm_rhythm("wave.stop", NULL); frames(60);
+    printf("  idle    a held chord untouched 10 s stops; a command restarts the count; the chooser waits\n");
+}
+
 /* ── the glass: what the panel shows against the drawer's whole picture, frame after frame (device mode: only the
  * windows the device sends reach the panel, which keeps the rest). Over a turn the screen may lag a few frames where
  * its drawer has no room (fluid_draw.c owes those cells to the next frame), but no pixel stays wrong for long, and once
@@ -478,6 +499,7 @@ static double device_ms(bool turn, double *worst) {
     for (int q = 0; q < 630; q++) {
         const float an = (90.f - q * 2.f) * 0.017453293f;
         if (turn) touch_at(1, 0.93f * cosf(an), 0.93f * sinf(an));
+        if (q % 300 == 0) wm_rhythm("wave.set", "{\"paused\":false}");   /* (a command keeps a chord held past WAVE_IDLE_S) */
         wm_frame(DT);
         const float *fi = wm_frame_info();
         const double ms = fmax(fi[FI_FRAME_MS], fi[FI_CELLS_MS] + s_draw->cache_us / 1000. + fi[FI_SEND_MS]);
@@ -576,6 +598,7 @@ int main(int argc, char **argv) {
     test_rim();
     test_picture();
     test_speaker();
+    test_idle();
     test_glass();
     if (argc > 3) renders(argv[3]);
     test_cost();

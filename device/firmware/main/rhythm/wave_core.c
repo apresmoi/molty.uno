@@ -49,6 +49,7 @@ typedef struct {
     uint32_t muted;
     uint8_t tuning;
     float orphan, land;
+    float idle;                             /* held, with no touch or command (WAVE_IDLE_S)                      */
     wave_ev_t ev[8];
     int nev;
 } wave_state_t;
@@ -270,7 +271,7 @@ const char *wave_play(const cJSON *args, cJSON **out) {
     memcpy(s_w->lib, lib, sizeof(lib[0]) * (size_t)n);
     s_w->nlib = n; s_w->kind = pick->valueint; s_w->pull = 0;
     s_w->p.t = s_tab;
-    s_w->tuning = tuning; s_w->on = true; s_w->orphan = 0.f; s_w->land = 0.f; s_w->midi = clamp_midi(midi);
+    s_w->tuning = tuning; s_w->on = true; s_w->orphan = 0.f; s_w->idle = 0.f; s_w->land = 0.f; s_w->midi = clamp_midi(midi);
     if (cJSON_IsTrue(paused)) { s_w->level = WAVE_AT_CHORDS; wav_silence(&s_w->p); preview(); }
     else {
         enter(midi);
@@ -287,6 +288,7 @@ const char *wave_set(const cJSON *args, cJSON **out) {
     if (!cJSON_IsObject(args) || !args->child || !only(args, KEYS, 9)) return "invalid_args";
     rhythm_lock();
     if (!on()) { rhythm_unlock(); return "not_playing"; }
+    s_w->idle = 0.f;
     const cJSON *note = cJSON_GetObjectItemCaseSensitive(args, "note"), *pick = cJSON_GetObjectItemCaseSensitive(args, "pick");
     const cJSON *paused = cJSON_GetObjectItemCaseSensitive(args, "paused"), *mj = cJSON_GetObjectItemCaseSensitive(args, "mute");
     uint8_t tuning = s_w->tuning;
@@ -413,6 +415,7 @@ int wave_local_turn(int clicks, bool fast) {
     rhythm_lock();
     int moved = 0;
     if (on() && clicks) {
+        s_w->idle = 0.f;
         if (s_w->level == WAVE_AT_CHORDS) { s_w->kind = ((s_w->kind + clicks) % s_w->nlib + s_w->nlib) % s_w->nlib; preview(); moved = WAVE_TURN_STEP; }
         else {
             /* fine steps a click, a detent on each note (a hit a second); one held a click before a fine step leaves it
@@ -447,6 +450,7 @@ int wave_local_turn(int clicks, bool fast) {
 void wave_local_centre(void) {
     rhythm_lock();
     if (on()) {
+        s_w->idle = 0.f;
         if (s_w->level == WAVE_AT_CHORDS) { enter(s_w->midi); push_state("playing"); }   /* (the pitch just heard) */
         else { rest(); push_state("paused"); }
     }
@@ -456,6 +460,7 @@ void wave_local_mute(int voice, float x, float y) {
     rhythm_lock();
     if (on() && s_w->level == WAVE_AT_PLAYING && voice >= 0 && voice < kind_of()->ch.n) {
         s_w->muted ^= 1u << voice;
+        s_w->idle = 0.f;
         wav_set_mute(&s_w->p, s_w->muted);
         push(&(wave_ev_t){ .kind = WAVE_EV_MUTE, .voice = voice + 1, .on = s_w->muted >> voice & 1, .x = x, .y = y });
     }
@@ -474,7 +479,8 @@ void wave_orphan(bool shown, float dt) {
     if (s_w) {
         s_w->land = fmaxf(0.f, s_w->land - dt / LAND_S);
         s_w->orphan = shown || !s_w->on ? 0.f : s_w->orphan + dt;
-        if (s_w->orphan >= WAVE_ORPHAN_S) { wav_silence(&s_w->p); s_w->on = false; push_state("stopped"); s_w->orphan = 0.f; }
+        s_w->idle = s_w->on && s_w->level == WAVE_AT_PLAYING ? s_w->idle + dt : 0.f;   /* (held, untouched) */
+        if (s_w->orphan >= WAVE_ORPHAN_S || s_w->idle >= WAVE_IDLE_S) { wav_silence(&s_w->p); s_w->on = false; push_state("stopped"); s_w->orphan = s_w->idle = 0.f; }
         if (!s_w->on && !shown && s_tab && !wav_active(&s_w->p)) {   /* nothing plays them: the maker stops, then they go */
             atomic_store(&s_tab->quit, true);
             if (!s_building) { gone = s_tab; s_tab = NULL; s_w->p.t = NULL; }

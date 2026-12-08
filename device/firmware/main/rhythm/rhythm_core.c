@@ -20,6 +20,7 @@ static rhy_player_t *s_p;                          /* PSRAM, once */
 static rhythm_ev_t s_ev[8];
 static int s_nev;
 static float s_orphan;
+static float s_idle;                               /* playing, with no touch or command (RHYTHM_IDLE_S) */
 static bool s_yielded;                             /* paused for a job on the speaker: back after it */
 static rhy_region_t s_regions[RHY_REGIONS];       /* the library's, as it came (rhythm.play)          */
 static int s_nregions;
@@ -129,7 +130,7 @@ const char *rhythm_play(const cJSON *args, cJSON **out) {
     rhy_load(s_p, lib, n, pick->valueint, bpm, mute, paused == 1);
     memcpy(s_regions, regions, sizeof(regions[0]) * (size_t)nr); s_nregions = nr;
     s_p->buzz = buzz == 1;
-    s_orphan = 0.f;
+    s_orphan = s_idle = 0.f;
     if (out) *out = state_json();
     rhythm_unlock();
     sync_keep();
@@ -142,6 +143,7 @@ const char *rhythm_set(const cJSON *args, cJSON **out) {
     rhythm_lock();
     const char *err = NULL;
     if (!on()) err = "not_playing";
+    s_idle = 0.f;
     const cJSON *pick = cJSON_GetObjectItemCaseSensitive(args, "pick"), *next = cJSON_GetObjectItemCaseSensitive(args, "next");
     float bpm = 0.f;
     int buzz = -1, paused = -1;
@@ -243,6 +245,7 @@ const char *rhythm_id(int i, char out[RHY_ID_MAX + 1]) {
 void rhythm_local_mute(int layer, float x, float y) {
     rhythm_lock();
     if (on() && layer >= 0 && layer < s_p->lib[s_p->cur].nlayers) {
+        s_idle = 0.f;
         rhy_set_mute(s_p, s_p->mute ^ 1u << layer);
         rhythm_ev_t e = { .kind = RHY_EV_MUTE, .on = s_p->mute >> layer & 1, .x = x, .y = y, .bpm = (int)lrintf(s_p->bpm) };
         strcpy(e.id, s_p->lib[s_p->cur].layer[layer].id);
@@ -250,11 +253,11 @@ void rhythm_local_mute(int layer, float x, float y) {
     }
     rhythm_unlock();
 }
-void rhythm_local_bpm(float bpm) { rhythm_lock(); if (on()) rhy_set_bpm(s_p, bpm); rhythm_unlock(); }
-void rhythm_local_pick(int i) { rhythm_lock(); if (on() && i != s_p->cur) rhy_pick(s_p, i); rhythm_unlock(); }
+void rhythm_local_bpm(float bpm) { rhythm_lock(); if (on()) { rhy_set_bpm(s_p, bpm); s_idle = 0.f; } rhythm_unlock(); }
+void rhythm_local_pick(int i) { rhythm_lock(); if (on() && i != s_p->cur) { rhy_pick(s_p, i); s_idle = 0.f; } rhythm_unlock(); }
 void rhythm_local_play(void) {
     rhythm_lock();
-    if (on()) { const bool play = s_p->paused && !s_yielded; rest(!play); push_state(play ? "playing" : "paused"); }
+    if (on()) { const bool play = s_p->paused && !s_yielded; rest(!play); s_idle = 0.f; push_state(play ? "playing" : "paused"); }
     rhythm_unlock();
 }
 void rhythm_local_stop(void) {
@@ -267,7 +270,8 @@ bool rhythm_active(void) { rhythm_lock(); const bool a = on(); rhythm_unlock(); 
 void rhythm_orphan(bool shown, float dt) {
     rhythm_lock();
     s_orphan = shown || !on() ? 0.f : s_orphan + dt;
-    if (s_orphan >= RHYTHM_ORPHAN_S) { rhy_stop(s_p); push_state("stopped"); s_orphan = 0.f; }
+    s_idle = on() && (!s_p->paused || s_yielded) ? s_idle + dt : 0.f;   /* (playing, untouched) */
+    if (s_orphan >= RHYTHM_ORPHAN_S || s_idle >= RHYTHM_IDLE_S) { rhy_stop(s_p); push_state("stopped"); s_orphan = s_idle = 0.f; }
     rhythm_unlock();
 }
 

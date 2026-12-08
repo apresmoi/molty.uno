@@ -11,7 +11,7 @@ molty skill's pairing), body `{"name": …, "args": {…}}`.
 1. **Install** the `rhythm` package once, exactly as the astro skill installs `astrology`
    (`pkg.list`, then `pkg.install` with the entry of `packages/index.json`; Molty asks its human).
 2. **The clock**: `{"name":"scene.play","args":{"pkg":"rhythm","layout":"clock","params":{"tick_ms":0,"tick":0},"ttl_s":600}}`.
-   It draws whatever Molty's beat player holds; the sound stops when the clock leaves the screen.
+   It draws whatever Molty's beat player holds; the sound stops when the clock leaves the screen, or after 60 s playing with no touch or command.
    `tick_ms` (5 to 60) and `tick` (25 to 100 percent) set the rim's tick on the motor; 0 is Molty's own.
 3. **The rhythm**: `{"name":"rhythm.play","args":{"regions":[…],"rhythms":[…],"pick":0,"bpm":100}}`
    (`library.mjs` `wireLibrary()` makes both lists; about 16 KB for the whole library).
