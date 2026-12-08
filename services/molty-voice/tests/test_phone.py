@@ -149,6 +149,7 @@ def test_talker_prefill_matches_generation_prefix(monkeypatch):
     (b"phone-2", {}),
     (b"phone-3", {"en": b"R"}),
     (b"phone-4", {"en": b"R", "es": b"Q"}),
+    (b"phone-5", {"en": b"Q", "es": b"Q"}),
 ])
 def test_phone_selects_spanish_voice_and_warms_each_holding_line_once(monkeypatch, protocol, final_commands):
     selected = []

@@ -343,10 +343,11 @@ class Phone:
         try:
             async with speech(b"H") as (reader, _):
                 protocol = await receive(reader)
-                if protocol not in (b"phone-2", b"phone-3", b"phone-4"):
+                if protocol not in (b"phone-2", b"phone-3", b"phone-4", b"phone-5"):
                     raise LaptopError("Android speech needs the current build from android/prepare.sh")
                 self.final_commands = {
                     b"phone-2": {}, b"phone-3": {"en": b"R"}, b"phone-4": {"en": b"R", "es": b"Q"},
+                    b"phone-5": {"en": b"Q", "es": b"Q"},
                 }[protocol]
             await asyncio.gather(asyncio.to_thread(request, "/health"), asyncio.to_thread(language_identifier))
             if self.cfg.tts:

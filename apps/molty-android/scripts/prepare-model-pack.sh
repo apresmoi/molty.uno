@@ -38,11 +38,6 @@ en=$!
 ) &
 es=$!
 (
-    fetch asr-models sherpa-onnx-moonshine-base-en-quantized-2026-02-27
-    mv sherpa-onnx-moonshine-base-en-quantized-2026-02-27 models/moonshine-en
-) &
-refiner=$!
-(
     fetch asr-models sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
     mkdir models/parakeet
     cp sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/{encoder,decoder,joiner}.int8.onnx \
@@ -73,7 +68,7 @@ cp "$llama" native-runtime/libmolty_llama.so
 python3 "$app/scripts/check-native-alignment.py" native-runtime/*.so
 mkdir -p "$libs"
 cp native-runtime/*.so "$libs/"
-for job in "$en" "$es" "$refiner" "$parakeet" "$pocket" "$daniela"; do wait "$job"; done
+for job in "$en" "$es" "$parakeet" "$pocket" "$daniela"; do wait "$job"; done
 ln "$gguf" models/s6_r4_06_100_q8_0.gguf || cp "$gguf" models/s6_r4_06_100_q8_0.gguf
 uv run --no-project --with py3langid==0.4.0 python "$app/scripts/export-language.py" models/language.bin
 cd models

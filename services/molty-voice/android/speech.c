@@ -11,8 +11,7 @@
 #include <unistd.h>
 
 static const SherpaOnnxOnlineRecognizer *ears[2];
-static const SherpaOnnxOfflineRecognizer *refiner;
-static const SherpaOnnxOfflineRecognizer *spanish_refiner;
+static const SherpaOnnxOfflineRecognizer *refiner;  // Parakeet: the final pass for both languages
 // A voice is a Piper model or a reference clip for the Pocket model. Each language speaks with its chosen one.
 typedef struct {
     char name[64];
@@ -231,11 +230,10 @@ static void *serve(void *arg) {
     }
     setvbuf(io, NULL, _IONBF, 0);
     switch (fgetc(io)) {
-        case 'H': packet(io, spanish_refiner ? "phone-4" : "phone-3", sizeof("phone-3") - 1); break;
+        case 'H': packet(io, refiner ? "phone-5" : "phone-2", sizeof("phone-5") - 1); break;
         case 'V': select_voice(io); break;
         case 'L': listen_turn(io); break;
-        case 'R': refine(io, refiner); break;
-        case 'Q': refine(io, spanish_refiner); break;
+        case 'Q': refine(io, refiner); break;
         case 'E': speak(io, chosen[0]); break;
         case 'S': speak(io, chosen[1]); break;
         case 'P': speak(io, -1); break;
@@ -258,18 +256,6 @@ static const SherpaOnnxOnlineRecognizer *load_ears(int spanish) {
 }
 
 static const SherpaOnnxOfflineRecognizer *load_refiner(void) {
-    SherpaOnnxOfflineRecognizerConfig cfg = {0};
-    cfg.feat_config.sample_rate = 16000;
-    cfg.feat_config.feature_dim = 80;
-    cfg.model_config.num_threads = 4;
-    cfg.model_config.tokens = "moonshine-en/tokens.txt";
-    cfg.model_config.moonshine.encoder = "moonshine-en/encoder_model.ort";
-    cfg.model_config.moonshine.merged_decoder = "moonshine-en/decoder_model_merged.ort";
-    cfg.decoding_method = "greedy_search";
-    return SherpaOnnxCreateOfflineRecognizer(&cfg);
-}
-
-static const SherpaOnnxOfflineRecognizer *load_spanish_refiner(void) {
     if (access("parakeet/encoder.int8.onnx", R_OK) ||
         access("parakeet/decoder.int8.onnx", R_OK) ||
         access("parakeet/joiner.int8.onnx", R_OK) ||
@@ -295,7 +281,6 @@ int main(int argc, char **argv) {
     ears[0] = load_ears(0);
     ears[1] = load_ears(1);
     refiner = load_refiner();
-    spanish_refiner = load_spanish_refiner();
     SherpaOnnxOfflineTtsConfig en = {0};
     en.model.num_threads = 3;
     en.model.pocket.lm_flow = "pocket/lm_flow.int8.onnx";
@@ -309,7 +294,7 @@ int main(int argc, char **argv) {
     pocket = SherpaOnnxCreateOfflineTts(&en);
     chosen[0] = pocket ? find_voice("alba") : -1;
     chosen[1] = find_voice("daniela");
-    if (!ears[0] || !ears[1] || !refiner || !pocket || chosen[0] < 0 || chosen[1] < 0) return 1;
+    if (!ears[0] || !ears[1] || !pocket || chosen[0] < 0 || chosen[1] < 0) return 1;
 
     int server = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port),

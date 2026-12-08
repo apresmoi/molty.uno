@@ -415,7 +415,7 @@ The Mac bridge uses two ADB forwards. Android runs sherpa-onnx for streaming spe
 and llama-server for the fast line. Sherpa-ONNX provides native Android streaming Zipformer models for English and
 Spanish and can run both Pocket TTS and Piper in the same service. English uses Pocket TTS with Alba's reference
 audio. Spanish defaults to Piper Daniela High (es_AR). Both Zipformers stream each turn. On Android,
-Moonshine Base refines short English turns and Parakeet TDT 0.6B v3 refines short Spanish turns using
+Parakeet TDT 0.6B v3 refines short turns in both languages using
 the buffered audio. The streaming transcript covers long turns, ambiguous replies and final-pass failures.
 The bridge sets the talker's language from the transcript and picks the voice for each spoken line. Ambiguous
 phrases such as `OK` and `dale` follow the last recognized language. The first turn defaults to English.
