@@ -55,6 +55,7 @@ int xSemaphoreGive(SemaphoreHandle_t);
 void vSemaphoreDelete(SemaphoreHandle_t);
 #define configASSERT(x) do { if (!(x)) abort(); } while (0)
 QueueHandle_t xQueueCreate(unsigned, size_t);
+static inline QueueHandle_t xQueueCreateWithCaps(unsigned n, size_t item, int caps) { (void)caps; return xQueueCreate(n, item); }
 int xQueueSend(QueueHandle_t, const void *, unsigned);
 int xQueueReceive(QueueHandle_t, void *, unsigned);
 unsigned uxQueueMessagesWaiting(QueueHandle_t);

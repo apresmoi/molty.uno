@@ -18,6 +18,7 @@ void atlas_clear(void);
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -66,6 +67,9 @@ static uint8_t *s_rx;
 static size_t s_rx_len, s_frame_offset;
 static uint8_t s_opcode;
 typedef struct { uint8_t *data; size_t len; uint8_t opcode; bool open; bool wake; bool local; } rx_msg_t;
+/* what arrives while the link task runs one slow command: a skill's first scene reads and parses its package for 2-3 s
+ * while the relay streams the line's audio (~18 messages a second). 8 overflowed, and an overflow drops the link */
+#define LINK_RXQ_N 96
 static atomic_uint s_rx_n, s_rx_drop, s_rx_most, s_turn_us;   /* link_rx_stats */
 
 bool link_client_connected(void) { return atomic_load(&s_connected); }
@@ -1040,7 +1044,7 @@ esp_err_t link_http_register(httpd_handle_t server)
 esp_err_t link_client_init(void)
 {
     s_config = xSemaphoreCreateMutex(); s_send = xSemaphoreCreateMutex();
-    s_rxq = xQueueCreate(8, sizeof(rx_msg_t));
+    s_rxq = xQueueCreateWithCaps(LINK_RXQ_N, sizeof(rx_msg_t), MALLOC_CAP_SPIRAM);
     if (!s_config || !s_send || !s_rxq) return ESP_ERR_NO_MEM;
     const bool had_existing_link = link_identity_has_existing_nvs();
     esp_err_t e = link_identity_init();

@@ -400,6 +400,20 @@ static void test_drop_keeps_direct(void) {
     assert(xQueueReceive(s_rxq,&m,0)!=pdTRUE);
 }
 
+/* A slow command (a scene's first package read: 2-3 s on the link task) while the relay streams a line: ~55 messages
+ * wait in the queue, none dropped and the link kept (8 slots overflowed and dropped it) */
+static void test_slow_command_keeps_link(void) {
+    disconnect("test");
+    atomic_store(&s_lost,false);
+    char relay[]="{\"t\":\"ping\"}";
+    for (int i=0;i<60;i++) {
+        esp_websocket_event_data_t d={.op_code=1,.data_ptr=relay,.data_len=12,.payload_len=12,.fin=true};
+        websocket_event(NULL,NULL,WEBSOCKET_EVENT_DATA,&d);
+    }
+    assert(!atomic_load(&s_lost) && uxQueueMessagesWaiting(s_rxq)==60);
+    disconnect("test");
+}
+
 static void test_receive_bounds(void) {
     disconnect("test");
     atomic_store(&s_lost,false);
@@ -611,7 +625,7 @@ int main(void) {
     /* an older relay (welcome without `log`): never asked for a frame, nothing sent */
     assert(logs==0 && log_calls==0);
     run(5,0); run(6,0);
-    test_drop_keeps_direct(); test_receive_bounds();
+    test_drop_keeps_direct(); test_slow_command_keeps_link(); test_receive_bounds();
     test_enter_private_send_barrier();
     /* Check disconnect invariant from scenarios 0..6 before running connected-mode private-switch tests. */
     assert(ask_ticks>0 && ask_cancels>0 && !ask_cancels_connected);
