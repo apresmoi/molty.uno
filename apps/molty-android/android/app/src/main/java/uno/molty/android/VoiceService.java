@@ -245,8 +245,10 @@ public final class VoiceService extends Service {
                 case "stt.start":
                     if (!id.isEmpty() && !listens.containsKey(id)) {
                         try {
-                            listens.put(id, new Listen(speech.open('L'), m.optInt("no_speech_ms"),
-                                Math.max(0, language), m.optString("turn_id")));
+                            Listen listen = new Listen(speech.open('L'), m.optInt("no_speech_ms"),
+                                Math.max(0, language), m.optString("turn_id"));
+                            listens.put(id, listen);
+                            listen.hear(ws, id);
                         } catch (IOException e) {
                             send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition unavailable"));
                             throw e;
@@ -281,17 +283,6 @@ public final class VoiceService extends Service {
             else listen.canRefine = false;
             listen.samples += frame.pcm.length / 2;
             listen.connection.write(frame.pcm);
-            String before = listen.text;
-            listen.read();
-            if (!listen.text.isEmpty() && !before.equals(listen.text)) {
-                if (before.isEmpty()) send(ws, json("t", "stt.hint", "id", id, "k", "speech"));
-                if (!listen.questionHinted && listen.text.contains("?")) {
-                    listen.questionHinted = true;
-                    send(ws, json("t", "stt.hint", "id", id, "k", "question"));
-                }
-                send(ws, json("t", "stt.partial", "id", id, "text", listen.text));
-                if (!listen.rule.fired && !agent.enabled()) prefill(id, listen.text, listen.language);
-            }
             String end = listen.rule.feed(frame.pcm, !listen.text.isEmpty(), listen.noSpeechMs);
             if (end == null && !listen.rule.fired && listen.samples >= 19200 && listen.rule.quietMs() >= 240) {
                 long now = SystemClock.elapsedRealtime();
@@ -318,6 +309,21 @@ public final class VoiceService extends Service {
                 starts.remove(id);
             }
         }
+    }
+
+    /** A streaming partial from the listen's reader thread, handled in order on the relay thread. */
+    private void heard(WebSocket ws, String id, Listen listen, String[] pair) {
+        if (listens.get(id) != listen) return;
+        String before = listen.text;
+        listen.pick(pair);
+        if (listen.text.isEmpty() || before.equals(listen.text)) return;
+        if (before.isEmpty()) send(ws, json("t", "stt.hint", "id", id, "k", "speech"));
+        if (!listen.questionHinted && listen.text.contains("?")) {
+            listen.questionHinted = true;
+            send(ws, json("t", "stt.hint", "id", id, "k", "question"));
+        }
+        send(ws, json("t", "stt.partial", "id", id, "text", listen.text));
+        if (!listen.rule.fired && !agent.enabled()) prefill(id, listen.text, listen.language);
     }
 
     /**
@@ -375,8 +381,7 @@ public final class VoiceService extends Service {
                 text = refine(listen, refinedLanguage, id);
             }
             if (text.isEmpty()) {
-                conn.write(new byte[0]);
-                listen.read();
+                listen.drain();
                 text = listen.text;
                 if (refinedLanguage != 1 && listen.language == 1 && languages.classify(text, -1) == 1) {
                     String refined = refine(listen, 1, id);
@@ -457,6 +462,9 @@ public final class VoiceService extends Service {
         String end;
         String text = "";
         int language;
+        /** The latest English and Spanish partials, set by the reader thread. */
+        volatile String[] latest = {"", ""};
+        final CompletableFuture<Void> ended = new CompletableFuture<>();
 
         Listen(Speech.Connection connection, int noSpeechMs, int language, String turn) {
             this.connection = connection;
@@ -466,8 +474,35 @@ public final class VoiceService extends Service {
             rule.waitMs = VoiceProtocol.EndRule.HOLD_MS;
         }
 
-        void read() throws Exception {
-            String en = connection.text(), es = connection.text();
+        /**
+         * Reads the streaming partials on their own thread: a slow recognizer reply then delays only the partial,
+         * never the mic frames or the end of turn queued behind it.
+         */
+        void hear(WebSocket ws, String id) {
+            new Thread(() -> {
+                try {
+                    while (true) {
+                        String[] pair = {connection.text(), connection.text()};
+                        latest = pair;
+                        queue(() -> heard(ws, id, this, pair));
+                    }
+                } catch (Exception closed) {
+                    // The listen ended or its connection closed.
+                } finally {
+                    ended.complete(null);
+                }
+            }, "molty-partials").start();
+        }
+
+        /** Ends the stream and takes its last transcript. */
+        void drain() throws IOException {
+            connection.write(new byte[0]);
+            try { ended.get(3, TimeUnit.SECONDS); } catch (Exception late) { /* keep the last partial */ }
+            pick(latest);
+        }
+
+        void pick(String[] pair) {
+            String en = pair[0], es = pair[1];
             boolean shortLine = Math.max(PhoneLanguage.words(en).split(" ").length,
                 PhoneLanguage.words(es).split(" ").length) <= 2;
             if (shortLine && (PhoneLanguage.ambiguous(es) || PhoneLanguage.ambiguous(en))) {
