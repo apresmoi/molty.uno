@@ -330,6 +330,30 @@
   "command": "set"
  },
  {
+  "id": "en-sound-skills-06",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Stop please.",
+  "audio": "en-sound-skills-03",
+  "before": {
+   "name": "wave",
+   "data": {
+    "state": "stopped",
+    "chord": "minor"
+   }
+  },
+  "route": "skill",
+  "skill": "waves",
+  "command": "stop",
+  "recall": "already stopped",
+  "alternatives": [
+   [
+    "rhythm",
+    "stop"
+   ]
+  ]
+ },
+ {
   "id": "es-app-pilot-01",
   "conversation": "es-app-pilot",
   "language": "es",
@@ -680,5 +704,29 @@
    "chord": "minor"
   },
   "command": "set"
+ },
+ {
+  "id": "es-sound-skills-06",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Paralo por favor.",
+  "audio": "es-sound-skills-03",
+  "before": {
+   "name": "wave",
+   "data": {
+    "state": "stopped",
+    "chord": "minor"
+   }
+  },
+  "route": "skill",
+  "skill": "waves",
+  "command": "stop",
+  "recall": "Ya terminó",
+  "alternatives": [
+   [
+    "rhythm",
+    "stop"
+   ]
+  ]
  }
 ]

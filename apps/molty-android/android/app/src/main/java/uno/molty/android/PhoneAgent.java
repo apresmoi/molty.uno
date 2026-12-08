@@ -54,7 +54,10 @@ final class PhoneAgent {
     void attachSpeech(Speech speech) { this.speech = speech; }
 
     /** Molty on the same network: lines and commands go over the direct link while it is up. */
-    void attachDirect(LocalVoice direct) { this.direct = direct; }
+    void attachDirect(LocalVoice direct) {
+        this.direct = direct;
+        direct.onEvent(skills::event);
+    }
 
     private static OkHttpClient buildSubscriptionClient(File caFile) {
         OkHttpClient.Builder builder = VoiceService.HTTP.newBuilder()

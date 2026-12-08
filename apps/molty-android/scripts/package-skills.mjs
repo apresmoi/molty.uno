@@ -11,17 +11,17 @@ const out = resolve(dirnameHere, "../android/app/src/main/assets/voice-skills");
 mkdirSync(out, { recursive: true });
 
 // Rhythm and waves: the agent skills' own commands, with what Molty says in English and Spanish. `idle` is said when a
-// change finds nothing playing.
+// change or a stop finds nothing playing.
 const lines = [
   ["rhythm", "samba", ["play", "samba"], ["Here's a samba at 100 beats a minute.", "Acá va una samba, a 100 pulsos por minuto."]],
   ["rhythm", "bossa-nova", ["play", "bossa-nova"], ["Here's a bossa nova at 100 beats a minute.", "Acá va una bossa nova, a 100 pulsos por minuto."]],
   ["rhythm", "slower", ["set", "--bpm", "80"], ["Slower now, %d beats a minute.", "Más lento, a %d pulsos por minuto."],
     ["Nothing is playing right now. Want me to start a samba?", "No está sonando nada. ¿Querés que toque una samba?"]],
-  ["rhythm", "stop", ["stop"], ["Stopped.", "Listo, paré."]],
+  ["rhythm", "stop", ["stop"], ["Stopped.", "Listo, paré."], ["It already stopped.", "Ya terminó."]],
   ["waves", "major", ["play", "C", "major"], ["Here's a C major chord.", "Acá va un acorde de do mayor."]],
   ["waves", "minor", ["set", "--chord", "minor"], ["Now C minor.", "Ahora do menor."],
     ["No chord is playing right now. Want me to play C major?", "No hay ningún acorde sonando. ¿Querés que toque do mayor?"]],
-  ["waves", "stop", ["stop"], ["Stopped.", "Listo, paré."]],
+  ["waves", "stop", ["stop"], ["Stopped.", "Listo, paré."], ["It already stopped.", "Ya terminó."]],
 ];
 const safe = (value) => typeof value === "string" ? value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\x20-\x7e]/gu, "") :
   Array.isArray(value) ? value.map(safe) : value && typeof value === "object" ?

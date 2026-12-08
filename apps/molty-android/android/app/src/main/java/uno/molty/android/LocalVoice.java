@@ -130,6 +130,9 @@ final class LocalVoice implements Closeable {
     /** A turn, listen or line of this phone's own (not the relay's). */
     boolean owns(String id) { return runner.owns(id); }
 
+    /** Molty's events on the link (besides the shake and say.done the turns use). */
+    void onEvent(java.util.function.BiConsumer<String, JSONObject> listener) { runner.events = listener; }
+
     /** PhoneAgent's talk / cmd over the direct link; null when it must go by the relay. */
     JSONObject request(String operation, JSONObject body) throws Exception { return runner.request(operation, body); }
 

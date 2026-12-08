@@ -44,6 +44,8 @@ final class DirectTurns implements WebSocket {
     /** The phone's says on Molty, by the voice service's tts id. */
     private final Map<String, Say> says = new ConcurrentHashMap<>();
     private volatile long reactedAt;
+    /** Molty's other events (a sound that stopped on its own), for the phone's skills. */
+    volatile java.util.function.BiConsumer<String, JSONObject> events;
 
     private static final class Listen {
         final boolean hold;
@@ -85,7 +87,7 @@ final class DirectTurns implements WebSocket {
                 String local = data.optString("listen");
                 boolean hold = data.optBoolean("hold");
                 executor.accept(() -> adopt(local, hold));
-            }
+            } else if (events != null) events.accept(m.optString("name"), data);
         }
     }
 

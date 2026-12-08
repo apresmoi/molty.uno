@@ -136,7 +136,7 @@ function speechEndMs(audio) {
 
 /** One turn: Molty's shake, its mic in real time, then its part in what the app does until the route is done. */
 async function turn(link, log, c, n) {
-  const audio = pcm(c.id), quiet = Buffer.alloc(FRAME);
+  const audio = pcm(c.audio || c.id), quiet = Buffer.alloc(FRAME);
   for (let i = 0; i < FRAME; i += 2) quiet.writeInt16LE(Math.round((Math.random() - 0.5) * 20), i);
   const t = { cmds: [], says: [], firstSay: null };
   let job = null, stopped = false, seq = 0, off = 0;
@@ -161,6 +161,7 @@ async function turn(link, log, c, n) {
     if (t.firstSay === null && bytes > 0) t.firstSay = Date.now();
     if (h.end) { pending.delete(h.s); link.text({ t: 'evt', name: 'say.done', data: { job: h.s } }); }
   };
+  if (c.before) link.text({ t: 'evt', ...c.before });   // something Molty did on its own first, such as an auto-stop
   link.text({ t: 'evt', name: 'shake', data: { listen: `replay-${n}` } });
   for (let i = 0; !job && i < 100; i++) await sleep(20);
   if (!job) return { error: 'The app did not adopt the listen' };

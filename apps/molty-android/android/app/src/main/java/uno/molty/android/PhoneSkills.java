@@ -42,6 +42,9 @@ final class PhoneSkills {
     private CompletableFuture<WebView> skyReady;
     private volatile String atlasSubject;
     private volatile int bpm = 100;
+    /** Whether each of Molty's players ("rhythm", "wave") sounds: set by the phone's own play and stop, and by Molty's
+     *  events when one stops by itself (auto-stop). Absent until known, so a stop then still goes through. */
+    private final java.util.Map<String, Boolean> sounding = new ConcurrentHashMap<>();
 
     PhoneSkills(Context context) {
         this.context = context;
@@ -79,8 +82,18 @@ final class PhoneSkills {
             JSONObject result = commands.send(cmd.getString("name"), cmd.getJSONObject("args"));
             turn.applied.put(json("name", cmd.getString("name"), "result", result));
             if ("rhythm.play".equals(cmd.getString("name"))) bpm = result.optInt("bpm", bpm);
+            if (cmd.getString("name").matches("(rhythm|wave)\\.play")) sounding.put(player(cmd.getString("name")), true);
         }
     }
+
+    /** Molty's rhythm and wave events: a player that reports stopped (its own auto-stop included) is silent. */
+    void event(String name, JSONObject data) {
+        if (("rhythm".equals(name) || "wave".equals(name)) && data.has("state")) {
+            sounding.put(name, !"stopped".equals(data.optString("state")));
+        }
+    }
+
+    private static String player(String command) { return command.substring(0, command.indexOf('.')); }
 
     private Turn planNow(String request, String transcript, int lang, Commands commands) throws Exception {
         String[] parts = request.split(" ", 2);
@@ -100,6 +113,9 @@ final class PhoneSkills {
             JSONObject cmd = new JSONObject(cmds.getJSONObject(i).toString());
             String name = cmd.getString("name");
             if (name.matches(CHANGES)) {
+                if (bundle.has("idle") && Boolean.FALSE.equals(sounding.get(player(name)))) {
+                    return new Turn(request, bundle.getJSONArray("idle").getString(lang), json("playing", false));
+                }
                 if ("rhythm.set".equals(name)) cmd.getJSONObject("args").put("bpm", Math.max(40, bpm - 20));
                 JSONObject result;
                 try {
@@ -109,6 +125,7 @@ final class PhoneSkills {
                     return new Turn(request, bundle.getJSONArray("idle").getString(lang), json("playing", false));
                 }
                 if ("rhythm.set".equals(name)) bpm = result.optInt("bpm", bpm);
+                if (name.endsWith(".stop")) sounding.put(player(name), false);
                 if (turn == null) turn = new Turn(request, String.format(java.util.Locale.ROOT, say, bpm), bundle.opt("facts"));
                 turn.applied.put(json("name", name, "result", result));
             } else {
