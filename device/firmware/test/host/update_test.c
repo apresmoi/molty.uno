@@ -399,6 +399,24 @@ static void test_guard_boot_state_machine(void) {
     assert(!g.image_valid);
     assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_MARK_VALID);
     assert(g.image_valid && cb.mark_calls == 1 && cb.rollback_calls == 0);
+
+    /* A deliberate restart / power off: kept after its checks and 10 s, never sooner, never on a failed check. */
+    cb = (guard_cb_ctx_t){ true, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(upd_guard_boot_shutdown(&g, true, UPD_SHUTDOWN_MIN_US - 1, cb_mark_valid, &cb) == UPD_GUARD_WAIT);
+    assert(upd_guard_boot_shutdown(&g, false, UPD_SHUTDOWN_MIN_US, cb_mark_valid, &cb) == UPD_GUARD_WAIT);
+    assert(!g.image_valid && cb.mark_calls == 0 && g.rule == UPD_BOOT_AWAIT_SETTLE);
+    assert(upd_guard_boot_shutdown(&g, true, UPD_SHUTDOWN_MIN_US, cb_mark_valid, &cb) == UPD_GUARD_MARK_VALID);
+    assert(g.image_valid && cb.mark_calls == 1 && g.rule == UPD_BOOT_NOTHING);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_DONE && cb.mark_calls == 1);
+    assert(upd_guard_boot_shutdown(&g, true, UPD_SETTLE_US, cb_mark_valid, &cb) == UPD_GUARD_DONE && cb.mark_calls == 1);
+    /* the settle decided first: the shutdown finds nothing to do; an image that was never pending neither */
+    cb = (guard_cb_ctx_t){ true, 0, 0 };
+    upd_guard_boot_init(&g, UPD_OTA_PENDING_VERIFY, false, true);
+    assert(upd_guard_boot_eval(&g, true, UPD_SETTLE_US, cb_mark_valid, cb_rollback, &cb) == UPD_GUARD_MARK_VALID);
+    assert(upd_guard_boot_shutdown(&g, true, UPD_SETTLE_US, cb_mark_valid, &cb) == UPD_GUARD_DONE && cb.mark_calls == 1);
+    upd_guard_boot_init(&g, UPD_OTA_VALID, false, true);
+    assert(upd_guard_boot_shutdown(&g, true, UPD_SETTLE_US, cb_mark_valid, &cb) == UPD_GUARD_DONE && cb.mark_calls == 1);
 }
 
 int main(void) {

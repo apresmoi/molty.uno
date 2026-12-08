@@ -30,6 +30,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "esp_log.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
@@ -509,6 +510,20 @@ static void guard_timer(void *arg)
     guard_eval();
 }
 
+/* esp_restart's shutdown handler, and power.c's off: a deliberate end of this boot keeps a pending image that has proved
+ * itself (update_core.h upd_guard_boot_shutdown). Never from a PSRAM stack (the mark writes the flash) nor under the
+ * lock (a rollback restarts while holding it: it has decided, nothing is left). */
+void self_update_shutdown(void)
+{
+    const int here = 0;                                /* (its address: this task's stack) */
+    SemaphoreHandle_t m = atomic_load(&s_lock_h);
+    if (!esp_ptr_internal(&here) || !m || xSemaphoreTake(m, 0) != pdTRUE) return;
+    const upd_guard_t g = upd_guard_boot_shutdown(&s_guard, local_checks_ok(), esp_timer_get_time(), ota_mark_valid_cb, NULL);
+    atomic_store(&s_image_valid, s_guard.image_valid);
+    unlock();
+    if (g == UPD_GUARD_MARK_VALID) mole_diag_event(false, "update.valid (local checks + a deliberate restart)");
+}
+
 void self_update_welcomed(void)
 {
     /* E2E firmware validates locally; relay welcome never marks valid or triggers rollback. */
@@ -590,6 +605,7 @@ void self_update_boot(void)
         int64_t left = window - esp_timer_get_time();
         if (esp_timer_create(&a, &s_guard_timer) == ESP_OK)
             esp_timer_start_once(s_guard_timer, left > 0 ? (uint64_t)left : 1);
+        esp_register_shutdown_handler(self_update_shutdown);
     }
     guard_eval();   /* if local check failed immediately, roll back now; else timer decides at settle */
 }

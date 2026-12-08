@@ -21,6 +21,7 @@
 #include "link_client.h"
 #include "link_audio.h"
 #include "http.h"
+#include "self_update.h"
 #include "screen_nap.h"
 #include "net_clock.h"
 
@@ -226,6 +227,7 @@ static void off_now(void)
     if (mole_fluid_floor_setting(NULL) != s_floor_saved) floor_store();
     if (mole_fluid_weather_setting(NULL) != s_wx_saved) wx_store();
     save();
+    self_update_shutdown();                            /* a new image switched off after its checks is kept (self_update.h) */
     mole_diag_event(false, "power.off now");
     mole_diag_flush(3000);                             /* the log ring does not survive a power off */
     const esp_err_t e = molty_power_off();

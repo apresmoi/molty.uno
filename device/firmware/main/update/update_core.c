@@ -328,3 +328,13 @@ upd_guard_t upd_guard_boot_eval(upd_guard_boot_t *ctx, bool local_ok, int64_t si
     }
     return g;
 }
+
+upd_guard_t upd_guard_boot_shutdown(upd_guard_boot_t *ctx, bool local_ok, int64_t since_boot_us,
+                                    bool (*mark_valid_fn)(void *), void *cb_ctx)
+{
+    if (!ctx || ctx->rule == UPD_BOOT_NOTHING) return UPD_GUARD_DONE;
+    if (!local_ok || since_boot_us < UPD_SHUTDOWN_MIN_US) return UPD_GUARD_WAIT;
+    ctx->rule = UPD_BOOT_NOTHING;                      /* decided: the settle timer finds DONE */
+    ctx->image_valid = (mark_valid_fn != NULL) && mark_valid_fn(cb_ctx);
+    return UPD_GUARD_MARK_VALID;
+}

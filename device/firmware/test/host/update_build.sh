@@ -56,6 +56,7 @@ static inline int molty_board_image_check(const uint8_t *h, size_t n, char *o, s
 typedef void *SemaphoreHandle_t;
 #define portMAX_DELAY 0xffffffffu
 #define pdPASS 1
+#define pdTRUE 1
 #define pdMS_TO_TICKS(ms) (ms)
 #define configASSERT(x) assert(x)
 static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
@@ -70,6 +71,11 @@ static inline void vTaskDelete(void *t) { (void)t; }
 static inline void *heap_caps_malloc(size_t n, int c) { (void)c; return malloc(n); }
 static inline void heap_caps_free(void *p) { free(p); }
 static inline void esp_restart(void) {}
+typedef void (*shutdown_handler_t)(void);
+extern shutdown_handler_t g_shutdown_handler;
+static inline esp_err_t esp_register_shutdown_handler(shutdown_handler_t h) { g_shutdown_handler = h; return ESP_OK; }
+extern bool g_stack_internal;
+static inline bool esp_ptr_internal(const void *p) { (void)p; return g_stack_internal; }
 #define ESP_LOGI(tag, fmt, ...) ((void)(tag))
 #define ESP_LOGW(tag, fmt, ...) ((void)(tag))
 
@@ -189,7 +195,7 @@ EOF
 for header in esp_err.h link_ask.h link_client.h link_cmd.h link_e2e.h http.h molty_board.h \
   mole_creature.h mole_fluid.h mole_diag.h esp_http_client.h esp_crt_bundle.h \
   esp_tls_errors.h esp_ota_ops.h esp_partition.h esp_timer.h esp_system.h \
-  esp_heap_caps.h esp_log.h mbedtls/sha256.h nvs.h sdkconfig.h \
+  esp_heap_caps.h esp_memory_utils.h esp_log.h mbedtls/sha256.h nvs.h sdkconfig.h \
   freertos/FreeRTOS.h freertos/task.h freertos/semphr.h esp_http_server.h; do
   printf '#include "self_update_stub.h"\n' > "$OUT/stubs/$header"
 done
