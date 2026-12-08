@@ -38,13 +38,15 @@ export const PAIR: Program = {
 };
 
 /** The hero: once the cat sits it does one of its gestures, then asks to be fed (the stage's
- *  question): yes, it eats; no, it startles. Again a while after, with the next gesture. */
+ *  question): yes, it eats and then says the page goes on below; no, it startles. Again a while
+ *  after, with the next gesture. */
 export const HERO: Program = {
   kind: "ask",
   before: [{ act: "wiggle" }, { act: "yawn" }, { act: "look_up" }, { act: "stretch" }],
   gap: 2.5,
   question: STAGE_QUESTION.question,
   then: [{ act: "eat" }, { mood: "surprised", hold_s: 2 }],
+  said: [{ text: "Ok, you can go down now", wpm: 250, after: 6.8 }],
   after: 1,
   wait: 20,
   rest: 9,
