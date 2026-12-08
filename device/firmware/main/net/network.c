@@ -118,7 +118,7 @@ static EXT_RAM_BSS_ATTR wifi_config_t s_aim_cfg;  /* under s_wifi_op */
 static EXT_RAM_BSS_ATTR wifi_nets_t s_nets;       /* under s_wifi_op once running */
 static esp_timer_handle_t s_phone_timer = NULL;
 static volatile bool s_phone_scan;                /* a look for the phone's network runs: its SCAN_DONE decides */
-static volatile bool s_phone_here;                /* the phone's direct link came up: mark this network (net_wifi_phone_here) */
+static char s_phone_seen[33];                     /* the network the phone's direct link came up on, to mark (net_wifi_phone_here) */
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void retry_after(int32_t ms);
@@ -278,19 +278,25 @@ static void retry_after(int32_t ms)
 // ── Back to the phone's network (wifi_nets.h): on another one, look for it now and then; heard well, leave,
 // and the reconnect (sta_connect, pick_done) joins it. The phone's link coming up marks its network. ──
 static esp_err_t nets_save(void);
-void net_wifi_phone_here(void) { s_phone_here = true; }
+/* (the network at that moment: the mark is written later, on the timer, when Molty may be on another) */
+void net_wifi_phone_here(void)
+{
+    if (s_wifi_state == WIFI_PORTAL_STATE_CONNECTED) snprintf(s_phone_seen, sizeof(s_phone_seen), "%s", s_ssid_buf);
+}
 
 static void phone_timer_cb(void *arg)
 {
     (void)arg;
     if (s_joining || s_pick || s_phone_scan || s_wifi_state != WIFI_PORTAL_STATE_CONNECTED || !s_wifi_op) return;
     if (xSemaphoreTake(s_wifi_op, 0) != pdTRUE) return;
-    if (s_phone_here) {
-        s_phone_here = false;
-        if (!wifi_nets_is_phone(&s_nets, s_ssid_buf) && wifi_nets_find(&s_nets, s_ssid_buf) >= 0) {
-            wifi_nets_set_phone(&s_nets, s_ssid_buf);
+    if (s_phone_seen[0]) {
+        char seen[sizeof(s_phone_seen)];
+        snprintf(seen, sizeof(seen), "%s", s_phone_seen);
+        s_phone_seen[0] = '\0';
+        if (!wifi_nets_is_phone(&s_nets, seen) && wifi_nets_find(&s_nets, seen) >= 0) {
+            wifi_nets_set_phone(&s_nets, seen);
             nets_save();
-            mole_diag_event(false, "wifi.phone %s", s_ssid_buf);
+            mole_diag_event(false, "wifi.phone %s", seen);
         }
     }
     if (s_nets.phone[0] && !wifi_nets_is_phone(&s_nets, s_ssid_buf)) {
