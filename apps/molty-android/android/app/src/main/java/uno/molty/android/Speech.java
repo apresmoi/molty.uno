@@ -214,28 +214,29 @@ final class Speech {
     }
 
     private void synthesizeDirect(String line, int language, Audio audio) throws IOException {
-        if (language == 1 && piper[1]) {
-            java.util.regex.Matcher words = java.util.regex.Pattern.compile("\\S+").matcher(line);
-            int[] ends = new int[4];
-            int count = 0;
-            while (words.find()) {
-                if (count < ends.length) ends[count] = words.end();
-                count++;
-            }
-            if (count >= 3) {
-                int split = ends[count <= 4 ? 1 : 2];
-                for (int i = 1; i < Math.min(count - 1, ends.length); i++) {
-                    if (",.!?;:".indexOf(line.charAt(ends[i] - 1)) >= 0) {
-                        split = ends[i];
-                        break;
-                    }
-                }
-                render(line.substring(0, split), language, audio);
-                render(line.substring(split).trim(), language, audio);
-                return;
-            }
+        int split = firstPart(line, piper[language]);
+        if (split > 0) {
+            render(line.substring(0, split), language, audio);
+            render(line.substring(split).trim(), language, audio);
+            return;
         }
         render(line, language, audio);
+    }
+
+    /**
+     * Where to cut a line so its first part is voiced sooner, or -1. Both engines voice a whole sentence before its
+     * first audio, so a long one starts late: a Piper line splits after its first clause or a few words, a Pocket
+     * line only at a clause mark in its first eight words, since a cut mid-phrase changes how a cloned voice sounds.
+     */
+    static int firstPart(String line, boolean piper) {
+        java.util.regex.Matcher words = java.util.regex.Pattern.compile("\\S+").matcher(line);
+        List<Integer> ends = new ArrayList<>();
+        while (words.find()) ends.add(words.end());
+        int count = ends.size(), reach = piper ? 4 : 8;
+        for (int i = 1; i < Math.min(count - (piper ? 1 : 2), reach); i++) {
+            if (",.!?;:".indexOf(line.charAt(ends.get(i) - 1)) >= 0) return ends.get(i);
+        }
+        return piper && count >= 3 ? ends.get(count <= 4 ? 1 : 2) : -1;
     }
 
     private static int maxBytes(String text) {
