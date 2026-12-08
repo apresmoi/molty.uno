@@ -45,6 +45,7 @@
 #include "link_ask.h"
 #include "link_protocol.h"
 #include "link_audio.h"
+#include "local_voice.h"
 #include "mole_diag.h"
 #include "power.h"
 #include "pkg_parse.h"
@@ -110,6 +111,14 @@ static void emit(cJSON *j)
 {
     if (j && link_client_connected()) link_send_json(j);
     cJSON_Delete(j);
+}
+
+/* A sound player's event (playing, paused, stopped): the relay, and the phone running turns on the direct link, which
+ * tells a stop asked after an auto-stop from one that stopped it. Never in private mode (the direct link sends nothing). */
+static void emit_player(cJSON *j)
+{
+    if (j && local_voice_takes_turns()) local_voice_send_json(j);
+    emit(j);
 }
 
 /* What the human bound this input to. `event` is the input's own frame, built by the caller.
@@ -290,9 +299,9 @@ static void sense_task(void *arg)
         mole_ring_evt_t re;                             /* a wheel settled */
         if (mole_fluid_ring_event(&re) && !link_e2e_is_private()) emit(link_evt_ring_frame(re.spot, re.value, re.index, re.label, re.id));
         rhythm_ev_t rv;                                 /* the beat player's own: a mute, a pause, a stop */
-        while (rhythm_take_event(&rv)) if (!link_e2e_is_private()) emit(rhythm_event_frame(&rv));
+        while (rhythm_take_event(&rv)) if (!link_e2e_is_private()) emit_player(rhythm_event_frame(&rv));
         wave_ev_t wv;                                   /* the tone player's own: a mute, a play, a stop */
-        while (wave_take_event(&wv)) if (!link_e2e_is_private()) emit(wave_event_frame(&wv));
+        while (wave_take_event(&wv)) if (!link_e2e_is_private()) emit_player(wave_event_frame(&wv));
         xTaskDelayUntil(&wake, period);
     }
 }
