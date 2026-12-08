@@ -35,17 +35,16 @@ final class PhoneRouting {
         " | \"rhythm \" (\"samba\" | \"bossa-nova\" | \"slower\" | \"stop\")" +
         " | \"waves \" (\"major\" | \"minor\" | \"stop\") | \"act nod\" | \"mood happy\"");
 
-    private static String prefix(String context, int language) {
+    /** Everything before the turn's language, so the prefix stays warm when the person switches language. */
+    private static String prefix(String context) {
         String safe = context == null ? "" : context.replace("<|", "").replace("|>", "");
         if (safe.length() > 900) safe = safe.substring(safe.length() - 900);
-        return "<|im_start|>system\n" + SYSTEM + "<|im_end|>\n<|im_start|>user\n"
-            + "Language: " + (language == 1 ? "Rioplatense Spanish" : "English")
-            + (safe.isEmpty() ? "" : "\n" + safe);
+        return "<|im_start|>system\n" + SYSTEM + "<|im_end|>\n<|im_start|>user\n" + (safe.isEmpty() ? "" : safe + "\n");
     }
 
-    static void prefill(int port, String context, int language) {
+    static void prefill(int port, String context) {
         try {
-            JSONObject data = json("prompt", prefix(context, language), "n_predict", 0,
+            JSONObject data = json("prompt", prefix(context), "n_predict", 0,
                 "cache_prompt", true, "id_slot", 0, "temperature", 0);
             Call call = VoiceService.HTTP.newCall(new Request.Builder()
                 .url("http://127.0.0.1:" + port + "/completion")
@@ -64,7 +63,7 @@ final class PhoneRouting {
     static String choose(int port, String text, String context, int language) throws Exception {
         if (text.trim().split("\\s+").length >= LONG_WORDS) return "delegate";
         String clean = text.replace("<|", "").replace("|>", "");
-        String prompt = prefix(context, language) + "\nPerson: "
+        String prompt = prefix(context) + "Language: " + (language == 1 ? "Rioplatense Spanish" : "English") + "\nPerson: "
             + clean.substring(0, Math.min(540, clean.length()))
             + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
         return rawComplete(port, prompt, GRAMMAR, 14);

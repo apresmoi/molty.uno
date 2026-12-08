@@ -157,7 +157,7 @@ public final class VoiceService extends Service {
             speech.warm();
             active = speech;
             if (agent.enabled()) {
-                PhoneRouting.prefill(talkerPort, agent.talkerContext(), 0);
+                PhoneRouting.prefill(talkerPort, agent.talkerContext());
             }
             local.ready(agent.enabled());
             connect();

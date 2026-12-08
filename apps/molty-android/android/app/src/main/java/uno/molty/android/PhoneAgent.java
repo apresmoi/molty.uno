@@ -153,7 +153,7 @@ final class PhoneAgent {
             "choose_ms", SystemClock.elapsedRealtime() - end));
         try {
             if ("answer".equals(route) && !detail.isEmpty()) {
-                warm(transcript, detail, port, lang, 700);
+                warm(transcript, detail, port, 700);
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
                 // the screen appears as Molty starts the skill's own line (an opener only when it is late); firmware
@@ -171,7 +171,7 @@ final class PhoneAgent {
                 String line = skill.say;
                 boolean sceneFirst = holds.get();
                 Future<?> said = voice.submit(() -> trySpeak(turn, line));
-                warm(transcript, line, port, lang, 300);
+                warm(transcript, line, port, 300);
                 skills.prepare(skill, this::command);
                 if (sceneFirst) skills.show(skill, this::command);
                 said.get();
@@ -210,13 +210,13 @@ final class PhoneAgent {
      * Records the exchange and refreshes the router's cached prompt while Molty is still speaking, so the next
      * turn's route finds a warm prefix instead of waiting seconds behind a late prefill.
      */
-    private void warm(String transcript, String line, int port, int lang, long delayMs) {
+    private void warm(String transcript, String line, int port, long delayMs) {
         remember(transcript, line);
         String context = talkerContext();
         warmer.schedule(() -> {
             Speech active = speech;
             try { if (active != null) active.awaitIdle(8000); } catch (InterruptedException e) { return; }
-            PhoneRouting.prefill(port, context, lang);
+            PhoneRouting.prefill(port, context);
         }, delayMs, TimeUnit.MILLISECONDS);
     }
 
@@ -225,7 +225,7 @@ final class PhoneAgent {
         if (base.isEmpty()) {
             lead.get();
             String line = lang == 1 ? "Todavía no está conectado el agente." : "The agent isn't connected yet.";
-            warm(transcript, line, port, lang, 0);
+            warm(transcript, line, port, 0);
             speak(turn, line);
             return;
         }
@@ -320,7 +320,7 @@ final class PhoneAgent {
             brief = parsedBrief;
             events.record(turn, "brief_next", json("text", brief));
         }
-        warm(transcript, sanitize(all.toString().trim()), port, lang, 0);
+        warm(transcript, sanitize(all.toString().trim()), port, 0);
         lead.get();
         voice.submit(() -> {}).get();
     }
