@@ -293,6 +293,35 @@ static void case_scene_turn(const char *root) {
     free(astro);
 }
 
+/* a say without word cues right behind its scene.play (the phone's direct turns: the scene, then its answer a few ms
+ * later), in the same frame, the next, or while the scene still comes in: the scene stays with the words as its subtitle at
+ * the reader's pace, through the say's end (its idle mood), so a player tied to the scene keeps sounding */
+static void case_scene_say(const char *root, int gap) {
+    char path[1024]; size_t len;
+    snprintf(path, sizeof(path), "%s/packages/astrology/astrology.json", root);
+    char *astro = slurp(path, &len);
+    CHECK(wm_creature("cat", s_cat, s_cat_len) == 0 && wm_start(PX, 20260516, 0) == 0 && wm_package(astro, len) == 0, "power on");
+    wm_device(1); wm_sense(1);
+    frames(150);
+    CHECK(wm_scene("signs", "{}", 20.f) == 0, "a scene");
+    frames(gap);
+    static const char say[] = "Here is the samba groove for you now.";
+    mole_fluid_set_text(say, (int)strlen(say));
+    CHECK(wm_state("{\"state\":\"text\",\"mood\":\"speaking\"}") == 0, "the say");   /* (link_cmd_mood's body) */
+    int bad = 0, sub = 0, last = -1;
+    for (int i = 0; i < 180; i++) {                     /* ~3 s of voice */
+        frame();
+        if (i >= 40) bad += !(s_cur == ST_SCENE && scene_playing(&s_sp));
+        sub += s_sub; if (s_sub_word > last) last = s_sub_word;
+    }
+    CHECK(wm_state("{\"state\":\"creature\",\"mood\":\"idle\"}") == 0, "idle");   /* the say's end */
+    for (int i = 0; i < 120; i++) { frame(); bad += !(s_cur == ST_SCENE && scene_playing(&s_sp)); }
+    printf("a say %d frames behind its scene: %d frames off it, %d of the subtitle, up to word %d of %d\n", gap, bad, sub, last, s_ntok);
+    CHECK(bad == 0, "the scene stays through the say (%d frames off it)", bad);
+    CHECK(sub > 60 && last == s_ntok - 1, "its words as the subtitle, word by word to the last (%d frames, word %d of %d)", sub, last, s_ntok);
+    free(astro);
+}
+
 /* a mood over a scene (the agent's `mood`, as the link sends it: the creature named) moods the voice and keeps the
  * scene; another scene replaces it; the creature asked for by name, or scene.clear, takes the screen back */
 static void case_scene_mood(const char *root) {
@@ -614,6 +643,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(c, "ask-scene")) case_ask_scene(argv[1]);
     else if (!strcmp(c, "scene-turn")) case_scene_turn(argv[1]);
     else if (!strcmp(c, "scene-mood")) case_scene_mood(argv[1]);
+    else if (!strncmp(c, "scene-say-", 10)) case_scene_say(argv[1], atoi(c + 10));   /* (frames behind the scene) */
     else if (!strcmp(c, "screen")) case_screen();
     else if (!strcmp(c, "nap")) case_nap();
     else if (!strcmp(c, "bye")) case_bye();

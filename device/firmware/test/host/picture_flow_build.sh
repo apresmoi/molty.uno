@@ -11,6 +11,6 @@ OUT="$(mktemp -d "${TMPDIR:-/tmp}/molty-picture-flow.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
 
 "$HERE/../../web/build.sh" test "$OUT" "$HERE/picture_flow_test.c"
-for c in early late never broken welcome-word welcome-late welcome-change say hold ask-scene scene-turn scene-mood screen nap bye restart creatures refused busy close habits; do
+for c in early late never broken welcome-word welcome-late welcome-change say hold ask-scene scene-turn scene-mood scene-say-0 scene-say-1 scene-say-8 screen nap bye restart creatures refused busy close habits; do
   "$OUT/picture_flow_test" "$ROOT" "$c"
 done
