@@ -120,6 +120,7 @@ final class VoiceProtocol {
             String[] words = lower.trim().split("\\s+");
             if (UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",") || clean.endsWith("...")
                 || clean.endsWith("-")) return HOLD_MS;
+            for (String open : OPEN_ENDS) if (lower.endsWith(open)) return HOLD_MS;
             if (clean.endsWith("?")) return 0;
             if (OPENERS.contains(words[0]) && !clean.contains(",")) return HOLD_MS;
             if (!clean.endsWith(".") && !clean.endsWith("!")) return 700;
@@ -132,6 +133,10 @@ final class VoiceProtocol {
             "before", "after", "if", "when", "while", "although", "though", "because", "since", "unless", "once",
             "antes", "después", "despues", "si", "cuando", "mientras", "aunque", "porque", "apenas"));
         /** Requests hand the turn over even after a long explanation. */
+        /** A request whose object has not come yet, though the recognizer may already close it with "?". */
+        private static final String[] OPEN_ENDS = {
+            " tell me ", " show me ", " explain ", " remind me ", " do you know ", " can you tell me ",
+            " decime ", " contame ", " mostrame ", " explicame ", " explícame ", " sabés ", " sabes "};
         private static final String[] ASKS = {
             " can you ", " could you ", " would you ", " will you ", " help me ", " tell me ", " show me ",
             " i want to know ", " i'd like ", " i would like ", " please ", " let me know ",
