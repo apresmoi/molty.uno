@@ -51,6 +51,10 @@ final class Speech {
 
     final int port;
     final ConcurrentHashMap<String, byte[]> clips = new ConcurrentHashMap<>();
+    /** Recent first parts of Piper lines (a reply's opening repeats across turns), played at once when they recur. */
+    private final Map<String, byte[]> openers = Collections.synchronizedMap(new LinkedHashMap<String, byte[]>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) { return size() > 64; }
+    });
     private final ConcurrentHashMap<String, Prepared> prepared = new ConcurrentHashMap<>();
     private final ExecutorService prepPool = Executors.newSingleThreadExecutor();
     private final java.util.concurrent.atomic.AtomicInteger busy = new java.util.concurrent.atomic.AtomicInteger();
@@ -100,6 +104,7 @@ final class Speech {
         voices[language] = name;
         piper[language] = "piper".equals(kind);
         clips.keySet().removeIf(key -> key.startsWith(language + ":"));
+        synchronized (openers) { openers.keySet().removeIf(key -> key.startsWith(language + ":")); }
         return true;
     }
 
@@ -214,13 +219,20 @@ final class Speech {
     }
 
     private void synthesizeDirect(String line, int language, Audio audio) throws IOException {
-        int split = piper[language] ? firstPart(line) : -1;
-        if (split > 0) {
-            render(line.substring(0, split), language, audio);
-            render(line.substring(split).trim(), language, audio);
+        if (!piper[language]) {
+            render(line, language, audio);
             return;
         }
-        render(line, language, audio);
+        int split = firstPart(line);
+        String key = language + ":" + (split > 0 ? line.substring(0, split) : line);
+        byte[] opener = openers.get(key);
+        if (opener != null) audio.send(opener);
+        else {
+            ByteArrayOutputStream kept = new ByteArrayOutputStream();
+            render(key.substring(2), language, pcm -> { kept.write(pcm); audio.send(pcm); });
+            openers.put(key, kept.toByteArray());
+        }
+        if (split > 0) render(line.substring(split).trim(), language, audio);
     }
 
     /**
