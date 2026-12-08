@@ -93,9 +93,21 @@ final class PhoneSkills {
         }
     }
 
+    private static final java.util.Map<String, String> STOPS = java.util.Map.of("rhythm stop", "rhythm", "waves stop", "wave");
+
+    /** "Stop" means whatever is sounding: the router may name the player that already ended. */
+    static String stopFor(String request, java.util.Map<String, Boolean> sounding) {
+        if (!STOPS.containsKey(request) || Boolean.TRUE.equals(sounding.get(STOPS.get(request)))) return request;
+        for (java.util.Map.Entry<String, String> stop : STOPS.entrySet()) {
+            if (Boolean.TRUE.equals(sounding.get(stop.getValue()))) return stop.getKey();
+        }
+        return request;
+    }
+
     private static String player(String command) { return command.substring(0, command.indexOf('.')); }
 
     private Turn planNow(String request, String transcript, int lang, Commands commands) throws Exception {
+        request = stopFor(request, sounding);
         String[] parts = request.split(" ", 2);
         if (parts.length != 2) throw new IOException("Unknown skill");
         if ("mood happy".equals(request) || "act nod".equals(request)) {

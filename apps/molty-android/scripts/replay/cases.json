@@ -354,6 +354,30 @@
   ]
  },
  {
+  "id": "en-sound-skills-07",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Play a samba rhythm.",
+  "audio": "en-sound-skills-01",
+  "route": "skill",
+  "skill": "rhythm",
+  "arguments": {
+   "rhythm": "samba"
+  },
+  "command": "play"
+ },
+ {
+  "id": "en-sound-skills-08",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Stop please.",
+  "audio": "en-sound-skills-03",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop",
+  "recall": "Stopped"
+ },
+ {
   "id": "es-app-pilot-01",
   "conversation": "es-app-pilot",
   "language": "es",
@@ -728,5 +752,29 @@
     "stop"
    ]
   ]
+ },
+ {
+  "id": "es-sound-skills-07",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Tocá un ritmo de samba.",
+  "audio": "es-sound-skills-01",
+  "route": "skill",
+  "skill": "rhythm",
+  "arguments": {
+   "rhythm": "samba"
+  },
+  "command": "play"
+ },
+ {
+  "id": "es-sound-skills-08",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Paralo por favor.",
+  "audio": "es-sound-skills-03",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop",
+  "recall": "paré"
  }
 ]
