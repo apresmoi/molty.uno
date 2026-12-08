@@ -214,7 +214,7 @@ final class Speech {
     }
 
     private void synthesizeDirect(String line, int language, Audio audio) throws IOException {
-        int split = firstPart(line, piper[language]);
+        int split = piper[language] ? firstPart(line) : -1;
         if (split > 0) {
             render(line.substring(0, split), language, audio);
             render(line.substring(split).trim(), language, audio);
@@ -224,19 +224,18 @@ final class Speech {
     }
 
     /**
-     * Where to cut a line so its first part is voiced sooner, or -1. Both engines voice a whole sentence before its
-     * first audio, so a long one starts late: a Piper line splits after its first clause or a few words, a Pocket
-     * line only at a clause mark in its first eight words, since a cut mid-phrase changes how a cloned voice sounds.
+     * Where to cut a Piper line so its first part is voiced sooner, or -1: Piper voices a whole sentence before its
+     * first audio, so a line splits after its first clause or a few words. Pocket streams, so it needs no cut.
      */
-    static int firstPart(String line, boolean piper) {
+    static int firstPart(String line) {
         java.util.regex.Matcher words = java.util.regex.Pattern.compile("\\S+").matcher(line);
         List<Integer> ends = new ArrayList<>();
         while (words.find()) ends.add(words.end());
-        int count = ends.size(), reach = piper ? 4 : 8;
-        for (int i = 1; i < Math.min(count - (piper ? 1 : 2), reach); i++) {
+        int count = ends.size();
+        for (int i = 1; i < Math.min(count - 1, 4); i++) {
             if (",.!?;:".indexOf(line.charAt(ends.get(i) - 1)) >= 0) return ends.get(i);
         }
-        return piper && count >= 3 ? ends.get(count <= 4 ? 1 : 2) : -1;
+        return count >= 3 ? ends.get(count <= 4 ? 1 : 2) : -1;
     }
 
     private static int maxBytes(String text) {

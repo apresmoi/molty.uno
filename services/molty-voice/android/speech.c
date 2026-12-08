@@ -177,13 +177,15 @@ static void speak(FILE *io, int voice) {
     const Voice *chosen_voice = &voices[voice];
     const SherpaOnnxOfflineTts *tts = chosen_voice->piper ? chosen_voice->piper : pocket;
     SherpaOnnxGenerationConfig cfg = {.speed = 1};
-    char extra[64];
+    char extra[96];
     if (chosen_voice->clip) {
         // Pocket keeps sampling when its end token lands on the first frame, so a one-word line
         // could run for half a minute. Cap the frames (12.5 per second) by the words in the line.
         int words = 0;
         for (const char *c = line; *c; c++) words += c[0] != ' ' && (c == line || c[-1] == ' ');
-        snprintf(extra, sizeof(extra), "{\"max_frames\": %d}", words * 7 + 16 < 500 ? words * 7 + 16 : 500);
+        // Stream: first audio after two frames, then six at a time (pocket-stream.patch in this folder).
+        snprintf(extra, sizeof(extra), "{\"max_frames\": %d, \"first_chunk_size\": 2, \"chunk_size\": 6}",
+                 words * 7 + 16 < 500 ? words * 7 + 16 : 500);
         cfg.extra = extra;
         cfg.reference_audio = chosen_voice->clip->samples;
         cfg.reference_audio_len = chosen_voice->clip->num_samples;

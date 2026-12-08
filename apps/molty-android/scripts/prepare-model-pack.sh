@@ -21,7 +21,23 @@ fetch() {
     tar xjf "$2.tar.bz2"
     rm "$2.tar.bz2"
 }
-fetch "$version" "sherpa-onnx-$version-android" &
+# sherpa-onnx from source with Pocket streaming (services/molty-voice/android/pocket-stream.patch): the English
+# voice sends its first audio after two frames instead of after the whole sentence.
+(
+    git clone -q --depth 1 --branch "$version" "$base.git" sherpa-onnx
+    cd sherpa-onnx
+    git apply "$app/../../services/molty-voice/android/pocket-stream.patch"
+    ort=1.28.2
+    mkdir -p "build-android-arm64-v8a/$ort"
+    curl -fLsS --retry 3 "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v$ort/onnxruntime-android-$ort.zip" \
+        -o "build-android-arm64-v8a/$ort/ort.zip"
+    (cd "build-android-arm64-v8a/$ort" && unzip -q ort.zip && rm ort.zip)
+    ANDROID_NDK="$ANDROID_NDK_HOME" SHERPA_ONNX_ENABLE_C_API=ON SHERPA_ONNX_ENABLE_JNI=OFF \
+        SHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF CMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        ./build-android-arm64-v8a.sh > ../sherpa-build.log 2>&1
+    mkdir -p ../jniLibs/arm64-v8a
+    cp build-android-arm64-v8a/install/lib/{libonnxruntime,libsherpa-onnx-c-api}.so ../jniLibs/arm64-v8a/
+) &
 native=$!
 (
     fetch asr-models sherpa-onnx-streaming-zipformer-en-2023-06-26

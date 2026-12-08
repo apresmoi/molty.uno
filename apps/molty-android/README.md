@@ -4,7 +4,7 @@ The app opens on the animated Molty home with relay status and recent turns. Set
 
 ## Build and install
 
-Use an arm64 Android device running Android 9 or later. Install Node, pnpm, uv, Python 3, Java 17, Android SDK 34 and the Android NDK. Set `ANDROID_NDK_HOME` to the NDK directory. From this folder, install dependencies and build both local files.
+Use an arm64 Android device running Android 9 or later. Install Node, pnpm, uv, Python 3, Java 17, CMake, Android SDK 34 and the Android NDK. Set `ANDROID_NDK_HOME` to the NDK directory. From this folder, install dependencies and build both local files.
 
 ```sh
 npm ci
