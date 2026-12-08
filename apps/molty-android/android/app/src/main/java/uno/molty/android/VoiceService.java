@@ -135,8 +135,10 @@ public final class VoiceService extends Service {
             agent.attachSpeech(speech);
             talkerPort = port();
             speechProcess = launch(files, "libmolty_speech.so", Integer.toString(speech.port), "16000");
+            // Out of the top app Android keeps the app on the three small cores: more than two decode threads there
+            // spin on each other (12 s a pass at five threads). Two cost about 40 ms a route on the big cores.
             talkerProcess = launch(files, "libmolty_llama.so", "-m", model, "--host", "127.0.0.1",
-                "--port", Integer.toString(talkerPort), "-t", "5", "-tb", "5", "-np", "1", "-c", "2048");
+                "--port", Integer.toString(talkerPort), "-t", "2", "-tb", "3", "-np", "1", "-c", "2048");
             long deadline = SystemClock.elapsedRealtime() + 120000;
             boolean ready = false;
             while (!stopped && SystemClock.elapsedRealtime() < deadline) {
