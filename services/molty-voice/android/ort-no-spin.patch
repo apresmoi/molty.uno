@@ -1,0 +1,14 @@
+diff --git a/sherpa-onnx/csrc/session.cc b/sherpa-onnx/csrc/session.cc
+index e5c220c..ddf779f 100755
+--- a/sherpa-onnx/csrc/session.cc
++++ b/sherpa-onnx/csrc/session.cc
+@@ -150,6 +150,9 @@ Ort::SessionOptions GetSessionOptionsImpl(
+   sess_opts.SetIntraOpNumThreads(num_threads);
+ 
+   sess_opts.SetInterOpNumThreads(num_threads);
++  // Idle threads sleep instead of spinning: on a phone's few small cores spinning threads starve the working ones.
++  sess_opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
++  sess_opts.AddConfigEntry("session.inter_op.allow_spinning", "0");
+ 
+   std::vector<std::string> available_providers = Ort::GetAvailableProviders();
+   std::ostringstream os;

@@ -27,6 +27,8 @@ fetch() {
     git clone -q --depth 1 --branch "$version" "$base.git" sherpa-onnx
     cd sherpa-onnx
     git apply "$app/../../services/molty-voice/android/pocket-stream.patch"
+    # Idle ONNX threads sleep: spinning ones starve the rest on the three small cores the app gets out of the top app.
+    git apply "$app/../../services/molty-voice/android/ort-no-spin.patch"
     ort=1.28.2
     mkdir -p "build-android-arm64-v8a/$ort"
     curl -fLsS --retry 3 "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v$ort/onnxruntime-android-$ort.zip" \
