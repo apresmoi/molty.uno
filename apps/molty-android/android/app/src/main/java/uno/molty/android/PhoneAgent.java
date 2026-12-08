@@ -440,7 +440,7 @@ final class PhoneAgent {
             if (!"audio_busy".equals(error) && !"too_many_polls".equals(error)) break;
             Thread.sleep(100);
         }
-        if (envelope.has("error")) throw new IOException("Relay rejected " + operation);
+        if (envelope.has("error")) throw new IOException("Relay rejected " + operation + ": " + envelope.optString("error"));
         JSONObject value = envelope.optJSONObject("result");
         if (value == null) value = envelope;
         for (int i = 0; i < 10 && ("pending".equals(value.optString("status")) ||
