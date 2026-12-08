@@ -386,6 +386,9 @@ public final class VoiceService extends Service {
             if (!text.isEmpty()) {
                 listen.language = languages.classify(text, listen.language);
                 language = listen.language;
+                String fixed = SkillWords.correct(text);
+                if (!fixed.equals(text)) event(listen.turn, "heard_fixed", json("from", text, "to", fixed));
+                text = fixed;
             }
             long finalMs = SystemClock.elapsedRealtime() - began;
             trace(ws, id, listen, finalMs);
