@@ -281,7 +281,10 @@ static esp_err_t nets_save(void);
 /* (the network at that moment: the mark is written later, on the timer, when Molty may be on another) */
 void net_wifi_phone_here(void)
 {
-    if (s_wifi_state == WIFI_PORTAL_STATE_CONNECTED) snprintf(s_phone_seen, sizeof(s_phone_seen), "%s", s_ssid_buf);
+    if (s_wifi_state != WIFI_PORTAL_STATE_CONNECTED) return;
+    const size_t n = strnlen(s_ssid_buf, sizeof(s_phone_seen) - 1);
+    memcpy(s_phone_seen, s_ssid_buf, n);
+    s_phone_seen[n] = '\0';
 }
 
 static void phone_timer_cb(void *arg)
