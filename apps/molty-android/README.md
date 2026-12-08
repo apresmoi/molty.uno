@@ -32,6 +32,15 @@ to enable these replies. For hard turns, enter the OpenAI-compatible base URL
 including `/v1`, model, and API key. The endpoint must support streaming
 Chat Completions. Keep the key in settings. Turn logs contain speech and timings.
 
+## Replay harness
+
+`node scripts/replay.mjs` replays recorded turns into the app's voice pipeline without Molty: it plays Molty's
+part on the direct link, streams each golden case's recording in real time, answers Molty's commands and reads
+the turn log. It checks route, language, filler line, reply, skill, recall, scene order and first audio under
+1 s, then prints pass rates and first-audio p50 and p95 per route. Cases live in `scripts/replay/cases.json`
+with their audio; `--quick` runs one per conversation, `--only <prefix>` a subset. It needs the phone on adb,
+the voice box started and the app paired with Molty once. Run it after every change to the voice path.
+
 ## Device settings
 
 - On the same network, open the console at `http://molty.local` or enter Molty's local IP address. This is the full device console, including Wi-Fi, relay URL, creature, pairing, agents and device settings.
