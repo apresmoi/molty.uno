@@ -75,6 +75,8 @@ public class VoiceProtocolTest {
         assertEquals(1100, VoiceProtocol.EndRule.waitFor("I was checking the new release and found something strange in the first report.", 4000));
         assertEquals(250, VoiceProtocol.EndRule.waitFor("There was one failed run, and I would like to know which logs we should compare.", 5000));
         assertEquals(1500, VoiceProtocol.EndRule.waitFor("Before we change the release workflow.", 2000));
+        assertEquals(0, VoiceProtocol.EndRule.waitFor("When would you decide to roll back?", 1800));
+        assertEquals(0, VoiceProtocol.EndRule.waitFor("¿Cuándo hacemos el deploy?", 1800));
         assertEquals(700, VoiceProtocol.EndRule.waitFor("my sister is called Clara", 1500));
     }
 }

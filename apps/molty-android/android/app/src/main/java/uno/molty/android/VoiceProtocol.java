@@ -120,8 +120,8 @@ final class VoiceProtocol {
             String[] words = lower.trim().split("\\s+");
             if (UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",") || clean.endsWith("...")
                 || clean.endsWith("-")) return HOLD_MS;
-            if (OPENERS.contains(words[0]) && !clean.contains(",")) return HOLD_MS;
             if (clean.endsWith("?")) return 0;
+            if (OPENERS.contains(words[0]) && !clean.contains(",")) return HOLD_MS;
             if (!clean.endsWith(".") && !clean.endsWith("!")) return 700;
             for (String ask : ASKS) if (lower.contains(ask)) return 250;
             return speechMs >= 3000 ? 1100 : 250;
