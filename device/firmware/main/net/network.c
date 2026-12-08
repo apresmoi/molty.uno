@@ -191,10 +191,15 @@ static void retry_timer_cb(void *arg)
         esp_timer_start_once(s_retry_timer, (uint64_t)WIFI_RETRY_MIN_MS * 1000);
         return;
     }
+    if (s_retry_is_pick && !s_pick) {              /* the pick's timeout, after the pick reported and joined: nothing to do
+                                                    * (it said "connecting" here once, over a joined station, for good) */
+        s_retry_is_pick = false;
+        xSemaphoreGive(s_wifi_op);
+        return;
+    }
     s_wifi_state = WIFI_PORTAL_STATE_CONNECTING;
     esp_err_t e;
     if (!s_retry_is_pick) e = sta_connect();
-    else if (!s_pick) e = ESP_OK;                  /* the pick reported meanwhile and joined */
     else {                                         /* its scan never reported: join without it */
         ESP_LOGW(TAG, "reconnect: the AP pick's scan timed out");
         s_pick = false;
