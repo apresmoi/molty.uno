@@ -273,6 +273,9 @@ final class LocalVoice implements Closeable {
             new SecureRandom().nextBytes(np);
             write(out, concat(np, tag(key, "phone", nm, np)));
             if (!MessageDigest.isEqual(tag(key, "molty", nm, np), read(in, 64))) return;   // no key: nothing more
+            Peer held = peer;
+            // The replay harness (scripts/replay.mjs, on this phone's loopback) keeps the link for its whole run.
+            if (held != null && held.socket.getInetAddress().isLoopbackAddress() && !c.getInetAddress().isLoopbackAddress()) return;
             byte[] salt = concat(nm, np);
             p = new Peer(c, new Session(hkdf(salt, key, LABEL + "p2m"), hkdf(salt, key, LABEL + "m2p")));
             Peer old = peer;

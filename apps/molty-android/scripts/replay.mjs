@@ -8,7 +8,7 @@
 //   node scripts/replay.mjs --only en-chat   cases whose id starts with en-chat
 //   node scripts/replay.mjs --quick          the first case of each conversation, about a quarter of the run
 //   node scripts/replay.mjs --strict         exit 1 when any check fails
-//   node scripts/replay.mjs --force          run even while Molty holds the direct link (it is cut off)
+//   node scripts/replay.mjs --force          run even while Molty holds the direct link (it is off until the run ends)
 //
 // Needs: the phone on adb with the voice box started, the app paired with Molty once (it keeps Molty's voice
 // key), ffmpeg. Writes one JSON line per case to scripts/replay/runs/<time>.jsonl and prints the summary.
