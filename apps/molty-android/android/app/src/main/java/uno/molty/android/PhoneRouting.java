@@ -57,7 +57,12 @@ final class PhoneRouting {
         } catch (Exception ignored) {}
     }
 
+    /** Words from which a turn goes straight to the agent: every logged turn this long was delegated, and the
+     *  router took 1.5 to 5 s to read it. */
+    static final int LONG_WORDS = 25;
+
     static String choose(int port, String text, String context, int language) throws Exception {
+        if (text.trim().split("\\s+").length >= LONG_WORDS) return "delegate";
         String clean = text.replace("<|", "").replace("|>", "");
         String prompt = prefix(context, language) + "\nPerson: "
             + clean.substring(0, Math.min(540, clean.length()))
