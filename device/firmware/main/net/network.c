@@ -28,6 +28,7 @@
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
+#include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_check.h"
@@ -358,7 +359,9 @@ static esp_err_t usb_recv_callback(void *buffer, uint16_t len, void *ctx)
 {
     if (!s_usb_netif) return ESP_OK;
 
-    void *buf_copy = malloc(len);
+    /* PSRAM first: lwIP only reads it (no DMA), and a plain malloc here is internal RAM (SPIRAM_USE_CAPS_ALLOC),
+     * where a burst (an OTA, the relay over USB) starved the radio and dropped the frames */
+    void *buf_copy = heap_caps_malloc_prefer(len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
     if (!buf_copy) {
         ESP_LOGE(TAG, "OOM copying USB rx frame");
         return ESP_ERR_NO_MEM;
