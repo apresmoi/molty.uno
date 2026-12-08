@@ -12,6 +12,12 @@ public class VoiceProtocolTest {
         assertArrayEquals(pcm, frame.pcm);
     }
 
+    @Test public void longTurnPausePassReadsOnlyTheTail() {
+        int second = 16000 * 2;
+        assertEquals(second, VoiceProtocol.EndRule.pauseFrom(9 * second, second));
+        assertEquals(4 * second, VoiceProtocol.EndRule.pauseFrom(12 * second, second));
+    }
+
     @Test public void endsOnceAfterSpeech() {
         VoiceProtocol.EndRule rule = new VoiceProtocol.EndRule();
         assertNull(rule.feed(new byte[2560], false, 0));

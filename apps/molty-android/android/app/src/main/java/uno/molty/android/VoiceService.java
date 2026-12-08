@@ -339,9 +339,11 @@ public final class VoiceService extends Service {
         listen.pauseEnd = SystemClock.elapsedRealtime() - listen.rule.quietMs();
         byte[] pcm = listen.recording.toByteArray();
         int trim = listen.rule.trimBytes(), speechMs = listen.rule.speechMs();
+        int from = VoiceProtocol.EndRule.pauseFrom(pcm.length, trim);
+        listen.tailRefine = from != trim;
         java.util.concurrent.atomic.AtomicReference<Future<String>> self = new java.util.concurrent.atomic.AtomicReference<>();
         self.set(refiner.submit(() -> {
-            String text = refinePcm(pcm, trim, langGuess, id);
+            String text = refinePcm(pcm, from, langGuess, id);
             queue(() -> {
                 if (listens.get(id) != listen || listen.earlyRefine != self.get() || listen.rule.fired) return;
                 listen.rule.waitMs = VoiceProtocol.EndRule.waitFor(text, speechMs);
@@ -373,7 +375,7 @@ public final class VoiceService extends Service {
         try (Speech.Connection conn = listen.connection) {
             int refinedLanguage = languages.classify(listen.text, -1) == listen.language ? listen.language : -1;
             String text = "";
-            if (listen.earlyRefine != null) {
+            if (listen.earlyRefine != null && !listen.tailRefine) {
                 try { text = listen.earlyRefine.get(5, TimeUnit.SECONDS); }
                 catch (Exception error) { fail(id, error); }
             } else {
@@ -457,6 +459,8 @@ public final class VoiceService extends Service {
         boolean questionHinted;
         Future<String> earlyRefine;
         boolean canRefine = true;
+        /** The open pause pass covers only the turn's tail, so its text is not the transcript. */
+        boolean tailRefine;
         int samples;
         double endedAt;
         String end;

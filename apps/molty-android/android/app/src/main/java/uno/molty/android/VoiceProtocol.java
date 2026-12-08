@@ -72,6 +72,14 @@ final class VoiceProtocol {
         int quietMs() { return (frames - Math.max(lastLoud, firstWord)) * 80; }
         int trimBytes() { return Math.max(0, firstLoud - 5) * FRAME_SAMPLES * 2; }
 
+        /** The final pass takes at most 10 s of audio, so a pause in a longer turn reads only its last 8 s: enough to
+         *  tell whether the turn ended, not its transcript. Returns where the pause pass starts in the recording. */
+        static int pauseFrom(int bytes, int trim) {
+            return bytes - trim > MAX_REFINE_BYTES ? bytes - TAIL_BYTES : trim;
+        }
+
+        static final int MAX_REFINE_BYTES = 10 * 16000 * 2, TAIL_BYTES = 8 * 16000 * 2;
+
         String feed(byte[] pcm, boolean hasText, int noSpeechMs) {
             ByteBuffer audio = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
             while (audio.remaining() >= 2) {
