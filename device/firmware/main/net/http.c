@@ -163,7 +163,11 @@ static void reboot_task(void *arg)
 
 void http_reboot_soon(const char *task_name)
 {
-    xTaskCreate(reboot_task, task_name, 2048, NULL, 5, NULL);
+    if (xTaskCreate(reboot_task, task_name, 2048, NULL, 5, NULL) == pdPASS) return;
+    /* no internal RAM for its stack (a starved heap once left an installed OTA waiting for a reset that never
+     * came): restart from here once the answer has gone */
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
