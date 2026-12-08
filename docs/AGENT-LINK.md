@@ -2001,6 +2001,7 @@ turn still needs it, for the agent's subscription model. The relay is the fallba
 
 The app listens on TCP port 47811 and advertises `_molty-voice._tcp`. Molty tries the last phone that
 answered, its Wi-Fi gateway (the phone's hotspot) and every `_molty-voice._tcp` it finds, every 4 to 30 s.
+A lab starts a turn from a computer with the local console's `POST /api/shake`: it is the same as shaking Molty.
 
 **Key and encryption.** Molty keeps a random 32-byte voice key (`voice_key`, 64 hex characters) in NVS. Only
 its local console shows it (`GET /api/link`); the app saves it when it reads Molty from Wi-Fi during pairing.
