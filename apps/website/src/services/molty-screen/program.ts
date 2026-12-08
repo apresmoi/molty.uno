@@ -5,13 +5,16 @@ import type { MoltyScreenHandle } from "./screen";
 export type Program =
   /** A question comes up after `after` s, waits `wait` s for a tap, and comes back `rest` s
    *  after it went; `then[i]` is the state the cat is sent when option i is tapped. `before`:
-   *  each round first sends the next of these states, `gap` s ahead of the question. */
+   *  each round first sends the next of these states, `gap` s ahead of the question. `said[i]`:
+   *  words read `after` s after option i was tapped (once its state has played); the next round
+   *  waits for them. */
   | {
       kind: "ask";
       before?: Array<Record<string, unknown>>;
       gap?: number;
       question: { title: string; detail?: string; code?: string; options: string[] };
       then: Array<Record<string, unknown>>;
+      said?: Array<{ text: string; wpm: number; after: number } | undefined>;
       after: number;
       wait: number;
       rest: number;
@@ -41,11 +44,16 @@ export function runProgram(p: Program, screen: MoltyScreenHandle, from = 0): Pro
   let led = false; // ask: this round's `before` state was sent
   let at = from + p.after; // when the next thing happens
   let now = 0;
+  let words: { at: number; text: string; wpm: number } | null = null; // ask: said after an answer
   return {
     // `at` and the flags move before the screen is called: a screen with reduced motion settles
     // and reports a frame from inside the call
     frame(seconds) {
       now = seconds;
+      if (words && now >= words.at) {
+        screen.state({ state: "text", text: words.text, wpm: words.wpm });
+        words = null;
+      }
       if (now < at) return;
       if (p.kind === "say") {
         at = now + (p.text.split(/\s+/).length * 60) / p.wpm + p.rest;
@@ -80,6 +88,11 @@ export function runProgram(p: Program, screen: MoltyScreenHandle, from = 0): Pro
       at = now + p.rest;
       const then = p.then[index];
       if (then) screen.state(then);
+      const said = p.said?.[index];
+      if (said) {
+        words = { at: now + said.after, text: said.text, wpm: said.wpm };
+        at = Math.max(at, words.at + (said.text.split(/\s+/).length * 60) / said.wpm + 2);
+      }
     },
   };
 }
