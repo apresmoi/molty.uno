@@ -10,6 +10,7 @@
 #include "link_noise.h"
 #include "molty_board.h"
 #include "mole_diag.h"
+#include "network.h"
 #include "mdns.h"
 #include "esp_netif.h"
 #include "esp_random.h"
@@ -295,6 +296,7 @@ static void lv_task(void *arg)
                 last = c[i];
                 inet_ntoa_r(*(struct in_addr *)&c[i].addr, s_peer, sizeof(s_peer));
                 mole_diag_event(false, "voice.direct up %s", s_peer);
+                net_wifi_phone_here();             /* this network is the phone's: Molty prefers it */
                 xSemaphoreTake(s_tx, portMAX_DELAY); s_sess = s; s_fd = fd; xSemaphoreGive(s_tx);
                 atomic_store(&s_up, true);
                 serve(fd);

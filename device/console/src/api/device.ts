@@ -147,8 +147,9 @@ export class DeviceApi {
   wifiConnect(ssid: string, password: string) {
     return this.post<WifiConnectResult>('/api/set_creds', { ssid, password }, 25000);
   }
-  /** Wipes saved creds; the device REBOOTS ~0.5 s later. UI must confirm first. */
-  wifiForget() { return this.post<{ ok: true }>('/api/forget', {}); }
+  /** No ssid: wipes every saved network and the device REBOOTS ~0.5 s later (UI must confirm first).
+   *  An ssid: drops that network only (if it is the one in use, Molty joins another it knows). */
+  wifiForget(ssid?: string) { return this.post<{ ok: true }>('/api/forget', ssid ? { ssid } : {}); }
 
   // ── creatures ──────────────────────────────────────────────────────────────
   creatures() { return this.get<CreatureRegistry>('/api/creature'); }

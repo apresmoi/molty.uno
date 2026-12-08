@@ -41,6 +41,8 @@ export interface WifiStatus {
   ssid?: string;
   ip?: string;
   rssi?: number;
+  /** Saved networks, newest first (no passwords); `phone`: where the phone's direct link last came up. */
+  networks?: { ssid: string; phone: boolean }[];
 }
 
 export interface WifiNetwork {
