@@ -9,6 +9,7 @@
 //   node scripts/replay.mjs --quick          the first case of each conversation, about a quarter of the run
 //   node scripts/replay.mjs --strict         exit 1 when any check fails
 //   node scripts/replay.mjs --force          run even while Molty holds the direct link (it is off until the run ends)
+//   node scripts/replay.mjs --hold 60        keep Molty off the direct link for 60 s and run nothing (a relay fallback test)
 //
 // Needs: the phone on adb with the voice box started, the app paired with Molty once (it keeps Molty's voice
 // key), ffmpeg. Writes one JSON line per case to scripts/replay/runs/<time>.jsonl and prints the summary.
@@ -245,6 +246,11 @@ async function main() {
   const link = await Link.open(voiceKey());
   const hello = await new Promise((ok) => { link.onText = ok; link.drain(); });
   if (!hello.turns) throw new Error('The voice box is not ready to run turns (start it, and set its agent)');
+  if (args.includes('--hold')) {
+    await sleep(Number(args[args.indexOf('--hold') + 1]) * 1000);
+    link.close();
+    process.exit(0);
+  }
   const log = followLog();
   await sleep(500);
   mkdirSync(join(HERE, 'runs'), { recursive: true });
