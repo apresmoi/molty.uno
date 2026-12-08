@@ -13,6 +13,7 @@
 #include "mdns.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -38,14 +39,14 @@ typedef struct {
     bool end;
 } slot_t;
 
-static slot_t s_slot[SLOTS];
+static EXT_RAM_BSS_ATTR slot_t s_slot[SLOTS];   /* (PSRAM, as the rest of this link: internal RAM is the radio's) */
 static int16_t *s_pcm;                 /* SLOTS * SLOT_SAMPLES, PSRAM */
 static int s_head, s_count;
 static SemaphoreHandle_t s_lock;
 static SemaphoreHandle_t s_tx;         /* one writer at a time: the session's send counter, s_out, the socket */
 static atomic_bool s_up, s_turns;
 static int s_fd = -1;                  /* while up (under s_tx) */
-static lv_session_t s_sess;
+static EXT_RAM_BSS_ATTR lv_session_t s_sess;
 static char s_peer[16];                /* the phone's address while up (diagnostics) */
 static uint8_t *s_out;                 /* one sealed record being written */
 static uint8_t *s_rx;                  /* one record being read (a say's audio frame at most) */

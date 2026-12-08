@@ -25,6 +25,8 @@
 #include <stdatomic.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
@@ -839,14 +841,16 @@ static bool flash_file(const char *path, const char *tmp, const void *data, size
     mole_flash_quiet();
     esp_spiffs_gc("spiffs", len);                      /* the erases it needs, now while calm (none when there is room) */
     mole_flash_quiet();
-    FILE *f = fopen(tmp, "wb");
-    bool ok = f != NULL;
+    /* plain file calls, not stdio: fopen makes a stream and its lock on the internal heap, and newlib aborts when that
+     * lock cannot be made (a starved heap took the board down from here); this fails the write instead */
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    bool ok = fd >= 0;
     for (size_t o = 0; ok && o < len; o += CHUNK) {
         const size_t c = len - o < CHUNK ? len - o : CHUNK;
         if (o) { vTaskDelay(pdMS_TO_TICKS(20)); mole_flash_quiet(); }   /* (frames between the bursts; one may start) */
-        ok = fwrite((const char *)data + o, 1, c, f) == c && fflush(f) == 0;
+        ok = write(fd, (const char *)data + o, c) == (ssize_t)c && fsync(fd) == 0;
     }
-    if (f) ok = fclose(f) == 0 && ok;
+    if (fd >= 0) ok = close(fd) == 0 && ok;
     mole_flash_quiet();
     if (ok) { remove(path); ok = rename(tmp, path) == 0; }   /* (SPIFFS cannot rename over a file) */
     if (!ok) remove(tmp);

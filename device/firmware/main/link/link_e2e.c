@@ -18,6 +18,7 @@
 #include "nvs.h"
 
 #ifdef ESP_PLATFORM
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -25,6 +26,7 @@
 #include "freertos/task.h"
 #else
 #include <pthread.h>
+#define EXT_RAM_BSS_ATTR
 #endif
 
 /* ---- Constants & workspace (PSRAM on device, zero heap on hot path) ---- */
@@ -69,8 +71,8 @@ static link_e2e_ws_t     *s_ws = NULL;
 static void              *s_json_ws = NULL;
 static size_t             s_json_ws_cap = 0;
 static link_e2e_ops_t     s_ops;
-static link_e2e_state_t   s_state;
-static link_seal_session_t s_sess;
+static EXT_RAM_BSS_ATTR link_e2e_state_t   s_state;     /* (PSRAM, with s_ws: internal RAM is the radio's) */
+static EXT_RAM_BSS_ATTR link_seal_session_t s_sess;
 static int64_t            s_sess_at_us = 0;
 
 static atomic_bool        s_ready = false;
@@ -631,7 +633,7 @@ esp_err_t link_e2e_init(bool had_existing_link, const link_e2e_ops_t *ops)
 
 #ifdef ESP_PLATFORM
     if (!s_wr_task) {
-        if (xTaskCreate(link_state_task, "link_state", 4096, NULL, 3, &s_wr_task) != pdPASS) {
+        if (xTaskCreate(link_state_task, "link_state", 3072, NULL, 3, &s_wr_task) != pdPASS) {
             return ESP_ERR_NO_MEM;
         }
     }

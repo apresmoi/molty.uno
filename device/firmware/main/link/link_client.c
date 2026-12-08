@@ -1069,7 +1069,7 @@ esp_err_t link_client_init(void)
     /* The component's debug trace prints wire payloads, including hello. */
     esp_log_level_set("websocket_client", ESP_LOG_WARN);
     s_ready = true;
-    if (xTaskCreate(link_task, "agent_link", 12288, NULL, 3, &s_link_task) != pdPASS) {
+    if (xTaskCreate(link_task, "agent_link", 8192, NULL, 3, &s_link_task) != pdPASS) {
         s_ready = false; return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
