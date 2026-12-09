@@ -16,7 +16,7 @@ final class SkillWords {
 
     /** How the recognizers hear "Molty" when it is said to Molty (owner's live session: "Multi", "Moldigan"). */
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile(
-        "(?i)(?<![\\p{L}-])(multi|multy|molti|moltie|moldi|moldigan|moltigan)(?![\\p{L}-])");
+        "(?i)(?<![\\p{L}-])(multi|multy|molti|moltie|malty|moldi|moldigan|moltigan)(?![\\p{L}-])");
 
     static String correct(String text) {
         text = NAME.matcher(text).replaceAll("Molty");
@@ -51,6 +51,43 @@ final class SkillWords {
             i += span - 1;
         }
         return out.toString();
+    }
+
+    private static final String[] ROOTS = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+    private static final List<String> SOLFEGE = Arrays.asList("do", "", "re", "", "mi", "fa", "", "sol", "", "la", "", "si");
+    private static final java.util.regex.Pattern CHORD_ES = java.util.regex.Pattern.compile(
+        "\\b(do|re|mi|fa|sol|la|si)( sostenido| bemol)? (mayor|menor)\\b");
+    private static final java.util.regex.Pattern CHORD_EN = java.util.regex.Pattern.compile(
+        "(?:^|[^a-z])([a-g])( sharp| flat|#|b)? (major|minor)\\b");
+    /** Words that make "mi menor" or "a minor" a chord rather than "my younger" or "a small". */
+    private static final java.util.regex.Pattern MUSIC = java.util.regex.Pattern.compile(
+        "chord|acorde|play|toc|toq|show|mostr|muestr|hac|pon|now|ahora|switch|cambi");
+
+    /**
+     * The chord the person named, as Molty's waves skill takes it ("E minor", "Bb major"), or null. Spanish
+     * solfège or English letters, sharp or flat, then major or minor: "toca mi menor", "play a C sharp major chord".
+     */
+    static String chord(String text) {
+        String t = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+            .replaceAll("[^a-z# ]", " ").replaceAll("\\s+", " ");
+        if (!MUSIC.matcher(t).find() && t.trim().split(" ").length > 4) return null;
+        java.util.regex.Matcher es = CHORD_ES.matcher(t), en = CHORD_EN.matcher(t);
+        int pc;
+        String accidental, quality;
+        if (es.find()) {
+            pc = SOLFEGE.indexOf(es.group(1));
+            accidental = es.group(2) == null ? "" : es.group(2).trim();
+            quality = es.group(3).equals("mayor") ? "major" : "minor";
+        } else if (en.find()) {
+            pc = SOLFEGE.indexOf(new String[] {"la", "si", "do", "re", "mi", "fa", "sol"}[en.group(1).charAt(0) - 'a']);
+            accidental = en.group(2) == null ? "" : en.group(2).trim();
+            quality = en.group(3);
+        } else {
+            return null;
+        }
+        if (accidental.equals("sostenido") || accidental.equals("sharp") || accidental.equals("#")) pc++;
+        if (accidental.equals("bemol") || accidental.equals("flat") || accidental.equals("b")) pc--;
+        return ROOTS[(pc + 12) % 12] + " " + quality;
     }
 
     private static String plain(String word) {

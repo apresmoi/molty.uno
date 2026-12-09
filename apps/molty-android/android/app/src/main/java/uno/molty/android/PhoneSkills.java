@@ -150,7 +150,16 @@ final class PhoneSkills {
         return turn;
     }
 
+    /** The birth moment of the last chart asked for one ("astro chart 1991-06-06T11:45-03:00"): "my chart" shows it again. */
+    private volatile String born;
+    private static final java.util.regex.Pattern MINE = java.util.regex.Pattern.compile(
+        "(?i)\\b(my|mi)\\b.{0,12}\\b(chart|carta)|natal");
+
     private Turn planSky(String request, String transcript, int lang) throws Exception {
+        if (request.startsWith("astro chart ")) born = request.substring(12);
+        else if (request.equals("astro chart") && born != null && transcript != null && MINE.matcher(transcript).find()) {
+            request = "astro chart " + born;
+        }
         String call = "moltyPlan(" + JSONObject.quote(request) + "," + JSONObject.quote(transcript == null ? "" : transcript) + ","
             + lang + "," + (atlasSubject == null ? "null" : JSONObject.quote(atlasSubject)) + "," + System.currentTimeMillis() + ")";
         JSONObject plan = new JSONObject(evaluate(call));

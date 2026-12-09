@@ -25,6 +25,7 @@ final class PhoneRouting {
         "'tocame algo con onda brasilera' tool rhythm bossa-nova. 'slower' tool rhythm slower. " +
         "'stop please' tool rhythm stop. 'make it quiet again' tool rhythm stop. " +
         "'play a C major chord' tool waves major. 'now minor' tool waves minor. " +
+        "'cerra esto' tool screen clear. 'close this' tool screen clear. " +
         "'why did my build fail?' delegate";
 
     private static final String GRAMMAR = String.join("\n",
@@ -33,7 +34,7 @@ final class PhoneRouting {
         "tool ::= \"astro \" (\"tonight\" | \"chart\" | \"eclipse\")" +
         " | \"atlas \" (\"orion\" | \"rigel\" | \"where\" | \"tonight\")" +
         " | \"rhythm \" (\"samba\" | \"bossa-nova\" | \"slower\" | \"stop\")" +
-        " | \"waves \" (\"major\" | \"minor\" | \"stop\") | \"act nod\" | \"mood happy\"");
+        " | \"waves \" (\"major\" | \"minor\" | \"stop\") | \"screen clear\" | \"act nod\" | \"mood happy\"");
 
     /** Everything before the turn's language, so the prefix stays warm when the person switches language. */
     private static String prefix(String context) {
@@ -42,9 +43,14 @@ final class PhoneRouting {
         return "<|im_start|>system\n" + SYSTEM + "<|im_end|>\n<|im_start|>user\n" + (safe.isEmpty() ? "" : safe + "\n");
     }
 
-    static void prefill(int port, String context) {
+    static void prefill(int port, String context) { complete(port, context, 0); }
+
+    /** One forward pass over the warm prefix: every weight is read, so a swapped-out model comes back in. */
+    static void wake(int port, String context) { complete(port, context, 1); }
+
+    private static void complete(int port, String context, int tokens) {
         try {
-            JSONObject data = json("prompt", prefix(context), "n_predict", 0,
+            JSONObject data = json("prompt", prefix(context), "n_predict", tokens,
                 "cache_prompt", true, "id_slot", 0, "temperature", 0);
             Call call = VoiceService.HTTP.newCall(new Request.Builder()
                 .url("http://127.0.0.1:" + port + "/completion")
@@ -59,8 +65,15 @@ final class PhoneRouting {
     /** Words from which a turn goes straight to the agent: every logged turn this long was delegated, and the
      *  router took 1.5 to 5 s to read it. */
     static final int LONG_WORDS = 25;
+    static final java.util.regex.Pattern BIRTH = java.util.regex.Pattern.compile(
+        "(?iu)(chart|carta|signo|sign).*(\\b(1[89]\\d\\d|20\\d\\d)\\b|born|nac[ií])|(born|nac[ií]).*(chart|carta)");
 
     static String choose(int port, String text, String context, int language) throws Exception {
+        // a named chord plays as named: the router mixed "mi menor" up with C major, a bossa nova or a guitar lesson
+        String chord = SkillWords.chord(text);
+        if (chord != null) return "tool waves " + chord;
+        // a chart for a given day (a birth) needs its date read: the agent reads it and asks Molty for that chart
+        if (BIRTH.matcher(text).find()) return "delegate";
         if (text.trim().split("\\s+").length >= LONG_WORDS) return "delegate";
         String clean = text.replace("<|", "").replace("|>", "");
         String prompt = prefix(context) + "Language: " + (language == 1 ? "Rioplatense Spanish" : "English") + "\nPerson: "

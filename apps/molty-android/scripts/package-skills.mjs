@@ -23,6 +23,16 @@ const lines = [
     ["No chord is playing right now. Want me to play C major?", "No hay ningún acorde sonando. ¿Querés que toque do mayor?"]],
   ["waves", "stop", ["stop"], ["Stopped.", "Listo, paré."], ["It already stopped.", "Ya terminó."]],
 ];
+// every chord by name, major and minor on the twelve roots: "waves E minor" (SkillWords.chord finds them in what was said)
+const ROOTS = [["C", "C", "do"], ["C#", "C sharp", "do sostenido"], ["D", "D", "re"], ["Eb", "E flat", "mi bemol"], ["E", "E", "mi"],
+  ["F", "F", "fa"], ["F#", "F sharp", "fa sostenido"], ["G", "G", "sol"], ["Ab", "A flat", "la bemol"], ["A", "A", "la"],
+  ["Bb", "B flat", "si bemol"], ["B", "B", "si"]];
+for (const [note, en, es] of ROOTS) {
+  for (const [quality, esQuality] of [["major", "mayor"], ["minor", "menor"]]) {
+    lines.push(["waves", `${note} ${quality}`, ["play", note, quality],
+      [`Here's ${/^[AEF]/.test(en) ? "an" : "a"} ${en} ${quality} chord.`, `Acá va un acorde de ${es} ${esQuality}.`]]);
+  }
+}
 const safe = (value) => typeof value === "string" ? value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\x20-\x7e]/gu, "") :
   Array.isArray(value) ? value.map(safe) : value && typeof value === "object" ?
     Object.fromEntries(Object.entries(value).map(([key, item]) => [key, safe(item)])) : value;
@@ -48,6 +58,7 @@ for (const kind of ["rhythm", "waves"]) {
   bundles[`${kind} ${kind === "rhythm" ? "slower" : "minor"}`].cmds.push(screen);
   bundles[`${kind} stop`].cmds.push({ name: "scene.clear", args: {} });
 }
+bundles["screen clear"] = { cmds: [{ name: "scene.clear", args: {} }], say: ["Done.", "Listo."], facts: null };
 writeFileSync(resolve(out, "commands.json"), JSON.stringify(bundles));
 
 // The sky: astronomy-engine and the molty-astro and molty-atlas skills' modules as they are, each in its own scope,
@@ -80,7 +91,7 @@ const program = [
 // named with its degree and sign, up close, then the chart
 const now = Date.now(), check = (ok, what) => { if (!ok) throw new Error(`Invalid sky plan: ${what}`); };
 const ASKED = [/^Mars is at \d+ degrees? \w+\.$/, /^Marte está a \d+ grados? de \S+\.$/];
-for (const [request, words] of [["astro tonight", ""], ["astro chart", ""], ["astro chart", "what sign is mars in"], ["astro eclipse", ""],
+for (const [request, words] of [["astro tonight", ""], ["astro chart", ""], ["astro chart 1985-03-03T09:30-03:00", ""], ["astro chart", "what sign is mars in"], ["astro eclipse", ""],
   ["atlas orion", ""], ["atlas rigel", ""], ["atlas where", ""], ["atlas tonight", ""]]) {
   for (const lang of [0, 1]) {
     const plan = JSON.parse(runInNewContext(`${program}\nmoltyPlan(${JSON.stringify(request)}, ${JSON.stringify(words)}, ${lang}, null, ${now})`));

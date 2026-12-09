@@ -1,7 +1,8 @@
 // The phone's sky skills at the moment of the turn: what Molty shows and what it says about it, in English (0) or
 // Rioplatense Spanish (1). package-skills.mjs bundles this after astronomy-engine and the molty-astro and molty-atlas
 // skills' own modules (AstroSky, AtlasSky, AtlasWire), so the scenes are the agent skills' scenes.
-// moltyPlan(request, transcript, lang, subject, nowMs) -> JSON {say, cmds, facts, subject, loads}
+// moltyPlan(request, transcript, lang, subject, nowMs) -> JSON {say, cmds, facts, subject, loads}; "astro chart <ISO>" is
+// the chart for that moment (a birth: 1991-06-06T11:45-03:00)
 // moltyAtlasLoads(nowMs) -> JSON [atlas.load cmds]: the ten kinds of tonight's atlas, sent while Molty speaks.
 
 const SIGNS_ES = ["Aries", "Tauro", "Géminis", "Cáncer", "Leo", "Virgo", "Libra", "Escorpio", "Sagitario", "Capricornio", "Acuario", "Piscis"];
@@ -79,6 +80,19 @@ function astroTonight(date, lang) {
   const say = `${lang ? "Este es el cielo de esta noche." : "Here's tonight's sky."} ${moonWords(sky.moon, lang)} ${planets}`;
   const list = [plan.scenes[0], ...(sky.moon.fraction < 0.03 ? [] : [plan.scenes[plan.scenes.length - 1]]), ...seen.map((x) => x.scene)];
   return { say, cmds: scenes(list), facts: { ...plan.facts, visible: seen.map((x) => x.p) } };
+}
+
+/** A chart for a given moment (a birth): its date, its local time as given, and where the Sun and the Moon were. */
+function astroBorn(when, lang) {
+  const date = new Date(when), plan = AstroSky.chart(date), sky = AstroSky.sky(date);
+  const [, y, mo, d, hm] = when.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?/);
+  const day = LANG_DATE(new Date(Date.UTC(+y, +mo - 1, +d)), lang) + (hm ? (lang ? `, a las ${hm.replace(/^0/, "")}` : ` at ${hm.replace(/^0/, "")}`) : "");
+  const sign = (name) => signName(AstroSky.signOf(sky.bodies.find((b) => b.name === name).lon), lang);
+  const say = lang ? `Esta es la carta del ${day}: el Sol en ${sign("Sun")} y la Luna en ${sign("Moon")}.`
+    : `Here's the chart for ${day}: the Sun in ${sign("Sun")} and the Moon in ${sign("Moon")}.`;
+  const facts = { ...plan.facts, when };
+  delete facts.tap;
+  return { say, cmds: scenes(plan.scenes), facts };
 }
 
 /** The chart; asked about one body, that body's sign up close with it lit, then the chart. */
@@ -162,8 +176,8 @@ function moltyAtlasLoads(nowMs) {
 }
 
 function moltyPlan(request, transcript, lang, subject, nowMs) {
-  const [kind, what] = request.split(" "), date = new Date(nowMs || Date.now());
-  const plan = kind === "atlas" ? atlas(what, lang, subject, date)
-    : what === "tonight" ? astroTonight(date, lang) : what === "chart" ? astroChart(date, lang, transcript) : astroEclipse(date, lang);
+  const [kind, what, when] = request.split(" "), date = new Date(nowMs || Date.now());
+  const plan = kind === "atlas" ? atlas(what, lang, subject, date) : what === "tonight" ? astroTonight(date, lang)
+    : what === "chart" ? (when ? astroBorn(when, lang) : astroChart(date, lang, transcript)) : astroEclipse(date, lang);
   return JSON.stringify({ ...plan, cmds: asciiSafe(plan.cmds) });
 }

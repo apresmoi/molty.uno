@@ -159,27 +159,7 @@ final class PhoneAgent {
                 warm(transcript, detail, port, 700);
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
-                // the screen appears as Molty starts the skill's own line (an opener only when it is late); firmware
-                // without scene_turns ended a scene when a line spoken over it ended, so there the line goes first.
-                // A follow-up over a live scene updates it in place.
-                Future<PhoneSkills.Turn> planned = skills.plan(detail, transcript, lang, this::command);
-                Future<Boolean> holds = timers.submit(this::sceneHolds);
-                PhoneSkills.Turn skill;
-                try {
-                    skill = planned.get(PhoneSkills.LINE_BUDGET_MS, TimeUnit.MILLISECONDS);
-                } catch (TimeoutException late) {
-                    voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
-                    skill = planned.get();
-                }
-                String line = skill.say;
-                boolean sceneFirst = holds.get();
-                Future<?> said = voice.submit(() -> trySpeak(turn, line));
-                warm(transcript, line, port, 300);
-                skills.prepare(skill, this::command);
-                if (sceneFirst) skills.show(skill, this::command);
-                said.get();
-                if (!sceneFirst) skills.show(skill, this::command);
-                events.record(turn, "skill", skill.json());
+                skill(turn, detail, transcript, lang, port);
             } else {
                 String line = gap(lang);
                 events.record(turn, "delegate_gap", json("text", line));
@@ -199,6 +179,31 @@ final class PhoneAgent {
         } finally {
             events.record(turn, "route_done", json("route", route));
         }
+    }
+
+    /** A skill's turn: the screen appears as Molty starts the skill's own line (an opener only when it is late). */
+    private void skill(String turn, String detail, String transcript, int lang, int port) throws Exception {
+        // the screen appears as Molty starts the skill's own line (an opener only when it is late); firmware
+        // without scene_turns ended a scene when a line spoken over it ended, so there the line goes first.
+        // A follow-up over a live scene updates it in place.
+        Future<PhoneSkills.Turn> planned = skills.plan(detail, transcript, lang, this::command);
+        Future<Boolean> holds = timers.submit(this::sceneHolds);
+        PhoneSkills.Turn skill;
+        try {
+            skill = planned.get(PhoneSkills.LINE_BUDGET_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException late) {
+            voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
+            skill = planned.get();
+        }
+        String line = skill.say;
+        boolean sceneFirst = holds.get();
+        Future<?> said = voice.submit(() -> trySpeak(turn, line));
+        warm(transcript, line, port, 300);
+        skills.prepare(skill, this::command);
+        if (sceneFirst) skills.show(skill, this::command);
+        said.get();
+        if (!sceneFirst) skills.show(skill, this::command);
+        events.record(turn, "skill", skill.json());
     }
 
     synchronized void firstPcm(String text) {
@@ -236,10 +241,19 @@ final class PhoneAgent {
         JSONArray messages = new JSONArray()
             .put(json("role", "system", "content", "You are the mind behind Molty, a warm desk creature that speaks aloud in "
                 + (lang == 1 ? "Rioplatense Spanish" : "English") + ". Molty already said the gap line; continue after it without repeating it. "
-                + "Line 1 is what Molty says next: at most two short spoken sentences that give real help, such as the likely cause, "
+                + "Line 1 is what Molty says next (or a DO line): at most two short spoken sentences that give real help, such as the likely cause, "
                 + "the first concrete step or the direct answer. The first sentence must stand alone. "
                 + "You cannot see logs, files or systems: never say you are checking, looking or working on something. "
                 + "If one detail is missing, give your best guess first, then ask for it. "
+                + "Molty can do these itself: tonight's sky (astro tonight), the zodiac chart now (astro chart) or for a moment "
+                + "such as a birth (astro chart 1991-06-06T11:45-03:00: the local time and its UTC offset there and then), "
+                + "the next eclipse (astro eclipse), Orion or its brightest star (atlas orion, atlas rigel), where to look "
+                + "(atlas where), a samba or a bossa nova (rhythm samba, rhythm bossa-nova), slower (rhythm slower), any chord "
+                + "(waves E minor, waves Bb major), stop the sound (rhythm stop) and clear the screen (screen clear). When the "
+                + "person asks for one of them, line 1 is exactly DO: and the action; Molty then does it and says what it did. "
+                + "Never say you showed, played, loaded, set, opened or closed anything, and never ask the person to tap: "
+                + "only a DO line acts. For a birth chart use your best guess of the UTC offset for that place and date; "
+                + "never ask for a time zone. Close this, hide it or not wanting to see it any more means screen clear. "
                 + "Answer what the person just said. The current brief was written for an earlier turn: use it for tone only, "
                 + "and drop any topic the person has moved away from. "
                 + "Then add a newline and a six-line brief for Molty's talker: "
@@ -250,7 +264,7 @@ final class PhoneAgent {
                 "Current brief:\n" + currentBrief + "\n\nConversation:\n" + context()
                     + "\nPerson: " + transcript + "\nMolty gap line already spoken: " + gapLine));
         StringBuilder all = new StringBuilder(), pending = new StringBuilder(), nextBrief = new StringBuilder();
-        boolean readingBrief = false, firstSentence = true;
+        boolean readingBrief = false, firstSentence = true, acting = false;
         AtomicBoolean agentSpoke = new AtomicBoolean(false);
         ScheduledFuture<?> stallLine = timers.schedule(() -> {
             try { lead.get(); } catch (Exception ignored) { return; }
@@ -295,6 +309,9 @@ final class PhoneAgent {
                 }
                 all.append(piece);
                 pending.append(piece);
+                String said = all.toString().trim();
+                acting |= said.startsWith(ACT);
+                if (acting || ACT.startsWith(said)) continue;   // an action is done, never spoken
                 java.util.regex.Matcher m = java.util.regex.Pattern.compile("[.!?](?=\\s|$)").matcher(pending);
                 if (m.find() && m.end() > 9) {
                     String sentence = sanitize(pending.substring(0, m.end()).trim());
@@ -312,7 +329,8 @@ final class PhoneAgent {
         } finally {
             stallLine.cancel(false);
         }
-        String tail = sanitize(pending.toString().trim());
+        String action = acting ? all.toString().trim().substring(ACT.length()).trim() : null;
+        String tail = acting ? "" : sanitize(pending.toString().trim());
         if (!tail.isEmpty() && !(firstSentence && words(tail).equals(words(gapLine)))) {
             agentSpoke.set(true);
             prepare(tail, lang);
@@ -323,10 +341,23 @@ final class PhoneAgent {
             brief = parsedBrief;
             events.record(turn, "brief_next", json("text", brief));
         }
+        if (action != null) {
+            events.record(turn, "agent_action", json("action", action));
+            lead.get();
+            if (!action.matches(ACTIONS)) throw new IOException("Unknown action " + action);
+            skill(turn, action, transcript, lang, port);
+            return;
+        }
         warm(transcript, sanitize(all.toString().trim()), port, 0);
         lead.get();
         voice.submit(() -> {}).get();
     }
+
+    /** The agent's line 1 when it asks Molty to do something itself, and what it may ask (PhoneSkills' requests). */
+    static final String ACT = "DO:";
+    static final String ACTIONS = "astro (tonight|chart|eclipse)|astro chart \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(Z|[+-]\\d{2}:\\d{2})"
+        + "|atlas (orion|rigel|where|tonight)|rhythm (samba|bossa-nova|slower|stop)"
+        + "|waves (stop|minor|major|(C|C#|D|Eb|E|F|F#|G|Ab|A|Bb|B) (major|minor))|screen clear";
 
     private Request chat(String base, JSONArray messages, boolean stream) {
         Request.Builder request = new Request.Builder().url(base + "/chat/completions")
