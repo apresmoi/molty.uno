@@ -6,7 +6,22 @@ All notable changes to Molty are recorded here. One version covers the whole pro
 
 ## Unreleased
 
-## v0.1.1 — 2026-12-07
+## v0.1.1 — 2026-12-09
+
+- **Skill packages no longer eat Molty's memory**: the package parser took a fresh 16 KB block for every
+  piece once its first block was full, so the astrology package (74 KB on disk) held 2.8 MB of PSRAM and
+  stayed cached after its scene closed. A chart left 32 KB free, and listens, relay messages and the HD
+  scene cache then failed (lag, `bad_package`, relay drops, a panic on a second chart). It now takes
+  188 KB; free PSRAM stays above 1.5 MB through charts, a clear and five listens. Relay messages are sized
+  to themselves, the listen buffers and the HD cache are made at boot, and a scene with no cache draws live.
+  `/api/diag?blocks=N` lists the largest PSRAM blocks.
+- **Saved Wi-Fi networks**: up to four; the phone's network is marked, preferred and checked for every 60 s.
+- **Sounds stop by themselves** (a chord after 10 s, a beat after 60 s) and their end events reach the phone
+  on the direct link; a command too big for one direct-link record goes by the relay, and records up to
+  64 KB stay direct, so an atlas load no longer drops the link.
+- **Updates survive a restart**: a new image confirms itself on the next boot instead of rolling back.
+- **Internal RAM**: about 20 KB free with a 17 KB minimum (was 4 KB free, minimum 16 bytes); a 96-slot
+  PSRAM receive queue. `POST /api/shake`.
 
 - **Molty and the phone app talk directly on a shared network**: the whole turn skips the relay (Molty's
   audio up; the app's speech, Molty's text and skill commands down), so easy and skill turns work on the
