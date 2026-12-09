@@ -7,7 +7,7 @@ import org.junit.Test;
 
 public class PhoneAgentTest {
     @Test public void theAgentMayAskMoltyOnlyForItsSkills() {
-        for (String ok : new String[] {"astro chart 1991-06-06T11:45-03:00", "astro chart", "waves E minor", "waves Bb major",
+        for (String ok : new String[] {"astro chart 1985-03-03T09:30-03:00", "astro chart", "waves E minor", "waves Bb major",
                 "rhythm bossa-nova", "screen clear", "atlas orion"}) {
             assertTrue(ok, ok.matches(PhoneAgent.ACTIONS));
         }

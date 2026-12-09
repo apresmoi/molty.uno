@@ -2,7 +2,7 @@
 // Rioplatense Spanish (1). package-skills.mjs bundles this after astronomy-engine and the molty-astro and molty-atlas
 // skills' own modules (AstroSky, AtlasSky, AtlasWire), so the scenes are the agent skills' scenes.
 // moltyPlan(request, transcript, lang, subject, nowMs) -> JSON {say, cmds, facts, subject, loads}; "astro chart <ISO>" is
-// the chart for that moment (a birth: 1991-06-06T11:45-03:00)
+// the chart for that moment (a birth: 1985-03-03T09:30-03:00)
 // moltyAtlasLoads(nowMs, first) -> JSON [atlas.load cmds]: the ten kinds of tonight's atlas, the kind `first` first (its
 // load resets Molty's store), so the screen can show once it is in and the other nine follow.
 

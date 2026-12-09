@@ -247,7 +247,7 @@ final class PhoneAgent {
                 + "You cannot see logs, files or systems: never say you are checking, looking or working on something. "
                 + "If one detail is missing, give your best guess first, then ask for it. "
                 + "Molty can do these itself: tonight's sky (astro tonight), the zodiac chart now (astro chart) or for a moment "
-                + "such as a birth (astro chart 1991-06-06T11:45-03:00: the local time and its UTC offset there and then), "
+                + "such as a birth (astro chart 1985-03-03T09:30-03:00: the local time and its UTC offset there and then), "
                 + "the next eclipse (astro eclipse), Orion or its brightest star (atlas orion, atlas rigel), where to look "
                 + "(atlas where), a samba or a bossa nova (rhythm samba, rhythm bossa-nova), slower (rhythm slower), any chord "
                 + "(waves E minor, waves Bb major), stop the sound (rhythm stop) and clear the screen (screen clear). Only when the "
