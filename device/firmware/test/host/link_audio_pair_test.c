@@ -148,7 +148,7 @@ void link_ask_cancel(void) { ask_cancels++; }
 const char *link_identity_code(void) { return "ABCDEFGH"; }
 const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
 /* local_voice.h: what went to the direct voice link (the very frames of the relay's uplink) */
-static unsigned lv_frames, lv_ends; static size_t lv_bytes; static char lv_job[64];
+static unsigned lv_frames, lv_ends; static size_t lv_bytes; static char lv_job[160];
 void local_voice_frame(const char *job, const int16_t *pcm, size_t n, bool end) {
     (void)pcm; lv_frames++; lv_bytes+=n*2; lv_ends+=end; snprintf(lv_job,sizeof(lv_job),"%s",job);
 }
