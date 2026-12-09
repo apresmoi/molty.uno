@@ -173,6 +173,9 @@ public final class VoiceService extends Service {
             }
             local.ready(agent.enabled());
             connect();
+            // Idle, Android swaps the models out within minutes, and a listen's own wake cannot read them back in
+            // time: the first turn after a quiet morning took 6.9 s. Touching them each minute keeps them in memory.
+            relay.scheduleWithFixedDelay(() -> wake(-1), 60, 60, TimeUnit.SECONDS);
         } catch (Exception e) {
             fail("", e);
             stopSelf();
@@ -261,7 +264,7 @@ public final class VoiceService extends Service {
                                 Math.max(0, language), m.optString("turn_id"));
                             listens.put(id, listen);
                             listen.hear(ws, id);
-                            wake(listen.language);
+                            wake(listen.language == 1 ? 1 : 0);
                         } catch (IOException e) {
                             send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition unavailable"));
                             throw e;
@@ -375,6 +378,20 @@ public final class VoiceService extends Service {
         listen.estimatedEnd = listen.earlyRefine != null ? listen.pauseEnd
             : SystemClock.elapsedRealtime() - listen.rule.quietMs();
         listen.endedAt = listen.samples / 16000.0;
+        // Molty's own turn end takes about 170 ms to come back, and the pause pass already holds the final text:
+        // the router starts on it now, and finish() takes its move when the transcript is the same.
+        Future<String> early = listen.earlyRefine;
+        if ("silence".equals(end) && agent.enabled() && early != null && !listen.tailRefine && early.isDone() && !early.isCancelled()) {
+            try {
+                String raw = early.get();
+                if (!raw.isEmpty()) {
+                    int lang = languages.classify(raw, listen.language);
+                    String text = SkillWords.correct(raw);
+                    listen.routed = lang + text;
+                    listen.route = agentWork.submit(() -> PhoneRouting.choose(talkerPort, text, agent.talkerContext(), lang));
+                }
+            } catch (Exception ignored) {}
+        }
         trace(ws, id, listen, null);
         send(ws, "no_speech".equals(end) ? json("t", "stt.turn_end", "id", id, "reason", end)
             : json("t", "stt.turn_end", "id", id));
@@ -419,10 +436,12 @@ public final class VoiceService extends Service {
                 String transcript = text;
                 int lang = listen.language;
                 long end = listen.estimatedEnd == 0 ? began : listen.estimatedEnd;
+                Future<String> early = (lang + transcript).equals(listen.routed) ? listen.route : null;
+                if (early == null && listen.route != null) listen.route.cancel(false);
                 agentWork.execute(() -> {
                     String move = "";
                     try {
-                        move = PhoneRouting.choose(talkerPort, transcript, agent.talkerContext(), lang);
+                        move = early != null ? early.get() : PhoneRouting.choose(talkerPort, transcript, agent.talkerContext(), lang);
                     } catch (Exception e) {
                         event(listen.turn, "router_error", json("type", e.getClass().getSimpleName()));
                     }
@@ -476,6 +495,9 @@ public final class VoiceService extends Service {
         boolean canRefine = true;
         /** The open pause pass covers only the turn's tail, so its text is not the transcript. */
         boolean tailRefine;
+        /** The router's move started at the silence end, and the language and text it was given. */
+        Future<String> route;
+        String routed;
         int samples;
         double endedAt;
         String end;
@@ -613,7 +635,8 @@ public final class VoiceService extends Service {
 
     /**
      * Out of use for a minute or two Android swaps the models out (the router had 1.6 MB resident, 890 MB swapped):
-     * the first pass then read them back for seconds. A listen's start touches each one while the person speaks.
+     * the first pass then read them back for seconds. A listen's start touches each one while the person speaks;
+     * language -1 touches both voices.
      */
     private void wake(int lang) {
         long now = SystemClock.elapsedRealtime();
@@ -627,7 +650,8 @@ public final class VoiceService extends Service {
                     refine.write(new byte[8000]);
                     refine.read();
                 } catch (IOException ignored) {}
-                speech.wake(lang);
+                if (lang != 1) speech.wake(0);
+                if (lang != 0) speech.wake(1);
             });
         } catch (RejectedExecutionException ignored) {}
     }

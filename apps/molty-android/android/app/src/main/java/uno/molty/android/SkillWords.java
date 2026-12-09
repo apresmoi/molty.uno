@@ -11,6 +11,7 @@ final class SkillWords {
     private static final String[] STYLES = {"samba", "bossa nova"};
     private static final Set<String> RHYTHM = new HashSet<>(Arrays.asList(
         "rhythm", "beat", "groove", "ritmo", "toca", "tocame", "pone", "poneme"));
+    private static final Set<String> PLAY = new HashSet<>(Arrays.asList("play", "toca", "tocame", "pone", "poneme"));
     private static final Set<String> KEEP = new HashSet<>(Arrays.asList(
         "simple", "sample", "symbol", "sober", "some", "same", "summer", "number", "rhythm", "ritmo"));
 
@@ -18,11 +19,24 @@ final class SkillWords {
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile(
         "(?i)(?<![\\p{L}-])(multi|multy|molti|moltie|malty|moldi|moldigan|moltigan)(?![\\p{L}-])");
 
+    /** "Cerrá esto" alone comes back as "Será esto" (a question nobody asks Molty on its own). */
+    private static final java.util.regex.Pattern CLOSE = java.util.regex.Pattern.compile("(?iu)\\s*(será|sera|serrá|serra|cerra)\\s+esto\\s*[.!]?\\s*");
+
+    /** A short request to take the screen down: "cerrá esto", "sacá eso", "close this", "hide it". */
+    private static final java.util.regex.Pattern CLOSES = java.util.regex.Pattern.compile(
+        "(?iu)\\W*(por favor,?\\s+)?(cerr[aá]|cerrame|sac[aá]|quit[aá]|close|hide|clear)\\s+(esto|eso|la pantalla|this|that|it|the screen)"
+        + "(,?\\s+(por favor|please))?\\W*");
+
+    static boolean closes(String text) { return CLOSES.matcher(text).matches(); }
+
     static String correct(String text) {
         text = NAME.matcher(text).replaceAll("Molty");
+        if (CLOSE.matcher(text).matches()) return "Cerrá esto.";
         String[] words = text.trim().split("\\s+");
         boolean rhythm = false;
         for (String word : words) rhythm |= RHYTHM.contains(plain(word));
+        // "Play a zombie." alone: a short request to play something is about a rhythm too
+        rhythm |= words.length <= 4 && PLAY.contains(plain(words[0]));
         if (!rhythm) return text;
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < words.length; i++) {

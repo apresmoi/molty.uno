@@ -21,10 +21,11 @@ import org.json.*;
 final class PhoneSkills {
     interface Commands { JSONObject send(String name, JSONObject args) throws Exception; }
 
-    /** A planned turn: changes already applied, loads to send while Molty speaks, the screen to show after. */
+    /** A planned turn: changes already applied, loads to send while Molty speaks, the screen to show after, and the
+     *  loads it does not need to show (the atlas's other kinds) after that. */
     static final class Turn {
         final String request, say;
-        final JSONArray prep = new JSONArray(), show = new JSONArray(), applied = new JSONArray();
+        final JSONArray prep = new JSONArray(), show = new JSONArray(), later = new JSONArray(), applied = new JSONArray();
         final Object facts;
         boolean atlasLoads;
         Turn(String request, String say, Object facts) { this.request = request; this.say = say; this.facts = facts; }
@@ -64,17 +65,27 @@ final class PhoneSkills {
         return planner.submit(() -> planNow(request, transcript, lang, commands));
     }
 
-    /** The loads Molty needs before the screen (the atlas's objects), sent while it speaks. */
+    /** The loads Molty needs before the screen (the shown object's kind), sent while it speaks. Ten kinds took about
+     *  four seconds, so the screen came after the line; the other nine follow the screen. */
     void prepare(Turn turn, Commands commands) throws Exception {
         if (turn.atlasLoads) {
-            JSONArray loads = new JSONArray(evaluate("moltyAtlasLoads(" + System.currentTimeMillis() + ")"));
-            for (int i = 0; i < loads.length(); i++) turn.prep.put(loads.get(i));
+            String kind = "";
+            for (int i = 0; i < turn.show.length(); i++) {
+                JSONObject cmd = turn.show.getJSONObject(i);
+                if ("atlas.show".equals(cmd.getString("name"))) kind = cmd.getJSONObject("args").optString("kind");
+            }
+            JSONArray loads = new JSONArray(evaluate("moltyAtlasLoads(" + System.currentTimeMillis() + ","
+                + JSONObject.quote(kind) + ")"));
+            for (int i = 0; i < loads.length(); i++) (i == 0 ? turn.prep : turn.later).put(loads.get(i));
         }
         apply(turn, turn.prep, commands);
     }
 
     /** The screen, once the line is spoken. */
     void show(Turn turn, Commands commands) throws Exception { apply(turn, turn.show, commands); }
+
+    /** What the screen can do without at first (the atlas's other kinds). */
+    void finish(Turn turn, Commands commands) throws Exception { apply(turn, turn.later, commands); }
 
     private void apply(Turn turn, JSONArray cmds, Commands commands) throws Exception {
         for (int i = 0; i < cmds.length(); i++) {

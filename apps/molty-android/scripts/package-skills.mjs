@@ -100,5 +100,12 @@ for (const [request, words] of [["astro tonight", ""], ["astro chart", ""], ["as
   }
 }
 if (JSON.parse(runInNewContext(`${program}\nmoltyAtlasLoads(${now})`)).length !== 10) throw new Error("Invalid atlas loads");
+// The shown kind loads first and resets Molty's store, so the screen need not wait for the other nine.
+for (const request of ["atlas orion", "atlas rigel"]) {
+  const plan = JSON.parse(runInNewContext(`${program}\nmoltyPlan(${JSON.stringify(request)}, "", 0, null, ${now})`));
+  const kind = plan.cmds.find((c) => c.name === "atlas.show").args.kind;
+  const loads = JSON.parse(runInNewContext(`${program}\nmoltyAtlasLoads(${now}, ${JSON.stringify(kind)})`));
+  check(loads.length === 10 && loads[0].args.kind === kind && loads[0].args.kinds && !loads[1].args.kinds, `${request} loads ${kind} first`);
+}
 writeFileSync(resolve(out, "sky.html"), `<!doctype html><meta charset="utf-8"><script>${program}</script>`);
 rmSync(resolve(out, "astro.html"), { force: true });

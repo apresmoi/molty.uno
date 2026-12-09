@@ -204,6 +204,7 @@ final class PhoneAgent {
         said.get();
         if (!sceneFirst) skills.show(skill, this::command);
         events.record(turn, "skill", skill.json());
+        skills.finish(skill, this::command);
     }
 
     synchronized void firstPcm(String text) {

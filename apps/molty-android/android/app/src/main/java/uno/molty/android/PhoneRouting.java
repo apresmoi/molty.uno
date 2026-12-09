@@ -72,6 +72,7 @@ final class PhoneRouting {
         // a named chord plays as named: the router mixed "mi menor" up with C major, a bossa nova or a guitar lesson
         String chord = SkillWords.chord(text);
         if (chord != null) return "tool waves " + chord;
+        if (SkillWords.closes(text)) return "tool screen clear";
         // a chart for a given day (a birth) needs its date read: the agent reads it and asks Molty for that chart
         if (BIRTH.matcher(text).find()) return "delegate";
         if (text.trim().split("\\s+").length >= LONG_WORDS) return "delegate";

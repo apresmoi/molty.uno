@@ -3,7 +3,8 @@
 // skills' own modules (AstroSky, AtlasSky, AtlasWire), so the scenes are the agent skills' scenes.
 // moltyPlan(request, transcript, lang, subject, nowMs) -> JSON {say, cmds, facts, subject, loads}; "astro chart <ISO>" is
 // the chart for that moment (a birth: 1991-06-06T11:45-03:00)
-// moltyAtlasLoads(nowMs) -> JSON [atlas.load cmds]: the ten kinds of tonight's atlas, sent while Molty speaks.
+// moltyAtlasLoads(nowMs, first) -> JSON [atlas.load cmds]: the ten kinds of tonight's atlas, the kind `first` first (its
+// load resets Molty's store), so the screen can show once it is in and the other nine follow.
 
 const SIGNS_ES = ["Aries", "Tauro", "Géminis", "Cáncer", "Leo", "Virgo", "Libra", "Escorpio", "Sagitario", "Capricornio", "Acuario", "Piscis"];
 const BODY = {
@@ -170,8 +171,9 @@ function atlas(what, lang, subject, now) {
   return { say, cmds, facts, subject: o.id, loads: true };
 }
 
-function moltyAtlasLoads(nowMs) {
-  const now = new Date(nowMs || Date.now()), place = atlasPlace(), kinds = AtlasWire.CAT.kinds;
+function moltyAtlasLoads(nowMs, first) {
+  const now = new Date(nowMs || Date.now()), place = atlasPlace(), all = AtlasWire.CAT.kinds;
+  const kinds = [...all.filter((k) => k.id === first), ...all.filter((k) => k.id !== first)];
   return JSON.stringify(asciiSafe(kinds.map((k, i) => ({ name: "atlas.load", args: AtlasWire.load(k.id, now, place, "fame", i === 0) }))));
 }
 

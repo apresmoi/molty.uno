@@ -1,6 +1,8 @@
 package uno.molty.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
@@ -15,6 +17,11 @@ public class SkillWordsTest {
 
     @Test public void moltysNameSurvivesNearMisses() {
         assertEquals("What's up Molty, how are you doing?", SkillWords.correct("What's up Multi, how are you doing?"));
+        assertEquals("Cerrá esto.", SkillWords.correct("Será esto."));
+        assertEquals("¿Será esto lo que pasó?", SkillWords.correct("¿Será esto lo que pasó?"));
+        assertTrue(SkillWords.closes("Cerrá esto."));
+        assertTrue(SkillWords.closes("Close this, please."));
+        assertFalse(SkillWords.closes("Cerrá esto y mostrame Orión."));
         assertEquals("Molty what is my um my star sign", SkillWords.correct("Moldigan what is my um my star sign"));
         assertEquals("un re menor en el Molty acá en la pantalla.", SkillWords.correct("un re menor en el multi acá en la pantalla."));
         assertEquals("a multi-step build in multiple files", SkillWords.correct("a multi-step build in multiple files"));
@@ -43,6 +50,8 @@ public class SkillWordsTest {
         assertEquals("Play a simple rhythm.", SkillWords.correct("Play a simple rhythm."));
         assertEquals("Play a samba rhythm.", SkillWords.correct("Play a samba rhythm."));
         assertEquals("I saw a zombie movie.", SkillWords.correct("I saw a zombie movie."));
+        assertEquals("Play a samba.", SkillWords.correct("Play a zombie."));
+        assertEquals("Play the zombie song for my kids.", SkillWords.correct("Play the zombie song for my kids."));
         assertEquals("Play a bossa nova beat.", SkillWords.correct("Play a bossa nova beat."));
     }
 }
