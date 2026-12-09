@@ -93,5 +93,23 @@ public class VoiceProtocolTest {
         assertEquals(VoiceProtocol.EndRule.SHORT_MS, VoiceProtocol.EndRule.waitFor("No?", 400));
         assertEquals(VoiceProtocol.EndRule.SHORT_MS, VoiceProtocol.EndRule.waitFor("Por favor.", 600));
         assertEquals(0, VoiceProtocol.EndRule.waitFor("Where is Mars?", 900));
+        assertEquals(VoiceProtocol.EndRule.SHORT_MS, VoiceProtocol.EndRule.waitFor("Hola Molty.", 700));
+        assertEquals(VoiceProtocol.EndRule.SHORT_MS, VoiceProtocol.EndRule.waitFor("Bueno.", 400));
+    }
+
+    @Test public void aQuestionMayEndOnAPreposition() {
+        assertEquals(0, VoiceProtocol.EndRule.waitFor("What sign is Mars in?", 1200));
+        assertEquals(1500, VoiceProtocol.EndRule.waitFor("What sign is Mars in", 1200));
+    }
+
+    @Test public void aRequestAtTheEndHandsTheTurnOver() {
+        assertEquals(250, VoiceProtocol.EndRule.waitFor(
+            "Mi carta natal es del 3 de marzo de 1985, a las nueve y media de la mañana, en Rosario. Mostrala.", 6000));
+    }
+
+    @Test public void aShortCommandIsTheWholeTurn() {
+        assertEquals(250, VoiceProtocol.EndRule.waitFor("Stop.", 400));
+        assertEquals(250, VoiceProtocol.EndRule.waitFor("Cerrá esto.", 600));
+        assertEquals(250, VoiceProtocol.EndRule.waitFor("Gracias.", 500));
     }
 }

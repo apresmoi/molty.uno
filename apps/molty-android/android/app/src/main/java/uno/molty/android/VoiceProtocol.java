@@ -123,19 +123,28 @@ final class VoiceProtocol {
          */
         static int waitFor(String text, int speechMs) {
             int wait = readsDone(text, speechMs);
-            // one or two words may be an opener ("No, ...", "Por favor, ...") before a comma's breath
-            return text.trim().split("\\s+").length <= 2 ? Math.max(wait, SHORT_MS) : wait;
+            // one or two words may be an opener ("No, ...", "Por favor, ...", "Hola Molty, ...") before a comma's breath;
+            // a short command ("Stop.", "Cerrá esto.") is the whole turn
+            String[] words = text.trim().toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L} ]", " ").trim().split("\\s+");
+            return words.length <= 2 && OPENINGS.contains(words[0]) ? Math.max(wait, SHORT_MS) : wait;
         }
 
-        /** The least quiet after one or two words: a comma's breath was 340 ms in the replay cases. */
+        /** The least quiet after an opener: a comma's breath was 340 ms in the replay cases. */
         static final int SHORT_MS = 500;
+        /** First words that usually lead into more ("No, ...", "Bueno, ...", "Hey Molty, ..."). */
+        private static final java.util.Set<String> OPENINGS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "no", "yes", "yeah", "ok", "okay", "so", "well", "and", "but", "please", "hey", "hi", "hello", "wait", "sorry",
+            "oh", "ah", "um", "uh", "hmm", "look", "si", "sí", "bueno", "pero", "y", "entonces", "che", "mirá", "mira", "por",
+            "hola", "esperá", "espera", "perdón", "eh", "ey", "dale", "molty"));
 
         private static int readsDone(String text, int speechMs) {
             String clean = text.trim();
             if (clean.isEmpty()) return HOLD_MS;
             String lower = " " + clean.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}' ]", " ").trim() + " ";
             String[] words = lower.trim().split("\\s+");
-            if (UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",") || clean.endsWith("...")
+            // "What sign is Mars in?": a question may end on a preposition
+            boolean asksEndingOnPreposition = clean.endsWith("?") && ENDING_PREPOSITIONS.contains(words[words.length - 1]);
+            if (!asksEndingOnPreposition && UNFINISHED.contains(words[words.length - 1]) || clean.endsWith(",") || clean.endsWith("...")
                 || clean.endsWith("-")) return HOLD_MS;
             for (String open : OPEN_ENDS) if (lower.endsWith(open)) return HOLD_MS;
             if (clean.endsWith("?")) return 0;
@@ -158,9 +167,12 @@ final class VoiceProtocol {
             " can you ", " could you ", " would you ", " will you ", " help me ", " tell me ", " show me ",
             " i want to know ", " i'd like ", " i would like ", " please ", " let me know ",
             " podés ", " podes ", " podrías ", " podrias ", " quiero que ", " quiero saber ", " ayudame ",
-            " ayúdame ", " decime ", " contame ", " mostrame ", " me decís ", " por favor "
+            " ayúdame ", " decime ", " contame ", " mostrame ", " me decís ", " por favor ",
+            " mostrala ", " mostralo ", " mostrámela ", " mostramela ", " cargala ", " cargalo ", " show it ", " load it "
         };
 
+        private static final java.util.Set<String> ENDING_PREPOSITIONS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "in", "at", "on", "for", "from", "about", "with", "to", "of", "into"));
         private static final java.util.Set<String> UNFINISHED = new java.util.HashSet<>(java.util.Arrays.asList(
             "a", "an", "the", "and", "or", "but", "so", "because", "if", "when", "that", "which", "who", "to", "of",
             "in", "on", "at", "for", "with", "from", "about", "into", "my", "your", "our", "their", "his", "her", "its",
