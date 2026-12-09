@@ -26,8 +26,8 @@ const R = 233;
 const MAX_LEFT = 256;
 /** A point of the chart's own coordinates (scene_player.c polar: x r cos a, y r sin a, y up) on the panel. */
 const polar = (a, r) => [R + R * r * Math.cos((a * Math.PI) / 180), R - R * r * Math.sin((a * Math.PI) / 180)];
-// the chart the page plays by default: 1991-06-06 14:45 UTC, computed by the skill as the page does
-const board = chart(new Date('1991-06-06T14:45:00Z')).scenes[0][1];
+// the chart the page plays by default: 1985-03-03 12:30 UTC, computed by the skill as the page does
+const board = chart(new Date('1985-03-03T12:30:00Z')).scenes[0][1];
 const planet = board.bodies.find((b) => b.id === 'mars');
 const sign = board.signs.find((s) => s.id === 'leo');
 

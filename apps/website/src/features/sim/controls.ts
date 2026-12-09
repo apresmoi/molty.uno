@@ -52,7 +52,7 @@ export const QUESTIONS: Record<string, () => DeviceQuestion> = {
 export const PROGRESS_STEP = 20;
 
 /** The chart's default moment: Juan's (the skill's own sample, astrology-commands.jsonl). */
-export const CHART_DATE = "1991-06-06T14:45";
+export const CHART_DATE = "1985-03-03T12:30";
 
 /** How long the skill holds each screen (skills/molty-astro/scripts/astro.mjs DUR and ttl(): a
  *  screen's own length plus 5 s, 60 s for one without). */
