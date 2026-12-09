@@ -80,7 +80,14 @@ final class PhoneRouting {
         String prompt = prefix(context) + "Language: " + (language == 1 ? "Rioplatense Spanish" : "English") + "\nPerson: "
             + clean.substring(0, Math.min(540, clean.length()))
             + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
-        return rawComplete(port, prompt, GRAMMAR, 14);
+        return asked(text, rawComplete(port, prompt, GRAMMAR, 14));
+    }
+
+    /** "Why" asks for an explanation no skill gives: the router had sent "why the sky looks blue" to tonight's sky. */
+    private static final java.util.regex.Pattern WHY = java.util.regex.Pattern.compile("(?iu)\\b(why|por qu[eé]|porqué)\\b");
+
+    static String asked(String text, String move) {
+        return move.startsWith("tool") && WHY.matcher(text).find() ? "delegate" : move;
     }
 
     private static String rawComplete(int port, String prompt, String grammar, int tokens) throws Exception {

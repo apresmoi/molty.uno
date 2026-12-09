@@ -15,4 +15,13 @@ public class PhoneRoutingTest {
         assertEquals("delegate", PhoneRouting.choose(1, "Mi carta natal es del 3 de marzo de 1985, mostrala.", "", 1));
         assertEquals("tool waves E minor", PhoneRouting.choose(1, "toca mi menor", "", 1));
     }
+
+    @Test
+    public void whyQuestionsNeverGoToASkill() {
+        assertEquals("delegate", PhoneRouting.asked("Can you tell me why the sky looks blue during the day?", "tool atlas tonight"));
+        assertEquals("delegate", PhoneRouting.asked("¿Por qué el cielo es azul?", "tool astro tonight"));
+        assertEquals("tool atlas orion", PhoneRouting.asked("Show me Orion.", "tool atlas orion"));
+        assertEquals("tool rhythm samba", PhoneRouting.asked("Tocá una samba porque me aburro.", "tool rhythm samba"));
+        assertEquals("answer Because of Rayleigh scattering.", PhoneRouting.asked("Why is the sky blue?", "answer Because of Rayleigh scattering."));
+    }
 }
