@@ -88,4 +88,10 @@ public class VoiceProtocolTest {
         assertEquals(0, VoiceProtocol.EndRule.waitFor("¿Cuándo hacemos el deploy?", 1800));
         assertEquals(700, VoiceProtocol.EndRule.waitFor("my sister is called Clara", 1500));
     }
+
+    @Test public void oneOrTwoWordsWaitOutACommasBreath() {
+        assertEquals(VoiceProtocol.EndRule.SHORT_MS, VoiceProtocol.EndRule.waitFor("No?", 400));
+        assertEquals(VoiceProtocol.EndRule.SHORT_MS, VoiceProtocol.EndRule.waitFor("Por favor.", 600));
+        assertEquals(0, VoiceProtocol.EndRule.waitFor("Where is Mars?", 900));
+    }
 }
