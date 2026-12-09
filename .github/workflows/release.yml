@@ -147,6 +147,12 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The host tests build creature packages with node (creature_build.sh), as in ci.yml.
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Download console page
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
