@@ -4,6 +4,7 @@
 #include "local_voice_proto.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void hex(const uint8_t *p, size_t n, char *out) { for (size_t i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", p[i]); }
@@ -89,6 +90,16 @@ static void flows(void)
     memcpy(copy, frame, n);
     assert(lv_open(&p2, copy, n, &type, &out) < 0);
     assert(lv_open(&m2, frame, n, &type, &out) == 2);
+    /* a long command (an atlas.load, 23 KB): one record, sealed and opened whole */
+    {
+        const size_t big = 23421;
+        uint8_t *cmd = malloc(big), *rec = malloc(big + 17);
+        memset(cmd, 'x', big);
+        n = lv_seal(&m2, LV_TEXT, cmd, big, rec, big + 17);
+        assert(n == big + 17 && lv_open(&p2, rec, n, &type, &out) == (int)big && type == LV_TEXT && !memcmp(out, cmd, big));
+        assert(!lv_seal(&m2, LV_TEXT, cmd, LV_RECORD_IN_MAX, rec, (size_t)-1));   /* (past the record's 2-byte length) */
+        free(cmd); free(rec);
+    }
     /* too big to seal, too short to open */
     assert(!lv_seal(&m2, LV_AUDIO, body, sizeof(body), frame, 100));
     assert(lv_open(&m2, frame, 10, &type, &out) < 0);

@@ -72,7 +72,7 @@ static void nonce(uint64_t n, uint8_t out[12])
 
 size_t lv_seal(lv_session_t *s, uint8_t type, const uint8_t *body, size_t n, uint8_t *out, size_t cap)
 {
-    if (n + 1 + LV_GCM_TAG > cap || n + 1 + LV_GCM_TAG > LV_RECORD_MAX || s->n_tx == UINT64_MAX) return 0;
+    if (n + 1 + LV_GCM_TAG > cap || n + 1 + LV_GCM_TAG > LV_RECORD_IN_MAX || s->n_tx == UINT64_MAX) return 0;
     uint8_t iv[12];
     nonce(s->n_tx, iv);
     out[0] = type;
@@ -84,7 +84,7 @@ size_t lv_seal(lv_session_t *s, uint8_t type, const uint8_t *body, size_t n, uin
 
 int lv_open(lv_session_t *s, uint8_t *rec, size_t n, uint8_t *type, const uint8_t **body)
 {
-    if (n < 1 + LV_GCM_TAG || n > LV_RECORD_MAX || s->n_rx == UINT64_MAX) return -1;
+    if (n < 1 + LV_GCM_TAG || n > LV_RECORD_IN_MAX || s->n_rx == UINT64_MAX) return -1;
     uint8_t iv[12];
     nonce(s->n_rx, iv);
     const size_t pt = n - LV_GCM_TAG;

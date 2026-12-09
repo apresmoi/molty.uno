@@ -31,6 +31,7 @@
 #define LV_HELLO_BYTES   (4 + LV_NONCE_BYTES)
 #define LV_REPLY_BYTES   (LV_NONCE_BYTES + LV_TAG_BYTES)
 #define LV_RECORD_MAX    (16384 + 600)          /* one audio frame (16 KB of PCM, its header) sealed */
+#define LV_RECORD_IN_MAX 0xFFFF                 /* a record at most (its 2-byte length): a long command, an atlas.load */
 #define LV_TEXT          'T'
 #define LV_AUDIO         'A'
 

@@ -50,7 +50,7 @@ static int s_fd = -1;                  /* while up (under s_tx) */
 static EXT_RAM_BSS_ATTR lv_session_t s_sess;
 static char s_peer[16];                /* the phone's address while up (diagnostics) */
 static uint8_t *s_out;                 /* one sealed record being written */
-static uint8_t *s_rx;                  /* one record being read (a say's audio frame at most) */
+static uint8_t *s_rx;                  /* one record being read (a say's audio frame; a longer one: its own buffer) */
 static TaskHandle_t s_task;
 /* the frame offsets of the running listen (audio task only) */
 static char s_job[LINK_STREAM_MAX];
@@ -241,13 +241,20 @@ static void serve(int fd)
         fd_set rd; FD_ZERO(&rd); FD_SET(fd, &rd);
         struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
         if (select(fd + 1, &rd, NULL, NULL, &tv) != 1) continue;
-        const int n = get_record(fd, s_rx, LV_RECORD_MAX);
+        uint8_t len[2];
+        if (!recv_all(fd, len, 2)) return;
+        const size_t n = (size_t)len[0] << 8 | len[1];
+        uint8_t *rx = n <= LV_RECORD_MAX ? s_rx : heap_caps_malloc(n, MALLOC_CAP_SPIRAM);   /* (a long command: for it alone) */
+        if (!rx) { mole_diag_event(true, "voice.direct record of %u bytes: no memory", (unsigned)n); return; }
         uint8_t type; const uint8_t *body;
-        const int m = n < 0 ? -1 : lv_open(&s_sess, s_rx, (size_t)n, &type, &body);
+        const int m = recv_all(fd, rx, n) ? lv_open(&s_sess, rx, n, &type, &body) : -1;
+        if (m >= 0) {
+            heard = esp_timer_get_time();
+            if (type == LV_TEXT) take_text(body, m);
+            else if (type == LV_AUDIO) link_client_post_local(body, (size_t)m, true);   /* a say's frame: the link task plays it */
+        }
+        if (rx != s_rx) free(rx);
         if (m < 0) return;
-        heard = esp_timer_get_time();
-        if (type == LV_TEXT) take_text(body, m);
-        else if (type == LV_AUDIO) link_client_post_local(body, (size_t)m, true);   /* a say's frame: the link task plays it */
     }
 }
 
