@@ -181,8 +181,8 @@ public class DirectTurnsTest {
             molty.text(json("t", "res", "id", refused.getString("id"), "ok", false, "error", "busy").toString());
             try { busy.get(5, TimeUnit.SECONDS); fail("a refused command passed"); }
             catch (ExecutionException e) { assertTrue(e.getCause().getMessage().contains("busy")); }
-            // a command over one record (an atlas load, 23 KB live) goes by the relay; the link stays up
-            char[] paths = new char[23000];
+            // a command over one record (65518 bytes of JSON) goes by the relay; the link stays up
+            char[] paths = new char[66000];
             Arrays.fill(paths, 'A');
             assertNull(local.request("cmd", json("name", "atlas.load", "args", json("paths", new String(paths)))));
             Future<JSONObject> after = Executors.newSingleThreadExecutor().submit(() ->

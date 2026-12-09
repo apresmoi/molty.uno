@@ -29,7 +29,8 @@ final class LocalVoice implements Closeable {
     static final int PORT = 47811;
     static final String SERVICE = "_molty-voice._tcp";
     private static final String LABEL = "molty-local-voice/1 ";
-    private static final int RECORD_MAX = 16384 + 600, DEAD_MS = 15000, AHEAD_MAX = 64;
+    // a record is its 2-byte length at most: Molty takes that much since 72d62f39 (local_voice_proto.h)
+    private static final int RECORD_MAX = 65535, DEAD_MS = 15000, AHEAD_MAX = 64;
     private static final byte TEXT = 'T', AUDIO = 'A';
 
     /** One relay listen: how far its audio has gone to speech recognition, from either copy. */
