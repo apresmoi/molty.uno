@@ -12,6 +12,13 @@ public class SkillWordsTest {
         assertEquals("Play a samba rhythm.", SkillWords.correct("Play a Zomba rhythm."));
     }
 
+    @Test public void moltysNameSurvivesNearMisses() {
+        assertEquals("What's up Molty, how are you doing?", SkillWords.correct("What's up Multi, how are you doing?"));
+        assertEquals("Molty what is my um my star sign", SkillWords.correct("Moldigan what is my um my star sign"));
+        assertEquals("un re menor en el Molty acá en la pantalla.", SkillWords.correct("un re menor en el multi acá en la pantalla."));
+        assertEquals("a multi-step build in multiple files", SkillWords.correct("a multi-step build in multiple files"));
+    }
+
     @Test public void otherWordsStay() {
         assertEquals("Play a simple rhythm.", SkillWords.correct("Play a simple rhythm."));
         assertEquals("Play a samba rhythm.", SkillWords.correct("Play a samba rhythm."));

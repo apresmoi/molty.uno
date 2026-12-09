@@ -4,7 +4,7 @@ import java.text.Normalizer;
 import java.util.*;
 
 /**
- * Near misses on skill words: a word that sounds like a rhythm style ("zombie", "somber", "sempre" for samba) is
+ * Near misses on Molty's name and skill words. A word that sounds like a rhythm style ("zombie", "somber", "sempre" for samba) is
  * read as that style when the turn talks about a rhythm, so the router sees the skill the person asked for.
  */
 final class SkillWords {
@@ -14,7 +14,12 @@ final class SkillWords {
     private static final Set<String> KEEP = new HashSet<>(Arrays.asList(
         "simple", "sample", "symbol", "sober", "some", "same", "summer", "number", "rhythm", "ritmo"));
 
+    /** How the recognizers hear "Molty" when it is said to Molty (owner's live session: "Multi", "Moldigan"). */
+    private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile(
+        "(?i)(?<![\\p{L}-])(multi|multy|molti|moltie|moldi|moldigan|moltigan)(?![\\p{L}-])");
+
     static String correct(String text) {
+        text = NAME.matcher(text).replaceAll("Molty");
         String[] words = text.trim().split("\\s+");
         boolean rhythm = false;
         for (String word : words) rhythm |= RHYTHM.contains(plain(word));
