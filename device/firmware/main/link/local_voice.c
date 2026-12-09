@@ -27,8 +27,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SLOTS        16                /* 4.8 s of mic frames waiting for the phone (a phone's turn has no relay copy) */
-#define SLOT_SAMPLES 4800              /* one uplink frame (link_uplink.h) */
+#define SLOTS        48                /* 4.8 s of mic chunks waiting for the phone (a phone's turn has no relay copy) */
+#define SLOT_SAMPLES 1600              /* one 100 ms chunk (link_audio.c rec_direct) */
 #define PING_MS      5000
 #define DEAD_MS      15000             /* nothing heard from the phone this long: the link is gone */
 #define DIAL_MS      800

@@ -148,9 +148,9 @@ void link_ask_cancel(void) { ask_cancels++; }
 const char *link_identity_code(void) { return "ABCDEFGH"; }
 const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
 /* local_voice.h: what went to the direct voice link (the very frames of the relay's uplink) */
-static unsigned lv_frames, lv_ends; static size_t lv_bytes; static char lv_job[160];
+static unsigned lv_frames, lv_ends; static size_t lv_bytes, lv_max; static char lv_job[160];
 void local_voice_frame(const char *job, const int16_t *pcm, size_t n, bool end) {
-    (void)pcm; lv_frames++; lv_bytes+=n*2; lv_ends+=end; snprintf(lv_job,sizeof(lv_job),"%s",job);
+    (void)pcm; lv_frames++; lv_bytes+=n*2; lv_ends+=end; if (n>lv_max) lv_max=n; snprintf(lv_job,sizeof(lv_job),"%s",job);
 }
 /* ...and the phone running turns over it: what Molty sent it, and whether a command came from it */
 static bool lv_up, lv_turns, cmd_local; static unsigned lv_sent_n; static cJSON *lv_sent;
@@ -1106,14 +1106,16 @@ static void test_tap_and_watchdog(void) {
     shake_setting=true; sdk_caps|=MOLTY_CAP_IMU; link_audio_relay_adopts(false);
 }
 
-/* The direct voice link: every frame the relay gets goes to the phone too, and the phone's own end
+/* The direct voice link: every sample the relay gets goes to the phone too, a 100 ms chunk as it fills (the
+ * phone's end of turn hears the quiet a chunk late, not a 300 ms frame late), and the phone's own end
  * of turn ends the listen as the relay's listen_stop does (the relay's, later, finds it ended). */
 static void test_direct_link(void) {
     const char *k;
-    lv_frames=lv_ends=0; lv_bytes=0;
+    lv_frames=lv_ends=0; lv_bytes=0; lv_max=0;
     k=ack_listen(",\"vad\":false",speech_fill,direct_end);
     assert(!strcmp(k,"chirp") && !strcmp(bin_reason,"turn_end") && CHIRPED_FULL());
-    assert(lv_frames==bin_frames && lv_bytes==bin_bytes && lv_ends==1 && !strcmp(lv_job,"listen1"));
+    assert(lv_bytes==bin_bytes && lv_ends==1 && !strcmp(lv_job,"listen1"));
+    assert(lv_max<=1600 && lv_frames>=lv_bytes/3200);
     /* the phone heard nobody: no_speech, never acknowledged */
     k=ack_listen(",\"vad\":false",speech_fill,direct_no_speech); assert(!strcmp(bin_reason,"no_speech") && NO_ACK());
     /* another job's end, or a malformed one: ignored, the window ends the listen */
@@ -1149,10 +1151,10 @@ static void test_phone_turn(void) {
     assert(!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(lv_sent,"data"),"listen")->valuestring,id));
     assert(xQueueReceive(s_jobs,&job,0)==pdTRUE && job.pending && atomic_load(&s_job_local));
     /* audio up: the phone adopts it and ends it (listen_stop), every frame to the phone, none to the relay */
-    bin_frames=bin_bytes=bin_ends=bin_seq=0; lv_frames=lv_ends=0; lv_bytes=0;
+    bin_frames=bin_bytes=bin_ends=bin_seq=0; lv_frames=lv_ends=0; lv_bytes=0; lv_max=0;
     cmd_local=true; stop_at=12; shake_run(&job,3,",\"vad\":false"); cmd_local=false;
     assert(adopt_e==ESP_OK && !bin_frames && sent==relay0);
-    assert(lv_frames>0 && lv_ends==1 && lv_bytes==13*3200u && !strcmp(lv_job,RELAY_JOB));
+    assert(lv_frames>=13 && lv_max==1600 && lv_ends==1 && lv_bytes==13*3200u && !strcmp(lv_job,RELAY_JOB));
     assert(!link_audio_busy() && !strcmp(sdk_mood,"thinking"));   /* heard: acknowledged as ever */
     /* speech down: the phone's say plays its frames; the relay's copy of a frame is refused without
      * cancelling it; a relay drop changes nothing; say.done goes to the phone */
@@ -1473,5 +1475,5 @@ int main(void) {
     /* activity log: every accepted job (done, failed, cancelled, refused frames, adopted shakes) ended its tag */
     assert(sdk_job_begins>0 && sdk_job_begins==sdk_job_ends);
     cJSON_Delete(sdk_sent); free(s_jobs); free(s_done); free(s_ring);
-    puts("LINK AUDIO/PAIR PASS: job tags begin/end on every path, paced PCM, final playback drain, errors, cmd-time text/mood, explicit moods outlive jobs, pairing reasons, board caps, listening ring (+ ring_color), ask cancellation, listen_stop (turn_end; no_speech never acknowledged), the direct voice link (every frame teed, the phone's end of turn; a whole turn the phone runs with the relay down: shake, adopt, frames, end, say, say.done all direct; a relay drop spares it, a direct drop cancels it, the next turn fails over to the relay), listen window (30 s, unlimited, setting), say word cues follow playback, turn acknowledgement (chirp + thinking: which ends ack, opt-outs, setting, screen owners, cut by the next job), shake to talk (a local listen at once, adopted by the relay with its job id + end of turn and the audio replayed, or ending quietly: unclaimed / declined / link down; never over another owner, the setting, or a relay that does not adopt), shake settle trim (510 ms: stillness confirmed, capped 600, no IMU), uplink resend in order + overflow drops oldest + flush deadline, listener reactions (hints, warmup, idle off, owners, the relay's reaction never cut short, the baseline while a voice talks), soak: 200 turn rounds (say cues/marks, reacts/hints, shake adopt/decline, link drop, resend, no_speech, failed says) give back every block");
+    puts("LINK AUDIO/PAIR PASS: job tags begin/end on every path, paced PCM, final playback drain, errors, cmd-time text/mood, explicit moods outlive jobs, pairing reasons, board caps, listening ring (+ ring_color), ask cancellation, listen_stop (turn_end; no_speech never acknowledged), the direct voice link (every sample teed in 100 ms chunks, the phone's end of turn; a whole turn the phone runs with the relay down: shake, adopt, frames, end, say, say.done all direct; a relay drop spares it, a direct drop cancels it, the next turn fails over to the relay), listen window (30 s, unlimited, setting), say word cues follow playback, turn acknowledgement (chirp + thinking: which ends ack, opt-outs, setting, screen owners, cut by the next job), shake to talk (a local listen at once, adopted by the relay with its job id + end of turn and the audio replayed, or ending quietly: unclaimed / declined / link down; never over another owner, the setting, or a relay that does not adopt), shake settle trim (510 ms: stillness confirmed, capped 600, no IMU), uplink resend in order + overflow drops oldest + flush deadline, listener reactions (hints, warmup, idle off, owners, the relay's reaction never cut short, the baseline while a voice talks), soak: 200 turn rounds (say cues/marks, reacts/hints, shake adopt/decline, link drop, resend, no_speech, failed says) give back every block");
 }

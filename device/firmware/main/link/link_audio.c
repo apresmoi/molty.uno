@@ -603,6 +603,7 @@ typedef struct {
     uint32_t ct_base;                       /* samples trimmed before the first kept one */
     /* the frame being filled: chunk levels (one byte per 100 ms of the stream) + saturation */
     double lv_acc; uint32_t lv_n; uint8_t lv[UPLINK_LV_MAX]; uint8_t nlv; uint32_t clip;
+    size_t direct;                          /* samples of acc already on the direct link */
     int32_t peak;
     link_ack_t ack; bool acked;             /* the acknowledgement: decided as the end frame is queued */
     uint32_t t_mic0;                        /* ms the mic opened */
@@ -622,11 +623,19 @@ static void decide_ack(rec_t *r)
     r->acked = true;
 }
 
+/* acc's samples not yet on the direct link go to the phone (local_voice.h): every 100 ms chunk as it fills, not
+ * the relay's 300 ms frame, so the phone's end of turn hears the quiet a chunk after it starts */
+static void rec_direct(rec_t *r, bool end)
+{
+    if (r->have > r->direct || end) local_voice_frame(r->h.stream, r->acc + r->direct, r->have - r->direct, end);
+    r->direct = r->have;
+}
+
 /* The frame in acc goes into the uplink (end: the listen's last, with its reason). */
 static void rec_emit(rec_t *r, bool end)
 {
     if (link_e2e_is_private()) {
-        r->have = 0; r->nlv = 0; r->clip = 0;
+        r->have = 0; r->direct = 0; r->nlv = 0; r->clip = 0;
         if (end) r->lv_n = 0, r->lv_acc = 0;
         return;
     }
@@ -649,8 +658,8 @@ static void rec_emit(rec_t *r, bool end)
     } else if (relay) {
         up_lock(); uplink_push(&s_up, &m, r->acc); up_unlock();
     }
-    local_voice_frame(r->h.stream, r->acc, r->have, end);   /* the same frame, straight to the phone (local_voice.h) */
-    r->have = 0; r->nlv = 0; r->clip = 0;
+    rec_direct(r, end);   /* the rest of the frame, straight to the phone */
+    r->have = 0; r->direct = 0; r->nlv = 0; r->clip = 0;
     if (end) r->lv_n = 0, r->lv_acc = 0;
     up_kick();
 }
@@ -683,7 +692,7 @@ static void rec_take(rec_t *r, const int16_t *pcm, size_t got)
         r->have += n; r->done += n; pcm += n; got -= n;
         r->verdict = vad_feed(&r->vad, pcm - n, n);
         if (r->verdict == VAD_CONTINUE && r->done == r->total) r->verdict = VAD_END_MAX;   /* window < one VAD frame */
-        if (r->have < REC_FRAME_SAMPLES && r->verdict == VAD_CONTINUE) continue;
+        if (r->have < REC_FRAME_SAMPLES && r->verdict == VAD_CONTINUE) { if (!r->lv_n) rec_direct(r, false); continue; }
         const bool end = r->verdict != VAD_CONTINUE;
         if (end) {
             s_end_reason = vad_reason(r->verdict); s_speech_ms = r->vad.speech_ms;

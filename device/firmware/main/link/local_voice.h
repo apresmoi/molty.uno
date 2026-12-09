@@ -20,7 +20,7 @@
 
 /** Starts the link's task (after link_identity_init and the network). No mic: does nothing. */
 esp_err_t local_voice_init(void);
-/** Audio task: one mic frame of listen `job`, as it goes into the relay's uplink. Never blocks
+/** Audio task: a 100 ms chunk of listen `job` (at most; the end may be shorter or empty), as it fills. Never blocks
  *  on the network: dropped when the link is down or behind (the relay's copy covers it). */
 void local_voice_frame(const char *job, const int16_t *pcm, size_t n, bool end);
 /** The phone proved the key and the link is up now. Any task. */
