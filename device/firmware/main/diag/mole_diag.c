@@ -1458,12 +1458,13 @@ static esp_err_t http_wifi_ps(httpd_req_t *r)
     return httpd_resp_sendstr(r, body);
 }
 
-/* dev: force a Wi-Fi drop (the disconnect handlers, the back-off, RAM while down). POST only. */
+/* dev: force a Wi-Fi drop (the disconnect handlers, the back-off, RAM while down). POST only. ?skip=<s>: the network
+ * it was on is passed over that long (another saved one joined: a failover check), nothing saved changes. */
 static esp_err_t http_wifi_drop(httpd_req_t *r)
 {
-    const uint32_t hold = query_u32(r, "hold", 0);
-    esp_err_t e = net_wifi_drop(hold);
-    mole_diag_event(false, "wifi.drop_forced hold=%lus -> %s", (unsigned long)hold, esp_err_to_name(e));
+    const uint32_t hold = query_u32(r, "hold", 0), skip = query_u32(r, "skip", 0);
+    esp_err_t e = net_wifi_drop(hold, skip);
+    mole_diag_event(false, "wifi.drop_forced hold=%lus skip=%lus -> %s", (unsigned long)hold, (unsigned long)skip, esp_err_to_name(e));
     char body[64];
     snprintf(body, sizeof(body), "{\"ok\":%s,\"hold_s\":%lu}", e == ESP_OK ? "true" : "false", (unsigned long)hold);
     httpd_resp_set_type(r, "application/json");

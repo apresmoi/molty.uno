@@ -103,6 +103,8 @@ static wifi_retry_t       s_retry;                /* the event handler's (the de
 static esp_timer_handle_t s_retry_timer = NULL;
 static volatile bool      s_joining = false;      /* a join owns the radio: it reports its own result */
 static volatile int64_t   s_hold_until_us;        /* net_wifi_drop: no reconnect before this */
+static char               s_skip_ssid[33];        /* net_wifi_drop's skip: a pick passes this network over... */
+static volatile int64_t   s_skip_until_us;        /* ...until this (nothing saved changes) */
 
 // ── Which AP of the network to join (ap_pick.h) ──
 #define PICK_TIMEOUT_MS 5000u                     /* an all-channel scan takes about 2 s */
@@ -210,6 +212,8 @@ static void pick_done(void)
         ng++;
     }
     esp_wifi_clear_ap_list();
+    if (s_skip_ssid[0] && esp_timer_get_time() < s_skip_until_us)   /* (dev: a network passed over for a while) */
+        for (int h = 0; h < nh; h++) if (!strcmp(heard[h].ssid, s_skip_ssid)) heard[h--] = heard[--nh];
     const int k = wifi_nets_pick(&s_nets, heard, nh);   /* the network: the phone's, else the others in order */
     if (k >= 0 && strcmp(s_nets.net[k].ssid, s_ssid_buf)) {
         sta_use(&s_nets.net[k]);
@@ -396,11 +400,16 @@ static void lease_step(bool ip_lost)
     esp_wifi_disconnect();                         /* a real STA_DISCONNECTED: the reconnect joins again */
 }
 
-esp_err_t net_wifi_drop(uint32_t hold_s)
+esp_err_t net_wifi_drop(uint32_t hold_s, uint32_t skip_s)
 {
     if (!s_retry_timer) return ESP_ERR_INVALID_STATE;
     if (hold_s > 600) hold_s = 600;
+    if (skip_s > 600) skip_s = 600;
     s_hold_until_us = esp_timer_get_time() + (int64_t)hold_s * 1000000;
+    const size_t n = skip_s ? strnlen(s_ssid_buf, sizeof(s_skip_ssid) - 1) : 0;
+    memcpy(s_skip_ssid, s_ssid_buf, n);
+    s_skip_ssid[n] = '\0';
+    s_skip_until_us = esp_timer_get_time() + (int64_t)skip_s * 1000000;
     ESP_LOGW(TAG, "Wi-Fi drop forced (dev), no reconnect for %lu s", (unsigned long)hold_s);
     return esp_wifi_disconnect();                  /* a real STA_DISCONNECTED: the drop path, retried */
 }
