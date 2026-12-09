@@ -252,6 +252,7 @@ final class LocalVoice implements Closeable {
         }
         /** Sealed and written together, so the counters follow the wire. */
         synchronized boolean send(byte type, byte[] body) {
+            if (!fits(body.length)) return false;   // Molty drops the link on a record over its limit
             try {
                 write(out, session.seal(type, body));
                 return true;
@@ -373,6 +374,9 @@ final class LocalVoice implements Closeable {
         System.arraycopy(b, 0, out, a.length, b.length);
         return out;
     }
+
+    /** Whether a body of this many bytes fits one sealed record (its type byte and GCM tag added). */
+    static boolean fits(int bodyBytes) { return bodyBytes + 1 + 16 <= RECORD_MAX; }
 
     static byte[] read(DataInputStream in, int max) throws IOException {
         int n = in.readUnsignedShort();

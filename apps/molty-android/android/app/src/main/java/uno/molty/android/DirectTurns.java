@@ -3,6 +3,7 @@ package uno.molty.android;
 import static uno.molty.android.VoiceProtocol.json;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
@@ -155,6 +156,8 @@ final class DirectTurns implements WebSocket {
      */
     JSONObject request(String operation, JSONObject body) throws Exception {
         if (!link.takesTurns()) return null;
+        // a command bigger than one record (an atlas load of the night's paths) goes by the relay
+        if ("cmd".equals(operation) && !LocalVoice.fits(body.toString().getBytes(StandardCharsets.UTF_8).length + 64)) return null;
         if ("cmd".equals(operation)) return answer(command(body.getString("name"), body.optJSONObject("args")), COMMAND_MS);
         if (!"talk".equals(operation)) return null;
         String spoken = body.optString("say").replaceAll("\\[[^\\]]*\\]", "").replaceAll("\\s+", " ").trim();

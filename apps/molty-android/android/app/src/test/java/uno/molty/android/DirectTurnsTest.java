@@ -181,6 +181,14 @@ public class DirectTurnsTest {
             molty.text(json("t", "res", "id", refused.getString("id"), "ok", false, "error", "busy").toString());
             try { busy.get(5, TimeUnit.SECONDS); fail("a refused command passed"); }
             catch (ExecutionException e) { assertTrue(e.getCause().getMessage().contains("busy")); }
+            // a command over one record (an atlas load, 23 KB live) goes by the relay; the link stays up
+            char[] paths = new char[23000];
+            Arrays.fill(paths, 'A');
+            assertNull(local.request("cmd", json("name", "atlas.load", "args", json("paths", new String(paths)))));
+            Future<JSONObject> after = Executors.newSingleThreadExecutor().submit(() ->
+                local.request("cmd", json("name", "mood", "args", json("mood", "calm"))));
+            ok(molty, expectCmd(molty, "mood"), json("mood", "calm"));
+            assertEquals("calm", after.get(5, TimeUnit.SECONDS).getString("mood"));
             System.out.printf(Locale.ROOT, "direct turn: 900 ms of speech up and its end in %d ms, a 712 ms line paced over %d ms%n",
                 heardMs, pacedMs);
         }
