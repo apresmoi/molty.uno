@@ -16,6 +16,7 @@
 #include "mole_diag.h"
 #include "molty_board.h"
 #include "http.h"
+#include "esp_timer.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -290,9 +291,10 @@ esp_err_t pkg_cmd_list(const cJSON *args, cJSON **out)
 /* ── scenes ────────────────────────────────────────────────────────────────── */
 
 /* the installed package, parsed (one reference for the caller): the cache, else the file */
-static const char *load(const char *id, pkg_t **out)
+static const char *load(const char *id, pkg_t **out, uint32_t *read_ms, uint32_t *parse_ms)
 {
     lock();
+    *read_ms = *parse_ms = 0;
     /* (the cache is dropped wherever the store changes: no look at the store here, whose by-name lookup reads every
      * block's index, ~0.5 MB of flash in ~130 ms of cache-off slivers, a hitch in whatever moves on screen) */
     if (!(s_cache && !strcmp(s_cache->id, id))) {
@@ -301,10 +303,13 @@ static const char *load(const char *id, pkg_t **out)
         const UBaseType_t prio = uxTaskPriorityGet(NULL);
         if (prio > 1) vTaskPrioritySet(NULL, 1);
         size_t len = 0;
+        const int64_t t0 = esp_timer_get_time();
         char *buf = pkg_store_read(PKG_ROOT, id, &len);
+        const int64_t t1 = esp_timer_get_time();
         const bool stored = buf != NULL;
         const char *err;
         pkg_t *p = stored ? pkg_parse(buf, len, &err) : NULL;
+        *read_ms = (uint32_t)((t1 - t0) / 1000); *parse_ms = (uint32_t)((esp_timer_get_time() - t1) / 1000);
         pkg_store_free(buf);
         if (prio > 1) vTaskPrioritySet(NULL, prio);
         if (!p) { unlock(); return stored ? "bad_package" : "not_installed"; }
@@ -326,13 +331,18 @@ static const char *scene_start(const cJSON *args, mole_scene_op_t op, cJSON **ou
         (ttl && (!cJSON_IsNumber(ttl) || ttl->valuedouble < 1 || ttl->valuedouble > SCENE_TTL_MAX)))
         return "invalid_args";
     pkg_t *p;
-    const char *e = load(id, &p);
+    uint32_t read_ms, parse_ms;
+    const char *e = load(id, &p, &read_ms, &parse_ms);
     if (e) return e;
+    const int64_t t0 = esp_timer_get_time();
     scene_t *sc = scene_build(p, layout, params, ttl ? (float)ttl->valuedouble : 0.f, &e);
     pkg_unref(p);
     if (!sc) return e;
     const float ttl_s = sc->ttl;
+    const int64_t t1 = esp_timer_get_time();
     if (mole_creature_select("fluid") != ESP_OK || mole_fluid_scene(op, sc) != ESP_OK) { scene_free(sc); return "busy"; }
+    mole_diag_event(false, "scene.cmd %s %s: read %ums parse %ums build %ums hand %ums", id, layout, (unsigned)read_ms, (unsigned)parse_ms,
+                    (unsigned)((t1 - t0) / 1000), (unsigned)((esp_timer_get_time() - t1) / 1000));
     if (op == MOLE_SCENE_PLAY) link_ask_cancel();   /* it took the screen (a queued one waits its turn) */
     cJSON *j = cJSON_CreateObject();
     if (!j) return "oom";

@@ -247,7 +247,8 @@ static void     floor_setting_load(void);
 static int      s_req_act = -1;                 /* an agent's action (act / a say's mark)  */
 static bool     s_req_spoke = false;            /* a say played to its end                 */
 /* scenes (mole_fluid_scene): ops wait here for the task, which owns the player */
-typedef struct { mole_scene_op_t op; scene_t *sc; } scene_op_t;
+typedef struct { mole_scene_op_t op; scene_t *sc; int64_t at; } scene_op_t;
+static int64_t s_scene_at, s_scene_took;   /* the playing scene's command and when this task took it (us; 0: logged) */
 static scene_op_t s_scene_ops[SCENE_QUEUE_MAX + 2];
 static int        s_scene_nops, s_scene_nq;      /* pending ops; the player's queue (task's copy) */
 static bool     s_req_regrid = false;           /* rebuild the grid: hot fields moved (shed / allow internal) */
@@ -2381,7 +2382,10 @@ static void fluid_task(void *arg) {
          * (speaking, listening) moods the voice, never takes the screen back to the creature. A scene that came this
          * frame counts as up: a say right behind its scene.play (the phone's direct turns) is its subtitle too. */
         for (int q = 0; q < nsops; q++) {                   /* scenes, in the order they came */
-            if (sops[q].op == MOLE_SCENE_PLAY) { if (s_cur != ST_SCENE || !scene_renew(&s_sp, sops[q].sc)) scene_play(&s_sp, sops[q].sc); }
+            if (sops[q].op == MOLE_SCENE_PLAY) {
+                if (s_cur != ST_SCENE || !scene_renew(&s_sp, sops[q].sc)) scene_play(&s_sp, sops[q].sc);
+                s_scene_at = sops[q].at; s_scene_took = esp_timer_get_time();
+            }
             else if (sops[q].op == MOLE_SCENE_CLEAR) scene_clear(&s_sp);
             else if (!scene_queue(&s_sp, sops[q].sc)) scene_free(sops[q].sc);
         }
@@ -2502,6 +2506,11 @@ static void fluid_task(void *arg) {
                 next += fd_asleep(&s_dir) ? FLUID_SLEEP_US : FLUID_FRAME_US;
                 molty_display_te(&te, false);
                 te_at = 0;
+            }
+            if (s_scene_at && s_cur == ST_SCENE && !fluid_draw_morphing(s_draw)) {   /* the scene whole on the panel */
+                mole_diag_event(false, "scene.up %ums after its command (taken at %ums)", (unsigned)((esp_timer_get_time() - s_scene_at) / 1000),
+                                (unsigned)((s_scene_took - s_scene_at) / 1000));
+                s_scene_at = 0;
             }
             te_n = te.total;
             const int64_t w = esp_timer_get_time();
@@ -3494,7 +3503,7 @@ esp_err_t mole_fluid_scene(mole_scene_op_t op, scene_t *sc) {
     int nq = s_scene_nq;
     for (int q = 0; q < s_scene_nops; q++) nq = s_scene_ops[q].op == MOLE_SCENE_QUEUE ? nq + 1 : 0;
     const bool full = s_scene_nops >= (int)(sizeof(s_scene_ops) / sizeof(s_scene_ops[0])) || (op == MOLE_SCENE_QUEUE && nq >= SCENE_QUEUE_MAX);
-    if (!full) s_scene_ops[s_scene_nops++] = (scene_op_t){ op, sc };
+    if (!full) s_scene_ops[s_scene_nops++] = (scene_op_t){ op, sc, esp_timer_get_time() };
     xSemaphoreGive(s_mutex);
     return full ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
