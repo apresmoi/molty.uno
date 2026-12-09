@@ -129,7 +129,7 @@ static inline SemaphoreHandle_t xSemaphoreCreateCounting(uint32_t max, uint32_t 
 void web_sdk_seed(uint32_t seed);                  /* esp_random from here on */
 void web_sdk_clock(int64_t us);                    /* esp_timer_get_time from here on */
 void web_sdk_clock_once(int64_t us);               /* ... but its next answer is this */
-void web_sdk_cpu(double x);                        /* 0: it stands still in a task; x: it runs at x times the wall clock */
+void web_sdk_cpu(double x);                        /* 0: it stands still in a task; x: it runs at x times the wall clock (the page only) */
 /** The device's cost model instead (us > 0, with web_sdk_cpu 0): the clock moves by `us` for each unit of work the
  *  firmware counts (web_sdk_work: the drawing's cache, a shape over a pixel), the same on every computer; 0 off. */
 void web_sdk_work_cost(double us);
