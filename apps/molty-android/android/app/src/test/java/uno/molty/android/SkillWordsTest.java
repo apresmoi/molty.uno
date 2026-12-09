@@ -51,6 +51,8 @@ public class SkillWordsTest {
         assertEquals("Play a samba rhythm.", SkillWords.correct("Play a samba rhythm."));
         assertEquals("I saw a zombie movie.", SkillWords.correct("I saw a zombie movie."));
         assertEquals("Play a samba.", SkillWords.correct("Play a zombie."));
+        assertEquals("Can you stop the rhythm?", SkillWords.correct("Can you stop the rhythm?"));
+        assertEquals("¿Cómo se llamaba el ritmo que te dije?", SkillWords.correct("¿Cómo se llamaba el ritmo que te dije?"));
         assertEquals("Play the zombie song for my kids.", SkillWords.correct("Play the zombie song for my kids."));
         assertEquals("Play a bossa nova beat.", SkillWords.correct("Play a bossa nova beat."));
     }

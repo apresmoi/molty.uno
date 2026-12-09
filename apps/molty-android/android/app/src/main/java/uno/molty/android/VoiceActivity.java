@@ -948,7 +948,7 @@ public final class VoiceActivity extends Activity {
                     }
                 }
             }
-            if (VoiceService.talkerModel(incoming) == null) throw new IOException("Missing " + VoiceService.MODELS[0]);
+            if (VoiceService.talkerModel(incoming) == null) throw new IOException("Missing " + VoiceService.MODELS[1]);
             for (String file : new String[]{"language.bin", "en/encoder.onnx", "es/encoder.onnx", "alba.wav",
                 "pocket/lm_main.int8.onnx", "daniela/es_AR-daniela-high.onnx", "parakeet/encoder.int8.onnx"}) {
                 if (!new File(incoming, file).isFile()) throw new IOException("Missing " + file);

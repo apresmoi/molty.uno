@@ -19,10 +19,15 @@ public final class VoiceService extends Service {
     static final OkHttpClient HTTP = new OkHttpClient.Builder().followRedirects(false)
         .pingInterval(20, TimeUnit.SECONDS).build();
     static final MediaType JSON = MediaType.get("application/json");
-    /** Talker and router weights, newest first; the older file stays as a fallback. */
-    static final String[] MODELS = {"s6_r4_06_100_q8_0.gguf", "qwen3-0.6b-s4-q8_0.gguf"};
-    static String talkerModel(File models) {
-        for (String name : MODELS) if (new File(models, name).isFile()) return name;
+    /** Talker and router weights, newest first; the older files stay as fallbacks. */
+    static final String[] MODELS = {"s7_full_q8_0.gguf", "s6_r4_06_100_q8_0.gguf", "qwen3-0.6b-s4-q8_0.gguf"};
+    static String talkerModel(File models) { return talkerModel(models, ""); }
+
+    /** The voice setting "router" set to "6" keeps the stage 6 router while stage 7 is installed (a rollback). */
+    static String talkerModel(File models, String router) {
+        for (String name : MODELS) {
+            if (!("6".equals(router) && name.startsWith("s7")) && new File(models, name).isFile()) return name;
+        }
         return null;
     }
 
@@ -129,9 +134,10 @@ public final class VoiceService extends Service {
         try {
             status = "Loading models";
             File files = new File(getFilesDir(), "models");
-            String model = talkerModel(files);
+            String model = talkerModel(files, getSharedPreferences("voice", MODE_PRIVATE).getString("router", ""));
             if (model == null) throw new IOException("Import the model pack first");
-            event("", "talker_model", json("file", model));
+            PhoneRouting.stage = model.startsWith("s7") ? 7 : 6;
+            event("", "talker_model", json("file", model, "stage", PhoneRouting.stage));
             languages = new PhoneLanguage(new File(files, "language.bin"));
             speech = new Speech(port());
             agent.attachSpeech(speech);
@@ -436,6 +442,7 @@ public final class VoiceService extends Service {
                 String transcript = text;
                 int lang = listen.language;
                 long end = listen.estimatedEnd == 0 ? began : listen.estimatedEnd;
+                open(listen, transcript, lang, end);
                 Future<String> early = (lang + transcript).equals(listen.routed) ? listen.route : null;
                 if (early == null && listen.route != null) listen.route.cancel(false);
                 agentWork.execute(() -> {
@@ -452,6 +459,12 @@ public final class VoiceService extends Service {
             fail(id, e);
             send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition failed"));
         } finally { starts.remove(id); }
+    }
+
+    /** A birth chart's turn opens with the sky's intro while stage 7 reads the date (PhoneAgent.opener); not before
+     *  Molty's turn end, since Molty refuses a line while it still listens. */
+    private void open(Listen listen, String text, int lang, long end) {
+        if (PhoneRouting.stage == 7 && PhoneRouting.BIRTH.matcher(text).find()) agent.opener(listen.turn, lang, end);
     }
 
     private void trace(WebSocket ws, String id, Listen listen, Long finalMs) {

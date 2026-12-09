@@ -13,7 +13,9 @@ final class SkillWords {
         "rhythm", "beat", "groove", "ritmo", "toca", "tocame", "pone", "poneme"));
     private static final Set<String> PLAY = new HashSet<>(Arrays.asList("play", "toca", "tocame", "pone", "poneme"));
     private static final Set<String> KEEP = new HashSet<>(Arrays.asList(
-        "simple", "sample", "symbol", "sober", "some", "same", "summer", "number", "rhythm", "ritmo"));
+        "simple", "sample", "symbol", "sober", "some", "same", "summer", "number", "rhythm", "ritmo",
+        // words a rhythm turn says that sound one consonant off samba: "stop the rhythm", "¿cómo se llamaba el ritmo?"
+        "stop", "step", "llamaba", "llamada", "lambda"));
 
     /** How the recognizers hear "Molty" when it is said to Molty (owner's live session: "Multi", "Moldigan"). */
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile(

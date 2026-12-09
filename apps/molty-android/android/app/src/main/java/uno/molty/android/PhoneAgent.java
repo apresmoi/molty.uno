@@ -144,7 +144,29 @@ final class PhoneAgent {
         return chosen;
     }
 
+    private static JSONObject routerTimings() {
+        JSONObject t = PhoneRouting.timings;
+        return t == null ? null : json("prompt_n", t.optInt("prompt_n"), "prompt_ms", Math.round(t.optDouble("prompt_ms")),
+            "predicted_n", t.optInt("predicted_n"), "predicted_ms", Math.round(t.optDouble("predicted_ms")));
+    }
+
+    private volatile String openedTurn = "";
+
+    /**
+     * Stage 7 reads a birth's date, time and place itself, which keeps the router busy about 1.3 s: Molty says the sky's
+     * intro at once instead, and the turn goes on after it (no second opener or gap line).
+     */
+    void opener(String turn, int lang, long end) {
+        openedTurn = turn;
+        lastTurn = turn;
+        lastEnd = end;
+        String line = Speech.INTROS[lang][0];
+        events.record(turn, "opener", json("text", line));
+        voice.submit(() -> trySpeak(turn, line));
+    }
+
     void answer(String turn, String transcript, int lang, long end, String plan, int port) {
+        boolean opened = turn.equals(openedTurn);
         turnLanguage = lang;
         lastTurn = turn;
         lastEnd = end;
@@ -153,18 +175,18 @@ final class PhoneAgent {
         events.record(turn, "brief", json("text", brief));
         events.record(turn, "route", json("route", route, "detail", detail,
             "language", lang == 1 ? "es" : "en", "end_elapsed_ms", end,
-            "choose_ms", SystemClock.elapsedRealtime() - end));
+            "choose_ms", SystemClock.elapsedRealtime() - end, "router", routerTimings()));
         try {
             if ("answer".equals(route) && !detail.isEmpty()) {
                 warm(transcript, detail, port, 700);
                 speak(turn, detail);
             } else if ("tool".equals(route)) {
-                skill(turn, detail, transcript, lang, port);
+                skill(turn, detail, transcript, lang, port, opened);
             } else {
-                String line = gap(lang);
-                events.record(turn, "delegate_gap", json("text", line));
+                String line = opened ? Speech.INTROS[lang][0] : gap(lang);
+                if (!opened) events.record(turn, "delegate_gap", json("text", line));
                 Future<?> lead = voice.submit(() -> {
-                    trySpeak(turn, line);
+                    if (!opened) trySpeak(turn, line);
                     try { command("mood", json("mood", "thinking")); } catch (Exception ignored) {}
                 });
                 delegate(turn, transcript, lang, line, lead, port);
@@ -182,7 +204,7 @@ final class PhoneAgent {
     }
 
     /** A skill's turn: the screen appears as Molty starts the skill's own line (an opener only when it is late). */
-    private void skill(String turn, String detail, String transcript, int lang, int port) throws Exception {
+    private void skill(String turn, String detail, String transcript, int lang, int port, boolean opened) throws Exception {
         // the screen appears as Molty starts the skill's own line (an opener only when it is late); firmware
         // without scene_turns ended a scene when a line spoken over it ended, so there the line goes first.
         // A follow-up over a live scene updates it in place.
@@ -192,7 +214,7 @@ final class PhoneAgent {
         try {
             skill = planned.get(PhoneSkills.LINE_BUDGET_MS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException late) {
-            voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
+            if (!opened) voice.submit(() -> trySpeak(turn, skills.intro(detail, lang)));
             skill = planned.get();
         }
         String line = skill.say;
@@ -348,7 +370,7 @@ final class PhoneAgent {
             events.record(turn, "agent_action", json("action", action));
             lead.get();
             if (!action.matches(ACTIONS)) throw new IOException("Unknown action " + action);
-            skill(turn, action, transcript, lang, port);
+            skill(turn, action, transcript, lang, port, turn.equals(openedTurn));
             return;
         }
         warm(transcript, sanitize(all.toString().trim()), port, 0);

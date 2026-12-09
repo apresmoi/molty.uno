@@ -24,4 +24,15 @@ public class PhoneRoutingTest {
         assertEquals("tool rhythm samba", PhoneRouting.asked("Tocá una samba porque me aburro.", "tool rhythm samba"));
         assertEquals("answer Because of Rayleigh scattering.", PhoneRouting.asked("Why is the sky blue?", "answer Because of Rayleigh scattering."));
     }
+
+    @Test
+    public void stage7BirthGetsItsPlacesOffset() {
+        java.time.ZoneId home = java.time.ZoneId.of("America/Argentina/Buenos_Aires");
+        assertEquals("tool astro chart 1985-03-03T09:30-03:00", PhoneRouting.birth("tool astro chart 1985-03-03 09:30 Rosario", home));
+        assertEquals("tool astro chart 1985-07-03T09:30+02:00", PhoneRouting.birth("tool astro chart 1985-07-03 9:30 Madrid", home));
+        assertEquals("tool astro chart 1985-03-03T21:15-05:00", PhoneRouting.birth("tool astro chart 1985-03-03 21:15 new_york", home));
+        assertEquals("delegate", PhoneRouting.birth("tool astro chart 1985-02-30 09:30 Rosario", home));
+        assertEquals("tool astro chart", PhoneRouting.birth("tool astro chart", home));
+        assertEquals("tool waves E minor", PhoneRouting.birth("tool waves E minor", home));
+    }
 }

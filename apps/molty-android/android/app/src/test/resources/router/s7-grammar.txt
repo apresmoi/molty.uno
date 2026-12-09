@@ -1,0 +1,11 @@
+root ::= "answer " line | "delegate" | "tool " skill
+skill ::= s0 | s1 | s2 | s3 | s4 | s5 | s6
+line ::= [^\r\n]+
+val ::= [^ \r\n]+
+s0 ::= "astro" (" tonight" | " chart" (" " val " " val " " val)? | " eclipse")
+s1 ::= "atlas" (" " ("orion" | "rigel" | "where" | "tonight"))
+s2 ::= "rhythm" (" " ("samba" | "bossa-nova") | " slower" | " stop")
+s3 ::= "waves" ((" " ("C" | "C#" | "D" | "Eb" | "E" | "F" | "F#" | "G" | "Ab" | "A" | "Bb" | "B"))? " " ("major" | "minor") | " stop")
+s4 ::= "screen" (" clear")
+s5 ::= "act" (" nod")
+s6 ::= "mood" (" happy")

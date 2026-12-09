@@ -3,13 +3,14 @@
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an installed Android NDK}"
-test "$#" = 3 || { echo "Usage: $0 /path/to/llama-server /path/to/s6_r4_06_100_q8_0.gguf /absolute/output.zip"; exit 2; }
+# Router weights keep their file names (VoiceService.MODELS): s7_full_q8_0.gguf, and s6_r4_06_100_q8_0.gguf to roll back to.
+test "$#" -ge 3 || { echo "Usage: $0 /path/to/llama-server /path/to/s7_full_q8_0.gguf [/path/to/s6_r4_06_100_q8_0.gguf] /absolute/output.zip"; exit 2; }
 llama="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-gguf="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
-output="$3"
+ggufs=()
+for g in "${@:2:$#-2}"; do test -f "$g"; ggufs+=("$(cd "$(dirname "$g")" && pwd)/$(basename "$g")"); done
+output="${@: -1}"
 [[ "$output" = /* && ! -e "$output" ]]
 test -f "$llama"
-test -f "$gguf"
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
 cd "$temp"
@@ -119,7 +120,7 @@ python3 "$app/scripts/check-native-alignment.py" native-runtime/*.so
 mkdir -p "$libs"
 cp native-runtime/*.so "$libs/"
 for job in "$en" "$es" "$parakeet" "$pocket" "$daniela" "$lola"; do wait "$job"; done
-ln "$gguf" models/s6_r4_06_100_q8_0.gguf || cp "$gguf" models/s6_r4_06_100_q8_0.gguf
+for g in "${ggufs[@]}"; do ln "$g" "models/$(basename "$g")" || cp "$g" "models/$(basename "$g")"; done
 uv run --no-project --with py3langid==0.4.0 python "$app/scripts/export-language.py" models/language.bin
 cd models
 zip -q -r "$output" .
