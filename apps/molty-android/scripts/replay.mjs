@@ -223,6 +223,7 @@ function score(c, r) {
       replied: reply.length > 0,
       skill: c.skill ? skills.has(skill[0]) && (!task || skill.at(-1) === task || skill[0] !== c.skill) : null,
       recall: c.recall ? reply.toLowerCase().includes(c.recall.toLowerCase()) : null,
+      claims: c.forbid ? !new RegExp(c.forbid, 'i').test(reply) : null,
       scene_first: c.route === 'skill' && scene ? scene.at <= (r.firstSay ?? Infinity) + 300 : null,
       fast: r.firstSay !== null && r.firstSay - r.speechEnd < 1000,
       done: !r.timedOut,

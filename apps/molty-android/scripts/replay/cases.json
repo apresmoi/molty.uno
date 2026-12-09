@@ -776,5 +776,96 @@
   "skill": "rhythm",
   "command": "stop",
   "recall": "paré"
+ },
+ {
+  "id": "en-owner-01",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "What's up Molty, how are you doing?",
+  "route": "answer"
+ },
+ {
+  "id": "en-owner-02",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "Show me Orion.",
+  "route": "skill",
+  "skill": "atlas",
+  "command": "orion"
+ },
+ {
+  "id": "en-owner-03",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "My chart is for the third of March, nineteen eighty five. I was born in Rosario at nine thirty A M. Can you load it please?",
+  "route": "delegate",
+  "skill": "astro",
+  "recall": "March 3, 1985",
+  "forbid": "toc[aá] la pantalla|tap the screen|cerramos|chart is set|your chart is ready|tu carta (est[aá]|qued[oó])|I (showed|loaded|played)|ascendant|ascendente"
+ },
+ {
+  "id": "en-owner-04",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "Show me my chart.",
+  "route": "skill",
+  "skill": "astro",
+  "recall": "March 3, 1985"
+ },
+ {
+  "id": "es-owner-01",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Mostrame cómo hago un mi menor.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "mi menor"
+ },
+ {
+  "id": "es-owner-02",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Por favor, tocá mi menor.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "mi menor"
+ },
+ {
+  "id": "es-owner-03",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Podés hacer un re menor.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "re menor"
+ },
+ {
+  "id": "es-owner-04",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "No, quiero que me muestres un re menor en el Molty, acá en la pantalla.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "re menor"
+ },
+ {
+  "id": "es-owner-05",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Cerrá esto, no quiero ver más esta aplicación.",
+  "route": "skill",
+  "skill": "screen",
+  "recall": "Listo",
+  "forbid": "toc[aá] la pantalla|tap the screen|cerramos|chart is set|your chart is ready|tu carta (est[aá]|qued[oó])|I (showed|loaded|played)|ascendant|ascendente"
+ },
+ {
+  "id": "es-owner-06",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Mi carta natal es del tres de marzo de mil novecientos ochenta y cinco, a las nueve y media de la mañana, en Rosario. Mostrala.",
+  "route": "delegate",
+  "skill": "astro",
+  "recall": "3 de marzo de 1985",
+  "forbid": "toc[aá] la pantalla|tap the screen|cerramos|chart is set|your chart is ready|tu carta (est[aá]|qued[oó])|I (showed|loaded|played)|ascendant|ascendente"
  }
 ]
