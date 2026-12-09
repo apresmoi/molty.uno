@@ -128,6 +128,11 @@ final class Speech {
 
     interface Audio { void send(byte[] pcm) throws IOException; }
 
+    /** Voices a word and drops it, so a voice swapped out since the last turn is back before the reply. */
+    void wake(int language) {
+        try { render(language == 1 ? "Sí." : "Yes.", language, pcm -> {}); } catch (IOException ignored) {}
+    }
+
     void warm() throws IOException {
         for (int language = 0; language < LINES.length; language++) warm(language);
     }

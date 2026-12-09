@@ -34,6 +34,8 @@ public final class VoiceService extends Service {
     private final ExecutorService refiner = Executors.newSingleThreadExecutor();
     private final ExecutorService prefill = Executors.newSingleThreadExecutor();
     private final AtomicBoolean prefilling = new AtomicBoolean();
+    private final ExecutorService waker = Executors.newSingleThreadExecutor();
+    private volatile long lastWake;
     private final Map<String, Listen> listens = new HashMap<>();
     private final Map<String, Future<?>> synthesis = new ConcurrentHashMap<>();
     private final Map<String, Long> starts = new ConcurrentHashMap<>();
@@ -251,6 +253,7 @@ public final class VoiceService extends Service {
                                 Math.max(0, language), m.optString("turn_id"));
                             listens.put(id, listen);
                             listen.hear(ws, id);
+                            wake(listen.language);
                         } catch (IOException e) {
                             send(ws, json("t", "stt.final", "id", id, "error", "Speech recognition unavailable"));
                             throw e;
@@ -600,6 +603,27 @@ public final class VoiceService extends Service {
         return call;
     }
 
+    /**
+     * Out of use for a minute or two Android swaps the models out (the router had 1.6 MB resident, 890 MB swapped):
+     * the first pass then read them back for seconds. A listen's start touches each one while the person speaks.
+     */
+    private void wake(int lang) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastWake < 20000) return;
+        lastWake = now;
+        try {
+            waker.execute(() -> {
+                PhoneRouting.wake(talkerPort, agent.talkerContext());
+                try (Speech.Connection refine = speech.open('Q')) {
+                    refine.socket.setSoTimeout(5000);
+                    refine.write(new byte[8000]);
+                    refine.read();
+                } catch (IOException ignored) {}
+                speech.wake(lang);
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
     private void prefill(String id, String text, int lang) {
         if (!prefilling.compareAndSet(false, true)) return;
         try {
@@ -675,6 +699,7 @@ public final class VoiceService extends Service {
         agent.close();
         local.close();
         prefill.shutdownNow();
+        waker.shutdownNow();
         try { relay.execute(this::clearTurns); } catch (RejectedExecutionException ignored) {}
         relay.shutdown();
         if ("Connected".equals(status) || "Loading models".equals(status) || "Connecting".equals(status)) status = "Stopped";
