@@ -464,6 +464,7 @@ static void sample_tasks(int64_t elapsed_us)
 static int top_tasks_str(char *buf, size_t cap, int k)
 {
     int o = 0;
+    buf[0] = '\0';                                 /* (no tasks sampled yet: an empty list, not the stack's bytes) */
     portENTER_CRITICAL(&s_task_mux);
     int shown = 0;
     for (int i = 0; i < s_ntasks && shown < k; i++) {
