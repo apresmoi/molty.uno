@@ -20,7 +20,7 @@ trap 'rm -rf "$OUT"' EXIT
 cc -std=c11 -Wno-deprecated-declarations -I"$IDF_JSON" -c "$IDF_JSON/cJSON.c" -o "$OUT/cJSON.o"
 cc -std=c11 -Wall -Wextra -Werror -O2 \
   -I"$MAIN/pkg" -I"$IDF_JSON" \
-  "$HERE/pkg_test.c" "${PKG_SRC:-$MAIN/pkg/pkg_parse.c}" "$MAIN/pkg/pkg_store.c" \
+  "$HERE/pkg_test.c" "${PKG_SRC:-$MAIN/pkg/pkg_parse.c}" "$MAIN/pkg/pkg_store.c" "$MAIN/pkg/pkg_cache.c" \
   "$OUT/cJSON.o" -lm -o "$OUT/pkg_test"
 "$OUT/pkg_test" "$HERE/fixtures/shapes.json"
 

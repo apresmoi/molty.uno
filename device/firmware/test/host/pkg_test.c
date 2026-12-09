@@ -16,6 +16,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "pkg_parse.h"
 #include "pkg_store.h"
+#include "pkg_cache.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -394,6 +395,45 @@ static void test_store(void) {
     free(buf);
 }
 
+/* the parsed scene packages kept (pkg_cache.h): most recent first, PKG_CACHE_N and PKG_CACHE_BYTES at most, the
+ * least recent going first, an id's newer parse in its place, dropped by id or whole; each reference given back */
+static pkg_t *cache_pkg(const char *id, size_t cap) {
+    const char *err;
+    pkg_t *p = pkg_parse(s_fix, s_fix_len, &err);
+    if (!p) return NULL;
+    snprintf(p->id, sizeof(p->id), "%s", id);
+    if (cap) p->cap = cap;   /* (as big an arena as the case needs) */
+    return p;
+}
+static int cache_ids(const pkg_cache_t *c, char *out) {
+    int n = 0; out[0] = 0;
+    for (int i = 0; i < PKG_CACHE_N && c->p[i]; i++, n++) { strcat(out, c->p[i]->id); strcat(out, " "); }
+    return n;
+}
+static void test_cache(void) {
+    pkg_cache_t c = { 0 };
+    char ids[200];
+    pkg_t *a = cache_pkg("a", 0), *b = cache_pkg("b", 0);
+    pkg_ref(a);                                         /* (the test's own: it outlives the cache's) */
+    pkg_cache_put(&c, a); pkg_cache_put(&c, b);
+    CHECK(cache_ids(&c, ids) == 2 && !strcmp(ids, "b a "), "cache: most recent first (%s)", ids);
+    CHECK(pkg_cache_get(&c, "a") == a && cache_ids(&c, ids) == 2 && !strcmp(ids, "a b "), "cache: a hit moves to the front (%s)", ids);
+    CHECK(!pkg_cache_get(&c, "zz"), "cache: a miss is NULL");
+    pkg_cache_put(&c, cache_pkg("c", 0)); pkg_cache_put(&c, cache_pkg("d", 0)); pkg_cache_put(&c, cache_pkg("e", 0));
+    CHECK(cache_ids(&c, ids) == PKG_CACHE_N && !strcmp(ids, "e d c a "), "cache: %d at most, the least recent gone (%s)", PKG_CACHE_N, ids);
+    pkg_cache_put(&c, cache_pkg("c", 0));
+    CHECK(cache_ids(&c, ids) == PKG_CACHE_N && !strcmp(ids, "c e d a "), "cache: an id's newer parse in its place (%s)", ids);
+    pkg_cache_put(&c, cache_pkg("big", PKG_CACHE_BYTES - 1000));
+    CHECK(cache_ids(&c, ids) == 1 && !strcmp(ids, "big "), "cache: past %d bytes the least recent go (%s)", PKG_CACHE_BYTES, ids);
+    CHECK(a->refs == 1, "cache: a package gone from it is given back (%d references left)", a->refs);
+    pkg_cache_put(&c, cache_pkg("huge", 2 * PKG_CACHE_BYTES));
+    CHECK(cache_ids(&c, ids) == 1 && !strcmp(ids, "huge "), "cache: the newest stays, even past the bytes (%s)", ids);
+    pkg_cache_put(&c, cache_pkg("f", 0)); pkg_cache_drop(&c, "huge");
+    CHECK(cache_ids(&c, ids) == 1 && !strcmp(ids, "f "), "cache: dropped by id (%s)", ids);
+    pkg_cache_put(&c, a); pkg_cache_drop(&c, NULL);
+    CHECK(cache_ids(&c, ids) == 0, "cache: dropped whole (%s)", ids);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || !(s_fix = read_file(argv[1], &s_fix_len))) { printf("usage: pkg_test fixtures/shapes.json\n"); return 2; }
     sha_hex((const uint8_t *)s_fix, s_fix_len, s_sha);
@@ -405,6 +445,7 @@ int main(int argc, char **argv) {
     test_json_limits();
     test_request();
     test_store();
+    test_cache();
     char cmd[300]; snprintf(cmd, sizeof(cmd), "rm -rf %s", ROOT); if (system(cmd)) {}
     free(s_fix);
     printf("pkg_test: %d passed, %d failed\n", s_pass, s_fail);

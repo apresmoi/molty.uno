@@ -154,6 +154,7 @@ idf_component_register(
         # pkg + scene: packages (data only) and their layouts on screen (docs/PACKAGES.md)
         "pkg/pkg_parse.c"        # the strict parser (plain C, host-tested)
         "pkg/pkg_store.c"        # install / list / remove under /spiffs/pkg (plain C, host-tested)
+        "pkg/pkg_cache.c"        # the parsed scene packages kept (plain C, host-tested)
         "pkg/pkg_cmd.c"          # pkg.* + scene.* + creature.* commands, the download, /api/pkg + /api/scene + /api/creature/{list,select}
         "pkg/pkg_creature.c"     # the built-in + installed creature packages, the choice (NVS)
         "${CREATURE_BUILTIN_C}"  # the built-in table (generated above)

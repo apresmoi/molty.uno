@@ -5,6 +5,7 @@
  */
 #include "pkg_cmd.h"
 #include "pkg_store.h"
+#include "pkg_cache.h"
 #include "pkg_creature.h"
 #include "creature_player.h"
 #include "scene_player.h"
@@ -41,7 +42,7 @@
 
 /* One writer of the store at a time, and the parsed-package cache. Created on first use. */
 static _Atomic(SemaphoreHandle_t) s_lock_h;
-static pkg_t *s_cache;                 /* the last package a scene came from (one reference) */
+static pkg_cache_t s_cache;            /* the parsed scene packages (pkg_cache.h) */
 static atomic_bool s_installing;       /* from the question until the install ends */
 static pkg_req_t s_req;                /* that install (link task, then its download task) */
 
@@ -62,7 +63,7 @@ static void unlock(void) { xSemaphoreGive(atomic_load(&s_lock_h)); }
 static void drop_cache(const char *id)
 {
     lock();
-    if (s_cache && (!id || !strcmp(s_cache->id, id))) { pkg_unref(s_cache); s_cache = NULL; }
+    pkg_cache_drop(&s_cache, id);
     unlock();
 }
 
@@ -152,7 +153,7 @@ static void save_task(void *arg)
     if (!s_save.e) {   /* parsed here (this task runs under the screen's), so the first scene of it starts at once */
         const char *pe;
         pkg_t *p = pkg_parse((const char *)s_save.buf, s_req.size, &pe);
-        if (p) { lock(); pkg_unref(s_cache); s_cache = p; unlock(); }
+        if (p) { lock(); pkg_cache_put(&s_cache, p); unlock(); }
     }
     mole_diag_event(false, "pkg.save stack left %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     xTaskNotifyGive(s_save.dl);
@@ -297,7 +298,8 @@ static const char *load(const char *id, pkg_t **out, uint32_t *read_ms, uint32_t
     *read_ms = *parse_ms = 0;
     /* (the cache is dropped wherever the store changes: no look at the store here, whose by-name lookup reads every
      * block's index, ~0.5 MB of flash in ~130 ms of cache-off slivers, a hitch in whatever moves on screen) */
-    if (!(s_cache && !strcmp(s_cache->id, id))) {
+    pkg_t *p = pkg_cache_get(&s_cache, id);
+    if (!p) {
         /* reading and parsing a package takes ~0.4 s: under the screen's tasks (priority 2), so it takes their spare
          * time instead of stalling their frames (the caller waits a little longer) */
         const UBaseType_t prio = uxTaskPriorityGet(NULL);
@@ -308,18 +310,40 @@ static const char *load(const char *id, pkg_t **out, uint32_t *read_ms, uint32_t
         const int64_t t1 = esp_timer_get_time();
         const bool stored = buf != NULL;
         const char *err;
-        pkg_t *p = stored ? pkg_parse(buf, len, &err) : NULL;
+        p = stored ? pkg_parse(buf, len, &err) : NULL;
         *read_ms = (uint32_t)((t1 - t0) / 1000); *parse_ms = (uint32_t)((esp_timer_get_time() - t1) / 1000);
         pkg_store_free(buf);
         if (prio > 1) vTaskPrioritySet(NULL, prio);
         if (!p) { unlock(); return stored ? "bad_package" : "not_installed"; }
-        pkg_unref(s_cache);
-        s_cache = p;
+        pkg_cache_put(&s_cache, p);
     }
-    pkg_ref(s_cache);
-    *out = s_cache;
+    pkg_ref(p);
+    *out = p;
     unlock();
     return NULL;
+}
+
+/* every installed scene package parsed into the cache, once after boot (under the screen's tasks), so the first
+ * scene of each starts at once */
+static void warm_task(void *arg)
+{
+    (void)arg;
+    pkg_entry_t *e = heap_caps_malloc(sizeof(pkg_entry_t) * PKG_INSTALLED_MAX, MALLOC_CAP_SPIRAM);
+    const int n = e ? pkg_store_list(PKG_ROOT, e, PKG_INSTALLED_MAX) : 0;
+    int warm = 0;
+    for (int i = 0; i < n && warm < PKG_CACHE_N; i++) {
+        if (e[i].kind != PKG_SCENES) continue;
+        pkg_t *p; uint32_t r, q;
+        if (!load(e[i].id, &p, &r, &q)) { pkg_unref(p); warm++; }
+    }
+    heap_caps_free(e);
+    mole_diag_event(false, "pkg.warm %d scene packages, stack left %u", warm, (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    vTaskDelete(NULL);
+}
+void pkg_cmd_warm(void)
+{
+    if (xTaskCreate(warm_task, "pkg_warm", SAVE_STACK, NULL, 1, NULL) != pdPASS)   /* (internal stack: it reads SPIFFS) */
+        mole_diag_event(true, "pkg.warm no task");
 }
 
 static const char *scene_start(const cJSON *args, mole_scene_op_t op, cJSON **out)

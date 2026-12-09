@@ -41,3 +41,5 @@ esp_err_t atlas_cmd_show(const cJSON *args, cJSON **result);
 esp_err_t pkg_cmd_creature_select(const cJSON *args, cJSON **result);
 esp_err_t pkg_cmd_creature_list(const cJSON *args, cJSON **result);
 esp_err_t pkg_http_register(httpd_handle_t server);
+/** Parses every installed scene package into the cache from a task of its own (after the store is mounted). */
+void pkg_cmd_warm(void);
