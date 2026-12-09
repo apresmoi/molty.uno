@@ -29,11 +29,15 @@ static void quiet(void) { vTaskDelay(pdMS_TO_TICKS(100)); }   /* a frame's task 
 static void lock_wait(void) { vTaskDelay(1); }
 static uint32_t cyc_us(uint64_t c) { return (uint32_t)(c / (uint64_t)(esp_clk_cpu_freq() / 1000000)); }
 #else
-#include <time.h>
 #define FL_PSRAM
 #define FL_CALLOC(n) calloc(1, (n))
 #define FL_FREE(p)   free(p)
-static int64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
+#ifdef WEB_SDK_CLOCK                 /* (web/build.sh: the caller's clock, web_sdk.c; else a still one: never this computer's) */
+#include "esp_timer.h"
+static int64_t now_us(void) { return esp_timer_get_time(); }
+#else
+static int64_t now_us(void) { return 0; }
+#endif
 static void quiet(void) { }
 static void lock_wait(void) { }
 static uint32_t cyc_us(uint64_t c) { (void)c; return 0; }   /* (no cycle counter on the host: creature_dots.c's is 0) */
