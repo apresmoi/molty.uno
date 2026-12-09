@@ -1346,9 +1346,40 @@ static bool query_is(httpd_req_t *r, const char *key, const char *val)
     return !strcmp(v, val);
 }
 
+/* ?blocks=N: PSRAM's used blocks by size (powers of two: how many, how many bytes) and the biggest of N bytes or more:
+ * what holds the memory a scene needs */
+#define BLK_TOP 64
+typedef struct { uint32_t min, n, cnt[24], byt[24], sz[BLK_TOP]; } blocks_t;
+static bool block_seen(walker_heap_into_t h, walker_block_info_t b, void *u) {
+    (void)h; blocks_t *k = u;
+    if (!b.used) return true;
+    int e = 0; while (e < 23 && (1u << (e + 1)) <= b.size) e++;
+    k->cnt[e]++; k->byt[e] += (uint32_t)b.size;
+    if (b.size < k->min || (k->n == BLK_TOP && b.size <= k->sz[BLK_TOP - 1])) return true;
+    int i = k->n < BLK_TOP ? (int)k->n++ : BLK_TOP - 1;
+    for (; i > 0 && k->sz[i - 1] < b.size; i--) k->sz[i] = k->sz[i - 1];
+    k->sz[i] = (uint32_t)b.size;
+    return true;
+}
+static void blocks_json(cJSON *j, uint32_t min) {
+    blocks_t *k = calloc(1, sizeof(*k));
+    if (!k) return;
+    k->min = min;
+    heap_caps_walk(MALLOC_CAP_SPIRAM, block_seen, k);
+    cJSON *o = cJSON_AddObjectToObject(j, "psram_blocks"), *a = cJSON_AddArrayToObject(o, "big"), *hst = cJSON_AddArrayToObject(o, "by_size");
+    for (uint32_t q = 0; q < k->n; q++) cJSON_AddItemToArray(a, cJSON_CreateNumber(k->sz[q]));
+    for (int e = 0; e < 24; e++) if (k->cnt[e]) {   /* [from bytes, blocks, bytes] */
+        cJSON *r = cJSON_CreateArray();
+        cJSON_AddItemToArray(r, cJSON_CreateNumber(1u << e)); cJSON_AddItemToArray(r, cJSON_CreateNumber(k->cnt[e]));
+        cJSON_AddItemToArray(r, cJSON_CreateNumber(k->byt[e])); cJSON_AddItemToArray(hst, r);
+    }
+    free(k);
+}
+
 static esp_err_t http_diag(httpd_req_t *r)
 {
     cJSON *j = mole_diag_json((int)query_u32(r, "timeline", 0));
+    if (j && query_u32(r, "blocks", 0)) blocks_json(j, query_u32(r, "blocks", 0));
     if (j && query_u32(r, "fs", 0)) {   /* (the files by size: each stat is a by-name lookup reading every block's index, ~0.5 MB
                                          * of flash in ~130 ms of cache-off slivers: only when asked) */
         cJSON_DeleteItemFromObject(j, "fs");
