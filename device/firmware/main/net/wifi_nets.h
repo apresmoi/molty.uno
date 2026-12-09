@@ -6,7 +6,8 @@
  * A forget drops one. network.c keeps the list in NVS (namespace "wifi", blob "nets").
  *
  * The phone's network: its own hotspot, the one Molty was on when the phone's direct voice link came
- * up with the phone as the gateway (a link over a home network the phone shares never moves it). It
+ * up with the phone as the gateway (a link over a home network the phone shares never marks it, and
+ * takes the mark off it: an older image marked wherever the link came up). It
  * comes first whenever it is heard at WIFI_MIN_RSSI or better, so the direct link works; then the
  * other known networks in the list's order (the order they were saved in, the same every time),
  * each heard at WIFI_MIN_RSSI or better; none that well, the strongest known. Joined to another
@@ -42,6 +43,8 @@ bool wifi_nets_put(wifi_nets_t *w, const char *ssid, const char *pass);
 bool wifi_nets_drop(wifi_nets_t *w, const char *ssid);         /* forgot it; false: not known */
 void wifi_nets_set_phone(wifi_nets_t *w, const char *ssid);    /* the phone's link came up here */
 bool wifi_nets_is_phone(const wifi_nets_t *w, const char *ssid);
+/* The phone's link came up on ssid with the phone a client there: not its hotspot. True if that took its mark. */
+bool wifi_nets_not_phone(wifi_nets_t *w, const char *ssid);
 /* Keep the strongest signal of each network heard: add one scan record to heard[*n] (max entries). */
 void wifi_heard_add(wifi_heard_t *heard, int *n, int max, const char *ssid, int8_t rssi);
 /* The network to join among those heard: the phone's at WIFI_MIN_RSSI or better, else the first in

@@ -64,6 +64,13 @@ void wifi_nets_set_phone(wifi_nets_t *w, const char *ssid)
 
 bool wifi_nets_is_phone(const wifi_nets_t *w, const char *ssid) { return w->phone[0] && ssid && !strcmp(w->phone, ssid); }
 
+bool wifi_nets_not_phone(wifi_nets_t *w, const char *ssid)
+{
+    if (!wifi_nets_is_phone(w, ssid)) return false;
+    w->phone[0] = '\0';
+    return true;
+}
+
 void wifi_heard_add(wifi_heard_t *heard, int *n, int max, const char *ssid, int8_t rssi)
 {
     if (!ssid_ok(ssid)) return;

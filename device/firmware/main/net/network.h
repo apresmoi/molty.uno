@@ -25,8 +25,9 @@ bool      net_wifi_ready(void);
 /** True while the station is associated with an AP (STA_CONNECTED .. STA_DISCONNECTED; network.c
  *  listens from before esp_wifi_start, so a connect made before a later listener is not missed). */
 bool      net_wifi_associated(void);
-/** The phone's direct voice link came up with the phone as the gateway: the network Molty is on is its hotspot (net/wifi_nets.h). */
-void      net_wifi_phone_here(void);
+/** The phone's direct voice link came up: with the phone as the gateway the network Molty is on is its hotspot, the
+ *  phone's network; with the phone a client there, it is not (net/wifi_nets.h). */
+void      net_wifi_phone_here(bool gateway);
 /** Join `ssid` and, once connected, save it to NVS (namespace "wifi"). Blocks up to
  *  timeout_ms. ESP_OK connected; ESP_FAIL the AP refused / disconnected; ESP_ERR_TIMEOUT. */
 esp_err_t net_wifi_join(const char *ssid, const char *pass, uint32_t timeout_ms);

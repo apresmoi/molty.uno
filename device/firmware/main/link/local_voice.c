@@ -311,7 +311,7 @@ static void lv_task(void *arg)
                 last = c[i];
                 inet_ntoa_r(*(struct in_addr *)&c[i].addr, s_peer, sizeof(s_peer));
                 mole_diag_event(false, "voice.direct up %s", s_peer);
-                if (is_gateway(c[i].addr)) net_wifi_phone_here();   /* the phone is the access point: its hotspot, Molty's first */
+                net_wifi_phone_here(is_gateway(c[i].addr));   /* the phone the access point: its hotspot, Molty's first */
                 xSemaphoreTake(s_tx, portMAX_DELAY); s_sess = s; s_fd = fd; xSemaphoreGive(s_tx);
                 atomic_store(&s_up, true);
                 serve(fd);

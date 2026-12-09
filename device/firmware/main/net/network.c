@@ -119,6 +119,7 @@ static EXT_RAM_BSS_ATTR wifi_nets_t s_nets;       /* under s_wifi_op once runnin
 static esp_timer_handle_t s_phone_timer = NULL;
 static volatile bool s_phone_scan;                /* a look for the phone's network runs: its SCAN_DONE decides */
 static char s_phone_seen[33];                     /* the network the phone's direct link came up on, to mark (net_wifi_phone_here) */
+static bool s_phone_gw;                           /* ...with the phone as its gateway (its hotspot), else as a client there */
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void retry_after(int32_t ms);
@@ -279,9 +280,10 @@ static void retry_after(int32_t ms)
 // and the reconnect (sta_connect, pick_done) joins it. The phone's link coming up with the phone as the gateway marks it. ──
 static esp_err_t nets_save(void);
 /* (the network at that moment: the mark is written later, on the timer, when Molty may be on another) */
-void net_wifi_phone_here(void)
+void net_wifi_phone_here(bool gateway)
 {
     if (s_wifi_state != WIFI_PORTAL_STATE_CONNECTED) return;
+    s_phone_gw = gateway;
     const size_t n = strnlen(s_ssid_buf, sizeof(s_phone_seen) - 1);
     memcpy(s_phone_seen, s_ssid_buf, n);
     s_phone_seen[n] = '\0';
@@ -296,10 +298,13 @@ static void phone_timer_cb(void *arg)
         char seen[sizeof(s_phone_seen)];
         snprintf(seen, sizeof(seen), "%s", s_phone_seen);
         s_phone_seen[0] = '\0';
-        if (!wifi_nets_is_phone(&s_nets, seen) && wifi_nets_find(&s_nets, seen) >= 0) {
+        if (s_phone_gw && !wifi_nets_is_phone(&s_nets, seen) && wifi_nets_find(&s_nets, seen) >= 0) {
             wifi_nets_set_phone(&s_nets, seen);
             nets_save();
             mole_diag_event(false, "wifi.phone %s", seen);
+        } else if (!s_phone_gw && wifi_nets_not_phone(&s_nets, seen)) {   /* the phone a client there: not its hotspot */
+            nets_save();
+            mole_diag_event(false, "wifi.phone none (%s is not its hotspot)", seen);
         }
     }
     if (s_nets.phone[0] && !wifi_nets_is_phone(&s_nets, s_ssid_buf)) {

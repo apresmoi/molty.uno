@@ -43,6 +43,11 @@ int main(void)
     assert(pick(&w, "Hotspot", -85, NULL, 0) == wifi_nets_find(&w, "Hotspot"));     /* weak, but alone: better than none */
     wifi_nets_set_phone(&w, "Stranger");                                            /* not known: no change */
     assert(wifi_nets_is_phone(&w, "Hotspot"));
+    /* the phone a client on a network: never its hotspot, the mark comes off it (and only off it) */
+    assert(!wifi_nets_not_phone(&w, "Extender") && wifi_nets_is_phone(&w, "Hotspot"));
+    assert(wifi_nets_not_phone(&w, "Hotspot") && !w.phone[0] && !wifi_nets_not_phone(&w, "Hotspot"));
+    assert(pick(&w, "Extender", -40, "Hotspot", -60) == wifi_nets_find(&w, "Hotspot"));   /* unmarked: the list's order */
+    wifi_nets_set_phone(&w, "Hotspot");
     /* the phone's first even when saved before the others (the list's last) */
     assert(wifi_nets_put(&w, "Extender", NULL) && w.net[0].ssid[0] == 'E');   /* Extender, Hotspot */
     assert(pick(&w, "Extender", -40, "Hotspot", -76) == wifi_nets_find(&w, "Hotspot"));
