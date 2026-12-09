@@ -213,6 +213,7 @@ uint8_t fluid_braille_contour(const float *sub) {
 
 static void mm_free(fluid_morph_mem_t *mm);
 
+static void hdc_make(fluid_draw_t *d);
 fluid_draw_t *fluid_draw_create(int W, int H, int fb_w, int fb_h) {
     if (W <= 0 || H <= 0 || fb_w < 32 || fb_h < 32 || fb_w > 4096 || fb_h > 4096) return NULL;
     if (!s_glut_ok) {
@@ -261,6 +262,7 @@ fluid_draw_t *fluid_draw_create(int W, int H, int fb_w, int fb_h) {
         for (int y = d->dy[j * 4 + r]; y < d->dy[j * 4 + r] + d->dot_h; y++)
             if (y >= d->cy[j] && y < d->cy[j + 1]) d->yrow[y] = (int8_t)r;
     d->force = true;
+    hdc_make(d);
     return d;
 }
 
@@ -1519,14 +1521,15 @@ static void hdc_copy(const fluid_draw_t *d, const fluid_draw_opts_t *o, uint16_t
     }
 }
 
-static bool hdc_room(fluid_draw_t *d) {
-    if (d->hdc) return true;
-    /* (not zeroed: 434 KB of PSRAM is ~25 ms on the device, and a cell of it is drawn before it is read: hdcv) */
+/* the drawing's cache, made with the drawer: 434 KB in one block, which a scene's churn leaves none of later (the second
+ * chart's first frame read a cache it never had). None: scenes draw live, without it. */
+static bool hdc_room(fluid_draw_t *d) { return d->hdc != NULL; }
+static void hdc_make(fluid_draw_t *d) {
+    /* (not zeroed: ~25 ms on the device, and a cell of it is drawn before it is read: hdcv) */
     d->hdc = FLUID_MALLOC(sizeof(uint16_t) * (size_t)d->fb_w * d->fb_h);
     d->hdcv = FLUID_CALLOC(2 * (size_t)d->W * d->H);
     if (!d->hdc || !d->hdcv) { FLUID_FREE(d->hdc); FLUID_FREE(d->hdcv); d->hdc = NULL; d->hdcv = NULL; }
     d->owe = d->hdcv ? d->hdcv + d->W * d->H : NULL;
-    return d->hdc != NULL;
 }
 
 
@@ -3724,7 +3727,7 @@ int fluid_draw_send2(const fluid_draw_t *d, const fluid_draw_opts_t *o, const fl
     if (o->scene && o->dots && (!o->shapes || o->fine) && !full) {
         /* a scene on fine dust over its kept glass (the panel's as sent): its changed cells drawn into it, alone, and
          * every box copied from it, so a box costs a copy for what did not change (merged boxes, fewer windows) */
-        sd.glass = o->shapes && !d->sd_kind && m->whole && m->snap && (m->look & FLUID_LOOK_KEEP) && !fluid_overlay_on(ov);
+        sd.glass = o->shapes && !d->sd_kind && d->hdc && m->whole && m->snap && (m->look & FLUID_LOOK_KEEP) && !fluid_overlay_on(ov);
         fluid_draw_t *dm = (fluid_draw_t *)d;
         dm->nbuilt = dm->ndrawn = dm->move_us = dm->cache_us = dm->draw_us = 0;
         if (sd.glass) {
