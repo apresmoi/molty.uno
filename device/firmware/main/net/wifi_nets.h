@@ -5,17 +5,19 @@
  * Improv) adds its network or updates its password; a full list drops the oldest, never the phone's.
  * A forget drops one. network.c keeps the list in NVS (namespace "wifi", blob "nets").
  *
- * The phone's network: the one Molty was on when the phone's direct voice link last came up (the
- * phone's hotspot, or a home network the phone shares). It comes first whenever it is heard at
- * WIFI_PHONE_MIN_RSSI or better, so the direct link works; otherwise the strongest known network.
- * Joined to another one, Molty looks for the phone's network now and then and moves back to it. */
+ * The phone's network: its own hotspot, the one Molty was on when the phone's direct voice link came
+ * up with the phone as the gateway (a link over a home network the phone shares never moves it). It
+ * comes first whenever it is heard at WIFI_MIN_RSSI or better, so the direct link works; then the
+ * other known networks in the list's order (the order they were saved in, the same every time),
+ * each heard at WIFI_MIN_RSSI or better; none that well, the strongest known. Joined to another
+ * one, Molty looks for the phone's network now and then and moves back to it. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
 #define WIFI_NETS_MAX       4
 #define WIFI_NETS_VERSION   1
-#define WIFI_PHONE_MIN_RSSI (-78)      /* the phone's network is chosen from here up */
+#define WIFI_MIN_RSSI       (-78)      /* a network is chosen in its turn from here up */
 #define WIFI_PHONE_CHECK_MS 60000u     /* on another network: look for the phone's this often */
 
 typedef struct { char ssid[33]; char pass[65]; } wifi_net_t;
@@ -42,6 +44,6 @@ void wifi_nets_set_phone(wifi_nets_t *w, const char *ssid);    /* the phone's li
 bool wifi_nets_is_phone(const wifi_nets_t *w, const char *ssid);
 /* Keep the strongest signal of each network heard: add one scan record to heard[*n] (max entries). */
 void wifi_heard_add(wifi_heard_t *heard, int *n, int max, const char *ssid, int8_t rssi);
-/* The network to join among those heard: the phone's at WIFI_PHONE_MIN_RSSI or better, else the
- * strongest known one. Its index in w, or -1 (none heard). */
+/* The network to join among those heard: the phone's at WIFI_MIN_RSSI or better, else the first in
+ * the list heard that well, else the strongest known one. Its index in w, or -1 (none heard). */
 int  wifi_nets_pick(const wifi_nets_t *w, const wifi_heard_t *heard, int n);

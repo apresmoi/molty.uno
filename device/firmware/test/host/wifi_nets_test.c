@@ -27,21 +27,27 @@ int main(void)
     assert(!wifi_nets_put(&w, "", "x") && !wifi_nets_put(&w, "123456789012345678901234567890123", "x"));
     printf("  put     a join adds or updates its network, first; a bad name refused\n");
 
-    /* no phone yet: the strongest known network heard */
-    assert(pick(&w, "Hotspot", -70, "Extender", -55) == wifi_nets_find(&w, "Extender"));
-    assert(pick(&w, "Hotspot", -40, "Extender", -55) == wifi_nets_find(&w, "Hotspot"));
+    /* no phone yet: the list's order (Hotspot, then Extender), whatever the signals, from WIFI_MIN_RSSI up */
+    assert(pick(&w, "Hotspot", -70, "Extender", -55) == wifi_nets_find(&w, "Hotspot"));
+    assert(pick(&w, "Extender", -40, "Hotspot", -75) == wifi_nets_find(&w, "Hotspot"));
+    assert(pick(&w, "Hotspot", WIFI_MIN_RSSI - 1, "Extender", -60) == wifi_nets_find(&w, "Extender"));   /* too weak: its turn passes */
+    assert(pick(&w, "Hotspot", -85, "Extender", -82) == wifi_nets_find(&w, "Extender"));                /* none well: the strongest */
     assert(pick(&w, "Stranger", -30, NULL, 0) == -1);
     /* the phone's network first while heard well enough, else the strongest */
     wifi_nets_set_phone(&w, "Hotspot");
     assert(wifi_nets_is_phone(&w, "Hotspot") && !wifi_nets_is_phone(&w, "Extender"));
     assert(pick(&w, "Hotspot", -70, "Extender", -45) == wifi_nets_find(&w, "Hotspot"));
-    assert(pick(&w, "Hotspot", WIFI_PHONE_MIN_RSSI, "Extender", -45) == wifi_nets_find(&w, "Hotspot"));
-    assert(pick(&w, "Hotspot", WIFI_PHONE_MIN_RSSI - 1, "Extender", -45) == wifi_nets_find(&w, "Extender"));
+    assert(pick(&w, "Hotspot", WIFI_MIN_RSSI, "Extender", -45) == wifi_nets_find(&w, "Hotspot"));
+    assert(pick(&w, "Hotspot", WIFI_MIN_RSSI - 1, "Extender", -45) == wifi_nets_find(&w, "Extender"));
     assert(pick(&w, NULL, 0, "Extender", -80) == wifi_nets_find(&w, "Extender"));   /* the hotspot off: the extender */
     assert(pick(&w, "Hotspot", -85, NULL, 0) == wifi_nets_find(&w, "Hotspot"));     /* weak, but alone: better than none */
     wifi_nets_set_phone(&w, "Stranger");                                            /* not known: no change */
     assert(wifi_nets_is_phone(&w, "Hotspot"));
-    printf("  pick    the phone's network from %d dBm, else the strongest known; none heard: none\n", WIFI_PHONE_MIN_RSSI);
+    /* the phone's first even when saved before the others (the list's last) */
+    assert(wifi_nets_put(&w, "Extender", NULL) && w.net[0].ssid[0] == 'E');   /* Extender, Hotspot */
+    assert(pick(&w, "Extender", -40, "Hotspot", -76) == wifi_nets_find(&w, "Hotspot"));
+    assert(wifi_nets_put(&w, "Hotspot", NULL));                                /* Hotspot, Extender again */
+    printf("  pick    the phone's network from %d dBm, then the others in the list's order, else the strongest known; none heard: none\n", WIFI_MIN_RSSI);
 
     /* full: the oldest goes, never the phone's */
     assert(wifi_nets_put(&w, "A", "a") && wifi_nets_put(&w, "B", "b"));            /* B A Hotspot Extender */

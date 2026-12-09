@@ -76,12 +76,15 @@ void wifi_heard_add(wifi_heard_t *heard, int *n, int max, const char *ssid, int8
 
 int wifi_nets_pick(const wifi_nets_t *w, const wifi_heard_t *heard, int n)
 {
-    int best = -1, best_rssi = -128;
+    int first = -1, best = -1, best_rssi = -128;
     for (int i = 0; i < n; i++) {
         const int at = wifi_nets_find(w, heard[i].ssid);
         if (at < 0) continue;
-        if (wifi_nets_is_phone(w, heard[i].ssid) && heard[i].rssi >= WIFI_PHONE_MIN_RSSI) return at;
+        if (heard[i].rssi >= WIFI_MIN_RSSI) {
+            if (wifi_nets_is_phone(w, heard[i].ssid)) return at;
+            if (first < 0 || at < first) first = at;
+        }
         if (heard[i].rssi > best_rssi || (heard[i].rssi == best_rssi && at < best)) { best = at; best_rssi = heard[i].rssi; }
     }
-    return best;
+    return first >= 0 ? first : best;
 }

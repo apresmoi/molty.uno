@@ -283,6 +283,14 @@ static int candidates(peer_t *out, int max, const peer_t *last)
     return n;
 }
 
+/* addr is the Wi-Fi gateway: Molty is on the phone's own hotspot (a link over a shared home network is not) */
+static bool is_gateway(uint32_t addr)
+{
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    return sta && esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.gw.addr && ip.gw.addr == addr;
+}
+
 static void lv_task(void *arg)
 {
     (void)arg;
@@ -303,7 +311,7 @@ static void lv_task(void *arg)
                 last = c[i];
                 inet_ntoa_r(*(struct in_addr *)&c[i].addr, s_peer, sizeof(s_peer));
                 mole_diag_event(false, "voice.direct up %s", s_peer);
-                net_wifi_phone_here();             /* this network is the phone's: Molty prefers it */
+                if (is_gateway(c[i].addr)) net_wifi_phone_here();   /* the phone is the access point: its hotspot, Molty's first */
                 xSemaphoreTake(s_tx, portMAX_DELAY); s_sess = s; s_fd = fd; xSemaphoreGive(s_tx);
                 atomic_store(&s_up, true);
                 serve(fd);

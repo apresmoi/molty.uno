@@ -8,7 +8,7 @@
  *          a DHCP server, so a laptop gets an address with no driver install.
  *   Wi-Fi: STA only, up to WIFI_NETS_MAX networks in NVS (namespace "wifi", blob "nets"; keys
  *          "ssid"/"pass" mirror the newest for an older image). It joins the phone's network when
- *          heard, else the strongest known (wifi_nets.h), and goes back to the phone's when it
+ *          heard, else the others in their saved order (wifi_nets.h), and goes back to the phone's when it
  *          returns. Back on the network by itself (wifi_retry.h): a drop is reconnected, a join
  *          that gets no address restarts DHCP, rejoins, then tries another AP.
  *   mDNS:  "molty.local" on every registered interface (each answers with its
@@ -209,7 +209,7 @@ static void pick_done(void)
         ng++;
     }
     esp_wifi_clear_ap_list();
-    const int k = wifi_nets_pick(&s_nets, heard, nh);   /* the network: the phone's, else the strongest known */
+    const int k = wifi_nets_pick(&s_nets, heard, nh);   /* the network: the phone's, else the others in order */
     if (k >= 0 && strcmp(s_nets.net[k].ssid, s_ssid_buf)) {
         sta_use(&s_nets.net[k]);
         mole_diag_event(false, "wifi.net %s%s", s_ssid_buf, wifi_nets_is_phone(&s_nets, s_ssid_buf) ? " (phone)" : "");
@@ -276,7 +276,7 @@ static void retry_after(int32_t ms)
 }
 
 // ── Back to the phone's network (wifi_nets.h): on another one, look for it now and then; heard well, leave,
-// and the reconnect (sta_connect, pick_done) joins it. The phone's link coming up marks its network. ──
+// and the reconnect (sta_connect, pick_done) joins it. The phone's link coming up with the phone as the gateway marks it. ──
 static esp_err_t nets_save(void);
 /* (the network at that moment: the mark is written later, on the timer, when Molty may be on another) */
 void net_wifi_phone_here(void)
@@ -318,7 +318,7 @@ static void phone_done(void)
         if (wifi_nets_is_phone(&s_nets, (const char *)rec.ssid) && rec.rssi > best) best = rec.rssi;
     esp_wifi_clear_ap_list();
     s_phone_scan = false;
-    if (best < WIFI_PHONE_MIN_RSSI || s_joining || s_wifi_state != WIFI_PORTAL_STATE_CONNECTED) return;
+    if (best < WIFI_MIN_RSSI || s_joining || s_wifi_state != WIFI_PORTAL_STATE_CONNECTED) return;
     mole_diag_event(false, "wifi.phone back %s rssi=%d", s_nets.phone, best);
     esp_wifi_disconnect();                         /* the drop's reconnect chooses it */
 }
