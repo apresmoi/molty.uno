@@ -476,7 +476,7 @@ public final class VoiceActivity extends Activity {
         File folder = new File(models(), "voices");
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot open the voices folder");
         String name = base;
-        for (int i = 2; new File(folder, name + ".wav").exists() || new File(folder, name).exists() || "alba".equals(name) || "daniela".equals(name); i++) name = base + "-" + i;
+        for (int i = 2; new File(folder, name + ".wav").exists() || new File(folder, name).exists() || "alba".equals(name) || "lola".equals(name) || "daniela".equals(name); i++) name = base + "-" + i;
         try (OutputStream out = new FileOutputStream(new File(folder, name + ".wav"))) { bytes.writeTo(out); }
         ui.post(this::refreshVoices);
         return "Added " + voiceName(name);

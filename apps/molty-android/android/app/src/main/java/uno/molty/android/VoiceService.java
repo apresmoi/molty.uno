@@ -154,9 +154,17 @@ public final class VoiceService extends Service {
             if (stopped) return;
             if (!ready) throw new IOException("Voice engines timed out while loading");
             SharedPreferences saved = getSharedPreferences("voice", MODE_PRIVATE);
+            // Lola replaced Daniela as the Spanish voice on 2026-12-09: a Daniela saved before then was the old default.
+            if (!saved.getBoolean("lola", false)) {
+                SharedPreferences.Editor edit = saved.edit().putBoolean("lola", true);
+                if ("daniela".equals(saved.getString("voice_es", ""))) edit.remove("voice_es");
+                edit.apply();
+            }
             for (int lang = 0; lang < 2; lang++) {
                 String voice = Speech.voice(saved, lang);
-                if (!speech.use(lang, voice)) event("", "voice_missing", json("lang", lang, "voice", voice));
+                if (speech.use(lang, voice)) continue;
+                event("", "voice_missing", json("lang", lang, "voice", voice));
+                if (lang == 1) speech.use(lang, "daniela");   // a model pack from before Lola
             }
             speech.warm();
             active = speech;
@@ -574,7 +582,7 @@ public final class VoiceService extends Service {
             if (Thread.currentThread().isInterrupted() || !live(ws) || stopped) throw new IOException("Cancelled");
             if (seq[0] == 0) {
                 event(id, "tts_first_pcm", json("language", lang == 1 ? "es" : "en",
-                    "voice", lang == 1 ? "daniela" : "vctk/p236_023.wav"));
+                    "voice", speech.current(lang)));
                 if (agent.enabled()) agent.firstPcm(line);
             }
             for (int i = 0; i < pcm.length; i += 16384) {

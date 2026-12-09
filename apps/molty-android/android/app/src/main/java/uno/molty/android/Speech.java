@@ -39,7 +39,7 @@ final class Speech {
         }
     };
 
-    static final String[] DEFAULT_VOICES = {"alba", "daniela"};
+    static final String[] DEFAULT_VOICES = {"alba", "lola"};
     static final String[] PREVIEWS = {"Hi, I'm Molty. This is how I sound.", "Hola, soy Molty. Así suena mi voz."};
 
     private static final Object EOF = new Object();
@@ -68,13 +68,14 @@ final class Speech {
 
     /** Each language's voice, and whether it is a Piper model (Spanish Piper lines are split for a faster start). */
     private final String[] voices = DEFAULT_VOICES.clone();
-    private final boolean[] piper = {false, true};
+    private final boolean[] piper = {false, false};
     private final ExecutorService warmer = Executors.newSingleThreadExecutor();
 
     /** Voices this phone can speak in a language: Pocket reference clips for both, Piper models for Spanish. */
     static List<String> voices(File models, int language) {
         List<String> names = new ArrayList<>();
         if (new File(models, "alba.wav").isFile()) names.add("alba");
+        if (language == 1 && new File(models, "lola.wav").isFile()) names.add("lola");
         if (language == 1 && new File(models, "daniela").isDirectory()) names.add("daniela");
         File[] found = new File(models, "voices").listFiles();
         if (found != null) {
@@ -108,6 +109,8 @@ final class Speech {
         return true;
     }
 
+    String current(int language) { return voices[language]; }
+
     /** Switches voice and re-renders the fixed lines in the background; turns meanwhile speak live in the new voice. */
     boolean choose(int language, String name) throws IOException {
         if (!use(language, name)) return false;
@@ -119,6 +122,7 @@ final class Speech {
     /** Speaks a short line in any voice without changing Molty's. */
     void preview(String name, int language, Audio audio) throws IOException {
         try (Connection connection = open('P')) {
+            connection.output.write(language == 1 ? 'S' : 'E');
             connection.write(name.getBytes(StandardCharsets.UTF_8));
             stream(connection, PREVIEWS[language], audio);
         }

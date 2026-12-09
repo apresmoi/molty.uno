@@ -29,6 +29,8 @@ fetch() {
     git apply "$app/../../services/molty-voice/android/pocket-stream.patch"
     # Idle ONNX threads sleep: spinning ones starve the rest on the three small cores the app gets out of the top app.
     git apply "$app/../../services/molty-voice/android/ort-no-spin.patch"
+    # The Spanish Pocket model: a learned frame before the voice, an explicit KV cache, a few frames before its end.
+    git apply "$app/../../services/molty-voice/android/pocket-es.patch"
     ort=1.28.2
     mkdir -p "build-android-arm64-v8a/$ort"
     curl -fLsS --retry 3 "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v$ort/onnxruntime-android-$ort.zip" \
@@ -73,6 +75,36 @@ pocket=$!
     mv vits-piper-es_AR-daniela-high models/daniela
 ) &
 daniela=$!
+(
+    # Spanish Pocket (the official 6-layer model, int8 ONNX export checked against it) speaking as Lola. Lola's
+    # recording sits in the gated kyutai/pocket-tts repo: accept its terms once and log in with the Hugging Face CLI.
+    export_repo=https://huggingface.co/btxev3/pocket-tts-onnx/resolve/042402264d4543bf193bf3f1c6320679fc354674/spanish
+    mkdir -p models/pocket-es pocket-es
+    get() { curl -fLsS --retry 3 "$export_repo/$1" -o "$2"; }
+    get flow_lm_flow_int8.onnx models/pocket-es/lm_flow.int8.onnx
+    get flow_lm_main_int8.onnx models/pocket-es/lm_main.int8.onnx
+    get mimi_encoder_int8.onnx models/pocket-es/encoder.onnx
+    get mimi_decoder_int8.onnx models/pocket-es/decoder.int8.onnx
+    get text_conditioner_int8.onnx models/pocket-es/text_conditioner.onnx
+    get tokenizer.model pocket-es/tokenizer.model
+    get bos_before_voice.npy pocket-es/bos_before_voice.npy
+    uv run --no-project --with numpy --with sentencepiece python - pocket-es models/pocket-es <<'PY'
+import json, sys
+import numpy as np, sentencepiece as spm
+src, out = sys.argv[1], sys.argv[2]
+np.load(f"{src}/bos_before_voice.npy").astype("<f4").reshape(-1).tofile(f"{out}/bos_before_voice.f32")
+sp = spm.SentencePieceProcessor(model_file=f"{src}/tokenizer.model")
+pieces = [sp.id_to_piece(i) for i in range(sp.get_piece_size())]
+json.dump({p: i for i, p in enumerate(pieces)}, open(f"{out}/vocab.json", "w"), ensure_ascii=False)
+json.dump({p: sp.get_score(i) for i, p in enumerate(pieces)}, open(f"{out}/token_scores.json", "w"), ensure_ascii=False)
+PY
+    token="${HF_TOKEN:-$(cat "${HF_HOME:-$HOME/.cache/huggingface}/token")}"
+    curl -fLsS --retry 3 -H "Authorization: Bearer $token" \
+        https://huggingface.co/kyutai/pocket-tts/resolve/64ab7d24c479d736a83b8cc666c4a776fca30fda/common_voice_es_19762977-enhanced-v2.mp3 \
+        -o pocket-es/lola.mp3
+    ffmpeg -nostdin -loglevel error -i pocket-es/lola.mp3 -ac 1 -ar 24000 -c:a pcm_s16le models/lola.wav
+) &
+lola=$!
 wait "$native"
 libs="$app/android/app/src/main/jniLibs/arm64-v8a"
 mkdir native-runtime
@@ -86,7 +118,7 @@ cp "$llama" native-runtime/libmolty_llama.so
 python3 "$app/scripts/check-native-alignment.py" native-runtime/*.so
 mkdir -p "$libs"
 cp native-runtime/*.so "$libs/"
-for job in "$en" "$es" "$parakeet" "$pocket" "$daniela"; do wait "$job"; done
+for job in "$en" "$es" "$parakeet" "$pocket" "$daniela" "$lola"; do wait "$job"; done
 ln "$gguf" models/s6_r4_06_100_q8_0.gguf || cp "$gguf" models/s6_r4_06_100_q8_0.gguf
 uv run --no-project --with py3langid==0.4.0 python "$app/scripts/export-language.py" models/language.bin
 cd models
