@@ -32,7 +32,6 @@
 #define FLUID_REALLOC(p, n) heap_caps_realloc((p), (n), MALLOC_CAP_SPIRAM)
 static inline int64_t now_us(void) { return esp_timer_get_time(); }
 #else
-#include <time.h>
 #ifdef FLUID_TEST_ALLOC                                  /* (host tests: every size checked against a ceiling, scene_test.c) */
 void *fluid_test_alloc(void *p, size_t n, bool zero);
 #define FLUID_CALLOC(n) fluid_test_alloc(NULL, (n), true)
@@ -49,7 +48,7 @@ void *fluid_test_alloc(void *p, size_t n, bool zero);
 static inline int64_t now_us(void) { return esp_timer_get_time(); }
 #define FLUID_WORK(n) web_sdk_work((uint32_t)(n))    /* (the device's cost model, web_sdk_work_cost: a shape over a pixel a unit) */
 #else
-static inline int64_t now_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000; }
+static inline int64_t now_us(void) { return 0; }   /* (host tests: a still clock, the budgets bite on the modeled work alone, never this computer's speed) */
 #endif
 #endif
 #ifndef FLUID_WORK

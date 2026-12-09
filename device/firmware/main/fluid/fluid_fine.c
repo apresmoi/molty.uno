@@ -17,7 +17,6 @@
 #define FINE_FREE(p)       heap_caps_free(p)
 static inline int64_t now_us(void) { return esp_timer_get_time(); }
 #else
-#include <time.h>
 #define FINE_CALLOC(n)     calloc(1, (n))
 #define FINE_REALLOC(p, n) realloc((p), (n))
 #define FINE_FREE(p)       free(p)
@@ -25,7 +24,7 @@ static inline int64_t now_us(void) { return esp_timer_get_time(); }
 #include "esp_timer.h"
 static inline int64_t now_us(void) { return esp_timer_get_time(); }
 #else
-static inline int64_t now_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000; }
+static inline int64_t now_us(void) { return 0; }   /* (host tests: a still clock, the budgets bite on the modeled work alone, never this computer's speed) */
 #endif
 #endif
 

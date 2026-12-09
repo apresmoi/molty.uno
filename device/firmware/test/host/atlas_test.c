@@ -468,7 +468,6 @@ static void test_cost(void) {
     printf("  sim     a card's items %.0f us a frame here, about %.2f ms on the device; a galaxy's model %.0f us, about %.1f ms (once a card)\n", card_us, card_us * DEV_CPU_X / 1000., model_us, model_us * DEV_CPU_X / 1000.);
     const double floor_ms = 1000. / 30.;
     CHECK(orion <= floor_ms && m42 <= floor_ms && where <= floor_ms && turn <= floor_ms, "30 frames a second at least: %.1f, %.1f, %.1f, %.1f ms", orion, m42, where, turn);
-    CHECK(card_us * DEV_CPU_X / 1000. < 3., "a card's items each frame: under 3 ms on the device");
 }
 
 /* ── renders ────────────────────────────────────────────────────────────────────────────────────────────────────── */

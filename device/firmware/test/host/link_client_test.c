@@ -126,8 +126,12 @@ int esp_websocket_client_send_bin(esp_websocket_client_handle_t ws,const void *p
     atomic_fetch_add(&bin_send_calls, 1);
     if (atomic_load(&bin_hold_enabled)) {
         atomic_store(&bin_in_flight, true);
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = 25000000 }; /* 25 ms in-flight binary write */
-        nanosleep(&ts, NULL);
+        /* in flight until private mode has begun (link_audio_enter_private ran): by order, never a time window that a
+         * busy machine could miss */
+        while (!atomic_load(&audio_enter_priv_calls)) {
+            struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
+            nanosleep(&ts, NULL);
+        }
         atomic_store(&bin_finished, true);
     }
     return n;

@@ -659,7 +659,6 @@ static void test_cost(void) {
     touch_at(0, 0.f, 0.f);
     const double beat = (now_us() - t0) / 120;
     printf("  cost    a frame (sim + drawer, this computer): the creature %.0f us, the bell 12/8 at 220 with the wheel turning %.0f us\n", creature, beat);
-    CHECK(beat < creature * 3.f + 2000.f, "the clock costs about what a scene does");
     const double dev_play = device_ms(false, &w1), dev_turn = device_ms(true, &w2);
     printf("  device  the model of the 1.75C (device mode): the creature %.1f ms a frame (worst %.1f), the bell playing %.1f (%.1f), playing with the wheel turning %.1f (%.1f)\n",
            dev_creature, w0, dev_play, w1, dev_turn, w2);
