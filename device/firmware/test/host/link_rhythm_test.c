@@ -144,6 +144,42 @@ int main(void) {
     assert(rhythm_cmd_set(s, &out) == LINK_CMD_REFUSED && !strcmp(refused, "not_playing"));
     assert(rhythm_cmd_stop(NULL, NULL) == ESP_OK);
 
+    /* playing with no touch or command: it stops after RHYTHM_IDLE_S; a touch or a command starts the count again; at
+     * rest (silent) it waits */
+    assert(rhythm_cmd_play(a, NULL) == ESP_OK);
+    while (rhythm_take_event(&ev)) {}
+    for (int i = 0; i < 50; i++) rhythm_orphan(true, 1.f);
+    rhythm_local_bpm(130.f);                               /* a touch */
+    for (int i = 0; i < 50; i++) rhythm_orphan(true, 1.f);
+    assert(rhythm_cmd_set(go, NULL) == ESP_OK);           /* a command */
+    for (int i = 0; i < 59; i++) rhythm_orphan(true, 1.f);
+    assert(rhythm_active() && !rhythm_take_event(&ev));
+    rhythm_orphan(true, 1.f);
+    assert(!rhythm_active() && rhythm_take_event(&ev) && !strcmp(ev.state, "stopped"));
+    cJSON *rested = args(",\"paused\":true");
+    assert(rhythm_cmd_play(rested, NULL) == ESP_OK);
+    for (int i = 0; i < 120; i++) rhythm_orphan(true, 1.f);
+    assert(rhythm_active());
+    assert(rhythm_cmd_stop(NULL, NULL) == ESP_OK);
+    cJSON_Delete(rested);
+    printf("  idle    playing untouched 60 s: it stops; a touch or a command restarts the count; at rest it waits\n");
+
+    /* a yield (a say or a listen on the speaker) is neither a pause nor an end: no state event, its state not paused,
+     * and it sounds again after */
+    cJSON *again = args("");
+    assert(rhythm_cmd_play(again, NULL) == ESP_OK);
+    cJSON_Delete(again);
+    while (rhythm_take_event(&ev)) {}
+    rhythm_yield(true);
+    cJSON *buzz = cJSON_Parse("{\"buzz\":false}"), *st = NULL;
+    assert(rhythm_cmd_set(buzz, &st) == ESP_OK && st);
+    assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(st, "paused")) && !rhythm_take_event(&ev));
+    cJSON_Delete(st); cJSON_Delete(buzz);
+    rhythm_yield(false);
+    assert(rhythm_active() && rhythm_sounding());
+    assert(rhythm_cmd_stop(NULL, NULL) == ESP_OK);
+    printf("  yield   a say or a listen over it: not paused, no event, back after\n");
+
     cJSON_Delete(a); cJSON_Delete(s); cJSON_Delete(bad); cJSON_Delete(bad2); cJSON_Delete(on); cJSON_Delete(go);
     printf("link_rhythm_test: ok\n");
     return 0;

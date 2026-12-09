@@ -30,12 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--relay", help="a DEPLOYED relay origin instead of a local wrangler dev (needs --allow-remote)")
     r.add_argument("--allow-remote", action="store_true", help="yes, use the deployed relay (with the sim's own molty-sim… device)")
     r.add_argument("--no-bridge", action="store_true", help="don't start a molty-voice for the sim device (one is already paired + running)")
-    r.add_argument("--engine", choices=["kyutai", "laptop"], default="kyutai",
-                   help="the bridge's engine: kyutai (the box's STT/TTS through the tunnel) or laptop (Apple's STT and Pocket TTS on this Mac: no box, no tunnel, --align none)")
+    r.add_argument("--engine", choices=["kyutai", "laptop", "phone"], default="kyutai",
+                   help="bridge engine: kyutai through a tunnel, laptop on this Mac, or phone over ADB")
     r.add_argument("--turn-end", type=float, help="bridge: end-of-turn threshold (molty-voice --turn-end)")
     r.add_argument("--turn-end-hold", type=float, help="bridge: mid-sentence hold seconds (molty-voice --turn-end-hold)")
     r.add_argument("--turn-end-skip", type=int, help="bridge: steps ignored at a listen's start (molty-voice --turn-end-skip)")
-    r.add_argument("--agent", choices=["scripted", "llm", "facts"], default="scripted",
+    r.add_argument("--agent", choices=["scripted", "llm", "facts", "phone"], default="scripted",
                    help="facts: the scripted agent with the scenario's fact sheet and seeded think times (molty_sim/facts.py)")
     r.add_argument("--agent-gap-ms", type=int, default=0, help="fixed agent think time added before each reply (default 0)")
     r.add_argument("--filler-ms", type=int, default=2500, help="the sim device's auto filler setting: 0 = off, 400..5000 (default 2500); -1 = not reported (older firmware)")
@@ -157,8 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     for flag, v in (("--turn-end", a.turn_end), ("--turn-end-hold", a.turn_end_hold), ("--turn-end-skip", a.turn_end_skip)):
         if v is not None:
             tuning += [flag, str(v)]
-    if a.engine == "laptop":  # nothing on the box: the bridge's ears and mouth are this Mac's, the cue truth (MMS) is skipped
-        tuning += ["--engine", "laptop"]
+    if a.engine in ("laptop", "phone"):
+        tuning += ["--engine", a.engine]
         a.no_tunnel, a.align = True, "none"
     o = Options(scenario=scenario.load(a.scenario), box=a.box, tunnel=not a.no_tunnel, tts_port=a.tts_port, stt_port=a.stt_port,
                 relay=a.relay, allow_remote=a.allow_remote, bridge=not a.no_bridge and not a.cloud, tuning=tuning, agent=a.agent,

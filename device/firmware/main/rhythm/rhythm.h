@@ -13,7 +13,8 @@
  *             count-in at the bar it stopped in. One owner of the speaker at a time, as ever.
  *   screen    the rhythm package's clock (a scene's `beat` item) draws the pattern from rhythm_now, at the sample the
  *             speaker plays now; its centre, its wheel and its dots act here (rhythm_local_*), with no round trip. The
- *             sound lives as long as its picture: when no scene with a beat shows for RHYTHM_ORPHAN_S, it stops.
+ *             sound lives as long as its picture: when no scene with a beat shows for RHYTHM_ORPHAN_S, it stops;
+ *             so does one playing with no touch or command for RHYTHM_IDLE_S.
  *   play      playing, or stopped at rest (rhy_rest): choosing, silent, the phrase back at its start. The centre's tap
  *             and the accept button go from one to the other (rhythm_local_play); the agent's `paused` too.
  *   buttons   while a rhythm shows: accept plays and stops it, reject stops it and the scene goes (sense.c).
@@ -31,6 +32,7 @@
 #include "rhythm_player.h"
 
 #define RHYTHM_ORPHAN_S 2.f             /* a beat with no clock on screen this long stops                        */
+#define RHYTHM_IDLE_S   60.f            /* a beat playing with no touch or command this long stops               */
 #define RHYTHM_BUZZ_LEAD 480            /* samples (30 ms): the motor is started this early, to spin up          */
 
 /* the link's commands: NULL done (*out the answer), else an error code (invalid_args, not_playing) */

@@ -1,0 +1,106 @@
+--- a/sherpa-onnx/csrc/offline-tts-pocket-impl.h
++++ b/sherpa-onnx/csrc/offline-tts-pocket-impl.h
+@@ -9,6 +9,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
++#include <fstream>
+ #include <functional>
+ #include <iomanip>
+ #include <ios>
+@@ -47,6 +48,7 @@
+     InitTokenizer();
+ 
+     cache_.SetCapacity(config.model.pocket.voice_embedding_cache_capacity);
++    LoadBosBeforeVoice();
+ 
+     if (!config.rule_fsts.empty()) {
+       std::vector<std::string> files;
+@@ -104,6 +106,7 @@
+         model_(std::make_unique<OfflineTtsPocketModel>(mgr, config.model)) {
+     InitTokenizer(mgr);
+     cache_.SetCapacity(config.model.pocket.voice_embedding_cache_capacity);
++    LoadBosBeforeVoice();
+ 
+     if (!config.rule_fsts.empty()) {
+       std::vector<std::string> files;
+@@ -336,6 +339,8 @@
+     int32_t num_steps = gen_config.num_steps;
+     int32_t max_frames = gen_config.GetExtraInt("max_frames", 500);
+     int32_t frames_after_eos = gen_config.GetExtraInt("frames_after_eos", 3);
++    int32_t min_frames_before_eos =
++        gen_config.GetExtraInt("min_frames_before_eos", 0);
+     float temperature = gen_config.GetExtraFloat("temperature", 0.7f);
+     float stddev = std::sqrt(temperature);
+     int32_t seed = gen_config.GetExtraInt("seed", -1);
+@@ -388,7 +393,7 @@
+           std::move(cur_tensor), View(&empty_text_tensor), lm_main_state);
+       const float *p_logit = eos_logit.GetTensorData<float>();
+ 
+-      if (eos_step < 0 && p_logit[0] > -4) {
++      if (eos_step < 0 && step >= min_frames_before_eos && p_logit[0] > -4) {
+         eos_step = step;
+       }
+ 
+@@ -590,6 +595,19 @@
+     auto result_shape = info.GetShape();
+     size_t total = info.GetElementCount();
+     const float *result_data = result.GetTensorData<float>();
++    if (!bos_before_voice_.empty()) {
++      // The Pocket models from May 2026 on (Spanish among them) start the
++      // voice prompt with a learned frame.
++      std::vector<float> with_bos(bos_before_voice_);
++      with_bos.insert(with_bos.end(), result_data, result_data + total);
++      result_shape[1] += 1;
++      total = with_bos.size();
++      result = Ort::Value::CreateTensor<float>(
++          model_->Allocator(), result_shape.data(), result_shape.size());
++      std::copy(with_bos.begin(), with_bos.end(),
++                result.GetTensorMutableData<float>());
++      result_data = result.GetTensorData<float>();
++    }
+ 
+     cache_.Put(audio_hash, std::vector<float>(result_data, result_data + total),
+                std::move(result_shape));
+@@ -808,6 +826,25 @@
+     }
+   };
+ 
++  // bos_before_voice.f32 next to lm_main: one raw float frame, when the
++  // bundle has one.
++  void LoadBosBeforeVoice() {
++    std::string path = config_.model.pocket.lm_main;
++    auto slash = path.find_last_of('/');
++    path = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) +
++           "bos_before_voice.f32";
++    std::ifstream is(path, std::ios::binary);
++    if (!is) return;
++    bos_before_voice_.resize(1024);
++    is.read(reinterpret_cast<char *>(bos_before_voice_.data()),
++            bos_before_voice_.size() * sizeof(float));
++    if (is.gcount() != static_cast<std::streamsize>(1024 * sizeof(float))) {
++      SHERPA_ONNX_LOGE("%s must hold 1024 floats", path.c_str());
++      bos_before_voice_.clear();
++    }
++  }
++
++  std::vector<float> bos_before_voice_;
+   mutable VoiceEmbeddingCache cache_;
+ };
+ 
+--- a/sherpa-onnx/csrc/offline-tts-pocket-model.cc
++++ b/sherpa-onnx/csrc/offline-tts-pocket-model.cc
+@@ -34,10 +34,11 @@
+   ONNXTensorElementDataType elem_type = tensor_info.GetElementType();
+   std::vector<int64_t> shape = tensor_info.GetShape();
+ 
+-  // 3. Replace dynamic dims (-1) with 1
++  // A dynamic dim is a cache that grows from empty (exports with an explicit
++  // KV cache, such as the Spanish model): start it at length 0.
+   for (auto &d : shape) {
+     if (d < 0) {
+-      d = 1;
++      d = 0;
+     }
+   }
+ 

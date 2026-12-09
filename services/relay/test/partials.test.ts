@@ -289,7 +289,7 @@ describe("drafts", () => {
     const q = (await w.room.command(w.a, "quick", { id: "hmm", in_reply_to: turn })) as any;
     expect(q).toMatchObject({ ok: true, result: { phrase: "hmm" } });
     await until(() => w.dev.log.filter((l) => l.name === "say").length === 2);
-    expect(w.dev.log.filter((l) => l.name === "say").map((l) => l.args.text)).toEqual(["One sec, looking.", "Hmm…"]);
+    expect(w.dev.log.filter((l) => l.name === "say").map((l) => l.args.text)).toEqual(["One sec, looking.", "Hmm..."]);
     // ...and nobody's filler after it (the opener was the agent answering), well past the 2.5 s default
     await new Promise((r) => setTimeout(r, 2900));
     expect(w.dev.log.filter((l) => l.name === "say")).toHaveLength(2);

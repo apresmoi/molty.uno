@@ -191,6 +191,9 @@ class Config:
     laptop_voices: list[str] = field(default_factory=lambda: list(LAPTOP_VOICES))
     laptop_locale: str = "en-US"
     laptop_silence_ms: int = 300
+    phone_spanish_voice: str = "daniela"
+    phone_silence_ms: int = 200
+    phone_mask_holds: bool = False
     # Local USB-C WebSocket proxy port (0 = off). When > 0, proxies ws://0.0.0.0:<port>/v1/device... to the relay.
     usb_proxy_port: int = 0
 

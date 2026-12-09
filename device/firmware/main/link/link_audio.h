@@ -8,7 +8,16 @@ esp_err_t link_audio_init(void);
 esp_err_t link_audio_say(const cJSON *args, cJSON **result);
 esp_err_t link_audio_listen(const cJSON *args, cJSON **result);
 esp_err_t link_audio_listen_stop(const cJSON *args, cJSON **result);
-esp_err_t link_audio_receive(const void *data, size_t len);
+/* Link task: the phone's {"t":"stt.turn_end","id","reason"?} by the direct voice link (local_voice.h):
+ * ends that listen as the relay's listen_stop would (the relay's own, later, finds it ended), never a
+ * held listen nor a shake's listen still waiting to be adopted. */
+void link_audio_direct_turn_end(const cJSON *msg);
+/* Link task: a say's audio frame, from the relay or (local) the phone; a job takes frames only from
+ * the side that started it. */
+esp_err_t link_audio_receive(const void *data, size_t len, bool local);
+/* Link task: the direct voice link went down: the phone's own job (if one runs) is cancelled; the
+ * relay's jobs carry on. The next turn goes by the relay. */
+void link_audio_direct_down(void);
 void link_audio_tick(void);
 void link_audio_cancel(void);
 /* Synchronously cancel audio, clear gesture holds, and discard all queued mic PCM for private mode. */

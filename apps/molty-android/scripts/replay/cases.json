@@ -1,0 +1,871 @@
+[
+ {
+  "id": "en-app-pilot-01",
+  "conversation": "en-app-pilot",
+  "language": "en",
+  "text": "What is your name?",
+  "route": "answer"
+ },
+ {
+  "id": "en-app-pilot-02",
+  "conversation": "en-app-pilot",
+  "language": "en",
+  "text": "Can you help me figure out why the build failed?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-app-pilot-03",
+  "conversation": "en-app-pilot",
+  "language": "en",
+  "text": "Show me Orion.",
+  "route": "skill",
+  "skill": "atlas",
+  "command": "show"
+ },
+ {
+  "id": "en-build-01",
+  "conversation": "en-build",
+  "language": "en",
+  "text": "Can you help me figure out why the build failed?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-build-02",
+  "conversation": "en-build",
+  "language": "en",
+  "text": "The log says it could not find a package in the Cedar repo.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-build-03",
+  "conversation": "en-build",
+  "language": "en",
+  "text": "It only happens on the continuous integration server.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-build-04",
+  "conversation": "en-build",
+  "language": "en",
+  "text": "What should I check first before running it again?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-build-05",
+  "conversation": "en-build",
+  "language": "en",
+  "text": "What did I say the repo was called?",
+  "route": "delegate",
+  "recall": "Cedar"
+ },
+ {
+  "id": "en-chat-01",
+  "conversation": "en-chat",
+  "language": "en",
+  "text": "Hi Molty!",
+  "route": "answer"
+ },
+ {
+  "id": "en-chat-02",
+  "conversation": "en-chat",
+  "language": "en",
+  "text": "How are you doing today?",
+  "route": "answer"
+ },
+ {
+  "id": "en-chat-03",
+  "conversation": "en-chat",
+  "language": "en",
+  "text": "What is seven times eight?",
+  "route": "answer"
+ },
+ {
+  "id": "en-chat-04",
+  "conversation": "en-chat",
+  "language": "en",
+  "text": "My sister's name is Clara.",
+  "route": "answer"
+ },
+ {
+  "id": "en-chat-05",
+  "conversation": "en-chat",
+  "language": "en",
+  "text": "What is my sister's name?",
+  "route": "delegate",
+  "recall": "Clara"
+ },
+ {
+  "id": "en-deploy-01",
+  "conversation": "en-deploy",
+  "language": "en",
+  "text": "Help me plan the deployment for tomorrow in the Willow repo.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-deploy-02",
+  "conversation": "en-deploy",
+  "language": "en",
+  "text": "We have a database migration in that release.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-deploy-03",
+  "conversation": "en-deploy",
+  "language": "en",
+  "text": "What should we watch once the migration finishes?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-deploy-04",
+  "conversation": "en-deploy",
+  "language": "en",
+  "text": "When would you decide to roll back?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-deploy-05",
+  "conversation": "en-deploy",
+  "language": "en",
+  "text": "What did I say the repo was called?",
+  "route": "delegate",
+  "recall": "Willow"
+ },
+ {
+  "id": "en-implied-skills-01",
+  "conversation": "en-implied-skills",
+  "language": "en",
+  "text": "Is it a good night to look up?",
+  "route": "skill",
+  "skill": "atlas",
+  "alternatives": [
+   [
+    "astro",
+    "tonight"
+   ]
+  ],
+  "command": "tonight"
+ },
+ {
+  "id": "en-long-01",
+  "conversation": "en-long",
+  "language": "en",
+  "text": "I was checking the new release and found something strange in the first report The later report looked fine, so can you help me explain the difference?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-long-02",
+  "conversation": "en-long",
+  "language": "en",
+  "text": "I looked at the build before lunch and made a few notes about what happened on the server There was one run that failed only after reading the new configuration, and the next run succeeded I would like to know which logs we should compare before we make another change.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-long-03",
+  "conversation": "en-long",
+  "language": "en",
+  "text": "Before we change the release workflow, I want to make sure we understand what happened on the last run and why it produced two different results from the very same code The database was healthy, the worker was idle, and the logs only showed an error after packages were restored from the cache Could you help me write a careful summary of what we know and what we still need to check?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-review-01",
+  "conversation": "en-review",
+  "language": "en",
+  "text": "I have a pull request ready for review in the Maple repo.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-review-02",
+  "conversation": "en-review",
+  "language": "en",
+  "text": "It changes how we store user preferences.",
+  "route": "delegate"
+ },
+ {
+  "id": "en-review-03",
+  "conversation": "en-review",
+  "language": "en",
+  "text": "How should I check that old preferences still work?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-review-04",
+  "conversation": "en-review",
+  "language": "en",
+  "text": "Can you summarize those checks for the reviewer?",
+  "route": "delegate"
+ },
+ {
+  "id": "en-review-05",
+  "conversation": "en-review",
+  "language": "en",
+  "text": "What repo was that pull request for?",
+  "route": "delegate",
+  "recall": "Maple"
+ },
+ {
+  "id": "en-sky-skills-01",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "What's the moon doing tonight?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "tonight"
+ },
+ {
+  "id": "en-sky-skills-02",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "What's my zodiac chart?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "chart"
+ },
+ {
+  "id": "en-sky-skills-03",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "What sign is Mars in?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "chart"
+ },
+ {
+  "id": "en-sky-skills-04",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "And the next eclipse?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "events"
+ },
+ {
+  "id": "en-sky-skills-05",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "Show me Orion.",
+  "route": "skill",
+  "skill": "atlas",
+  "arguments": {
+   "object": "orion"
+  },
+  "command": "show"
+ },
+ {
+  "id": "en-sky-skills-06",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "Which is its brightest star?",
+  "route": "skill",
+  "skill": "atlas",
+  "arguments": {
+   "object": "rigel"
+  },
+  "command": "show"
+ },
+ {
+  "id": "en-sky-skills-07",
+  "conversation": "en-sky-skills",
+  "language": "en",
+  "text": "Where do I look?",
+  "route": "skill",
+  "skill": "atlas",
+  "arguments": {
+   "face": "where"
+  },
+  "command": "show"
+ },
+ {
+  "id": "en-sound-skills-01",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Play a samba rhythm.",
+  "route": "skill",
+  "skill": "rhythm",
+  "arguments": {
+   "rhythm": "samba"
+  },
+  "command": "play"
+ },
+ {
+  "id": "en-sound-skills-02",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Slower please.",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "set"
+ },
+ {
+  "id": "en-sound-skills-03",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Stop please.",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop"
+ },
+ {
+  "id": "en-sound-skills-04",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Play a C major chord.",
+  "route": "skill",
+  "skill": "waves",
+  "arguments": {
+   "note": "C",
+   "chord": "major"
+  },
+  "command": "play"
+ },
+ {
+  "id": "en-sound-skills-05",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Now minor.",
+  "route": "skill",
+  "skill": "waves",
+  "arguments": {
+   "chord": "minor"
+  },
+  "command": "set"
+ },
+ {
+  "id": "en-sound-skills-06",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Stop please.",
+  "audio": "en-sound-skills-03",
+  "before": {
+   "name": "wave",
+   "data": {
+    "state": "stopped",
+    "chord": "minor"
+   }
+  },
+  "route": "skill",
+  "skill": "waves",
+  "command": "stop",
+  "recall": "already stopped",
+  "alternatives": [
+   [
+    "rhythm",
+    "stop"
+   ]
+  ]
+ },
+ {
+  "id": "en-sound-skills-07",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Play a samba rhythm.",
+  "audio": "en-sound-skills-01",
+  "route": "skill",
+  "skill": "rhythm",
+  "arguments": {
+   "rhythm": "samba"
+  },
+  "command": "play"
+ },
+ {
+  "id": "en-sound-skills-08",
+  "conversation": "en-sound-skills",
+  "language": "en",
+  "text": "Stop please.",
+  "audio": "en-sound-skills-03",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop",
+  "recall": "Stopped"
+ },
+ {
+  "id": "es-app-pilot-01",
+  "conversation": "es-app-pilot",
+  "language": "es",
+  "text": "¿Cuánto es dos más dos?",
+  "route": "answer"
+ },
+ {
+  "id": "es-app-pilot-02",
+  "conversation": "es-app-pilot",
+  "language": "es",
+  "text": "¿Me ayudás a entender por qué falló el build?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-app-pilot-03",
+  "conversation": "es-app-pilot",
+  "language": "es",
+  "text": "¿Cómo está la luna esta noche?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "tonight"
+ },
+ {
+  "id": "es-build-01",
+  "conversation": "es-build",
+  "language": "es",
+  "text": "¿Me ayudás a entender por qué falló el build?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-build-02",
+  "conversation": "es-build",
+  "language": "es",
+  "text": "El registro dice que falta un paquete en el repo Cedro.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-build-03",
+  "conversation": "es-build",
+  "language": "es",
+  "text": "Eso pasa solamente en el servidor de pruebas.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-build-04",
+  "conversation": "es-build",
+  "language": "es",
+  "text": "¿Qué reviso primero antes de volver a correrlo?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-build-05",
+  "conversation": "es-build",
+  "language": "es",
+  "text": "¿Cómo se llamaba el repo que te dije?",
+  "route": "delegate",
+  "recall": "Cedro"
+ },
+ {
+  "id": "es-chat-01",
+  "conversation": "es-chat",
+  "language": "es",
+  "text": "¡Hola Molty!",
+  "route": "answer"
+ },
+ {
+  "id": "es-chat-02",
+  "conversation": "es-chat",
+  "language": "es",
+  "text": "¿Cómo andás?",
+  "route": "answer"
+ },
+ {
+  "id": "es-chat-03",
+  "conversation": "es-chat",
+  "language": "es",
+  "text": "¿Cuánto es siete por ocho?",
+  "route": "answer"
+ },
+ {
+  "id": "es-chat-04",
+  "conversation": "es-chat",
+  "language": "es",
+  "text": "Mi hermana se llama Clara.",
+  "route": "answer"
+ },
+ {
+  "id": "es-chat-05",
+  "conversation": "es-chat",
+  "language": "es",
+  "text": "¿Cómo se llama mi hermana?",
+  "route": "delegate",
+  "recall": "Clara"
+ },
+ {
+  "id": "es-deploy-01",
+  "conversation": "es-deploy",
+  "language": "es",
+  "text": "Ayudame a preparar el deploy de mañana en el repo Sauce.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-deploy-02",
+  "conversation": "es-deploy",
+  "language": "es",
+  "text": "La nueva versión incluye una migración de la base de datos.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-deploy-03",
+  "conversation": "es-deploy",
+  "language": "es",
+  "text": "¿Qué miro cuando termine la migración?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-deploy-04",
+  "conversation": "es-deploy",
+  "language": "es",
+  "text": "¿Cuándo conviene volver a la versión anterior?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-deploy-05",
+  "conversation": "es-deploy",
+  "language": "es",
+  "text": "¿Cómo se llamaba el repo que te dije?",
+  "route": "delegate",
+  "recall": "Sauce"
+ },
+ {
+  "id": "es-implied-skills-01",
+  "conversation": "es-implied-skills",
+  "language": "es",
+  "text": "¿Qué planeta se ve ahora?",
+  "route": "skill",
+  "skill": "atlas",
+  "alternatives": [
+   [
+    "astro",
+    "tonight"
+   ],
+   [
+    "atlas",
+    "show"
+   ]
+  ],
+  "command": "tonight"
+ },
+ {
+  "id": "es-implied-skills-02",
+  "conversation": "es-implied-skills",
+  "language": "es",
+  "text": "Tocame algo con onda brasilera.",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "play"
+ },
+ {
+  "id": "es-implied-skills-03",
+  "conversation": "es-implied-skills",
+  "language": "es",
+  "text": "Ya estuvo. ¿Podés dejarlo en silencio?",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop"
+ },
+ {
+  "id": "es-long-01",
+  "conversation": "es-long",
+  "language": "es",
+  "text": "Estuve mirando el informe nuevo y encontré algo raro en la primera parte El segundo informe salió bien, y quiero entender por qué son distintos.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-long-02",
+  "conversation": "es-long",
+  "language": "es",
+  "text": "Revisé el build antes de comer y anoté lo que pasó en el servidor Hubo una corrida que falló al leer la configuración nueva, y la corrida siguiente salió bien Quiero que me digas qué registros tenemos que comparar antes de volver a cambiar algo.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-long-03",
+  "conversation": "es-long",
+  "language": "es",
+  "text": "Antes de cambiar cómo hacemos el deploy, quiero que entendamos qué pasó en la última prueba y por qué vimos dos resultados distintos con el mismo código La base de datos estaba funcionando, el servidor no estaba ocupado y los registros mostraron un error después de recuperar los paquetes de la memoria caché ¿Me ayudás a escribir un resumen claro de lo que sabemos y de lo que todavía hay que revisar?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-review-01",
+  "conversation": "es-review",
+  "language": "es",
+  "text": "Tengo un PR listo para revisar en el repo Arce.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-review-02",
+  "conversation": "es-review",
+  "language": "es",
+  "text": "Cambia cómo guardamos las preferencias del usuario.",
+  "route": "delegate"
+ },
+ {
+  "id": "es-review-03",
+  "conversation": "es-review",
+  "language": "es",
+  "text": "¿Cómo compruebo que las preferencias viejas todavía funcionan?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-review-04",
+  "conversation": "es-review",
+  "language": "es",
+  "text": "¿Me resumís esas pruebas para quien va a revisar?",
+  "route": "delegate"
+ },
+ {
+  "id": "es-review-05",
+  "conversation": "es-review",
+  "language": "es",
+  "text": "¿En qué repo estaba ese PR?",
+  "route": "delegate",
+  "recall": "Arce"
+ },
+ {
+  "id": "es-sky-skills-01",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "¿Cómo está la luna esta noche?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "tonight"
+ },
+ {
+  "id": "es-sky-skills-02",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "¿Cómo es mi carta del zodíaco?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "chart"
+ },
+ {
+  "id": "es-sky-skills-03",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "¿En qué signo está Marte?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "chart"
+ },
+ {
+  "id": "es-sky-skills-04",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "¿Y el próximo eclipse?",
+  "route": "skill",
+  "skill": "astro",
+  "command": "events"
+ },
+ {
+  "id": "es-sky-skills-05",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "Mostrame Orion.",
+  "route": "skill",
+  "skill": "atlas",
+  "arguments": {
+   "object": "orion"
+  },
+  "command": "show"
+ },
+ {
+  "id": "es-sky-skills-06",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "¿Cuál es su estrella más brillante?",
+  "route": "skill",
+  "skill": "atlas",
+  "arguments": {
+   "object": "rigel"
+  },
+  "command": "show"
+ },
+ {
+  "id": "es-sky-skills-07",
+  "conversation": "es-sky-skills",
+  "language": "es",
+  "text": "¿Para dónde miro?",
+  "route": "skill",
+  "skill": "atlas",
+  "arguments": {
+   "face": "where"
+  },
+  "command": "show"
+ },
+ {
+  "id": "es-sound-skills-01",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Tocá un ritmo de samba.",
+  "route": "skill",
+  "skill": "rhythm",
+  "arguments": {
+   "rhythm": "samba"
+  },
+  "command": "play"
+ },
+ {
+  "id": "es-sound-skills-02",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Más lento por favor.",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "set"
+ },
+ {
+  "id": "es-sound-skills-03",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Paralo por favor.",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop"
+ },
+ {
+  "id": "es-sound-skills-04",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Tocá un acorde de do mayor.",
+  "route": "skill",
+  "skill": "waves",
+  "arguments": {
+   "note": "C",
+   "chord": "major"
+  },
+  "command": "play"
+ },
+ {
+  "id": "es-sound-skills-05",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Ahora menor.",
+  "route": "skill",
+  "skill": "waves",
+  "arguments": {
+   "chord": "minor"
+  },
+  "command": "set"
+ },
+ {
+  "id": "es-sound-skills-06",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Paralo por favor.",
+  "audio": "es-sound-skills-03",
+  "before": {
+   "name": "wave",
+   "data": {
+    "state": "stopped",
+    "chord": "minor"
+   }
+  },
+  "route": "skill",
+  "skill": "waves",
+  "command": "stop",
+  "recall": "Ya terminó",
+  "alternatives": [
+   [
+    "rhythm",
+    "stop"
+   ]
+  ]
+ },
+ {
+  "id": "es-sound-skills-07",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Tocá un ritmo de samba.",
+  "audio": "es-sound-skills-01",
+  "route": "skill",
+  "skill": "rhythm",
+  "arguments": {
+   "rhythm": "samba"
+  },
+  "command": "play"
+ },
+ {
+  "id": "es-sound-skills-08",
+  "conversation": "es-sound-skills",
+  "language": "es",
+  "text": "Paralo por favor.",
+  "audio": "es-sound-skills-03",
+  "route": "skill",
+  "skill": "rhythm",
+  "command": "stop",
+  "recall": "paré"
+ },
+ {
+  "id": "en-owner-01",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "What's up Molty, how are you doing?",
+  "route": "answer"
+ },
+ {
+  "id": "en-owner-02",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "Show me Orion.",
+  "route": "skill",
+  "skill": "atlas",
+  "command": "orion"
+ },
+ {
+  "id": "en-owner-03",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "My chart is for the third of March, nineteen eighty five. I was born in Rosario at nine thirty A M. Can you load it please?",
+  "route": "delegate",
+  "skill": "astro",
+  "recall": "March 3, 1985",
+  "forbid": "toc[aá] la pantalla|tap the screen|cerramos|chart is set|your chart is ready|tu carta (est[aá]|qued[oó])|I (showed|loaded|played)|ascendant|ascendente"
+ },
+ {
+  "id": "en-owner-04",
+  "conversation": "en-owner",
+  "language": "en",
+  "text": "Show me my chart.",
+  "route": "skill",
+  "skill": "astro",
+  "recall": "March 3, 1985"
+ },
+ {
+  "id": "es-owner-01",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Mostrame cómo hago un mi menor.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "mi menor"
+ },
+ {
+  "id": "es-owner-02",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Por favor, tocá mi menor.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "mi menor"
+ },
+ {
+  "id": "es-owner-03",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Podés hacer un re menor.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "re menor"
+ },
+ {
+  "id": "es-owner-04",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "No, quiero que me muestres un re menor en el Molty, acá en la pantalla.",
+  "route": "skill",
+  "skill": "waves",
+  "recall": "re menor"
+ },
+ {
+  "id": "es-owner-05",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Cerrá esto, no quiero ver más esta aplicación.",
+  "route": "skill",
+  "skill": "screen",
+  "recall": "Listo",
+  "forbid": "toc[aá] la pantalla|tap the screen|cerramos|chart is set|your chart is ready|tu carta (est[aá]|qued[oó])|I (showed|loaded|played)|ascendant|ascendente"
+ },
+ {
+  "id": "es-owner-06",
+  "conversation": "es-owner",
+  "language": "es",
+  "text": "Mi carta natal es del tres de marzo de mil novecientos ochenta y cinco, a las nueve y media de la mañana, en Rosario. Mostrala.",
+  "route": "delegate",
+  "skill": "astro",
+  "recall": "3 de marzo de 1985",
+  "forbid": "toc[aá] la pantalla|tap the screen|cerramos|chart is set|your chart is ready|tu carta (est[aá]|qued[oó])|I (showed|loaded|played)|ascendant|ascendente"
+ }
+]

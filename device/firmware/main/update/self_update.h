@@ -28,6 +28,9 @@ esp_err_t self_update_cmd(const cJSON *args, cJSON **result);
 esp_err_t self_update_http_register(httpd_handle_t server);
 /* app_main, where the image used to be marked valid (HTTP server up). */
 void self_update_boot(void);
+/* A deliberate restart or power off (esp_restart runs it; power.c calls it before the power goes): a pending image
+ * that passed its local checks and has run 10 s is kept. A crash never runs it, so a crash still rolls back. */
+void self_update_shutdown(void);
 /* link_client, on every `welcome`. */
 void self_update_welcomed(void);
 /* True once the running image is confirmed valid (or was not pending verify).

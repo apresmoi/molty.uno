@@ -10,7 +10,7 @@ A Molty with `wave` in `relay.caps` has the tone player (on the beat player's sp
 1. **Install** the `waves` package once, as the rhythm skill installs `rhythm` (`pkg.install` with the entry of
    `packages/index.json`; `scripts/waves.mjs install` does it).
 2. **The scope**: `{"name":"scene.play","args":{"pkg":"waves","layout":"scope","params":{},"ttl_s":600}}`.
-   It draws whatever Molty's tone player holds; the sound stops when it leaves the screen.
+   It draws whatever Molty's tone player holds; the sound stops when it leaves the screen, or after 10 s held with no touch or command.
 3. **The chord**: `{"name":"wave.play","args":{"chords":[…],"pick":7,"note":0,"midi":60,"tuning":"just"}}`
    - `chords`: the rim's list, 1 to 32, each `{"id":"major","label":"MAJOR","semis":[0,4,7],"ratio":[4,5,6],"spell":"major"}`
      (`scripts/chords.mjs` `wire()` gives all of `data/chords.json`, about 2.6 KB). Up to 5 notes a chord, up to

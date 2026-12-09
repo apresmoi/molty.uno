@@ -27,6 +27,9 @@
  */
 #include "../../web/web_molty.c"
 
+/* the accept button's binding (kept in NVS on the device; none here) */
+static void accept_does(gesture_action_t a) { s_gestures = gesture_binds_set(mole_fluid_gestures(), GESTURE_IN_BUTTON_ACCEPT, a); }
+
 #include <time.h>
 
 static int s_pass, s_fail;
@@ -370,11 +373,35 @@ static void test_speaker(void) {
     touch_at(1, -0.35f, 0.2f); frames(70); lift(); frames(30);
     CHECK(!s_sp.cur && !wave_active(), "a finger held a second: the same");
     show(); play("major", "\"midi\":57,\"paused\":true"); frames(30);
-    wm_button(MOLTY_BTN_ACCEPT, 1); frames(3); wm_button(MOLTY_BTN_ACCEPT, 0); frames(20);
-    CHECK(now().level == WAVE_AT_PLAYING, "the accept button is the centre: it plays");
+    wm_button(MOLTY_BTN_ACCEPT, 1); frames(3);
+    CHECK(s_lis.on && s_sp.cur && now().level != WAVE_AT_PLAYING, "the accept button bound to talk talks over the scope, which stays");
+    wm_button(MOLTY_BTN_ACCEPT, 0); frames(20);
+    accept_does(GESTURE_DO_EVENT); wm_button(MOLTY_BTN_ACCEPT, 1); frames(3); wm_button(MOLTY_BTN_ACCEPT, 0); frames(20); accept_does(GESTURE_DO_HOLD);
+    CHECK(s_sp.cur && now().level == WAVE_AT_PLAYING, "bound otherwise, the accept button is the centre: it plays");
     cJSON_Delete(last);
     wm_rhythm("wave.stop", NULL); frames(60);
     printf("  speaker one player at a time; no circle for 2 s stops it; the buttons and a held finger close it\n");
+}
+
+/* a held chord with no touch or command for WAVE_IDLE_S fades and the scope closes; a command starts the count again;
+ * stopped on the chooser (silent) it waits */
+static void test_idle(void) {
+    show(); play("major", "\"midi\":57"); frames(9 * 60);
+    wm_rhythm("wave.set", "{\"midi\":58}");
+    events_named("wave", NULL);
+    frames(9 * 60);
+    CHECK(wave_active() && s_sp.cur, "a command 9 s in: still held 9 s later");
+    frames(90);
+    cJSON *last = NULL;
+    CHECK(!wave_active() && !s_sp.cur && events_named("wave", &last) == 1 && !strcmp(str(cJSON_GetObjectItem(cJSON_GetObjectItem(last, "data"), "state")), "stopped"),
+          "10 s untouched: it stops, the scope closes (wave {state: stopped})");
+    cJSON_Delete(last);
+    frames(30);
+    CHECK(!rhythm_sounding(), "and is silent");
+    show(); play("major", "\"midi\":57,\"paused\":true"); frames(12 * 60);
+    CHECK(wave_active() && s_sp.cur, "on the chooser, silent: it waits");
+    wm_rhythm("wave.stop", NULL); frames(60);
+    printf("  idle    a held chord untouched 10 s stops; a command restarts the count; the chooser waits\n");
 }
 
 /* ── the glass: what the panel shows against the drawer's whole picture, frame after frame (device mode: only the
@@ -454,6 +481,21 @@ static void test_glass(void) {
     printf("  glass   10 states in device mode: the panel at most %d frames behind the whole picture, none once still; the hand moved %d times, %d left a piece for a frame\n", worst, s_moves, s_torn);
 }
 
+/* ── the maths: the same floats on every computer (web/sdk/web_math.h) ───────────────────────────────────────────── */
+/* the costs below count changed cells, and a cell's level rounds on a last bit of sinf or expf: the computer's own libm
+ * made them 6% on Linux and 3% on a Mac. A hash of the float functions over a sweep, the same number on both */
+static uint64_t s_mh = 1469598103934665603ull;
+static void math_mix(float v) { uint32_t u; memcpy(&u, &v, 4); for (int b = 0; b < 4; b++) { s_mh ^= u >> 8 * b & 255; s_mh *= 1099511628211ull; } }
+static void test_math(void) {
+    for (int i = 0; i < 200000; i++) {
+        const float x = (i - 100000) * 0.000731f, p = i * 0.0000417f;
+        math_mix(sinf(x * 9.f)); math_mix(cosf(x * 9.f)); math_mix(expf(x)); math_mix(exp2f(x)); math_mix(log2f(p + 1e-3f));
+        math_mix(logf(p + 1e-3f)); math_mix(powf(p, 0.45f)); math_mix(tanhf(x)); math_mix(atan2f(x, p - 4.f)); math_mix(hypotf(x, p));
+        math_mix(cbrtf(x)); math_mix(asinf(x / 74.f)); math_mix(acosf(x / 74.f));
+    }
+    CHECK(s_mh == 0xfa681ef6f66e8147ull, "the float maths the same on every computer (hash %016llx)", (unsigned long long)s_mh);
+}
+
 /* ── cost: the 1.75C's frame in the device model ───────────────────────────────────────────────────────────────── */
 /* the device's time for a frame (device mode), calibrated on the 1.75C's own logs (research/fps, 2026-11-27): the model
  * counts the drawer's cells pass flat (web_device.c DEV_CELLS_MS) but on the device that pass also makes the drawing's
@@ -472,6 +514,7 @@ static double device_ms(bool turn, double *worst) {
     for (int q = 0; q < 630; q++) {
         const float an = (90.f - q * 2.f) * 0.017453293f;
         if (turn) touch_at(1, 0.93f * cosf(an), 0.93f * sinf(an));
+        if (q % 300 == 0) wm_rhythm("wave.set", "{\"paused\":false}");   /* (a command keeps a chord held past WAVE_IDLE_S) */
         wm_frame(DT);
         const float *fi = wm_frame_info();
         const double ms = fmax(fi[FI_FRAME_MS], fi[FI_CELLS_MS] + s_draw->cache_us / 1000. + fi[FI_SEND_MS]);
@@ -570,8 +613,10 @@ int main(int argc, char **argv) {
     test_rim();
     test_picture();
     test_speaker();
+    test_idle();
     test_glass();
     if (argc > 3) renders(argv[3]);
+    test_math();
     test_cost();
     free(pkg);
     printf("waves_test: %d passed, %d failed\n", s_pass, s_fail);

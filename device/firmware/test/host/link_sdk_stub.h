@@ -55,6 +55,7 @@ int xSemaphoreGive(SemaphoreHandle_t);
 void vSemaphoreDelete(SemaphoreHandle_t);
 #define configASSERT(x) do { if (!(x)) abort(); } while (0)
 QueueHandle_t xQueueCreate(unsigned, size_t);
+static inline QueueHandle_t xQueueCreateWithCaps(unsigned n, size_t item, int caps) { (void)caps; return xQueueCreate(n, item); }
 int xQueueSend(QueueHandle_t, const void *, unsigned);
 int xQueueReceive(QueueHandle_t, void *, unsigned);
 unsigned uxQueueMessagesWaiting(QueueHandle_t);
@@ -67,6 +68,8 @@ void *xRingbufferReceiveUpTo(RingbufHandle_t, size_t *, unsigned, size_t);
 void vRingbufferReturnItem(RingbufHandle_t, void *);
 int xRingbufferSend(RingbufHandle_t, const void *, size_t, unsigned);
 void *heap_caps_malloc(size_t, int);
+void *heap_caps_realloc(void *, size_t, int);
+extern size_t sdk_heap_biggest;   /* the biggest block heap_caps_malloc / realloc gave */
 extern long sdk_heap_live;   /* live heap_caps_* + (after sdk_count_cjson) cJSON blocks */
 void sdk_count_cjson(void);
 /* molty_board.h: the board seam. sdk_caps = what the stub board has (all by default);
@@ -180,7 +183,7 @@ extern int sdk_locks; extern bool sdk_state_locked;
 /* run as a mutex is acquired / about to be released (critical-section boundaries) */
 extern void (*sdk_on_lock)(void), (*sdk_on_unlock)(void);
 extern char sdk_event[4096];   /* the diag events so far (mole_diag_event), one per line */
-extern char sdk_id[64], sdk_owner_key[33], sdk_url[384], sdk_bound_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
+extern char sdk_id[64], sdk_owner_key[33], sdk_voice_key[65], sdk_url[384], sdk_bound_url[384], sdk_state[512], sdk_text[4097], sdk_mood[16];
 extern const char *sdk_saved_state;   /* what mole_creature_state_get reports */
 extern uint8_t sdk_key[32];
 extern size_t sdk_key_len, sdk_written;

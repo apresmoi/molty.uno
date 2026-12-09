@@ -155,6 +155,7 @@ const char *upd_download(const upd_target_t *t, const upd_io_t *io, uint8_t *buf
  */
 #define UPD_WELCOME_WINDOW_US (180LL * 1000000)   /* 3 min: Wi-Fi + TLS + backoff, inside the relay's 5 min */
 #define UPD_SETTLE_US         (30LL * 1000000)    /* a flashed image is kept after 30 s up: past boot and its first screens */
+#define UPD_SHUTDOWN_MIN_US   (10LL * 1000000)    /* .. or at a deliberate restart / power off after 10 s: it booted and drew */
 typedef enum { UPD_BOOT_NOTHING, UPD_BOOT_AWAIT_SETTLE, UPD_BOOT_AWAIT_WELCOME } upd_boot_t;
 upd_boot_t upd_boot_rule(bool pending_verify, bool armed);
 typedef enum { UPD_GUARD_WAIT, UPD_GUARD_MARK_VALID, UPD_GUARD_ROLLBACK, UPD_GUARD_DONE } upd_guard_t;
@@ -186,3 +187,8 @@ typedef struct {
 void upd_guard_boot_init(upd_guard_boot_t *ctx, upd_ota_state_t ota_state, bool armed, bool local_ok);
 upd_guard_t upd_guard_boot_eval(upd_guard_boot_t *ctx, bool local_ok, int64_t since_boot_us,
                                 bool (*mark_valid_fn)(void *), void (*rollback_fn)(void *), void *cb_ctx);
+/* A deliberate restart or power off (a crash never calls it): a pending image that passed its local checks and has
+ * run UPD_SHUTDOWN_MIN_US is kept now (MARK_VALID), so switching Molty off in its first 30 s does not roll it back.
+ * Sooner, or with a failed check: WAIT (no decision: the reset rolls it back, as before). Not pending: DONE. */
+upd_guard_t upd_guard_boot_shutdown(upd_guard_boot_t *ctx, bool local_ok, int64_t since_boot_us,
+                                    bool (*mark_valid_fn)(void *), void *cb_ctx);

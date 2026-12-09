@@ -444,6 +444,7 @@ static int      s_dnletters;                        /* the drawer's letters (s_d
 static bool     s_sub = false;                      /* a say over a scene: its words as a subtitle */
 static int      s_sub_word = -1;                    /* the word the voice is on (-1: none yet) */
 static float    s_sub_until = 0.f;                  /* the last word stays this long after the say */
+static bool     s_sub_paced = false;                /* a say without word cues: its subtitle at the reader's pace */
 /* a tapped spot's reading: its words as the subtitle, at reading pace (PSRAM) */
 #define SPOT_READ_WPM  220
 #define SPOT_READ_HOLD 1.f                          /* s the last word stays */
@@ -1106,6 +1107,10 @@ static void sim_frame(float rdt, const fluid_cfg_t *cfg) {
     }
     if (s_sub) {   /* the subtitle follows the voice; its last word stays a moment, then goes */
         if (s_follow) { if (s_follow_word >= 0) s_sub_word = s_follow_word < s_ntok ? s_follow_word : s_ntok - 1; s_sub_until = s_tnow + 1.5f; }
+        else if (s_sub_paced && s_cur == ST_SCENE && s_tnow >= s_sub_until && s_sub_word + 1 < s_ntok) {   /* no cues: the next word */
+            s_sub_word++;
+            s_sub_until = s_tnow + word_delay_s(s_ttext, &s_toks[s_sub_word], cfg->wpm) + (s_sub_word + 1 == s_ntok ? 1.5f : 0.f);
+        }
         else if (s_tnow >= s_sub_until || s_cur != ST_SCENE) { s_sub = false; s_sub_word = -1; }
     }
     {   /* a tapped spot: its reading, word by word, until the voice or another state takes over */
@@ -2373,9 +2378,17 @@ static void fluid_task(void *arg) {
         }
         /* the director: state first (it may end the reel), then the mood over it */
         /* a drawing up stays to its end: a say's words become its subtitle, and a mood alone
-         * (speaking, listening) moods the voice, never takes the screen back to the creature */
-        if (s_cur == ST_SCENE && scene_playing(&s_sp)) {
-            if (req == ST_TEXT && s_follow) { s_sub = true; s_sub_word = -1; req = -1; }
+         * (speaking, listening) moods the voice, never takes the screen back to the creature. A scene that came this
+         * frame counts as up: a say right behind its scene.play (the phone's direct turns) is its subtitle too. */
+        for (int q = 0; q < nsops; q++) {                   /* scenes, in the order they came */
+            if (sops[q].op == MOLE_SCENE_PLAY) { if (s_cur != ST_SCENE || !scene_renew(&s_sp, sops[q].sc)) scene_play(&s_sp, sops[q].sc); }
+            else if (sops[q].op == MOLE_SCENE_CLEAR) scene_clear(&s_sp);
+            else if (!scene_queue(&s_sp, sops[q].sc)) scene_free(sops[q].sc);
+        }
+        if (scene_playing(&s_sp) && (s_cur == ST_SCENE || nsops)) {
+            if (req == ST_TEXT && (s_follow || req_mood == CM_SPEAKING)) {   /* (a say: cued, it follows the voice; else paced) */
+                s_sub = true; s_sub_paced = !s_follow; s_sub_word = -1; s_sub_until = s_tnow; req = -1;
+            }
             else if (req == ST_CREATURE && req_implied) req = -1;
         }
         {   /* a say's words go back to the creature once its voice is over, the change that brought them has ended (never a
@@ -2387,11 +2400,6 @@ static void fluid_task(void *arg) {
             if (back && !s_follow && !fluid_draw_morphing(s_draw) && s_tnow - s_word_t >= WORDS_LAST_S) { req = ST_CREATURE; req_hold = back_hold; back = false; }
         }
         if (req >= 0) fd_request_state(&s_dir, req, req_hold);
-        for (int q = 0; q < nsops; q++) {                   /* scenes, in the order they came */
-            if (sops[q].op == MOLE_SCENE_PLAY) scene_play(&s_sp, sops[q].sc);
-            else if (sops[q].op == MOLE_SCENE_CLEAR) scene_clear(&s_sp);
-            else if (!scene_queue(&s_sp, sops[q].sc)) scene_free(sops[q].sc);
-        }
         if (nsops && scene_playing(&s_sp)) { fd_request_state(&s_dir, ST_SCENE, false); fd_activity(&s_dir); }
         if (req_work) fd_agent_work(&s_dir, req_hold_s);
         else if (req_mood >= 0) fd_agent_mood(&s_dir, req_mood, req_hold_s);
@@ -3370,7 +3378,7 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
         s_ripq[s_ripn][2] = cJSON_IsNumber(k) ? fminf(3.f, fmaxf(0.f, (float)k->valuedouble)) : 1.6f;
         s_ripn++;
     }
-    bool state_given = (j = cJSON_GetObjectItem(root, "state")) && cJSON_IsString(j);
+    bool state_given = (j = cJSON_GetObjectItem(root, "state")) && cJSON_IsString(j), mooded = false;
     float hold_s = -1.f;                               /* mood's default (fluid_director.c) */
     if ((j = cJSON_GetObjectItem(root, "hold_s"))) {
         if (cJSON_IsNumber(j) && j->valuedouble >= 0 && j->valuedouble <= 3600) hold_s = (float)j->valuedouble;
@@ -3385,12 +3393,14 @@ esp_err_t mole_fluid_creature_state_set_json(const char *body) {
             s_req_mood = work ? CM_IDLE : m; s_req_work = work; s_req_hold_s = hold_s;
             /* a mood alone means "show me the creature in that mood" */
             if (!state_given) { s_req_state = ST_CREATURE; s_req_implied = true; }
+            mooded = true;
         }
     }
     if ((j = cJSON_GetObjectItem(root, "state")) && cJSON_IsString(j)) {
         int st;
         if (parse_state(j->valuestring, &st)) {
-            s_req_state = st; s_req_implied = false;
+            /* (the creature named with a mood, as the link's moods come: still only that mood over a scene) */
+            s_req_state = st; s_req_implied = st == ST_CREATURE && mooded;
             s_req_text_hold = st == ST_TEXT && cJSON_IsTrue(cJSON_GetObjectItem(root, "hold"));
         }
         else ret = ESP_ERR_INVALID_ARG;

@@ -111,8 +111,10 @@ try {
   }
   if (what === 'tonight') {
     if (!place) { console.log(`ASK: ${ASK}`); process.exit(3); }
+    const kind = opt('--kind'), only = kind === undefined ? undefined : kindOf(kind);
+    if (kind !== undefined && !only) throw new Error(`no kind ${kind}`);
     const see = opt('--see'), ok = (o) => !see || o.see === see || (see === 'binoculars' && o.see === 'eye');
-    const up = CAT.objects.filter((o) => o.kind !== 'shower' && ok(o) && sky.pos(o, now, place).alt > 20).sort((a, b) => a.rank - b.rank || a.kind.localeCompare(b.kind)).slice(0, 12);
+    const up = CAT.objects.filter((o) => o.kind !== 'shower' && (!only || o.kind === only.id) && ok(o) && sky.pos(o, now, place).alt > 20).sort((a, b) => a.rank - b.rank || a.kind.localeCompare(b.kind)).slice(0, 12);
     for (const o of up) { const p = sky.pos(o, now, place); console.log(`${o.id.padEnd(16)} ${glassName(o).padEnd(22)} ${sky.dir(p.az).padEnd(11)} ${Math.round(p.alt)} up`); }
     if (!up.length) { console.log('SAY: Not much is up yet.'); process.exit(0); }
     await open(CAT.kinds.find((k) => k.id === up[0].kind), up[0], 'where');
@@ -120,7 +122,7 @@ try {
     console.log(`FACTS: ${JSON.stringify(facts(up[0]))}`);
     process.exit(0);
   }
-  console.error('usage: atlas.mjs place | open [kind] | show <object> [--where] | tonight [--see binoculars] | find <name> | install | status');
+  console.error('usage: atlas.mjs place | open [kind] | show <object> [--where] | tonight [--see binoculars] [--kind planet] | find <name> | install | status');
   process.exit(2);
 } catch (e) {
   console.error(`molty-atlas: ${e.code === 'unsupported' || e.code === 'unknown_command' ? 'unsupported (this Molty has no atlas yet: update it)' : e.message}`);

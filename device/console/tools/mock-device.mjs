@@ -38,7 +38,7 @@ const release = (board) => {
     features: [{ feature: 'molty_ask', cap: 'ask', needs: NEXT }] };
 };
 const log = [];
-const WIFI0 = { state: 'connected', ssid: 'home-wifi', ip: '192.168.1.32', rssi: -61 };
+const WIFI0 = { state: 'connected', ssid: 'home-wifi', ip: '192.168.1.32', rssi: -61, networks: [{ ssid: 'home-wifi', phone: false }] };
 const wifi = { ...WIFI0 };
 const fluid = {
   ok: true, creature: 'fluid', state: 'creature', mood: 'idle', act: '', creature_info: { name: 'Duck', package: 'duck', tris: 620 }, text: 'hello, i am molty. i breathe in ascii.', wpm: 300,
@@ -99,7 +99,7 @@ createServer(async (req, res) => {
     const c = b();
     if (c.reset) { fw = VERSION; upd = { state: 'idle' }; cfg.update = false; cfg.rollback = false; cfg.fail = false; Object.assign(wifi, WIFI0); Object.assign(link, structuredClone(LINK0)); legacy = false; current = 'fluid'; pkg = 'duck'; cfg.pkgs = true; delete c.reset; }
     if (typeof c.relayConnected === "boolean") { link.connected = c.relayConnected; delete c.relayConnected; }
-    if (c.wifi === 'none') Object.assign(wifi, { state: 'setup_needed', ssid: undefined, ip: undefined, rssi: undefined });
+    if (c.wifi === 'none') Object.assign(wifi, { state: 'setup_needed', ssid: undefined, ip: undefined, rssi: undefined, networks: [] });
     delete c.wifi;
     Object.assign(cfg, c); log.length = 0; return json(res, { ok: true, cfg });
   }
@@ -127,10 +127,17 @@ createServer(async (req, res) => {
       const { ssid, password } = b();
       await sleep(1200);
       if (password === 'wrong') return json(res, { ok: false, error: 'connect_failed', wifi_status: 4 });
-      Object.assign(wifi, { state: 'connected', ssid, ip: '192.168.1.40', rssi: -60 });
+      Object.assign(wifi, { state: 'connected', ssid, ip: '192.168.1.40', rssi: -60, networks: [{ ssid, phone: false }, ...wifi.networks.filter((n) => n.ssid !== ssid)].slice(0, 4) });
       return json(res, { ok: true, ip: wifi.ip, rssi: wifi.rssi });
     }
-    case 'POST /api/forget': Object.assign(wifi, { state: 'setup_needed', ssid: undefined, ip: undefined, rssi: undefined }); return json(res, { ok: true });
+    case 'POST /api/forget': {
+      const { ssid } = b();
+      if (ssid && !wifi.networks.some((n) => n.ssid === ssid)) return json(res, { ok: false, error: 'not_saved' });
+      wifi.networks = ssid ? wifi.networks.filter((n) => n.ssid !== ssid) : [];
+      if (!wifi.networks.length) Object.assign(wifi, { state: 'setup_needed', ssid: undefined, ip: undefined, rssi: undefined });
+      else if (ssid === wifi.ssid) wifi.ssid = wifi.networks[0].ssid;
+      return json(res, { ok: true });
+    }
     case 'GET /api/creature': return json(res, { ok: true, current, available: ['eye', 'claude', 'glyph', 'reader', 'fluid', 'ui'] });
     case 'POST /api/creature': { const n = b().name; if (!['eye', 'claude', 'glyph', 'reader', 'fluid', 'ui'].includes(n)) return json(res, { ok: false, error: 'not_found' }); current = n; return json(res, { ok: true, current, available: [] }); }
     case 'GET /api/creature/list': if (!cfg.pkgs) return notFound(res); return json(res, { ok: true, current: pkg, creatures: PKGS });

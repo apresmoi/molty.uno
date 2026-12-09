@@ -11,7 +11,7 @@ molty skill's pairing), body `{"name": …, "args": {…}}`.
 1. **Install** the `rhythm` package once, exactly as the astro skill installs `astrology`
    (`pkg.list`, then `pkg.install` with the entry of `packages/index.json`; Molty asks its human).
 2. **The clock**: `{"name":"scene.play","args":{"pkg":"rhythm","layout":"clock","params":{"tick_ms":0,"tick":0},"ttl_s":600}}`.
-   It draws whatever Molty's beat player holds; the sound stops when the clock leaves the screen.
+   It draws whatever Molty's beat player holds; the sound stops when the clock leaves the screen, or after 60 s playing with no touch or command.
    `tick_ms` (5 to 60) and `tick` (25 to 100 percent) set the rim's tick on the motor; 0 is Molty's own.
 3. **The rhythm**: `{"name":"rhythm.play","args":{"regions":[…],"rhythms":[…],"pick":0,"bpm":100}}`
    (`library.mjs` `wireLibrary()` makes both lists; about 16 KB for the whole library).
@@ -48,7 +48,7 @@ plays and stops; stopped, the rim chooses the rhythm; playing, it sets the tempo
 | `ring` | `{"spot":"region","index":2,"label":"CARIBBEAN"}` | at the regions (a tap on the region's name went up), the rim was turned to another region |
 | `scene` | `{"why":"close"}` | the human closed the clock (the other button, or a finger held a second): it stopped and left |
 | `tap` | `{"spot":"aro","muted":true}` | a drum's dot was tapped (muted, or back) |
-| `rhythm` | `{"state":"paused","rhythm":"chacarera","bpm":104}` | `playing` (a tap in the middle or the accept button), `paused` (stopped on the clock, choosing: the same), `stopped` (the other button, or the clock went: it left) |
+| `rhythm` | `{"state":"paused","rhythm":"chacarera","bpm":104}` | `playing` (a tap in the middle, or the accept button when bound to neither talk nor hold), `paused` (stopped on the clock, choosing: the same), `stopped` (the other button, or the clock went: it left) |
 
 ## Conventions
 

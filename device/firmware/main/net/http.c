@@ -50,6 +50,7 @@
 #include "mole_diag.h"
 #include "link_client.h"
 #include "link_cmd.h"
+#include "link_audio.h"
 #include "self_update.h"
 #include "pkg_cmd.h"
 #include "power.h"
@@ -163,7 +164,11 @@ static void reboot_task(void *arg)
 
 void http_reboot_soon(const char *task_name)
 {
-    xTaskCreate(reboot_task, task_name, 2048, NULL, 5, NULL);
+    if (xTaskCreate(reboot_task, task_name, 2048, NULL, 5, NULL) == pdPASS) return;
+    /* no internal RAM for its stack (a starved heap once left an installed OTA waiting for a reset that never
+     * came): restart from here once the answer has gone */
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1092,6 +1097,13 @@ static esp_err_t handler_reboot_bootloader(httpd_req_t *r)
     return e;
 }
 
+// POST /api/shake: the same as shaking Molty with "shake to talk" on (link_audio_shake): a listen starts at once and the
+// shake goes to the phone running turns, else the relay. For a lab driving turns from a computer.
+static esp_err_t handler_shake(httpd_req_t *r)
+{
+    return http_send_json(r, link_audio_shake(0., 0, 0) ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"not_now\"}");
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // ── /api/ota — stream a new app image into the spare OTA slot, then reboot ─────
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1437,7 +1449,7 @@ esp_err_t http_server_start(void)
     cfg.max_open_sockets = 7;      // headroom for WS + concurrent tabs
     cfg.lru_purge_enable = true;
     cfg.server_port      = 80;
-    cfg.max_uri_handlers = 64;     // 55 routes today (56 with DIAG_RING); headroom so new routes always fit
+    cfg.max_uri_handlers = 64;     // 56 routes today (57 with DIAG_RING); headroom so new routes always fit
 
     httpd_handle_t server = NULL;
     ESP_RETURN_ON_ERROR(httpd_start(&server, &cfg), TAG, "httpd_start failed");
@@ -1452,6 +1464,7 @@ esp_err_t http_server_start(void)
         {.uri = "/api/audio/volume",   .method = HTTP_POST, .handler = handler_audio_volume},
         {.uri = "/ws/audio/mic",       .method = HTTP_GET,  .handler = handler_ws_audio_mic, .is_websocket = true},
         // IMU
+        {.uri = "/api/shake",          .method = HTTP_POST, .handler = handler_shake},
         {.uri = "/api/imu/snapshot",   .method = HTTP_GET,  .handler = handler_imu_snapshot},
         {.uri = "/ws/imu",             .method = HTTP_GET,  .handler = handler_ws_imu, .is_websocket = true},
         // creature + reader text + screen

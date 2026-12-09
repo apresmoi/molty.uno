@@ -58,6 +58,8 @@ static bool g_has_display = true;
 static bool g_declares_touch = true;
 static bool g_has_touch = true;
 static bool g_e2e_storage_ok = true;
+shutdown_handler_t g_shutdown_handler = NULL;
+bool g_stack_internal = true;
 static int64_t g_now_us = 1000000;
 static esp_timer_cb_t g_timer_cb = NULL;
 static bool g_timer_started = false;
@@ -87,6 +89,8 @@ static void reset_mocks(void)
     g_timer_started = false;
     g_timer_timeout_us = 0;
     s_guard = (upd_guard_boot_t){ .rule = UPD_BOOT_NOTHING, .image_valid = false };
+    g_shutdown_handler = NULL;
+    g_stack_internal = true;
     atomic_store(&s_image_valid, false);
     s_guard_timer = NULL;
 }
@@ -318,6 +322,42 @@ static void test_sdk_states_and_pending_verify(void)
     self_update_boot();
     assert(g_rollback_calls == 1 && g_mark_valid_calls == 0);
     assert(!self_update_image_valid());
+
+    /* PENDING_VERIFY: a deliberate restart (esp_restart's handler) or power off after its checks and 10 s keeps it;
+     * the settle timer then has nothing to do */
+    reset_mocks();
+    g_ota_state_err = ESP_OK;
+    g_ota_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+    self_update_boot();
+    assert(g_shutdown_handler == self_update_shutdown);
+    g_now_us = UPD_SHUTDOWN_MIN_US - 1;
+    g_shutdown_handler();                              /* too soon: the reset rolls it back, as before */
+    assert(g_mark_valid_calls == 0 && !self_update_image_valid());
+    g_now_us = UPD_SHUTDOWN_MIN_US;
+    g_stack_internal = false;
+    g_shutdown_handler();                              /* a PSRAM stack never writes the flash */
+    assert(g_mark_valid_calls == 0 && !self_update_image_valid());
+    g_stack_internal = true;
+    self_update_shutdown();
+    assert(g_mark_valid_calls == 1 && g_rollback_calls == 0 && self_update_image_valid());
+    g_now_us = UPD_SETTLE_US;
+    g_timer_cb(NULL);
+    assert(g_mark_valid_calls == 1 && g_rollback_calls == 0);
+
+    /* a failed local check at the restart: not kept (and no rollback from the handler: the reset does it) */
+    reset_mocks();
+    g_ota_state_err = ESP_OK;
+    g_ota_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+    self_update_boot();
+    g_has_display = false;
+    g_now_us = UPD_SETTLE_US;
+    self_update_shutdown();
+    assert(g_mark_valid_calls == 0 && g_rollback_calls == 0 && !self_update_image_valid());
+
+    /* a valid image registers nothing */
+    reset_mocks();
+    self_update_boot();
+    assert(g_shutdown_handler == NULL);
 }
 
 int main(void)

@@ -188,6 +188,27 @@ class ScriptedAgent:
         return scripted
 
 
+class PhoneAgent:
+    name = "phone"
+
+    def __init__(self):
+        from molty_voice.phone import language_identifier
+
+        language_identifier()
+        self.lang = "en"
+
+    async def reply(self, scripted: str | None, heard: str, history: list[dict]) -> str | None:
+        from molty_voice.phone import holding_reply, text_language
+
+        self.lang = text_language(heard) or self.lang
+        timings = {}
+        line, chosen = await holding_reply(heard, self.lang, timings)
+        self.last = {"talker_line": chosen, "language": self.lang, **timings}
+        if scripted and text_language(scripted) not in (self.lang, None):
+            scripted = "Te escucho." if self.lang == "es" else "I'm listening."
+        return line or scripted
+
+
 class LlmAgent:
     """Replies from an OpenAI-compatible /v1/chat/completions (no key needed for Ollama)."""
 

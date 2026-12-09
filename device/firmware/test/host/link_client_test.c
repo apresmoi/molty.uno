@@ -140,6 +140,26 @@ esp_err_t link_identity_bind_id(const char *relay_url) { (void)relay_url; return
 const char *link_identity_id(void) { return "molty-abcdefghij"; }
 const char *link_identity_code(void) { return test_code; }
 const char *link_identity_owner_key(void) { return "0123456789abcdef0123456789abcdef"; }
+const char *link_identity_voice_key(void) { return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; }
+/* local_voice.h: the direct voice link (its own task, not run here) */
+esp_err_t local_voice_init(void) { return ESP_OK; }
+void local_voice_status(cJSON *j) { cJSON_AddObjectToObject(j, "direct"); }
+static unsigned direct_ends;   /* the phone's end of turn, handed to the link task */
+void link_audio_direct_turn_end(const cJSON *m) {
+    assert(!strcmp(cJSON_GetObjectItem(m,"t")->valuestring,"stt.turn_end") && !strcmp(cJSON_GetObjectItem(m,"id")->valuestring,"j1"));
+    direct_ends++;
+}
+/* ...the phone running turns over it: its commands' answers go back to it, its say frames to the audio
+ * job (local), its link's end to link_audio_direct_down; never to the relay */
+static unsigned lv_res_ok, lv_res_forbidden, lv_frames_in, lv_downs, local_cmds;
+esp_err_t local_voice_send_json(const cJSON *j) {
+    assert(!strcmp(cJSON_GetObjectItem(j,"t")->valuestring,"res"));
+    if (cJSON_IsTrue(cJSON_GetObjectItem(j,"ok"))) { assert(!strcmp(cJSON_GetObjectItem(j,"id")->valuestring,"p1")); lv_res_ok++; }
+    else { assert(!strcmp(cJSON_GetObjectItem(j,"error")->valuestring,"forbidden")); lv_res_forbidden++; }
+    return ESP_OK;
+}
+void link_audio_direct_down(void) { lv_downs++; }
+static void post_text(const char *m) { link_client_post_local(m, strlen(m), false); }
 bool link_identity_tick(void) { return false; }
 cJSON *link_identity_hello(void) { return cJSON_Parse("{\"t\":\"hello\"}"); }
 esp_err_t link_identity_forget(void) {
@@ -210,8 +230,10 @@ const char *link_cmd_refusal(void) { return "bad_url"; }
 void link_pair_tick(void) {}
 void link_pair_status(cJSON *j) { cJSON_AddNullToObject(j,"pair"); cJSON_AddNullToObject(j,"last_pair"); }
 void link_pair_request(const cJSON *args) { (void)args; assert(!"unexpected pairing"); }
-esp_err_t link_audio_receive(const void *data,size_t n) { (void)data;(void)n; return ESP_OK; }
-esp_err_t link_cmd_run(const char *name,const cJSON *args,cJSON **out) { (void)name;(void)args;(void)out; assert(!"unexpected command"); return ESP_FAIL; }
+esp_err_t link_audio_receive(const void *data,size_t n,bool local) { assert(local && n==5 && !memcmp(data,"frame",5)); lv_frames_in++; return ESP_OK; }
+esp_err_t link_cmd_run(const char *name,const cJSON *args,cJSON **out) {
+    (void)args; assert(!strcmp(name,"mood") && link_client_cmd_local()); local_cmds++; *out=cJSON_CreateObject(); return ESP_OK;
+}
 
 static void tick(void) {
     assert(++steps<160); /* deterministic watch/termination condition */
@@ -219,8 +241,22 @@ static void tick(void) {
         httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
         assert(!strcmp(cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring, link_identity_id()));
         /* the creature and do not disturb went up once on the welcome; a change goes up too, on the same socket */
-        if(link_client_connected() && !stage) { assert(creatures==1 && dnds==1 && !dnd_last); strcpy(test_code,"JKLMNPQR"); creature_gen++; dnd_on=true; dnd_gen++; stage++; }
-        else if(codes) { assert(starts==1 && stops==0 && hellos==1 && creatures==2 && dnds==2 && dnd_last); longjmp(stopped,1); }
+        if(link_client_connected()) assert(strlen(cJSON_GetObjectItem(sdk_sent,"voice_key")->valuestring)==64 && cJSON_GetObjectItem(sdk_sent,"direct"));
+        if(link_client_connected() && !stage) {
+            assert(creatures==1 && dnds==1 && !dnd_last); strcpy(test_code,"JKLMNPQR"); creature_gen++; dnd_on=true; dnd_gen++; stage++;
+            /* the phone's end of turn by the direct link reaches the link task */
+            direct_ends=0; post_text("{\"t\":\"stt.turn_end\",\"id\":\"j1\"}");
+            /* the phone's command runs and is answered to it; a package command is refused; its audio and its end go on */
+            post_text("{\"t\":\"cmd\",\"id\":\"p1\",\"name\":\"mood\",\"args\":{\"mood\":\"happy\"}}");
+            post_text("{\"t\":\"cmd\",\"id\":\"p2\",\"name\":\"pkg.install\",\"args\":{}}");
+            link_client_post_local("frame", 5, true);
+            link_client_post_local(NULL, 0, false);
+        }
+        else if(codes) {
+            assert(starts==1 && stops==0 && hellos==1 && creatures==2 && dnds==2 && dnd_last && direct_ends==1);
+            assert(local_cmds==1 && lv_res_ok==1 && lv_res_forbidden==1 && lv_frames_in==1 && lv_downs==1 && !link_client_cmd_local());
+            longjmp(stopped,1);
+        }
     } else if(scenario==6) {
         if (link_client_connected() && !stage) {
             const char *body = "{\"relay_url\":\"ws://relay.example:8787\"}";
@@ -288,7 +324,7 @@ static void run(unsigned which,unsigned code) {
     httpd_req_t r={0}; assert(http_get(&r)==ESP_OK);
     assert(!cJSON_GetObjectItem(sdk_sent,"device_id")->valuestring[0]);
     assert(!cJSON_GetObjectItem(sdk_sent,"link_code")->valuestring[0]);
-    assert(!cJSON_GetObjectItem(sdk_sent,"owner_key"));
+    assert(!cJSON_GetObjectItem(sdk_sent,"owner_key") && !cJSON_GetObjectItem(sdk_sent,"voice_key"));
     starts=stops=hellos=codes=forgets=wipes=steps=stage=creatures=dnds=0; dnd_on=false; dnd_gen=1;
     sdk_now=close_at=forget_at=0; scenario=which; injected_close=code; sdk_wait=tick;
     logs=0; prev_left=which==5 ? 1 : 0; cur_left=which==5 ? 1 : 0;
@@ -344,6 +380,39 @@ static void test_enter_private_send_barrier(void) {
 
     sdk_e2e_private = false;
     s_ws = NULL;
+}
+
+/* A relay drop flushes what the relay sent, never what the phone sent by the direct link: its say frames
+ * and commands are still due (a relay reconnect with no internet must not cut a direct turn). */
+static void test_drop_keeps_direct(void) {
+    disconnect("test");
+    atomic_store(&s_lost,false);
+    char relay[]="{\"t\":\"ping\"}";
+    esp_websocket_event_data_t d={.op_code=1,.data_ptr=relay,.data_len=12,.payload_len=12,.fin=true};
+    websocket_event(NULL,NULL,WEBSOCKET_EVENT_DATA,&d);
+    link_client_post_local("frame", 5, true);
+    post_text("{\"t\":\"cmd\",\"id\":\"p1\",\"name\":\"mood\"}");
+    assert(uxQueueMessagesWaiting(s_rxq)==3);
+    disconnect("test");
+    rx_msg_t m;
+    assert(xQueueReceive(s_rxq,&m,0)==pdTRUE && m.local && m.opcode==2 && m.len==5); free(m.data);
+    assert(xQueueReceive(s_rxq,&m,0)==pdTRUE && m.local && m.opcode==1); free(m.data);
+    assert(xQueueReceive(s_rxq,&m,0)!=pdTRUE);
+}
+
+/* A slow command (a scene's first package read: 2-3 s on the link task) while the relay streams a line: ~55 messages
+ * wait in the queue, none dropped and the link kept (8 slots overflowed and dropped it) */
+static void test_slow_command_keeps_link(void) {
+    disconnect("test");
+    atomic_store(&s_lost,false);
+    char relay[]="{\"t\":\"ping\"}";
+    sdk_heap_biggest=0;   /* (each message as big as it is: a 64 KB block apiece failed with the memory a scene left) */
+    for (int i=0;i<60;i++) {
+        esp_websocket_event_data_t d={.op_code=1,.data_ptr=relay,.data_len=12,.payload_len=12,.fin=true};
+        websocket_event(NULL,NULL,WEBSOCKET_EVENT_DATA,&d);
+    }
+    assert(!atomic_load(&s_lost) && uxQueueMessagesWaiting(s_rxq)==60 && sdk_heap_biggest==13);
+    disconnect("test");
 }
 
 static void test_receive_bounds(void) {
@@ -557,7 +626,7 @@ int main(void) {
     /* an older relay (welcome without `log`): never asked for a frame, nothing sent */
     assert(logs==0 && log_calls==0);
     run(5,0); run(6,0);
-    test_receive_bounds();
+    test_drop_keeps_direct(); test_slow_command_keeps_link(); test_receive_bounds();
     test_enter_private_send_barrier();
     /* Check disconnect invariant from scenarios 0..6 before running connected-mode private-switch tests. */
     assert(ask_ticks>0 && ask_cancels>0 && !ask_cancels_connected);
@@ -567,5 +636,5 @@ int main(void) {
     assert(!relay_adopts);   /* a welcome without listen_adopt: no shake to talk */
     assert(hints==1 && !strcmp(hint_job,"j1") && !strcmp(hint_kind,"question"));
     assert(!strcmp(error_code(LINK_CMD_REFUSED),"bad_url") && !strcmp(error_code(ESP_ERR_INVALID_STATE),"busy"));
-    puts("LINK CLIENT PASS: code update without reconnect, forget ack, reconnect retry, persisted intent, close codes, 5-minute auth retry, setup hides the ID until the selected relay welcomes, API status, welcome → self-update, the creature on each welcome and change, refusal codes, log uploads only for a relay that asks (prev boot first, backlog bound, job end, 2 s gap, time sync)");
+    puts("LINK CLIENT PASS: code update without reconnect, forget ack, reconnect retry, persisted intent, close codes, 5-minute auth retry, setup hides the ID until the selected relay welcomes, API status, welcome → self-update, the creature on each welcome and change, the phone's direct-link commands answered to it (package commands refused), its audio and its link's end, kept through a relay drop, refusal codes, log uploads only for a relay that asks (prev boot first, backlog bound, job end, 2 s gap, time sync)");
 }

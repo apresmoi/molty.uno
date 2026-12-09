@@ -13,6 +13,7 @@
 #include "self_update.h"
 #include "link_uplink.h"
 #include "listen_react.h"
+#include "local_voice.h"
 #include "shake_settle.h"
 #include "cute_act.h"
 
@@ -95,6 +96,7 @@ typedef struct {
 static adopt_t s_adopt;
 static bool s_tagged;                                 /* the running job began an activity-log tag (link task) */                               /* written before WAIT → ADOPTED */
 static atomic_bool s_relay_adopts;                    /* the relay's welcome lists listen_adopt */
+static atomic_bool s_job_local;                       /* the running job is the phone's, by the direct link (local_voice.h) */
 static atomic_bool s_shake_gesture;                   /* ...it is a bound gesture's `talk`, no shake */
 static const char *s_shake_input;                     /* ...which input (GESTURE_INPUT_NAMES), before s_shake_req */
 static atomic_bool s_shake_hold;                      /* ...a button held to talk (link_audio_hold) */
@@ -632,6 +634,7 @@ static void rec_emit(rec_t *r, bool end)
     uplink_meta_t m = {.seq = r->h.seq++, .ct = (r->ct_base + (uint32_t)(r->done - r->have)) / 16, .ready_ms = now_ms(),
                        .n = (uint16_t)r->have, .cl = (uint16_t)(r->clip > 65535 ? 65535 : r->clip), .nlv = r->nlv, .end = end};
     memcpy(m.lv, r->lv, sizeof(m.lv));
+    const bool relay = !atomic_load(&s_job_local);   /* the phone's job: its frames go by the direct link only */
     if (end) {
         decide_ack(r);
         link_trace_end_t tr = {.wall = now_ms() - r->t_mic0, .cap = (uint32_t)(r->done / 16), .gain = molty_mic_gain(),
@@ -641,11 +644,12 @@ static void rec_emit(rec_t *r, bool end)
         up_lock();
         s_up_reason = s_end_reason; s_up_speech_ms = s_speech_ms; s_up_speech_known = r->h.speech_known;
         s_up_tr = tr;
-        uplink_push(&s_up, &m, r->acc);
+        if (relay) uplink_push(&s_up, &m, r->acc);
         up_unlock();
-    } else {
+    } else if (relay) {
         up_lock(); uplink_push(&s_up, &m, r->acc); up_unlock();
     }
+    local_voice_frame(r->h.stream, r->acc, r->have, end);   /* the same frame, straight to the phone (local_voice.h) */
     r->have = 0; r->nlv = 0; r->clip = 0;
     if (end) r->lv_n = 0, r->lv_acc = 0;
     up_kick();
@@ -738,6 +742,9 @@ static size_t trim_apply(trim_t *t, int16_t *buf, size_t n)
  * ("unclaimed": no frame, no acknowledgement). Its first audio waits for the shake to settle
  * (shake_settle.h): what came before is handling noise, never sent nor heard by the VAD.
  * Frames go through the uplink (above): the mic never waits on the network. */
+/* a listen's buffers, made once at init: a scene's churn can leave no 96 KB block later, and the mic must always open */
+static int16_t *s_rec_acc, *s_rec_chunk, *s_rec_pre;
+#define REC_PRE_MAX (16u * LINK_SHAKE_ADOPT_MS)   /* a shake's audio before the relay adopts it */
 static esp_err_t record(const audio_job_t *job)
 {
     _Static_assert(LINK_HEADER_MAX + 1 + REC_FRAME_SAMPLES * 2 <= LINK_MESSAGE_MAX, "uplink frame too big");
@@ -746,12 +753,11 @@ static esp_err_t record(const audio_job_t *job)
     rec_t r = { .verdict = VAD_CONTINUE, .ack = job->ack };
     rec_vad(&r, job->vad, job->ms, job->end_silence_ms, job->no_speech_ms);
     bool pending = job->pending, unclaimed = false;
-    const size_t pre_max = 16u * LINK_SHAKE_ADOPT_MS;
+    const size_t pre_max = REC_PRE_MAX;
     size_t pre_n = 0, captured = 0;
     s_end_reason = "error"; s_speech_ms = 0;
-    r.acc = heap_caps_malloc(REC_FRAME_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t *chunk = heap_caps_malloc(REC_CHUNK_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t *pre = pending ? heap_caps_malloc(pre_max * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    r.acc = s_rec_acc;
+    int16_t *chunk = s_rec_chunk, *pre = pending ? s_rec_pre : NULL;
     esp_err_t e = r.acc && chunk && (!pending || pre) ? ESP_OK : ESP_ERR_NO_MEM;
     r.has_r0 = rssi_now(&r.r0);
     up_begin(job->job);
@@ -846,7 +852,7 @@ static esp_err_t record(const audio_job_t *job)
     else if (e != ESP_OK) s_end_reason = "error";
     /* Fail fast: an end-only frame tells the relay the stream is over instead of
      * leaving it to time out into no_audio ms + 5 s later. */
-    if (e != ESP_OK && !atomic_load(&s_cancel) && r.acc && !pending && link_client_connected()) {
+    if (e != ESP_OK && !atomic_load(&s_cancel) && r.acc && !pending && (atomic_load(&s_job_local) ? local_voice_connected() : link_client_connected())) {
         r.have = 0;
         rec_end(&r, "error");
         s_end_reason = "error";
@@ -854,7 +860,6 @@ static esp_err_t record(const audio_job_t *job)
     if (!r.acked) decide_ack(&r);
     if (atomic_load(&s_cancel) || unclaimed || link_e2e_is_private()) up_abort();
     else up_flush();
-    heap_caps_free(pre); heap_caps_free(chunk); heap_caps_free(r.acc);
     return e;
 }
 
@@ -948,10 +953,13 @@ esp_err_t link_audio_init(void)
         /* the uplink: ~10 s of frames (326 KB PSRAM) + the sender's frame buffer */
         int16_t *slots = heap_caps_malloc((size_t)UPLINK_SLOTS * UPLINK_SLOT_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_up_frame = heap_caps_malloc(LINK_MESSAGE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_rec_acc = heap_caps_malloc(REC_FRAME_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_rec_chunk = heap_caps_malloc(REC_CHUNK_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_rec_pre = heap_caps_malloc(REC_PRE_MAX * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_up_lock = xSemaphoreCreateMutex();
         s_settle_lock = xSemaphoreCreateMutex();
         s_up_kick = xQueueCreate(1, sizeof(uint8_t));
-        if (!slots || !s_up_frame || !s_up_lock || !s_settle_lock || !s_up_kick) return ESP_ERR_NO_MEM;
+        if (!slots || !s_up_frame || !s_rec_acc || !s_rec_chunk || !s_rec_pre || !s_up_lock || !s_settle_lock || !s_up_kick) return ESP_ERR_NO_MEM;
         uplink_init(&s_up, slots);
         if (xTaskCreatePinnedToCoreWithCaps(up_task, "link_up", 6144, NULL, 4, NULL, tskNO_AFFINITY,
                                             MALLOC_CAP_SPIRAM) != pdPASS) return ESP_ERR_NO_MEM;
@@ -1055,6 +1063,7 @@ static esp_err_t start(const cJSON *args, bool listen, cJSON **out)
     strcpy(job.job, j->valuestring);
     s_nmarks = cued ? nmarks : 0;
     memcpy(s_marks, marks, sizeof(marks[0]) * (size_t)s_nmarks);
+    atomic_store(&s_job_local, link_client_cmd_local());
     begin(&job, cued);
     *out = result;
     return ESP_OK;
@@ -1091,6 +1100,7 @@ static esp_err_t adopt(const cJSON *args, const cJSON *local, cJSON **out)
     int w = PEND_WAIT;
     if (!atomic_compare_exchange_strong(&s_pend, &w, PEND_ADOPTED)) { cJSON_Delete(result); return link_cmd_refuse("listen_gone"); }
     strcpy(s_job, a.job);                 /* listen_stop / diag name the relay's job from now on */
+    atomic_store(&s_job_local, link_client_cmd_local());   /* whoever adopted it hears it */
     mole_diag_job_begin(a.job); s_tagged = true;   /* activity log: its lines carry the relay's job from here */
     cJSON_AddStringToObject(result, "job", a.job);
     cJSON_AddNumberToObject(result, "ms", window);
@@ -1103,7 +1113,7 @@ static esp_err_t adopt(const cJSON *args, const cJSON *local, cJSON **out)
 /* No other owner of the speaker, mic or screen, a relay that adopts, a link that is up. */
 static bool shake_talk_ok(void)
 {
-    return atomic_load(&s_relay_adopts) && link_client_connected() && !s_busy &&
+    return ((atomic_load(&s_relay_adopts) && link_client_connected()) || local_voice_takes_turns()) && !s_busy &&
            !link_ask_pending() && !link_pair_active() && !self_update_busy();
 }
 
@@ -1133,13 +1143,19 @@ static void shake_talk(void)
     char id[LINK_STREAM_MAX] = "";
     const bool from_gesture = atomic_exchange(&s_shake_gesture, false), hold = atomic_exchange(&s_shake_hold, false);
     if (hold && !atomic_load(&s_hold_down)) return;    /* let go before it began */
-    if (shake_talk_ok() && local_listen(id, hold) != ESP_OK) id[0] = 0;
+    /* the phone on the same network runs the turn when it says it can; else the relay */
+    const bool direct = local_voice_takes_turns();
+    if (shake_talk_ok()) {
+        atomic_store(&s_job_local, direct);
+        if (local_listen(id, hold) != ESP_OK) id[0] = 0;
+    }
     s_hold_job = hold && id[0]; s_hold_gen = link_audio_job_gen();
     mole_diag_event(false, "sense.%s talk=%s", from_gesture ? s_shake_input : "shake", id[0] ? id : "no");
-    if (!link_client_connected()) return;
+    const bool to_phone = id[0] ? direct : false;
+    if (!(to_phone ? local_voice_connected() : link_client_connected())) return;
     if (from_gesture && !id[0]) return;                /* nothing listens: not a shake to report */
     cJSON *j = link_evt_shake_frame(s_shake_peak, s_shake_rev, s_shake_ms, id[0] ? id : NULL, from_gesture ? s_shake_input : NULL, hold);
-    if (j) link_send_json(j);
+    if (j) link_send_reply(to_phone, j);
     cJSON_Delete(j);
 }
 
@@ -1187,6 +1203,7 @@ bool link_audio_held(void) { return atomic_load(&s_held); }
 
 void link_audio_link_down(void)
 {
+    if (s_busy && atomic_load(&s_job_local)) return;   /* the phone's job: the relay never had it */
     const bool keep = atomic_load(&s_relay_resumes) && s_busy && atomic_load(&s_pend) != PEND_WAIT && !atomic_load(&s_cancel);
     if (!keep) { atomic_store(&s_held, false); link_audio_cancel(); return; }
     if (!atomic_load(&s_held)) {        /* (the time first: the audio task reads it once held) */
@@ -1246,7 +1263,8 @@ static void apply_request(void)
 void link_audio_stop_any(void)
 {
     const uint32_t gen = link_audio_job_gen();
-    link_audio_request(gen, s_listen && (link_client_connected() || atomic_load(&s_held)) ? LINK_AUDIO_REQ_STOP : LINK_AUDIO_REQ_CANCEL);
+    const bool up = atomic_load(&s_job_local) ? local_voice_connected() : link_client_connected() || atomic_load(&s_held);
+    link_audio_request(gen, s_listen && up ? LINK_AUDIO_REQ_STOP : LINK_AUDIO_REQ_CANCEL);
 }
 
 /* cmd say_cancel {job}: the relay gave THAT say up (its job failed): stop waiting for audio
@@ -1329,9 +1347,33 @@ esp_err_t link_audio_listen_stop(const cJSON *args, cJSON **out)
     return ESP_OK;
 }
 
-esp_err_t link_audio_receive(const void *data, size_t len)
+void link_audio_direct_turn_end(const cJSON *msg)
+{
+    if (link_e2e_is_private() || (s_hold_job && link_audio_job_gen() == s_hold_gen)) return;   /* held: the release ends it */
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(msg, "id"), *why = cJSON_GetObjectItemCaseSensitive(msg, "reason");
+    if (!cJSON_IsString(id) || atomic_load(&s_pend) == PEND_WAIT) return;   /* a shake's listen is the relay's to decline */
+    cJSON *args = cJSON_CreateObject(), *out = NULL;
+    if (!args) return;
+    cJSON_AddStringToObject(args, "job", id->valuestring);
+    cJSON_AddStringToObject(args, "reason", cJSON_IsString(why) && !strcmp(why->valuestring, "no_speech") ? "no_speech" : "turn_end");
+    if (link_audio_listen_stop(args, &out) == ESP_OK && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(out, "stopping")))
+        mole_diag_event(false, "listen.direct_end %s", id->valuestring);
+    cJSON_Delete(out);
+    cJSON_Delete(args);
+}
+
+void link_audio_direct_down(void)
+{
+    if (s_busy && atomic_load(&s_job_local)) {
+        mole_diag_event(true, "audio.direct_lost %s", s_listen ? "listen" : "say");
+        link_audio_cancel();
+    }
+}
+
+esp_err_t link_audio_receive(const void *data, size_t len, bool local)
 {
     if (link_e2e_is_private()) return ESP_ERR_INVALID_STATE;
+    if (s_busy && local != atomic_load(&s_job_local)) return ESP_ERR_INVALID_STATE;   /* the other side's job */
     link_frame_t h; const uint8_t *pcm; size_t n;
     if (!s_busy && !s_listen && link_frame_parse(data, len, &h, &pcm, &n) && !strcmp(h.stream, s_job) && (!s_late || h.end)) {
         s_late = true;   /* a say's frames after it ended (given up dry): when they came, its end's too (diag, once each) */
@@ -1394,10 +1436,11 @@ void link_audio_tick(void)
     if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel)) mole_fluid_spoke();
     /* A failed/cancelled stream must never report successful playback. Listen
      * completion is the uplink end flag, not a say event. */
-    if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && !link_e2e_is_private() && link_client_connected()) {
+    const bool phone = atomic_load(&s_job_local);
+    if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && !link_e2e_is_private() && (phone ? local_voice_connected() : link_client_connected())) {
         cJSON *j = link_say_done_frame(s_job);
-        if (j) { link_send_json(j); cJSON_Delete(j); }
-    } else if (!s_listen && e == ESP_OK && !atomic_load(&s_cancel) && !link_e2e_is_private() && atomic_load(&s_relay_resumes)) {
+        if (j) { link_send_reply(phone, j); cJSON_Delete(j); }
+    } else if (!phone && !s_listen && e == ESP_OK && !atomic_load(&s_cancel) && !link_e2e_is_private() && atomic_load(&s_relay_resumes)) {
         strcpy(s_done_offline, s_job);   /* the relay waits for it: the next hello says so */
     }
     if (s_tagged) mole_diag_job_end(s_job);   /* every end (done, failed, cancelled) passes here; the link uploads its lines */

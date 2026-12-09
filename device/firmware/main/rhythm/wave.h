@@ -13,7 +13,8 @@
  *             acts here, on the device (wave_local_*), with no round trip.
  *   screen    the waves package's scope (a scene's `wave` item) draws wave_now: the clock and the voices at the sample
  *             the speaker plays now (the rhythm's delay and trim, rhythm_heard_seen), the readout, the names. The
- *             sound lives as long as its picture: no wave item on screen for WAVE_ORPHAN_S stops it, and the tables
+ *             sound lives as long as its picture: no wave item on screen for WAVE_ORPHAN_S stops it (a held chord with no touch or command for
+ *             WAVE_IDLE_S too), and the tables
  *             are freed once nothing plays (wave.play returns at once: they are made a piece at a time off the link
  *             task, a voice's own first, wave_build_run).
  *   events    what the human changed (wave_take_event): sense.c (web: web_device.c) sends them.
@@ -31,6 +32,7 @@
 #define WAVE_ID_MAX    24
 #define WAVE_LABEL_MAX 24
 #define WAVE_ORPHAN_S  2.f
+#define WAVE_IDLE_S    10.f             /* a held chord with no touch or command this long stops (it fades)   */
 #define WAVE_LOW_MIDI  (-36)            /* 1.02 Hz                                                             */
 #define WAVE_NOTE_HZ   19.5f            /* from here the readout is hertz and a note                           */
 

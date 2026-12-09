@@ -1155,6 +1155,7 @@ print(json.dumps(out))
     const approvedPyLocalLlm = new Set([
       "services/molty-voice/molty_voice/opener.py",
       "services/molty-voice/molty_voice/haru.py",
+      "services/molty-voice/molty_voice/phone.py",
     ]);
 
     const shippedRoots = ["skills", "apps/cli", "services/molty-voice"];
@@ -1193,7 +1194,7 @@ print(json.dumps(out))
         } else if (isPy) {
           if (approvedPyRelayTransports.has(rel)) continue;
           if (approvedPyLocalLlm.has(rel)) {
-            // Local Ollama LLM clients must never touch relay /v1/ paths, Bearer tokens, or invites.
+            // Local model clients must never touch relay /v1/ paths, Bearer tokens, or invites.
             expect(src, `${rel} must not target relay /v1/ endpoints`).not.toMatch(/\/v1\//);
             expect(src, `${rel} must not send Authorization headers`).not.toMatch(/Authorization|Bearer/i);
             expect(src, `${rel} must not handle link_code or invites`).not.toMatch(/link_code|mi1\./);
@@ -1205,6 +1206,11 @@ print(json.dumps(out))
             .split("\n")
             .filter((ln) => !ln.trim().startsWith("#"))
             .join("\n");
+          if (rel === "services/molty-voice/android/prepare.sh") {
+            // The one-time Android installer fetches public model and SDK assets.
+            expect(uncommented).not.toMatch(/\/v1\/|Authorization|Bearer|link_code|mi1\./i);
+            continue;
+          }
           if (shellRawHttpRe.test(uncommented)) {
             shViolations.push(rel);
           }

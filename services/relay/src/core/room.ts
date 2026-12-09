@@ -128,6 +128,7 @@ import { FRONT, FRONT_MODES, type FrontMode, FrontTalk, frontText, frontWhyNot, 
 import {
   type AgentPhrases,
   BUILTIN_PHRASES,
+  builtinFillers,
   FILL_SKIP_MS,
   PHRASE_LIMITS,
   PHRASE_PREFIXES,
@@ -252,6 +253,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   private readonly webhooksEnabled: boolean;
   private readonly e2eMode: E2EMode;
   private readonly requireBoundId: boolean;
+  private readonly defaultFirstWords: FirstWordsMode;
+  private readonly background?: RoomDeps["background"];
+  private heardLanguage?: "en" | "es";
+  private recentHolds: Array<{ text: string; at: number }> = [];
   private readonly admitDevice: RoomDeps["admitDevice"];
   private linkAnnouncement?: { sock: DeviceSocket; code: string; pending: boolean };
   private readonly enroll: RoomDeps["enroll"];
@@ -333,6 +338,8 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.e2eMode = deps.e2eMode ?? "optional";
     this.enroll = deps.enroll;
     this.requireBoundId = deps.requireBoundId ?? false;
+    this.defaultFirstWords = deps.defaultFirstWords ?? "off";
+    this.background = deps.background;
     this.admitDevice = deps.admitDevice;
     this.host = deps.host;
     this.t = { ...DEFAULT_TIMINGS, ...deps.timings };
@@ -1070,8 +1077,27 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   // Device commands
   // =====================================================================
 
+  /** The board's display font accepts ASCII. Fold at the wire so voice keeps its pronunciation. */
+  private displayArgs(name: string, args: JsonObject): JsonObject {
+    const fold = (text: string) => text.normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      .replace(/[’‘]/g, "'").replace(/[“”]/g, '"')
+      .replace(/[¿¡]/g, "").replace(/[^\x20-\x7e\n\t]/gu, "");
+    if ((name === "show" || name === "say" || name === "say_text") && typeof args.text === "string") {
+      return { ...args, text: fold(args.text) };
+    }
+    if (name === "ask") {
+      return {
+        ...args,
+        ...(typeof args.title === "string" ? { title: fold(args.title) } : {}),
+        ...(Array.isArray(args.options) ? { options: args.options.map((o) => typeof o === "string" ? fold(o) : o) } : {}),
+      };
+    }
+    return args;
+  }
+
   private sendCmd(name: string, args: JsonObject, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
-    return this.sendRawCmd({ name, args }, timeoutMs);
+    return this.sendRawCmd({ name, args: this.displayArgs(name, args) }, timeoutMs);
   }
 
   private sendRawCmd(payload: Record<string, unknown>, timeoutMs = this.t.cmdTimeoutMs): Promise<Outcome<JsonObject>> {
@@ -1966,6 +1992,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       voice: await this.voiceName(),
     });
     if (r.opener) Object.assign(data, { opener: r.opener, opener_wpm: this.lineWpm });
+    if (r.language) Object.assign(data, { language: r.language });
     await this.appendEvent(UTTERANCE_EVENT, await this.withDevice(data, r.start), true);
     await this.activity.record({ ts: this.clock.now(), kind: "device", ev: "utterance", job: id, data: { text: text.slice(0, 500), reason: r.reason, trigger: "talk", words: words(text).length } });
   }
@@ -2007,7 +2034,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (!l.ok) return this.finishJob(id, { status: "failed", error: l.error });
       this.ft.listened(l, false, id);
       heard = l;
-      Object.assign(result, { heard: l.text, reason: l.reason, duration_ms: l.duration_ms, peak: l.peak, rms: l.rms });
+      Object.assign(result, { heard: l.text, reason: l.reason, duration_ms: l.duration_ms, peak: l.peak, rms: l.rms, ...(l.language ? { language: l.language } : {}) });
       if (l.speech_ms !== undefined) result.speech_ms = l.speech_ms;
       // the front answered already: no first words, no filler
       if (l.front) {
@@ -2623,6 +2650,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     if (pick.provider.sttStream) {
       try {
         buf.stream = pick.provider.sttStream({
+          turnId: id,
           onTurnEnd: (reason) => this.onTurnEnd(buf, reason),
           onFail: () => this.onBoxFail(buf),
           onHint: (k) => this.onHint(buf, k),
@@ -2666,6 +2694,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       const now = this.clock.now();
       await this.holdScreen(r.start, now);
       this.heardAt = r.text ? now : undefined;
+      if (r.language) this.heardLanguage = r.language;
     }
     return this.traced(buf, r);
   }
@@ -2765,7 +2794,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       if (typeof did === "string" && (ACK_MODES as readonly string[]).includes(did)) buf.deviceAck = did as (typeof ACK_MODES)[number];
       // the owner's auto filler delay (device setting; absent on older firmware: the default)
       buf.fillerMs = fillerMs(res.result.filler_ms);
-      if (buf.fillerMs) void this.warmFillers(); // the filler's audio is ready long before it is needed
+      if (buf.fillerMs && !(pick.cfg.first_words === "opener" && this.boxSocket()?.getMeta()?.box?.opener)) void this.warmFillers(); // the filler's audio is ready long before it is needed
       const acked = res.result.ms;
       ms = typeof acked === "number" && Number.isFinite(acked) && acked >= 0 ? acked || LISTEN_CEILING_MS : (w.result.ms ?? LISTEN_CEILING_MS) || LISTEN_CEILING_MS;
       if (!buf.ended) {
@@ -2809,6 +2838,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const pcm = listenPcm(buf);
     const tStt = this.clock.now();
     let served = pick.name;
+    let language: "en" | "es" | undefined;
     let text = "";
     if (noSpeech) {
       // nothing said: no transcription at all (abort() in record() drops a stream)
@@ -2816,6 +2846,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       // The box has had every chunk already: only the tail of the transcript is left.
       try {
         text = await withTimeout(this.clock, buf.stream.end(), this.t.boxSttFinalMs, "stt_timeout");
+        language = buf.stream.language?.();
         await this.noteBoxStats({ stt_ms: this.clock.now() - tStt, stt_at: this.clock.now() });
       } catch (e) {
         buf.stream.abort();
@@ -2846,6 +2877,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       start: t0,
       text,
       reason,
+      ...(text && language ? { language } : {}),
       ...(buf.speech_ms !== undefined ? { speech_ms: buf.speech_ms } : {}),
       duration_ms: duration,
       ...levels(pcm),
@@ -3199,6 +3231,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
         voice: await this.voiceName(),
       });
       if (r.opener) Object.assign(data, { opener: r.opener, opener_wpm: this.lineWpm });
+      if (r.language) Object.assign(data, { language: r.language });
       if (r.front) {
         const f = await this.ft.said(id, r.text);
         if (f) data.front = f;
@@ -3662,8 +3695,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const front = typeof f.front === "number" && f.front >= 1 && f.stt === true && f.tts === true;
     const stall = typeof f.front === "number" && f.front >= 2 && f.stt === true && f.tts === true;
     const engine = typeof f.engine === "string" ? f.engine : undefined;
+    const defaultVoice = str(f.default_voice, 200) ? (f.default_voice as string) : undefined;
+    const maskHolds = engine === "phone" && f.mask_holds === true;
     const was = meta.box;
-    sock.setMeta({ ...meta, box: { stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(f.opener === true ? { opener: true } : {}), ...(front ? { front } : {}), ...(stall ? { stall } : {}) } });
+    sock.setMeta({ ...meta, box: { stt: f.stt, tts: f.tts, ...(engine ? { engine } : {}), ...(defaultVoice ? { defaultVoice } : {}), ...(maskHolds ? { maskHolds } : {}), ...(reflex ? { reflex } : {}), ...(f.opener === true ? { opener: true } : {}), ...(front ? { front } : {}), ...(stall ? { stall } : {}) } });
     const since = was ? ((await this.kv.get<BoxInfo>(K.vbox))?.since ?? now) : now;
     await this.kv.put<BoxInfo>(K.vbox, { name: f.name as string, version: (f.version as string | undefined) ?? "", voices, stt: f.stt, tts: f.tts, ...(reflex ? { reflex } : {}), ...(front ? { front } : {}), ...(engine ? { engine } : {}), since });
     if (was?.front && !front) await this.ft.end("box_unavailable");
@@ -3716,7 +3751,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
 
   private async voiceCfg(): Promise<VoiceCfg> {
     if (this.textOnly) return { mode: "off" };
-    return (await this.kv.get<VoiceCfg>(K.voiceCfg)) ?? { mode: "auto" };
+    return (await this.kv.get<VoiceCfg>(K.voiceCfg)) ?? { mode: "auto", ...(this.defaultFirstWords !== "off" ? { first_words: this.defaultFirstWords } : {}) };
   }
 
   /**
@@ -4094,14 +4129,14 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** An agent's phrase by id: its own first (it may shadow a built-in), else the built-in (unless it turned them off). */
   private async findPhrase(hash: string, id: string): Promise<Phrase | undefined> {
     const rec = await this.kv.get<AgentPhrases>(K.phrases(hash));
-    return rec?.phrases.find((p) => p.id === id) ?? (rec?.builtins === false ? undefined : builtin(id));
+    return rec?.phrases.find((p) => p.id === id) ?? (rec?.builtins === false ? undefined : builtin(id, this.heardLanguage));
   }
 
   /**
    * Molty's filler pool now: the fillers (`filler: true`) of the agent that last answered a human
    * turn here; that agent has none → the built-ins, unless it turned them off (then no filler).
    */
-  private async fillerPool(): Promise<{ pool: readonly Phrase[]; source: "agent" | "builtin"; owner?: string } | undefined> {
+  private async fillerPool(language?: "en" | "es"): Promise<{ pool: readonly Phrase[]; source: "agent" | "builtin"; owner?: string } | undefined> {
     const hash = await this.kv.get<string>(K.lastAnswerer);
     const rec = typeof hash === "string" ? await this.kv.get<AgentPhrases>(K.phrases(hash)) : undefined;
     const own = rec?.phrases.filter((p) => p.filler) ?? [];
@@ -4110,7 +4145,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       return { pool: own, source: "agent", ...(tok ? { owner: tok.agent_name } : {}) };
     }
     if (rec?.builtins === false) return undefined;
-    return { pool: BUILTIN_PHRASES, source: "builtin" };
+    return { pool: builtinFillers(language), source: "builtin" };
   }
 
   /**
@@ -4189,7 +4224,9 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const p = await this.pickVoice("tts");
     if (!p.ok) return p;
     const ttsVoice = p.box ? p.cfg.voice : undefined;
-    return { ok: true, pick: p, vkey: `${p.name}|${ttsVoice ?? ""}`, ...(ttsVoice !== undefined ? { ttsVoice } : {}) };
+    const box = p.box ? this.boxSocket()?.getMeta()?.box : undefined;
+    const provider = box?.engine ? `${p.name}:${box.engine}` : p.name;
+    return { ok: true, pick: p, vkey: `${provider}|${ttsVoice ?? box?.defaultVoice ?? ""}`, ...(ttsVoice !== undefined ? { ttsVoice } : {}) };
   }
 
   /** One synthesis per voice + text at a time (warming and a play share it); the result is cached. */
@@ -4240,7 +4277,10 @@ export class DeviceRoom implements AgentApi, OwnerApi {
   /** The filler pool's audio, warmed during the listen (only what is not cached yet: once per voice). */
   private async warmFillers(): Promise<void> {
     const p = await this.fillerPool();
-    if (p) await this.warmTexts(p.pool.map((x) => x.text));
+    if (p) {
+      const pool = p.source === "builtin" && this.boxSocket()?.getMeta()?.box?.engine === "phone" ? [...p.pool, ...builtinFillers("es")] : p.pool;
+      await this.warmTexts(pool.map((x) => x.text));
+    }
   }
 
   /**
@@ -4294,7 +4334,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     const caps = this.liveSocket()?.getMeta()?.caps;
     if (caps && !caps.includes("say")) return;
     // the classifier and the pool lookup run NOW, in parallel with the delay: neither adds to it
-    const w: FillWatch = { turn, seq, timer: undefined, endAt: r.endAt, text: r.text, category: this.classify(r.text), pool: this.fillerPool(), ...(r.ack ? { ack: r.ack } : {}) };
+    const w: FillWatch = { turn, seq, timer: undefined, endAt: r.endAt, text: r.text, category: this.classify(r.text), pool: this.fillerPool(r.language), ...(r.ack ? { ack: r.ack } : {}) };
     void w.category.then((c) => (w.settled = c));
     w.pool.catch(() => undefined); // cancelled before its moment: nobody awaits it
     w.timer = this.clock.setTimeout(() => {
@@ -4315,6 +4355,38 @@ export class DeviceRoom implements AgentApi, OwnerApi {
     this.hangWatch = undefined;
   }
 
+  /** Let the agent work in parallel. A late hold yields as soon as its reply takes the floor. */
+  private async maskPhoneGap(turn: string, r: Extract<ListenResult, { ok: true }>, seq: number): Promise<void> {
+    const t0 = this.clock.now();
+    const history = (await this.activity.settings()).transcripts ? this.history.filter((m) => t0 - m.at <= OPENER.historyTtlMs) : [];
+    const recent = this.recentHolds.filter((m) => t0 - m.at <= OPENER.historyTtlMs);
+    const timing = r.timings.end_of_turn;
+    const silence = isRecord(timing) && typeof timing.silence_ms === "number" ? timing.silence_ms : 240;
+    // Leave a 1500 ms gap from the last word. Budget some of it for the frame and device hop.
+    const due = r.endAt + Math.max(0, 1500 - Math.min(650, silence + 150));
+    const [line] = await Promise.all([
+      this.box.opener(r.text, history, this.t.openerDeadlineMs),
+      sleep(this.clock, Math.max(0, due - this.clock.now())),
+      this.runJob(turn, this.t.openerDeadlineMs),
+    ]);
+    if (this.agentSeq !== seq || this.audioJob || this.pendingAsks.size || !this.liveSocket() || this.listenBuf) {
+      this.log("phone hold skipped", { why: this.agentSeq !== seq ? "answered" : "busy" });
+      return;
+    }
+    const hold = line?.replace(/\[nod\]/gi, "").trim();
+    const v = guardOpener(hold, r.text, history);
+    if (!v.ok || recent.some((m) => m.text === v.text.toLocaleLowerCase())) return;
+    const marks: SayMarks | undefined = line?.startsWith("[nod] ") ? [[0, "nod"]] : undefined;
+    const started = await this.startJob("say", { text: v.text, first_words: true, ...(marks ? { marks } : {}) },
+      true, undefined, undefined, { lead: RELAY_LEAD });
+    if (!started.ok) return;
+    const job = started.result.job as string;
+    this.recentHolds = [...recent.slice(-7), { text: v.text.toLocaleLowerCase(), at: this.clock.now() }];
+    this.line = { turn, job, text: v.text, words: speechWords(v.text), starts: [], samples: 0, playEnd: 0, ended: false };
+    this.lastFill = { turn, job, phrase: "first_words", text: v.text, at: this.clock.now(), seq };
+    await this.activity.record({ ts: this.clock.now(), kind: "trace", ev: "opener", job: turn, data: { say_job: job, text: v.text, ms: this.clock.now() - t0 } });
+  }
+
   /**
    * First words (core/opener.ts), while the turn's listen still holds the audio lock: the box's small
    * model starts the reply, the guard decides, and the line plays at once with the agent's answer
@@ -4322,12 +4394,18 @@ export class DeviceRoom implements AgentApi, OwnerApi {
    * when no line survives: silence, never a generic line. Returns what is being said.
    */
   private async firstWords(turn: string, r: Extract<ListenResult, { ok: true }>): Promise<string | undefined> {
-    if ((await this.voiceCfg()).first_words !== "opener" || !this.boxSocket()?.getMeta()?.box?.opener) return undefined;
+    const box = this.boxSocket()?.getMeta()?.box;
+    if ((await this.voiceCfg()).first_words !== "opener" || !box?.opener) return undefined;
     const human = r.text.trim();
     if (!human) return undefined;
     r.fillerMs = 0;
     const caps = this.liveSocket()?.getMeta()?.caps;
     if (caps && !caps.includes("say")) return undefined;
+    if (box.maskHolds) {
+      const hold = this.maskPhoneGap(turn, r, this.agentSeq).catch((e) => this.log("phone hold failed", { error: errorCode(e) }));
+      this.background?.(hold);
+      return undefined;
+    }
     const t0 = this.clock.now();
     const history = (await this.activity.settings()).transcripts ? this.history.filter((m) => t0 - m.at <= OPENER.historyTtlMs) : [];
     const line = await this.box.opener(human, history, this.t.openerDeadlineMs);
@@ -4347,7 +4425,7 @@ export class DeviceRoom implements AgentApi, OwnerApi {
       this.hangWatch = this.clock.setTimeout(() => {
         this.hangWatch = undefined;
         if (this.agentSeq !== seq || this.audioJob || this.openTurn || this.pendingAsks.size || !this.liveSocket()) return;
-        void this.startJob("say", { text: OPENER.closing, first_words: true }, true, undefined, undefined, { lead: RELAY_LEAD });
+        void this.startJob("say", { text: r.language === "es" ? "Dame un momento." : OPENER.closing, first_words: true }, true, undefined, undefined, { lead: RELAY_LEAD });
       }, this.t.openerHangMs);
     }
     return v.text;

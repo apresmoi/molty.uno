@@ -24,8 +24,9 @@
 static inline uint32_t cycles(void) { return (uint32_t)esp_cpu_get_cycle_count(); }
 #define CD_CALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define CD_MALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-/* small and hot (the body's strips): internal RAM if there is room for it and the rest, else PSRAM */
-static void *cd_fast(size_t n) { void *p = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= n + 32 * 1024 ? heap_caps_calloc(1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL; return p ? p : CD_CALLOC(n); }
+/* small and hot (the body's strips): internal RAM if 64 KB stays free after it (the link, Wi-Fi and USB come after a
+ * creature's load: creature_body.c calloc_fast), else PSRAM */
+static void *cd_fast(size_t n) { void *p = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= n + 64 * 1024 ? heap_caps_calloc(1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL; return p ? p : CD_CALLOC(n); }
 #define CD_FREE(p)   heap_caps_free(p)
 #define CD_BAND_CORE 0           /* the second band's core: the fluid task (the first band) runs on core 1          */
 #define CD_SHARE     55          /* percent of the rows' work in the first band: core 0 also draws the panel  */

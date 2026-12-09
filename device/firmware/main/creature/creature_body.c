@@ -18,10 +18,11 @@
 #include "esp_heap_caps.h"
 #define CB_CALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM)
 #define CB_FREE(p)   heap_caps_free(p)
-/* the vertex buffer (a few KB, rewritten for every part) in internal DRAM while the fluid's
- * 32 KB reserve stays free, else PSRAM */
+/* the vertex buffer (a few KB, rewritten for every part) in internal DRAM only while 64 KB stays free after it, else
+ * PSRAM: a creature loads before the link's TLS session, Wi-Fi and USB buffers take their share (a 32 KB margin left
+ * the board ~4 KB, and a starved heap panics) */
 static void *calloc_fast(size_t n) {
-    void *p = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= n + 32 * 1024 ? heap_caps_calloc(1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
+    void *p = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= n + 64 * 1024 ? heap_caps_calloc(1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
     return p ? p : CB_CALLOC(n);
 }
 #else

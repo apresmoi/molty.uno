@@ -6,12 +6,15 @@
  *
  *   USB-C: TinyUSB NCM (Ethernet over USB). The device is 10.13.37.1/24 and runs
  *          a DHCP server, so a laptop gets an address with no driver install.
- *   Wi-Fi: STA only, credentials in NVS (namespace "wifi", keys "ssid"/"pass"). Back on the
- *          network by itself (wifi_retry.h): a drop is reconnected, a join that gets no
- *          address restarts DHCP, rejoins, then tries another AP.
+ *   Wi-Fi: STA only, up to WIFI_NETS_MAX networks in NVS (namespace "wifi", blob "nets"; keys
+ *          "ssid"/"pass" mirror the newest for an older image). It joins the phone's network when
+ *          heard, else the strongest known (wifi_nets.h), and goes back to the phone's when it
+ *          returns. Back on the network by itself (wifi_retry.h): a drop is reconnected, a join
+ *          that gets no address restarts DHCP, rejoins, then tries another AP.
  *   mDNS:  "molty.local" on every registered interface (each answers with its
  *          own address) + "molty-<6 hex>.local" on Wi-Fi only.
- *   HTTP:  GET /api/status, GET /api/scan, POST /api/set_creds, POST /api/forget.
+ *   HTTP:  GET /api/status, GET /api/scan, POST /api/set_creds (adds or updates a network),
+ *          POST /api/forget ({ssid}: that one; no body: all, and a reboot).
  */
 #include "network.h"
 #include "link_rand.h"
@@ -19,6 +22,7 @@
 #include "http.h"
 #include "wifi_retry.h"
 #include "ap_pick.h"
+#include "wifi_nets.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +32,7 @@
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
+#include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_check.h"
@@ -108,13 +113,43 @@ static bool          s_pinned;                    /* the station config aims at 
 static uint8_t       s_pinned_bssid[6];
 static EXT_RAM_BSS_ATTR wifi_config_t s_aim_cfg;  /* under s_wifi_op */
 
+// ── The networks Molty knows (wifi_nets.h) ──
+#define PICK_RECORDS 24                           /* scan records kept to choose the network and its AP */
+static EXT_RAM_BSS_ATTR wifi_nets_t s_nets;       /* under s_wifi_op once running */
+static esp_timer_handle_t s_phone_timer = NULL;
+static volatile bool s_phone_scan;                /* a look for the phone's network runs: its SCAN_DONE decides */
+static char s_phone_seen[33];                     /* the network the phone's direct link came up on, to mark (net_wifi_phone_here) */
+
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void retry_after(int32_t ms);
 
 /* A join or a scan waits for a pick's scan to end (about 2 s) before it takes the radio. */
 static void pick_wait(void)
 {
-    for (int i = 0; s_pick && i < (int)(PICK_TIMEOUT_MS / 100); i++) vTaskDelay(pdMS_TO_TICKS(100));
+    for (int i = 0; (s_pick || s_phone_scan) && i < (int)(PICK_TIMEOUT_MS / 100); i++) vTaskDelay(pdMS_TO_TICKS(100));
+}
+
+/* Join the strongest AP of the SSID, not the first one a fast scan finds. Costs a full-channel
+ * scan on each join (about 2 s more). No RSSI floor: a weak link beats none. A reconnect of the
+ * saved network may aim at one AP instead (sta_connect, ap_pick.h): the last good one. */
+static void sta_config_range(wifi_config_t *c)
+{
+    c->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    c->sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    c->sta.failure_retry_cnt = 2;
+}
+
+/* Aim the station at network n (any AP: the driver's scan, or a pick's). Caller holds s_wifi_op. */
+static void sta_use(const wifi_net_t *n)
+{
+    memset(&s_aim_cfg, 0, sizeof(s_aim_cfg));
+    memcpy(s_aim_cfg.sta.ssid, n->ssid, strlen(n->ssid));
+    memcpy(s_aim_cfg.sta.password, n->pass, strlen(n->pass));
+    sta_config_range(&s_aim_cfg);
+    esp_wifi_set_config(WIFI_IF_STA, &s_aim_cfg);
+    memset(&s_aim_cfg, 0, sizeof(s_aim_cfg));      /* it held the password */
+    s_pinned = false;
+    snprintf(s_ssid_buf, sizeof(s_ssid_buf), "%s", n->ssid);
 }
 
 /* Aim the station config at one AP (its BSSID on its channel: a one-channel scan, then the join), or
@@ -133,13 +168,14 @@ static void sta_aim(const ap_seen_t *ap)
     if (ap) memcpy(s_pinned_bssid, ap->bssid, sizeof(s_pinned_bssid));
 }
 
-/* Join the saved network. An AP remembered or avoided: scan the network first, and its SCAN_DONE
- * (pick_done) joins the chosen one. Nothing remembered: as before, the driver joins the strongest.
- * Caller holds s_wifi_op. */
+/* Join a saved network. Several known: scan them all first, and its SCAN_DONE (pick_done) chooses the
+ * network (wifi_nets_pick) and its AP. One, with an AP remembered or avoided: scan that network first.
+ * One, nothing remembered: as before, the driver joins the strongest. Caller holds s_wifi_op. */
 static esp_err_t sta_connect(void)
 {
-    if (s_ssid_buf[0] && ap_mem_active(&s_ap, now_ms())) {
-        const wifi_scan_config_t sc = { .ssid = (uint8_t *)s_ssid_buf, .scan_type = WIFI_SCAN_TYPE_ACTIVE };
+    const bool choose = s_nets.n > 1;
+    if (s_ssid_buf[0] && (choose || ap_mem_active(&s_ap, now_ms()))) {
+        const wifi_scan_config_t sc = { .ssid = choose ? NULL : (uint8_t *)s_ssid_buf, .scan_type = WIFI_SCAN_TYPE_ACTIVE };
         s_pick = true;
         if (esp_wifi_scan_start(&sc, false) == ESP_OK) {
             esp_timer_stop(s_retry_timer);
@@ -159,13 +195,27 @@ static void pick_done(void)
 {
     static EXT_RAM_BSS_ATTR wifi_ap_record_t rec;
     static EXT_RAM_BSS_ATTR ap_seen_t seen[AP_PICK_MAX];
+    static EXT_RAM_BSS_ATTR struct { char ssid[33]; ap_seen_t ap; } got[PICK_RECORDS];
+    static EXT_RAM_BSS_ATTR wifi_heard_t heard[PICK_RECORDS];
     if (!s_pick || xSemaphoreTake(s_wifi_op, pdMS_TO_TICKS(50)) != pdTRUE) return;
     s_pick = false;
-    int n = 0;
-    while (esp_wifi_scan_get_ap_record(&rec) == ESP_OK)
-        if (!strncmp((const char *)rec.ssid, s_ssid_buf, sizeof(rec.ssid)))
-            ap_seen_add(seen, &n, rec.bssid, rec.rssi, rec.primary);
+    int ng = 0, nh = 0, n = 0;
+    while (esp_wifi_scan_get_ap_record(&rec) == ESP_OK && ng < PICK_RECORDS) {
+        memcpy(got[ng].ssid, rec.ssid, sizeof(got[ng].ssid) - 1);
+        got[ng].ssid[sizeof(got[ng].ssid) - 1] = '\0';
+        memcpy(got[ng].ap.bssid, rec.bssid, sizeof(got[ng].ap.bssid));
+        got[ng].ap.rssi = rec.rssi; got[ng].ap.channel = rec.primary;
+        wifi_heard_add(heard, &nh, PICK_RECORDS, got[ng].ssid, rec.rssi);
+        ng++;
+    }
     esp_wifi_clear_ap_list();
+    const int k = wifi_nets_pick(&s_nets, heard, nh);   /* the network: the phone's, else the strongest known */
+    if (k >= 0 && strcmp(s_nets.net[k].ssid, s_ssid_buf)) {
+        sta_use(&s_nets.net[k]);
+        mole_diag_event(false, "wifi.net %s%s", s_ssid_buf, wifi_nets_is_phone(&s_nets, s_ssid_buf) ? " (phone)" : "");
+    }
+    for (int i = 0; i < ng; i++)
+        if (!strcmp(got[i].ssid, s_ssid_buf)) ap_seen_add(seen, &n, got[i].ap.bssid, got[i].ap.rssi, got[i].ap.channel);
     ap_why_t why;
     const int i = ap_pick(&s_ap, seen, n, now_ms(), &why);
     sta_aim(i >= 0 ? &seen[i] : NULL);
@@ -190,10 +240,15 @@ static void retry_timer_cb(void *arg)
         esp_timer_start_once(s_retry_timer, (uint64_t)WIFI_RETRY_MIN_MS * 1000);
         return;
     }
+    if (s_retry_is_pick && !s_pick) {              /* the pick's timeout, after the pick reported and joined: nothing to do
+                                                    * (it said "connecting" here once, over a joined station, for good) */
+        s_retry_is_pick = false;
+        xSemaphoreGive(s_wifi_op);
+        return;
+    }
     s_wifi_state = WIFI_PORTAL_STATE_CONNECTING;
     esp_err_t e;
     if (!s_retry_is_pick) e = sta_connect();
-    else if (!s_pick) e = ESP_OK;                  /* the pick reported meanwhile and joined */
     else {                                         /* its scan never reported: join without it */
         ESP_LOGW(TAG, "reconnect: the AP pick's scan timed out");
         s_pick = false;
@@ -218,6 +273,54 @@ static void retry_after(int32_t ms)
     s_retry_is_pick = false;
     ESP_LOGI(TAG, "Wi-Fi dropped: reconnecting in %ld ms", (long)ms);
     esp_timer_start_once(s_retry_timer, (uint64_t)ms * 1000);
+}
+
+// ── Back to the phone's network (wifi_nets.h): on another one, look for it now and then; heard well, leave,
+// and the reconnect (sta_connect, pick_done) joins it. The phone's link coming up marks its network. ──
+static esp_err_t nets_save(void);
+/* (the network at that moment: the mark is written later, on the timer, when Molty may be on another) */
+void net_wifi_phone_here(void)
+{
+    if (s_wifi_state != WIFI_PORTAL_STATE_CONNECTED) return;
+    const size_t n = strnlen(s_ssid_buf, sizeof(s_phone_seen) - 1);
+    memcpy(s_phone_seen, s_ssid_buf, n);
+    s_phone_seen[n] = '\0';
+}
+
+static void phone_timer_cb(void *arg)
+{
+    (void)arg;
+    if (s_joining || s_pick || s_phone_scan || s_wifi_state != WIFI_PORTAL_STATE_CONNECTED || !s_wifi_op) return;
+    if (xSemaphoreTake(s_wifi_op, 0) != pdTRUE) return;
+    if (s_phone_seen[0]) {
+        char seen[sizeof(s_phone_seen)];
+        snprintf(seen, sizeof(seen), "%s", s_phone_seen);
+        s_phone_seen[0] = '\0';
+        if (!wifi_nets_is_phone(&s_nets, seen) && wifi_nets_find(&s_nets, seen) >= 0) {
+            wifi_nets_set_phone(&s_nets, seen);
+            nets_save();
+            mole_diag_event(false, "wifi.phone %s", seen);
+        }
+    }
+    if (s_nets.phone[0] && !wifi_nets_is_phone(&s_nets, s_ssid_buf)) {
+        const wifi_scan_config_t sc = { .ssid = (uint8_t *)s_nets.phone, .scan_type = WIFI_SCAN_TYPE_ACTIVE };
+        s_phone_scan = esp_wifi_scan_start(&sc, false) == ESP_OK;
+    }
+    xSemaphoreGive(s_wifi_op);
+}
+
+/* WIFI_EVENT_SCAN_DONE of that look (default event loop) */
+static void phone_done(void)
+{
+    static EXT_RAM_BSS_ATTR wifi_ap_record_t rec;
+    int best = -128;
+    while (esp_wifi_scan_get_ap_record(&rec) == ESP_OK)
+        if (wifi_nets_is_phone(&s_nets, (const char *)rec.ssid) && rec.rssi > best) best = rec.rssi;
+    esp_wifi_clear_ap_list();
+    s_phone_scan = false;
+    if (best < WIFI_PHONE_MIN_RSSI || s_joining || s_wifi_state != WIFI_PORTAL_STATE_CONNECTED) return;
+    mole_diag_event(false, "wifi.phone back %s rssi=%d", s_nets.phone, best);
+    esp_wifi_disconnect();                         /* the drop's reconnect chooses it */
 }
 
 // ── Joined, no address: the lease ladder (wifi_retry.h). All of it runs on the default event
@@ -304,44 +407,37 @@ esp_err_t net_wifi_drop(uint32_t hold_s)
 // the same names reads them back correctly.
 // ─────────────────────────────────────────────────────────────────────────────
 
-static esp_err_t nvs_read_creds(char *ssid, size_t ssid_len, char *pass, size_t pass_len)
+/* The networks (wifi_nets.h): the blob "nets", else an older image's one network ("ssid"/"pass"). */
+static void nets_load(void)
 {
+    wifi_nets_init(&s_nets);
     nvs_handle_t h;
-    esp_err_t ret = nvs_open("wifi", NVS_READONLY, &h);
-    if (ret != ESP_OK) return ret;
-
-    ret = nvs_get_str(h, "ssid", ssid, &ssid_len);
-    if (ret == ESP_OK) {
-        size_t pl = pass_len;
-        ret = nvs_get_str(h, "pass", pass, &pl);
-        if (ret == ESP_ERR_NVS_NOT_FOUND) {
-            pass[0] = '\0';
-            ret = ESP_OK;
+    if (nvs_open("wifi", NVS_READONLY, &h) != ESP_OK) return;
+    size_t len = sizeof(s_nets);
+    if (nvs_get_blob(h, "nets", &s_nets, &len) != ESP_OK || len != sizeof(s_nets) || !wifi_nets_valid(&s_nets)) {
+        wifi_nets_init(&s_nets);
+        static EXT_RAM_BSS_ATTR wifi_net_t old;
+        size_t sl = sizeof(old.ssid), pl = sizeof(old.pass);
+        if (nvs_get_str(h, "ssid", old.ssid, &sl) == ESP_OK && old.ssid[0]) {
+            if (nvs_get_str(h, "pass", old.pass, &pl) != ESP_OK) old.pass[0] = '\0';
+            wifi_nets_put(&s_nets, old.ssid, old.pass);
         }
+        memset(&old, 0, sizeof(old));
     }
     nvs_close(h);
-    return ret;
 }
 
-static esp_err_t nvs_write_creds(const char *ssid, const char *pass)
+/* The list, and the newest network as "ssid"/"pass" (an older image joins it); none: both erased. */
+static esp_err_t nets_save(void)
 {
     nvs_handle_t h;
     ESP_RETURN_ON_ERROR(nvs_open("wifi", NVS_READWRITE, &h), TAG, "nvs_open failed");
-    esp_err_t ret = nvs_set_str(h, "ssid", ssid);
-    if (ret == ESP_OK) ret = nvs_set_str(h, "pass", pass ? pass : "");
+    esp_err_t ret = nvs_set_blob(h, "nets", &s_nets, sizeof(s_nets));
+    if (ret == ESP_OK && s_nets.n) {
+        ret = nvs_set_str(h, "ssid", s_nets.net[0].ssid);
+        if (ret == ESP_OK) ret = nvs_set_str(h, "pass", s_nets.net[0].pass);
+    } else if (ret == ESP_OK) { nvs_erase_key(h, "ssid"); nvs_erase_key(h, "pass"); }   /* (NOT_FOUND is fine) */
     if (ret == ESP_OK) ret = nvs_commit(h);
-    nvs_close(h);
-    return ret;
-}
-
-static esp_err_t nvs_forget_creds(void)
-{
-    nvs_handle_t h;
-    esp_err_t ret = nvs_open("wifi", NVS_READWRITE, &h);
-    if (ret != ESP_OK) return ret;
-    nvs_erase_key(h, "ssid");   // ignore NOT_FOUND
-    nvs_erase_key(h, "pass");
-    ret = nvs_commit(h);
     nvs_close(h);
     return ret;
 }
@@ -358,7 +454,9 @@ static esp_err_t usb_recv_callback(void *buffer, uint16_t len, void *ctx)
 {
     if (!s_usb_netif) return ESP_OK;
 
-    void *buf_copy = malloc(len);
+    /* PSRAM first: lwIP only reads it (no DMA), and a plain malloc here is internal RAM (SPIRAM_USE_CAPS_ALLOC),
+     * where a burst (an OTA, the relay over USB) starved the radio and dropped the frames */
+    void *buf_copy = heap_caps_malloc_prefer(len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
     if (!buf_copy) {
         ESP_LOGE(TAG, "OOM copying USB rx frame");
         return ESP_ERR_NO_MEM;
@@ -528,16 +626,6 @@ void net_mdns_start(void)
 // ─────────────────────────────────────────────────────────────────────────────
 // WiFi event handler — used only for the blocking connect attempt in set_creds
 // ─────────────────────────────────────────────────────────────────────────────
-/* Join the strongest AP of the SSID, not the first one a fast scan finds. Costs a full-channel
- * scan on each join (about 2 s more). No RSSI floor: a weak link beats none. A reconnect of the
- * saved network may aim at one AP instead (sta_connect, ap_pick.h): the last good one. */
-static void sta_config_range(wifi_config_t *c)
-{
-    c->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    c->sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    c->sta.failure_retry_cnt = 2;
-}
-
 static void wifi_event_handler(void *arg, esp_event_base_t base,
                                int32_t event_id, void *data)
 {
@@ -571,7 +659,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         }
 #endif
     } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_SCAN_DONE) {
-        pick_done();                               /* only a pick's scan: anyone else's is ignored there */
+        if (s_phone_scan) phone_done();            /* a look for the phone's network */
+        else pick_done();                          /* only a pick's scan: anyone else's is ignored there */
     } else if (base == NET_LEASE_EVENT) {
         if (data && *(const uint32_t *)data == s_assoc_id && s_sta_associated) lease_step(false);
     } else if (base == IP_EVENT && event_id == IP_EVENT_STA_LOST_IP) {
@@ -694,6 +783,9 @@ esp_err_t net_wifi_init(void)
     ESP_RETURN_ON_ERROR(esp_timer_create(&retry_args, &s_retry_timer), TAG, "retry timer");
     const esp_timer_create_args_t lease_args = { .callback = lease_timer_cb, .name = "wifi_lease" };
     ESP_RETURN_ON_ERROR(esp_timer_create(&lease_args, &s_lease_timer), TAG, "lease timer");
+    const esp_timer_create_args_t phone_args = { .callback = phone_timer_cb, .name = "wifi_phone" };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&phone_args, &s_phone_timer), TAG, "phone timer");
+    esp_timer_start_periodic(s_phone_timer, (uint64_t)WIFI_PHONE_CHECK_MS * 1000);
 
     s_sta_netif = esp_netif_create_default_wifi_sta();
 
@@ -731,17 +823,10 @@ esp_err_t net_wifi_init(void)
 
     // If there are saved credentials, connect now so /api/status can return
     // "connected" immediately after the portal starts.
-    char saved_ssid[64] = {};
-    char saved_pass[128] = {};
-    if (nvs_read_creds(saved_ssid, sizeof(saved_ssid), saved_pass, sizeof(saved_pass)) == ESP_OK
-        && saved_ssid[0] != '\0') {
-        ESP_LOGI(TAG, "Saved creds found, connecting to \"%s\"", saved_ssid);
-        wifi_config_t wcfg = {};
-        strncpy((char *)wcfg.sta.ssid,     saved_ssid, sizeof(wcfg.sta.ssid)     - 1);
-        strncpy((char *)wcfg.sta.password, saved_pass, sizeof(wcfg.sta.password) - 1);
-        sta_config_range(&wcfg);
-        esp_wifi_set_config(WIFI_IF_STA, &wcfg);
-        strncpy(s_ssid_buf, saved_ssid, sizeof(s_ssid_buf) - 1);
+    nets_load();
+    if (s_nets.n) {
+        ESP_LOGI(TAG, "%u saved network(s), the newest \"%s\"", (unsigned)s_nets.n, s_nets.net[0].ssid);
+        sta_use(&s_nets.net[0]);                   /* (several: the pick's scan chooses among them) */
         s_wifi_state = WIFI_PORTAL_STATE_CONNECTING;
         wifi_retry_event(&s_retry, WIFI_RETRY_EV_CONNECT, false);   /* a drop from here is retried */
         // In the background while the HTTP server comes up. After a soft restart, on the AP that
@@ -758,9 +843,21 @@ esp_err_t net_wifi_init(void)
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/status
 // ─────────────────────────────────────────────────────────────────────────────
+/* An SSID as a JSON string's inside: " and \\ escaped, control characters dropped. */
+static void json_ssid(char *out, size_t len, const char *ssid)
+{
+    size_t o = 0;
+    for (const unsigned char *c = (const unsigned char *)ssid; *c && o + 3 < len; c++) {
+        if (*c < 0x20) continue;
+        if (*c == '"' || *c == '\\') out[o++] = '\\';
+        out[o++] = (char)*c;
+    }
+    out[o] = '\0';
+}
+
 static esp_err_t handler_status(httpd_req_t *r)
 {
-    char buf[256];
+    char buf[640], ssid[70];
     const char *state_str;
 
     switch (s_wifi_state) {
@@ -771,22 +868,21 @@ static esp_err_t handler_status(httpd_req_t *r)
         default:                              state_str = "unknown";        break;
     }
 
+    int pos = snprintf(buf, sizeof(buf), "{\"ok\":true,\"state\":\"%s\"", state_str);
+    if (s_ssid_buf[0]) { json_ssid(ssid, sizeof(ssid), s_ssid_buf); pos += snprintf(buf + pos, sizeof(buf) - pos, ",\"ssid\":\"%s\"", ssid); }
     if (s_wifi_state == WIFI_PORTAL_STATE_CONNECTED) {
         int rssi = 0;
         esp_wifi_sta_get_rssi(&rssi);
-        snprintf(buf, sizeof(buf),
-            "{\"ok\":true,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d}",
-            state_str, s_ssid_buf, s_ip_buf, rssi);
-    } else if (s_ssid_buf[0]) {
-        snprintf(buf, sizeof(buf),
-            "{\"ok\":true,\"state\":\"%s\",\"ssid\":\"%s\"}",
-            state_str, s_ssid_buf);
-    } else {
-        snprintf(buf, sizeof(buf),
-            "{\"ok\":true,\"state\":\"%s\"}",
-            state_str);
+        pos += snprintf(buf + pos, sizeof(buf) - pos, ",\"ip\":\"%s\",\"rssi\":%d", s_ip_buf, rssi);
     }
-
+    /* the saved networks, newest first (never their passwords), and which is the phone's */
+    pos += snprintf(buf + pos, sizeof(buf) - pos, ",\"networks\":[");
+    for (int i = 0; i < s_nets.n && pos < (int)sizeof(buf) - 120; i++) {
+        json_ssid(ssid, sizeof(ssid), s_nets.net[i].ssid);
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "%s{\"ssid\":\"%s\",\"phone\":%s}", i ? "," : "", ssid,
+                        wifi_nets_is_phone(&s_nets, s_nets.net[i].ssid) ? "true" : "false");
+    }
+    snprintf(buf + pos, sizeof(buf) - pos, "]}");
     return http_send_json(r, buf);
 }
 
@@ -874,13 +970,7 @@ static esp_err_t handler_scan(httpd_req_t *r)
     for (int i = 0; i < num && pos < (int)sizeof(buf) - 40; i++) {
         // Escape SSID: replace " and \ to avoid JSON injection
         char safe_ssid[70];
-        size_t si = 0;
-        for (size_t ci = 0; aps[i].ssid[ci] && si < sizeof(safe_ssid) - 3; ci++) {
-            unsigned char c = (unsigned char)aps[i].ssid[ci];
-            if (c == '"' || c == '\\') { safe_ssid[si++] = '\\'; }
-            safe_ssid[si++] = (char)c;
-        }
-        safe_ssid[si] = '\0';
+        json_ssid(safe_ssid, sizeof(safe_ssid), aps[i].ssid);
 
         pos += snprintf(buf + pos, sizeof(buf) - pos,
             "%s{\"ssid\":\"%s\",\"rssi\":%d,\"open\":%s}",
@@ -989,8 +1079,8 @@ esp_err_t net_wifi_join(const char *ssid, const char *pass, uint32_t timeout_ms)
                                            pdMS_TO_TICKS(timeout_ms));
     esp_err_t e;
     if (bits & WIFI_CONNECTED_BIT) {
-        // Save to NVS
-        esp_err_t nret = nvs_write_creds(ssid, pass);
+        wifi_nets_put(&s_nets, ssid, pass);        /* added, or its password updated: first in the list */
+        esp_err_t nret = nets_save();
         if (nret != ESP_OK) {
             ESP_LOGW(TAG, "NVS write failed: %s", esp_err_to_name(nret));
         }
@@ -1001,18 +1091,9 @@ esp_err_t net_wifi_join(const char *ssid, const char *pass, uint32_t timeout_ms)
         /* back to the saved network (wifi_retry.h): the radio is still aimed at the one that failed,
          * and nothing else would ever reconnect it */
         esp_wifi_disconnect();                     /* a timed-out join may still be trying */
-        char saved_ssid[64] = {}, saved_pass[128] = {};
-        if (nvs_read_creds(saved_ssid, sizeof(saved_ssid), saved_pass, sizeof(saved_pass)) == ESP_OK && saved_ssid[0]) {
-            wifi_config_t wcfg = {};
-            strncpy((char *)wcfg.sta.ssid,     saved_ssid, sizeof(wcfg.sta.ssid)     - 1);
-            strncpy((char *)wcfg.sta.password, saved_pass, sizeof(wcfg.sta.password) - 1);
-            sta_config_range(&wcfg);
-            esp_wifi_set_config(WIFI_IF_STA, &wcfg);
-            s_pinned = false;
-            snprintf(s_ssid_buf, sizeof(s_ssid_buf), "%s", saved_ssid);
-            memset(saved_pass, 0, sizeof(saved_pass));
-            memset(&wcfg, 0, sizeof(wcfg));
-            ESP_LOGW(TAG, "join %s: back to the saved network", esp_err_to_name(e));
+        if (s_nets.n) {                            /* (several: the reconnect's scan chooses among them) */
+            sta_use(&s_nets.net[0]);
+            ESP_LOGW(TAG, "join %s: back to the saved networks", esp_err_to_name(e));
         }
     }
     s_joining = false;
@@ -1024,7 +1105,21 @@ esp_err_t net_wifi_join(const char *ssid, const char *pass, uint32_t timeout_ms)
 
 static esp_err_t handler_forget(httpd_req_t *r)
 {
-    esp_err_t ret = nvs_forget_creds();
+    /* {ssid}: that network only. The one Molty is on: it leaves, and the reconnect joins another. */
+    char body[128] = {}, ssid[33] = {};
+    const int len = r->content_len > 0 && r->content_len < (int)sizeof(body) ? http_recv_full(r, body, r->content_len) : 0;
+    if (len > 0 && http_json_get_str(body, "ssid", ssid, sizeof(ssid)) && ssid[0]) {
+        xSemaphoreTake(s_wifi_op, portMAX_DELAY);
+        const bool known = wifi_nets_drop(&s_nets, ssid), here = known && !strcmp(ssid, s_ssid_buf);
+        if (known) nets_save();
+        if (here && s_nets.n) { sta_use(&s_nets.net[0]); esp_wifi_disconnect(); }
+        const bool last = known && !s_nets.n;
+        xSemaphoreGive(s_wifi_op);
+        if (!known) return http_send_json(r, "{\"ok\":false,\"error\":\"not_saved\"}");
+        if (!last) return http_send_json(r, "{\"ok\":true}");
+    }
+    wifi_nets_init(&s_nets);
+    esp_err_t ret = nets_save();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "NVS forget failed: %s", esp_err_to_name(ret));
     }

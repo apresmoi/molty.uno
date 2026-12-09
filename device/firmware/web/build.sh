@@ -7,7 +7,8 @@
 #   build.sh emscripten       the pinned toolchain's version
 # cJSON comes from ESP-IDF, as for the host tests: set IDF_PATH (default ~/esp/esp-idf).
 # Both builds: no fused multiply-adds, no errno from the maths (as main/CMakeLists.txt builds the fluid), so the
-# floats round the same way in both. Both are -O2, as the device (the module was -Os: a sixth smaller, and a sixth
+# floats round the same way in both; the native ones also take their sinf, expf, powf from sdk/web_math.h, not the
+# computer's libm, so a Mac and Linux give the same numbers. Both are -O2, as the device (the module was -Os: a sixth smaller, and a sixth
 # slower where it counts: a slow phone with a wave out on the page, a heading's wide window and the page's field drawing).
 # Both time the drawer's budgets (fluid_draw.c, fluid_fine.c) by web_sdk.c's clock (WEB_SDK_CLOCK), never the
 # computer's: with web_sdk_cpu 0 it stands still in a task, so a slow machine draws the same pixels as a fast one.
@@ -40,6 +41,7 @@ INCS=(-I"$OUT" -I"$HERE/sdk" -I"$MAIN/fluid" -I"$MAIN/creature" -I"$MAIN/scene" 
       -I"$MAIN/sense" -I"$MAIN/board" -I"$MAIN/diag" -I"$MAIN/rhythm" -I"$MAIN/haptic" -I"$IDF_JSON")
 CFLAGS=(-std=c11 -DWEB_SDK_CLOCK -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -ffp-contract=off -fno-math-errno
         -Wall -Wextra -Werror -Wno-deprecated-declarations)
+NATIVE=(-include "$HERE/sdk/web_math.h")   # the float maths the same on every computer (sdk/web_math.h)
 
 # the default .molty as the image carries it (main/CMakeLists.txt EMBED_FILES)
 {
@@ -51,11 +53,11 @@ CFLAGS=(-std=c11 -DWEB_SDK_CLOCK -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -D
 
 case "$MODE" in
 host)
-  cc -O2 "${CFLAGS[@]}" "${INCS[@]}" "$HERE/web_main.c" "${SRCS[@]}" -lm -o "$OUT/web_molty"
+  cc -O2 "${CFLAGS[@]}" "${NATIVE[@]}" "${INCS[@]}" "$HERE/web_main.c" "${SRCS[@]}" -lm -o "$OUT/web_molty"
   ;;
 test)
   T="${3:?test file}"
-  cc -O2 "${CFLAGS[@]}" "${INCS[@]}" "$T" "${SRCS[@]:1}" -lm -o "$OUT/$(basename "$T" .c)"
+  cc -O2 "${CFLAGS[@]}" "${NATIVE[@]}" "${INCS[@]}" "$T" "${SRCS[@]:1}" -lm -o "$OUT/$(basename "$T" .c)"
   ;;
 wasm)
   have="$(emcc --version 2>/dev/null | sed -n '1s/.* \([0-9][0-9.]*\)\(-git\)\{0,1\}$/\1/p')"

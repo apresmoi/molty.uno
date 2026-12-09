@@ -1,6 +1,7 @@
 // Wi-Fi: same device endpoints as the old console (GET /api/status, GET /api/scan,
-// POST /api/set_creds {ssid,password}, POST /api/forget). Forget reboots the device,
-// so it sits behind a two-step confirm and is never called implicitly.
+// POST /api/set_creds {ssid,password} adds or updates a saved network, POST /api/forget {ssid}
+// drops one, POST /api/forget {} drops all and reboots). Forgets sit behind a two-step confirm and are
+// never called implicitly.
 import type { WifiNetwork, WifiStatus } from '../api/types';
 import type { AppCtx } from '../app';
 import { confirmButton, h, mount, note } from '../ui/dom';
@@ -8,6 +9,7 @@ import { bars, errText } from '../ui/fmt';
 
 export function wifiPage(root: HTMLElement, { api }: AppCtx) {
   const now = h('div', { class: 'card' });
+  const saved = h('ul', { class: 'nets', 'aria-label': 'saved networks' });
   const list = h('ul', { class: 'nets', 'aria-label': 'networks' });
   const form = h('div');
   const msg = h('div');
@@ -16,7 +18,7 @@ export function wifiPage(root: HTMLElement, { api }: AppCtx) {
 
   mount(root,
     h('h1', null, 'wi-fi ', h('span', { class: 'dim' }, '⠶ let molty see the world')),
-    now, h('div', { class: 'row' }, h('h2', null, 'networks'), scanBtn), list, form, msg);
+    now, saved, h('div', { class: 'row' }, h('h2', null, 'networks'), scanBtn), list, form, msg);
 
   const renderNow = () => {
     const s = status;
@@ -25,7 +27,11 @@ export function wifiPage(root: HTMLElement, { api }: AppCtx) {
           h('div', null,
             h('div', { class: s.state === 'connected' ? 'ok' : 'warn' }, s.state === 'connected' ? `connected ⠶ ${s.ssid}` : s.state.replace('_', ' ')),
             h('div', { class: 'dim small' }, s.state === 'connected' ? `${s.ip} ⠂ ${bars(s.rssi)} ${s.rssi} dBm` : s.ssid ? `last network: ${s.ssid}` : 'no network saved')),
-          s.ssid ? confirmButton('forget', 'forget + reboot?', forget) : null));
+          s.ssid ? confirmButton('forget all', 'forget all + reboot?', forget) : null));
+    const nets = s?.networks ?? [];
+    mount(saved, nets.length > 1 ? nets.map((n) => h('li', { class: 'row' },
+      h('span', null, n.ssid, n.phone ? h('span', { class: 'dim small' }, ' ⠂ the phone\'s') : null),
+      confirmButton('forget', 'forget?', () => forgetOne(n.ssid), 'ghost small'))) : null);
   };
 
   const poll = async () => {
@@ -64,7 +70,7 @@ export function wifiPage(root: HTMLElement, { api }: AppCtx) {
       mount(msg);
       try {
         const r = await api.wifiConnect(ssidIn.value.trim(), open ? '' : pass.value);
-        mount(msg, note('ok', `connected ⠶ ${r.ip ?? ''} — molty saved this network.`));
+        mount(msg, note('ok', `connected ⠶ ${r.ip ?? ''} — molty added this network to the ones it knows.`));
         mount(form);
         poll();
       } catch (e) {
@@ -74,6 +80,11 @@ export function wifiPage(root: HTMLElement, { api }: AppCtx) {
     mount(form, f);
     (open ? go : pass).focus();
   };
+
+  async function forgetOne(ssid: string) {
+    try { await api.wifiForget(ssid); mount(msg, note('ok', `forgot ${ssid}.`)); poll(); }
+    catch (e) { mount(msg, note('err', errText(e))); }
+  }
 
   async function forget() {
     try { await api.wifiForget(); mount(msg, note('warn', 'forgotten. molty is rebooting into setup mode (≈10 s).')); }

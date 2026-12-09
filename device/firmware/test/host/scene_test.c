@@ -593,6 +593,9 @@ static void test_real_package(const char *dir) {
     free(buf);
     CHECK(p, "the real package parses (%s)", buf ? err : "missing");
     if (!p) return;
+    /* its memory: blocks filled one after another (each piece in a block of its own once the first was full kept 2.2 MB of
+     * PSRAM for this 74 KB file, and starved the listen and the relay on the device) */
+    CHECK(p->cap < p->used + p->used / 4 && p->cap < 4 * plen, "the parsed package holds %zu bytes for %zu used (%zu of JSON)", p->cap, p->used, plen);
     snprintf(path, sizeof(path), "%s/astrology-commands.jsonl", dir);
     char *cmds = read_file(path, &len);
     scene_player_t sp = { 0 };
@@ -2209,6 +2212,31 @@ static void ride_run(pkg_t *p, const char *dir, const char *layout, int spot, fl
     s_glass_model = false;
     scene_free(sc); scene_free(twin);
 }
+/* a chart with no drawing cache (the device's PSRAM had no 434 KB block left: a second chart over the first read the
+ * cache it never had, a panic): it draws live, every frame the look on the glass */
+static size_t s_alloc_refuse;                            /* fluid_test_alloc: a size the heap has no block for (0: none) */
+static void test_no_cache(const char *dir) {
+    char path[512]; size_t len; const char *err;
+    snprintf(path, sizeof(path), "%s/astrology.json", dir);
+    char *buf = read_file(path, &len);
+    pkg_t *p = buf ? pkg_parse(buf, len, &err) : NULL;
+    free(buf);
+    scene_t *chart = p ? sd_scene(p, dir, "chart") : NULL;
+    CHECK(chart != NULL, "no cache: the chart builds");
+    if (!chart) { pkg_unref(p); return; }
+    fluid_fine_dust_kind(FINE_DUST_SPECKS);
+    s_alloc_refuse = (size_t)466 * 466 * 2;
+    ride_rig_t A;
+    rig_open(&A, 466);
+    int off = 0;
+    for (int f = -48; f < 60; f++) {
+        rig_frame(&A, chart, 1.f + (f + 48) / 30.f, f == -48, f < 0);
+        if (f >= 0) off += glass_off(A.d, &A.o, A.gl.px, 466) != 0;
+    }
+    s_alloc_refuse = 0;
+    CHECK(!A.d->hdc && off == 0, "no cache: the chart drawn live, the glass the look every frame (%d frames off)", off);
+    rig_close(&A); scene_free(chart); pkg_unref(p);
+}
 static void test_ride(const char *dir) {
     char path[512]; size_t len; const char *err;
     snprintf(path, sizeof(path), "%s/astrology.json", dir);
@@ -3032,7 +3060,7 @@ static void test_tx(void) {
 static size_t s_alloc_most;
 void *fluid_test_alloc(void *p, size_t n, bool zero) {
     if (n > s_alloc_most) s_alloc_most = n;
-    if (n > DRAW_ALLOC_MAX) return NULL;               /* (as the device: it fails, the change is cut) */
+    if (n > DRAW_ALLOC_MAX || n == s_alloc_refuse) return NULL;   /* (as the device: it fails, the change is cut) */
     return p ? realloc(p, n) : zero ? calloc(1, n) : malloc(n);
 }
 #define MORPH_GATE_ROOM_US 12500  /* (the device's room till the pulse a change's frame is sent on: bench 31, cells <= 12.5 ms) */
@@ -3538,6 +3566,7 @@ int main(int argc, char **argv) {
     test_fine(argv[1]);
     test_scene_dust(argv[1]);
     test_ride(argv[1]);
+    test_no_cache(argv[1]);
     test_split(argv[1]);
     test_retime(argv[1]);
     test_tx();

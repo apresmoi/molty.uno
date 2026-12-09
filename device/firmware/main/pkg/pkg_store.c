@@ -354,9 +354,15 @@ const char *pkg_store_remove(const char *root, const char *id) {
     return present ? NULL : "not_installed";   /* a vanished file: its entry goes too */
 }
 
+/* Its bytes: the index and the file, two opens. Not through pkg_store_find, whose list checks every package's file is
+ * there: on SPIFFS each open or stat scans the partition's lookup pages (~0.5 MB of flash), so a scene.play read about
+ * 4 MB and held the link's commands 5 s (2026-12-08). A missing file reads nothing all the same. */
 char *pkg_store_read(const char *root, const char *id, size_t *len) {
-    pkg_entry_t e;
-    if (!pkg_store_find(root, id, &e)) return NULL;
+    pkg_entry_t *all = entries(), e;
+    const int n = all ? load(root, all, PKG_INSTALLED_MAX) : 0, i = find(all, n, id);
+    if (i >= 0) e = all[i];
+    STORE_FREE(all);
+    if (i < 0) return NULL;
     char p[96];
     path(p, sizeof(p), root, e.file);
     return slurp(p, PKG_FILE_MAX, len);

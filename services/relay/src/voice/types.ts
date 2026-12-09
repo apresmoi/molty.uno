@@ -39,6 +39,8 @@ export interface VoiceProvider {
 }
 
 export interface SttStreamOptions {
+  /** Agent-visible ID of this listen, for a box that also submits a reply. */
+  turnId?: string;
   /**
    * The backend's semantic end-of-turn (e.g. Kyutai's pause prediction): the human has
    * finished, so the listen can end now instead of at the device's silence timer or its
@@ -88,4 +90,6 @@ export interface SttStream {
   abort(): void;
   /** The backend's own trace of this transcription (voice box `stt.trace`, the latest), if any. */
   trace?(): Record<string, unknown> | undefined;
+  /** The box language of the completed transcript, when it identifies one. */
+  language?(): "en" | "es" | undefined;
 }

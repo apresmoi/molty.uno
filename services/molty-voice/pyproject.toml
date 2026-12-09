@@ -9,6 +9,7 @@ dependencies = [
   "websockets>=14",
   "msgpack>=1.0",
   "numpy>=1.26",
+  "py3langid>=0.4,<0.5",
 ]
 
 [project.optional-dependencies]

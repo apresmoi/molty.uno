@@ -98,14 +98,17 @@ class Bridge:
             cfg = adapt(cfg)
             self.haru = Haru(cfg)
             realtime_connect = self.haru.connect
-        # engine "laptop": the kyutai engine's part (ears and mouth for the relay) on a Mac: Apple's on-device speech to
-        # text and Pocket TTS on the CPU (molty_voice/laptop.py); everything below is the same
-        self.laptop = None
+        self.local_speech = None
         if cfg.engine == "laptop":
             from .laptop import Laptop, adapt
 
             cfg = adapt(cfg)
-            self.laptop = Laptop(cfg)
+            self.local_speech = Laptop(cfg)
+        elif cfg.engine == "phone":
+            from .phone import Phone, adapt
+
+            cfg = adapt(cfg)
+            self.local_speech = Phone(cfg)
         self.cfg = cfg
         # engine "realtime": the conversational front serves this box's STT and TTS (no Kyutai at all)
         self.front = (RealtimeFront(cfg, self._send_json, self._send, connect=realtime_connect, book=UsageBook.load(usage_path),
@@ -170,8 +173,8 @@ class Bridge:
         self._ws = ws
         if self.haru is not None:
             await self.haru.warm()  # Haru-4B on the GPU and the decision model, once
-        if self.laptop is not None:
-            await self.laptop_warm()
+        if self.local_speech is not None:
+            await self.local_speech_warm()
         if self.front is not None:
             await self.front.warm()  # no reflex, no first words, no STT anchor: the realtime model is the whole voice
         elif self.cfg.reflex and self.cfg.stt and not self._reflex_tried:
@@ -179,7 +182,7 @@ class Bridge:
             from .reflex import load
             self.reflex = await asyncio.to_thread(load, self.cfg.reflex_model, self.cfg.reflex_threads)
         if self.front is None and self.cfg.opener and not self.opener_ready:
-            self.opener_ready = await asyncio.to_thread(opener.warm, self.cfg.opener_url, self.cfg.opener_model)
+            self.opener_ready = self.cfg.engine == "phone" or await asyncio.to_thread(opener.warm, self.cfg.opener_url, self.cfg.opener_model)
         try:
             await self._hello()
             self._ensure_prompt()
@@ -211,32 +214,34 @@ class Bridge:
             hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.realtime_voices, "stt": up, "tts": up,
                      "engine": self.cfg.engine, **({"front": 2 if self.cfg.realtime_stall == "staged" else 1} if up else {})}
         else:
-            hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.voices, "stt": self.cfg.stt, "tts": self.cfg.tts}
+            hello = {"t": "voice.hello", "name": self.cfg.name, "version": __version__, "voices": self.cfg.voices, "stt": self.cfg.stt, "tts": self.cfg.tts,
+                     **({"engine": "phone", "default_voice": self.cfg.default_voice,
+                         "mask_holds": self.cfg.phone_mask_holds} if self.cfg.engine == "phone" else {})}
             if self.reflex is not None and self.cfg.stt:
                 hello["reflex"] = True
             if self.opener_ready:
                 hello["opener"] = True
         await self._send_json(hello)
 
-    async def laptop_warm(self) -> None:
-        """The laptop engine's ears and mouth, up before the box offers them (idempotent); one that cannot start is fatal."""
+    async def local_speech_warm(self) -> None:
+        """Warm the local speech engine before offering it to the relay."""
         from .laptop import LaptopError
 
         try:
-            await self.laptop.warm()
+            await self.local_speech.warm()
         except LaptopError as e:
             raise Fatal(str(e)) from e
 
     def _synthesize(self, text: str, voice: str, on_audio, on_word=None):
         """Speech for `text` (kyutai.synthesize's interface): Kyutai TTS, or the laptop's mouth."""
-        if self.laptop is not None:
-            return self.laptop.synthesize(text, voice, on_audio, on_word=on_word)
+        if self.local_speech is not None:
+            return self.local_speech.synthesize(text, voice, on_audio, on_word=on_word)
         return synthesize(self.cfg.tts_url, self.cfg.api_key, text, voice, on_audio, on_word=on_word, connect=self._kconnect)
 
     def _listen(self, **kw):
         """One streaming transcription (SttSession's interface): Kyutai STT, or the laptop's ears."""
-        if self.laptop is not None:
-            return self.laptop.listen(**kw)
+        if self.local_speech is not None:
+            return self.local_speech.listen(**kw)
         return SttSession(self.cfg.stt_url, self.cfg.api_key, flush_s=self.cfg.stt_flush_s, connect=self._kconnect, **kw)
 
     async def _keepalive(self, last_rx) -> None:
@@ -375,7 +380,7 @@ class Bridge:
     def _ensure_prompt(self) -> None:
         """Starts making the STT language anchor when it is wanted, missing and not being made
         (again at most every PROMPT_RETRY_S: Kyutai TTS may come up after the bridge)."""
-        if self.front is not None or self.laptop is not None:  # the anchor is Kyutai STT's (the laptop's ears need none)
+        if self.front is not None or self.local_speech is not None:  # the anchor is Kyutai STT's (the laptop's ears need none)
             return
         if not (self.cfg.stt and self.cfg.stt_prompt.strip()) or self.stt_prompt is not None:
             return
@@ -442,7 +447,7 @@ class Bridge:
     # ---------------- TTS ----------------
 
     def pick_voice(self, asked) -> str:
-        if self.laptop is not None:  # Pocket TTS's catalog names
+        if self.local_speech is not None:  # Pocket TTS's catalog names
             return asked if asked in self.cfg.voices else self.cfg.default_voice
         if isinstance(asked, str) and VOICE_RE.match(asked) and ".." not in asked and asked.endswith((".wav", ".safetensors")):
             return asked
@@ -451,7 +456,10 @@ class Bridge:
     async def _run_opener(self, mid: str, text: str, history) -> None:
         hist = [h for h in history if isinstance(h, dict)] if isinstance(history, list) else []
         try:
-            out = await asyncio.to_thread(opener.generate, self.cfg.opener_url, self.cfg.opener_model, text, hist)
+            if self.cfg.engine == "phone":
+                out = await self.local_speech.opener(text, hist)
+            else:
+                out = await asyncio.to_thread(opener.generate, self.cfg.opener_url, self.cfg.opener_model, text, hist)
         except Exception as e:  # noqa: BLE001 - a line is never worth the turn: silence
             log.warning("opener %s failed: %s: %s", mid, type(e).__name__, e)
             out = {"ms": 0, "model": self.cfg.opener_model}
@@ -578,7 +586,8 @@ class Bridge:
                 text = await s.finish()
                 ms = {"final": round((time.monotonic() - t_end) * 1000)}
                 await send_trace(ms["final"])
-                await self._send_json({"t": "stt.final", "id": mid, "text": text, "ms": ms})
+                language = {"language": self.local_speech.lang} if self.cfg.engine == "phone" and text else {}
+                await self._send_json({"t": "stt.final", "id": mid, "text": text, "ms": ms, **language})
                 log.info("stt %s: final %d ms after the end: %r", mid, ms["final"], text[:80])
                 return
         except asyncio.CancelledError:

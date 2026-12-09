@@ -1,0 +1,6 @@
+/node_modules/
+/dist/
+/android/app/src/main/jniLibs/
+/.artifacts/
+/android/app/src/main/assets/voice-skills/
+/scripts/replay/runs/

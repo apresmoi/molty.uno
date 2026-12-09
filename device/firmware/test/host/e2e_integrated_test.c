@@ -348,6 +348,7 @@ static esp_err_t gated_send_binary(const void *data, size_t len)
 }
 
 bool link_client_connected(void) { return true; }
+cJSON *link_identity_caps(void) { return cJSON_CreateArray(); }   /* link_identity.c: cmd status carries the hello caps */
 
 /* ---- Real link_e2e_ops_t wired to real link_ask.c, link_cmd.c, link_uplink.c ---- */
 static const char *g_dev_id = "molty-cboard0001";

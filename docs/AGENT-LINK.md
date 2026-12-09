@@ -98,7 +98,7 @@ The default relay at `https://relay.molty.uno` is text only. Self-hosted relays 
 
 ## Device ↔ relay wire (WS/WSS `/v1/device?id=<device_id>`)
 
-First frame from device: `{"t":"hello","id":"molty-k7m2w9c4ya","key":"<b64 device_key>","fw":"...","caps":["fluid","say","say_cues","say_marks","say_text","listen","listen_stop","listen_window","ack","shake_talk","trace","hints","resume","say_cancel","gestures","dnd","show","mood","act","creature","working","progress","react","ask","ask_title","update","pkg","scene","atlas","creatures","log_upload"],"board":"waveshare-esp32-s3-touch-lcd-1.46","link_code":"...","owner_key":"<32 hex>"}`
+First frame from device: `{"t":"hello","id":"molty-k7m2w9c4ya","key":"<b64 device_key>","fw":"...","caps":["fluid","say","say_cues","say_marks","say_text","listen","listen_stop","listen_window","ack","shake_talk","trace","hints","resume","say_cancel","gestures","dnd","show","mood","act","creature","working","progress","react","ask","ask_title","update","pkg","scene","scene_turns","atlas","creatures","log_upload"],"board":"waveshare-esp32-s3-touch-lcd-1.46","link_code":"...","owner_key":"<32 hex>"}`
 → relay answers `{"t":"welcome","features":["listen_adopt"],"now":<relay unix ms>,"log":{"max_lines":48}}` or closes with 4401.
 `features` lists what the relay does for the device (`listen_adopt`: it adopts a listen the device
 began by itself — [Shake to talk](#shake-to-talk)); `now` is the device's time sync and `log` says the
@@ -944,7 +944,7 @@ What the screen does between commands (`device/firmware/main/fluid/fluid_directo
 
 | name | args | result | notes |
 |---|---|---|---|
-| `status` | — | fw, uptime, creature, state, mood, fps, rssi | relay adds `relay` {api_version, online, board, caps, voice, creature, ...} |
+| `status` | — | fw, uptime, creature, state, mood, fps, rssi, caps (the hello's) | relay adds `relay` {api_version, online, board, caps, voice, creature, ...} |
 | `state` | `{state, ...}` | creature state JSON | passthrough to `/api/creature/state` semantics |
 | `mood` | `{mood, hold_s?}` (device also `react?`) | — | idle listening thinking speaking happy sleepy surprised; `hold_s` 0..3600 (0 = until the next mood; default: happy/surprised revert, the rest persist). `react:true` (relay-sent, cap `react`): shown but not an explicit mood ([While the human speaks](#while-the-human-speaks)) |
 | `act` | `{action}` | `{action}` | a one-shot gesture over the current mood: inspect paddle (cap `working`) wiggle nod shake_head bounce peek glance_left glance_right blink wobble stretch look_up yawn, or one of the creature's own (`unknown_gesture` for a name it lacks; [Inline cues and actions](#inline-cues-and-actions)); `unsupported` / `firmware_too_old` without the `act` cap |
@@ -1101,7 +1101,8 @@ sound and places each hit on its exact sample (`rhythm_player.h`). Nothing beat 
   a play mark in the middle and the rim chooses among the region's rhythms (shown at once, silent); a tap on the
   region's name above the rhythm's goes up to the regions (the rim steps through them, a tap in the middle opens one
   on its last rhythm); playing, the rim turns the tempo and a dot mutes a drum (`ring`, `tap` and `rhythm` events).
-  While a rhythm shows the accept button plays and stops it as the middle does; the reject button, or a finger held
+  While a rhythm shows the accept button talks over it ([Talking over a screen](#talking-over-a-screen)); bound to
+  anything but talk or hold, it plays and stops it as the middle does. The reject button, or a finger held
   on the glass, closes it like any scene ([Closing a screen](#closing-a-screen)). `paused: true` is the same rest
   (back at the phrase's start); `rhythm.stop` leaves.
 - **The buzz** (`buzz: true`, off unless asked): a 30 ms buzz on each main beat, started 30 ms early so the motor is up
@@ -1146,7 +1147,8 @@ each voice the beat player's own low drum with a beater's click on it, hit once 
   tap on a whole number up top (or a voice's dots while slow) mutes that voice (`tap` `{spot: "voice-2", muted}`); the
   middle stops it back to the chooser at the same pitch. `ring` events as the rhythm's (`pitch` value, `chord` index
   and id); a `wave` event `{state, chord, note, hz}` when the human plays or stops it (`note` the nearest; opt-in for a
-  webhook, as `rhythm`). The accept button is the middle; the reject button or a held finger closes it.
+  webhook, as `rhythm`). The accept button talks over it (bound to anything but talk or hold: the middle); the reject
+  button or a held finger closes it.
 
 ### Atlas
 
@@ -1178,8 +1180,18 @@ relay refuses `atlas.*` with `unsupported` to a Molty without it.
   the middle turns the card to where it is now (the horizon seen from above, north up and east right, its path, the
   direction and height, when it rises, is highest or sets, on the place's clock) and back. The kind's name above a card
   goes back up. A `ring` event `{spot: "kind" | "object", index, label, id}` when the wheel settles somewhere new. The
-  accept button is the middle; the reject button or a held finger closes it. Its `ttl_s` (`scene.play`) is how long it
+  accept button talks over it (bound to anything but talk or hold: the middle); the reject button or a held finger
+  closes it. Its `ttl_s` (`scene.play`) is how long it
   stays up untouched: every touch on it, a turn of the rim included, starts that time again.
+
+## Talking over a screen
+
+A turn over a skill's scene keeps it up, whoever answers it: the accept button listens over it, and the listening
+ring, the thinking comet and the say's words, as a subtitle, show over the drawing. A `mood` (and the link's own
+listening, thinking and speaking) only moods the voice there; the scene's time waits while the turn runs and ends
+after it. A follow-up's `scene.play` of the live layout already up (a rhythm's clock, a chord's scope, the atlas)
+keeps it in place, its `ttl_s` from now, so an `atlas.show` turns the card with no change of picture. The scene ends
+by its time, the reject button, another scene, `scene.clear`, or `state: "creature"` asked by name.
 
 ## Closing a screen
 
@@ -1208,8 +1220,8 @@ pairing). Rate-limited on the device. `shake`, `tap` and `button` reach agents t
 | `shake` | `{peak_g, reversals, ms, listen?}` | the board was shaken (boards with an IMU): ≥ 3 sign reversals of > 1.2 g dynamic acceleration on one axis within 800 ms; ≤ 1 per 2 s. `peak_g` largest dynamic acceleration (g), `ms` first peak → detection; `listen` the local id of the listen it started ([Shake to talk](#shake-to-talk)); a gesture bound to talk sends the same event with `peak_g` 0 and `input` (`double_tap`, `button_accept`, ...), plus `hold: true` for a button held to talk (the relay then never ends that listen on an end of turn: only the release, a tap's stop, or the window) |
 | `tap` | `{x, y, spot?, opened?, closed?, muted?}` | a finger touched the screen (boards with touch); 0..1 of the panel from the top left; ≤ 4/s. On a rhythm clock's drum dot: `spot` the drum, `muted` whether it is silent now (Molty muted it itself). On a scene's tap spot it also names the spot (`spot: "<id>"`), whatever tap is bound to, and Molty already shows that spot's reading, or opened the layout the spot names (`opened: "<layout>"`) and reads the spot over it once it is up; `closed: true`: the tap landed beside the spots of a layout so opened, and Molty went back to the scene under it ([PACKAGES.md](PACKAGES.md#layouts)) |
 | `ring` | `{spot, value}` · `{spot, index, label?, id?}` | a scene's wheel settled ([PACKAGES.md](PACKAGES.md#layouts)): the finger left a wheel where it moved it: a number (`value`) or a choice (`index`, `label`; `id`: the rhythm a pick chose, shown stopped until a tap in the middle plays it; `spot: "region"`: a pick's regions, one level up). Never one a click |
-| `rhythm` | `{state: "playing" \| "paused" \| "stopped", rhythm, bpm}` | the beat player's state changed on the device itself: a tap in the middle or the accept button played it (`playing`) or stopped it on the clock, choosing (`paused`); the reject button, or its clock leaving the screen, stopped it and it left (`stopped`) ([Rhythm](#rhythm)) |
-| `wave` | `{state: "playing" \| "paused" \| "stopped", chord, note, hz}` | the tone player's state changed on the device itself: the centre or the accept button played it (`playing`) or stopped it to choose (`paused`); the reject button, or its scope leaving the screen, stopped it (`stopped`) ([Waves](#waves)) |
+| `rhythm` | `{state: "playing" \| "paused" \| "stopped", rhythm, bpm}` | the beat player's state changed on the device itself: a tap in the middle (or the accept button, bound to neither talk nor hold) played it (`playing`) or stopped it on the clock, choosing (`paused`); the reject button, or its clock leaving the screen, stopped it and it left (`stopped`) ([Rhythm](#rhythm)) |
+| `wave` | `{state: "playing" \| "paused" \| "stopped", chord, note, hz}` | the tone player's state changed on the device itself: the centre (or the accept button, bound to neither talk nor hold) played it (`playing`) or stopped it to choose (`paused`); the reject button, or its scope leaving the screen, stopped it (`stopped`) ([Waves](#waves)) |
 | `scene` | `{why, pkg?, layout?, spot?}` | the scene on screen changed on the device itself, no command having asked: `why` `open` (a tap on `spot` opened `layout`), `back` (a tap beside it: the scene under it is up again), `close` (the human closed it: the reject button or a finger
 held a second, [Closing a screen](#closing-a-screen)) or `end` (a scene ran out: `layout` is the one under it or the next queued; neither `pkg` nor `layout`: nothing is up, the creature is back) |
 | `double_tap` | `{x, y}` | two taps within 350 ms, when bound to `event` (out of the box a double tap talks) |
@@ -1960,6 +1972,59 @@ Workers AI and OpenAI use batch transcription.
 
 A box may also run the [voice front](#voice-front) itself: engine `realtime` (a realtime model with
 the owner's key) or `haru` (Haru-4B, Kyutai STT and a local model on the box's GPU, no key).
+
+### Direct voice link
+
+When Molty and the phone app's voice box share a network (Molty on the phone's hotspot, or both on home
+Wi-Fi), they talk directly. Once the app is ready to answer turns itself (its models are loaded and its own
+agent is set), the whole turn skips the relay, so easy and skill turns need no internet at all; only a hard
+turn still needs it, for the agent's subscription model. The relay is the fallback.
+
+- **The app says whether it runs turns.** Its first message on the link is `{"t":"hello","turns":bool}`, sent
+  again when that changes.
+- **Turns the app runs** (`turns: true`): Molty sends its shake event (`evt shake` with `listen`) to the app
+  instead of the relay. The app then plays the relay's part on the link, with the device protocol of this
+  page: it adopts the shake's listen (`cmd listen {job, adopt, rate, vad: false}`), gets every mic frame, ends
+  the listen (`listen_stop`), sends `hint`s, speaks its lines (`cmd say {job, text, ms, rate}` then its say
+  frames, paced to playback) and runs skill commands (`cmd mood`, `scene.*` and the rest). Molty answers each
+  `cmd` on the link (`res`) and sends `say.done` there. These jobs never touch the relay: its drop leaves them
+  alone, and the relay's frames cannot play into them. Package commands (`pkg.*`) are refused on the link.
+- **Turns the relay runs** (the app not ready, or its link down when the shake came): as before. Molty still
+  sends each listen frame to the phone as well, in the device framing plus `"o"`, the frame's byte offset in
+  the listen; the app maps the frame's job (`s`) to its listen through `stt.start`'s `turn_id` and feeds
+  speech recognition whichever copy of each byte arrives first. The app's `stt.turn_end` goes straight to
+  Molty too, with `id` set to Molty's job, and ends the listen as `listen_stop` would. A held listen (`hold`)
+  ignores it, as the relay does.
+- **Failover:** when the link drops, what ran on it ends (a listen is cancelled, a line in progress fails
+  rather than play twice) and the next shake, line and command go by the relay. Molty reconnects on its own
+  when the phone answers again. The relay needs no change for this.
+
+The app listens on TCP port 47811 and advertises `_molty-voice._tcp`. Molty tries the last phone that
+answered, its Wi-Fi gateway (the phone's hotspot) and every `_molty-voice._tcp` it finds, every 4 to 30 s.
+A lab starts a turn from a computer with the local console's `POST /api/shake`: it is the same as shaking Molty.
+
+**Key and encryption.** Molty keeps a random 32-byte voice key (`voice_key`, 64 hex characters) in NVS. Only
+its local console shows it (`GET /api/link`); the app saves it when it reads Molty from Wi-Fi during pairing.
+The key never goes to the relay. Forget link replaces it. Both sides prove the key before anything else
+crosses (`device/firmware/main/link/local_voice_proto.h`): Molty sends `MLV1` and a random nonce, the phone
+answers its nonce and an HMAC-SHA256 tag, and Molty answers its own tag. Molty sends no audio to a phone
+that failed, and the phone takes none from such a Molty. Every later record is sealed with AES-256-GCM under
+per-connection keys (HKDF of both nonces) and a counter, so a record cannot be read, changed or replayed.
+The whole message is sealed, ids included: no relay needs to route it. Under end-to-end encryption
+(`mode: "private"`) voice is off on the board, and the direct link sends nothing either.
+
+| Measured | p50 | p90 |
+|---|---|---|
+| Direct path cost per mic frame (seal, TCP, open, merge; loopback, `LocalVoiceTest`) | 0.36 ms | 0.51 ms |
+| One round trip to the relay's edge from a home connection (TCP connect) | 19.2 ms | 20.7 ms |
+
+Each relay leg takes about one edge round trip plus the hop to the device's Durable Object. The direct link
+removes every leg of a turn the app runs: the mic frames and the end of turn (two round trips), each line's
+say command and its audio, and each skill command (one round trip each, plus the relay's polling of the job).
+A turn with one line and one scene saves at least four round trips: about 80 ms on home Wi-Fi. On the phone's
+hotspot each leg rides mobile data, so expect roughly 160 to 320 ms a turn, and no failure at all when mobile
+data is weak or gone; this is an estimate, not yet measured on a device. On the link itself, the host test
+(`DirectTurnsTest`) carries 900 ms of speech and its end in about 2 ms.
 
 ### Owner API (console)
 
