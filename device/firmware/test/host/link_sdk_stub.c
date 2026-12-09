@@ -124,8 +124,14 @@ int xRingbufferSend(RingbufHandle_t r, const void *p, size_t n, unsigned t) {
 /* live blocks through the firmware's allocators (heap_caps_* here, cJSON via sdk_count_cjson):
  * the soak tests (link_audio_pair_test.c test_soak) hold this flat across many turns */
 long sdk_heap_live;
-void *heap_caps_malloc(size_t n, int caps) { (void)caps; void *p=malloc(n); if (p) sdk_heap_live++; return p; }
+size_t sdk_heap_biggest;
+void *heap_caps_malloc(size_t n, int caps) { (void)caps; void *p=malloc(n); if (p) sdk_heap_live++; if (p && n>sdk_heap_biggest) sdk_heap_biggest=n; return p; }
 void heap_caps_free(void *p) { if (p) sdk_heap_live--; free(p); }
+void *heap_caps_realloc(void *p, size_t n, int caps) {
+    (void)caps; void *q=realloc(p,n); if (q && !p) sdk_heap_live++;
+    if (q && n>sdk_heap_biggest) sdk_heap_biggest=n;
+    return q;
+}
 static void *count_malloc(size_t n) { void *p=malloc(n); if (p) sdk_heap_live++; return p; }
 static void count_free(void *p) { if (p) sdk_heap_live--; free(p); }
 void sdk_count_cjson(void) { cJSON_Hooks h={.malloc_fn=count_malloc,.free_fn=count_free}; cJSON_InitHooks(&h); }

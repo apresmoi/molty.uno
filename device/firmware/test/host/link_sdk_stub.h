@@ -68,6 +68,8 @@ void *xRingbufferReceiveUpTo(RingbufHandle_t, size_t *, unsigned, size_t);
 void vRingbufferReturnItem(RingbufHandle_t, void *);
 int xRingbufferSend(RingbufHandle_t, const void *, size_t, unsigned);
 void *heap_caps_malloc(size_t, int);
+void *heap_caps_realloc(void *, size_t, int);
+extern size_t sdk_heap_biggest;   /* the biggest block heap_caps_malloc / realloc gave */
 extern long sdk_heap_live;   /* live heap_caps_* + (after sdk_count_cjson) cJSON blocks */
 void sdk_count_cjson(void);
 /* molty_board.h: the board seam. sdk_caps = what the stub board has (all by default);

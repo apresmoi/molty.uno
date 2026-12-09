@@ -1191,7 +1191,9 @@ static void test_shake_talk(void) {
     listen_setting=5000;
     assert(shake(&job) && talked());
     unsigned b=sent;
+    sdk_heap_biggest=0;   /* (its buffers made at init: a listen asks the heap for no big block, which a scene may have left none of) */
     stop_at=20; shake_run(&job,5,",\"vad\":false");
+    assert(sdk_heap_biggest<8192);
     assert(adopt_e==ESP_OK && !strcmp(adopt_ack,"chirp") && adopt_ms==5000 && sent==b);   /* nothing but frames went up */
     assert(sdk_rx_chunks==21 && bin_bytes==21*3200u && bin_ends==1 && !strcmp(bin_reason,"turn_end"));
     assert(strstr(bin_end_header,"\"s\":\"" RELAY_JOB "\""));

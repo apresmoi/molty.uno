@@ -63,7 +63,8 @@ static atomic_uint s_close_code;
 static bool s_ready;
 static TaskHandle_t s_link_task;
 /* Owned exclusively by the websocket callback; freed only after stop joins it. */
-static uint8_t *s_rx;
+static uint8_t *s_rx;                            /* the message coming in: as big as it is (never the 64 KB limit) */
+static size_t s_rx_cap;
 static size_t s_rx_len, s_frame_offset;
 static uint8_t s_opcode;
 typedef struct { uint8_t *data; size_t len; uint8_t opcode; bool open; bool wake; bool local; } rx_msg_t;
@@ -291,8 +292,12 @@ static void websocket_event(void *arg, esp_event_base_t base, int32_t id, void *
         (size_t)d->data_len > limit - s_rx_len) {
         atomic_store(&s_lost, true); return;
     }
-    if (!s_rx) s_rx = heap_caps_malloc(limit + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_rx) { atomic_store(&s_lost, true); return; }
+    const size_t need = s_rx_len - s_frame_offset + (size_t)d->payload_len + 1;   /* before this frame, it whole, a nul */
+    if (need > s_rx_cap) {
+        uint8_t *p = heap_caps_realloc(s_rx, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!p) { atomic_store(&s_lost, true); return; }
+        s_rx = p; s_rx_cap = need;
+    }
     memcpy(s_rx + s_rx_len, d->data_ptr, d->data_len);
     s_rx_len += d->data_len; s_frame_offset += d->data_len;
     if (d->fin && s_frame_offset == (size_t)d->payload_len) {
@@ -300,7 +305,7 @@ static void websocket_event(void *arg, esp_event_base_t base, int32_t id, void *
         rx_msg_t m = {.data = s_rx, .len = s_rx_len, .opcode = s_opcode};
         if (xQueueSend(s_rxq, &m, pdMS_TO_TICKS(750)) != pdTRUE) { free(s_rx); atomic_store(&s_lost, true); atomic_fetch_add(&s_rx_drop, 1); }
         else { atomic_fetch_add(&s_rx_n, 1); at_most(&s_rx_most, (unsigned)uxQueueMessagesWaiting(s_rxq)); }
-        s_rx = NULL; s_rx_len = 0; s_opcode = 0;
+        s_rx = NULL; s_rx_cap = s_rx_len = 0; s_opcode = 0;
     }
 }
 
@@ -359,7 +364,7 @@ static void disconnect(const char *why)
     esp_websocket_client_handle_t ws = s_ws; s_ws = NULL;
     xSemaphoreGive(s_send);
     if (ws) { esp_websocket_client_stop(ws); esp_websocket_client_destroy(ws); }
-    free(s_rx); s_rx = NULL; s_rx_len = 0; s_opcode = 0;
+    free(s_rx); s_rx = NULL; s_rx_cap = s_rx_len = 0; s_opcode = 0;
     rx_msg_t m;
     for (unsigned n = uxQueueMessagesWaiting(s_rxq); n && xQueueReceive(s_rxq, &m, 0) == pdTRUE; n--) {
         if (m.local && xQueueSend(s_rxq, &m, 0) == pdTRUE) continue;   /* the phone's (direct link): still due */

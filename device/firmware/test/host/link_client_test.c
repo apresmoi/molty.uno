@@ -406,11 +406,12 @@ static void test_slow_command_keeps_link(void) {
     disconnect("test");
     atomic_store(&s_lost,false);
     char relay[]="{\"t\":\"ping\"}";
+    sdk_heap_biggest=0;   /* (each message as big as it is: a 64 KB block apiece failed with the memory a scene left) */
     for (int i=0;i<60;i++) {
         esp_websocket_event_data_t d={.op_code=1,.data_ptr=relay,.data_len=12,.payload_len=12,.fin=true};
         websocket_event(NULL,NULL,WEBSOCKET_EVENT_DATA,&d);
     }
-    assert(!atomic_load(&s_lost) && uxQueueMessagesWaiting(s_rxq)==60);
+    assert(!atomic_load(&s_lost) && uxQueueMessagesWaiting(s_rxq)==60 && sdk_heap_biggest==13);
     disconnect("test");
 }
 

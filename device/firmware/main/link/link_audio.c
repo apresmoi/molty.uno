@@ -742,6 +742,9 @@ static size_t trim_apply(trim_t *t, int16_t *buf, size_t n)
  * ("unclaimed": no frame, no acknowledgement). Its first audio waits for the shake to settle
  * (shake_settle.h): what came before is handling noise, never sent nor heard by the VAD.
  * Frames go through the uplink (above): the mic never waits on the network. */
+/* a listen's buffers, made once at init: a scene's churn can leave no 96 KB block later, and the mic must always open */
+static int16_t *s_rec_acc, *s_rec_chunk, *s_rec_pre;
+#define REC_PRE_MAX (16u * LINK_SHAKE_ADOPT_MS)   /* a shake's audio before the relay adopts it */
 static esp_err_t record(const audio_job_t *job)
 {
     _Static_assert(LINK_HEADER_MAX + 1 + REC_FRAME_SAMPLES * 2 <= LINK_MESSAGE_MAX, "uplink frame too big");
@@ -750,12 +753,11 @@ static esp_err_t record(const audio_job_t *job)
     rec_t r = { .verdict = VAD_CONTINUE, .ack = job->ack };
     rec_vad(&r, job->vad, job->ms, job->end_silence_ms, job->no_speech_ms);
     bool pending = job->pending, unclaimed = false;
-    const size_t pre_max = 16u * LINK_SHAKE_ADOPT_MS;
+    const size_t pre_max = REC_PRE_MAX;
     size_t pre_n = 0, captured = 0;
     s_end_reason = "error"; s_speech_ms = 0;
-    r.acc = heap_caps_malloc(REC_FRAME_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t *chunk = heap_caps_malloc(REC_CHUNK_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t *pre = pending ? heap_caps_malloc(pre_max * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    r.acc = s_rec_acc;
+    int16_t *chunk = s_rec_chunk, *pre = pending ? s_rec_pre : NULL;
     esp_err_t e = r.acc && chunk && (!pending || pre) ? ESP_OK : ESP_ERR_NO_MEM;
     r.has_r0 = rssi_now(&r.r0);
     up_begin(job->job);
@@ -858,7 +860,6 @@ static esp_err_t record(const audio_job_t *job)
     if (!r.acked) decide_ack(&r);
     if (atomic_load(&s_cancel) || unclaimed || link_e2e_is_private()) up_abort();
     else up_flush();
-    heap_caps_free(pre); heap_caps_free(chunk); heap_caps_free(r.acc);
     return e;
 }
 
@@ -952,10 +953,13 @@ esp_err_t link_audio_init(void)
         /* the uplink: ~10 s of frames (326 KB PSRAM) + the sender's frame buffer */
         int16_t *slots = heap_caps_malloc((size_t)UPLINK_SLOTS * UPLINK_SLOT_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_up_frame = heap_caps_malloc(LINK_MESSAGE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_rec_acc = heap_caps_malloc(REC_FRAME_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_rec_chunk = heap_caps_malloc(REC_CHUNK_SAMPLES * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_rec_pre = heap_caps_malloc(REC_PRE_MAX * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_up_lock = xSemaphoreCreateMutex();
         s_settle_lock = xSemaphoreCreateMutex();
         s_up_kick = xQueueCreate(1, sizeof(uint8_t));
-        if (!slots || !s_up_frame || !s_up_lock || !s_settle_lock || !s_up_kick) return ESP_ERR_NO_MEM;
+        if (!slots || !s_up_frame || !s_rec_acc || !s_rec_chunk || !s_rec_pre || !s_up_lock || !s_settle_lock || !s_up_kick) return ESP_ERR_NO_MEM;
         uplink_init(&s_up, slots);
         if (xTaskCreatePinnedToCoreWithCaps(up_task, "link_up", 6144, NULL, 4, NULL, tskNO_AFFINITY,
                                             MALLOC_CAP_SPIRAM) != pdPASS) return ESP_ERR_NO_MEM;
