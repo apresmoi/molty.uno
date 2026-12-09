@@ -481,6 +481,21 @@ static void test_glass(void) {
     printf("  glass   10 states in device mode: the panel at most %d frames behind the whole picture, none once still; the hand moved %d times, %d left a piece for a frame\n", worst, s_moves, s_torn);
 }
 
+/* ── the maths: the same floats on every computer (web/sdk/web_math.h) ───────────────────────────────────────────── */
+/* the costs below count changed cells, and a cell's level rounds on a last bit of sinf or expf: the computer's own libm
+ * made them 6% on Linux and 3% on a Mac. A hash of the float functions over a sweep, the same number on both */
+static uint64_t s_mh = 1469598103934665603ull;
+static void math_mix(float v) { uint32_t u; memcpy(&u, &v, 4); for (int b = 0; b < 4; b++) { s_mh ^= u >> 8 * b & 255; s_mh *= 1099511628211ull; } }
+static void test_math(void) {
+    for (int i = 0; i < 200000; i++) {
+        const float x = (i - 100000) * 0.000731f, p = i * 0.0000417f;
+        math_mix(sinf(x * 9.f)); math_mix(cosf(x * 9.f)); math_mix(expf(x)); math_mix(exp2f(x)); math_mix(log2f(p + 1e-3f));
+        math_mix(logf(p + 1e-3f)); math_mix(powf(p, 0.45f)); math_mix(tanhf(x)); math_mix(atan2f(x, p - 4.f)); math_mix(hypotf(x, p));
+        math_mix(cbrtf(x)); math_mix(asinf(x / 74.f)); math_mix(acosf(x / 74.f));
+    }
+    CHECK(s_mh == 0xfa681ef6f66e8147ull, "the float maths the same on every computer (hash %016llx)", (unsigned long long)s_mh);
+}
+
 /* ── cost: the 1.75C's frame in the device model ───────────────────────────────────────────────────────────────── */
 /* the device's time for a frame (device mode), calibrated on the 1.75C's own logs (research/fps, 2026-11-27): the model
  * counts the drawer's cells pass flat (web_device.c DEV_CELLS_MS) but on the device that pass also makes the drawing's
@@ -601,6 +616,7 @@ int main(int argc, char **argv) {
     test_idle();
     test_glass();
     if (argc > 3) renders(argv[3]);
+    test_math();
     test_cost();
     free(pkg);
     printf("waves_test: %d passed, %d failed\n", s_pass, s_fail);

@@ -7,7 +7,7 @@
     "sha256": "63654c77fba5e87b917d9e25e233607385f0bd0e7c379176e67720a8d34385b3"
   },
   "sources": {
-    "sha256": "d5b76dcb4ba03d25a43bda83d34dc9a1e8e43834e78403347de3faa2ff0af681",
+    "sha256": "ff21894f004cf68f9dc90de3332b18e6cf81c4848610cf1f17d8529a43b3d9d9",
     "outside": "1a96ea17622a98ddaa7e9c53030c8fd80920565bc4782ac179cf2001735b9d53",
     "files": [
       "device/firmware/main/board/molty_board.h",
