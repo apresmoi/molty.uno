@@ -25,18 +25,20 @@ const char *const PKG_KIND_NAMES[PK_KINDS] = { "ring", "arc", "ticks", "line", "
 
 #define BLOCK 16384
 typedef struct blk { struct blk *next; size_t used, cap, pad; } blk_t;   /* pad: the data after it stays 8-aligned */
-typedef struct { blk_t *head; size_t total; } arena_t;
+typedef struct { blk_t *head, *cur; size_t total; } arena_t;   /* cur: the block being filled */
 
 static void *aalloc(arena_t *a, size_t n) {
     n = (n + 7) & ~(size_t)7;
-    blk_t *b = a->head;
+    blk_t *b = a->cur;
     if (!b || b->cap - b->used < n) {
         size_t cap = n > BLOCK ? n : BLOCK;
         blk_t *nb = PKG_MALLOC(sizeof(blk_t) + cap);
         if (!nb) return NULL;
         nb->used = 0; nb->cap = cap;
-        if (b) { nb->next = b->next; b->next = nb; }   /* the head keeps the package struct */
+        if (a->head) { nb->next = a->head->next; a->head->next = nb; }   /* the head keeps the package struct */
         else { nb->next = NULL; a->head = nb; }
+        if (cap == BLOCK) a->cur = nb;               /* (one bigger than a block is its own: the one being filled stays) */
+        else if (!a->cur) a->cur = nb;
         b = nb;
         a->total += cap;
     }

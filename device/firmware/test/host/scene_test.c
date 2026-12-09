@@ -593,6 +593,9 @@ static void test_real_package(const char *dir) {
     free(buf);
     CHECK(p, "the real package parses (%s)", buf ? err : "missing");
     if (!p) return;
+    /* its memory: blocks filled one after another (each piece in a block of its own once the first was full kept 2.2 MB of
+     * PSRAM for this 74 KB file, and starved the listen and the relay on the device) */
+    CHECK(p->cap < p->used + p->used / 4 && p->cap < 4 * plen, "the parsed package holds %zu bytes for %zu used (%zu of JSON)", p->cap, p->used, plen);
     snprintf(path, sizeof(path), "%s/astrology-commands.jsonl", dir);
     char *cmds = read_file(path, &len);
     scene_player_t sp = { 0 };
